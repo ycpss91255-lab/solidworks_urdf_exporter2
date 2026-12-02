@@ -10,6 +10,7 @@ import {
 import {
   alignBtn, jointsEl, mimicBar, portBtn, tfBtn, viewer,
 } from './dom.js';
+import { collPreviewClearOverlay, collPreviewReattach } from './coacd-preview.js';
 import { cancelEndcoords, ecTool } from './endcoords-gizmo.js';
 import { cancelExtraction, extracting } from './export-box.js';
 import { refreshExportName } from './export-names.js';
@@ -94,6 +95,7 @@ viewer.addEventListener('geometry-loaded', () => {
     refreshMassHeat();             // ...then re-apply the heat view over them
     collisionState.collisionLinks = new Set();    // fresh meshes wear no stale red
     initCollision();
+    collPreviewReattach();
     if (tfOn()) { setTF(true); }
     if (restore) {
       // joint edit reload: keep the camera, put the pose back
@@ -205,6 +207,7 @@ function clearViewer() {
   clearBoxSelection();
   clearFaceOverlay();
   clearPortMarkers();
+  collPreviewClearOverlay();
   alignBtn.classList.remove('active');
   portBtn.classList.remove('active');
   undimAll();                                    // restore TF-dimmed materials

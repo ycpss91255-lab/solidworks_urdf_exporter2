@@ -80,6 +80,21 @@ export function collPreviewRevealColliding(links) {
   }
   viewer.redraw();
 }
+export function collPreviewReattach() {
+  for (const [link, grp] of Object.entries(collPreviewGroups)) {
+    const target = viewer.robot?.links?.[link];
+    if (target) {
+      target.add(grp);
+    } else {
+      disposePreviewGroup(grp);
+      delete collPreviewGroups[link];
+    }
+  }
+  const shown = !!collPreviewShow?.checked;
+  collPreviewSetShown(shown);
+  if (!shown) { collPreviewRevealColliding(collisionState.collisionLinks); }
+  viewer.redraw();
+}
 function collPreviewLoadLink(link, url) {
   if (collPreviewGroups[link]) { return; }          // already loaded this link
   const target = viewer.robot?.links?.[link];
