@@ -306,8 +306,8 @@
   button:hover { background: #474d58; }
   button.btn-ico { display: inline-flex; align-items: center; gap: 4px; }
   button.btn-ico .ico { font-size: .9em; line-height: 1; }
-  #langbar button.active { background: #3d6fb4; border-color: #7db8ff;
-                           color: #fff; }
+  #langbar { font-size: 11px; padding: 1px 4px; background: #15171a;
+             color: #ddd; border: 1px solid #444; border-radius: 3px; }
   #hint { color: #666; font-size: 11px; margin: 8px 0; }
   #log { height: 150px; overflow-y: auto; background: #15171a;
          border: 1px solid #333; border-radius: 4px; padding: 6px;
