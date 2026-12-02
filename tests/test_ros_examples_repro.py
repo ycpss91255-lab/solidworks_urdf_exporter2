@@ -110,8 +110,6 @@ def test_geometric_route_keeps_two_instances_of_one_part_apart(tmp_path, capsys)
     assert "SW2URDF config: applied (geometric route)" in log
 
 
-@pytest.mark.xfail(strict=True, reason="#3: identical wheels match several reference axes and "
-                   "the geometric route is dropped")
 def test_geometric_route_tells_identical_wheels_apart(tmp_path, capsys):
     log, _ours, _addin = _build(_package(tmp_path, "4_WHEELER", payload=False), capsys, compat=False)
     assert "matched by multiple axes" not in log
