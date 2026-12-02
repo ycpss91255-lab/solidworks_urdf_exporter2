@@ -20,9 +20,16 @@ as a small fixture.
 import os
 
 import numpy as np
+import pytest
 import trimesh
 
-from sw2robot.editor.autoinit import SelfCollision
+from sw2robot.editor.autoinit import SelfCollision, is_fcl_available
+
+pytestmark = pytest.mark.skipif(
+    not is_fcl_available(),
+    reason="needs the optional 'python-fcl' package "
+    "(the [ui] extra: pip install -e '.[ui,test]')",
+)
 
 _FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 _PAIR = ("servo_hone_38mm_1", "single_yaw_link_1")
