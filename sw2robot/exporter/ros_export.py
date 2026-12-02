@@ -917,8 +917,9 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     ``collision_links`` (optional ``{link name: mode}``) overrides ``mode`` per
     link, the same map the export takes (see :func:`resolve_collision_modes`),
     so the preview shows what that export would emit.  A link whose mode is
-    ``"copy"`` keeps its original mesh as collision and gets no preview GLB;
-    names that are not links are ignored.
+    ``"copy"`` keeps its original mesh as collision and gets no preview GLB
+    (``mode="copy"`` is accepted only alongside such overrides); names that
+    are not links are ignored.
 
     Links are processed CONCURRENTLY in a thread pool -- CoACD releases the GIL,
     so this scales with cores (measured ~4x on a 12-core box).  ``max_workers``
@@ -947,7 +948,12 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
             raise ValueError(f"unsupported collision mode for link "
                              f"{link_name!r}: {link_mode!r} "
                              f"(use one of {COLLISION_MODES})")
-    if mode not in PREVIEW_COLLISION_MODES:
+    # a "copy" default is fine when the map gives some links a generated mode
+    # (joints.yaml ``default: copy`` + a few overrides); alone it has nothing
+    # to preview
+    if mode not in PREVIEW_COLLISION_MODES and not (
+            mode == "copy" and any(m != "copy"
+                                   for m in collision_links.values())):
         raise ValueError(f"unsupported collision mode: {mode!r} "
                          f"(use one of {PREVIEW_COLLISION_MODES})")
     used = {mode, *collision_links.values()}
