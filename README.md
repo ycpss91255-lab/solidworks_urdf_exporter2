@@ -316,6 +316,17 @@ fitting) is a core dependency. The editor's view / edit / extract / build work
 without `[ui]`; collision and auto-limits just report "not available" until it
 is installed.
 
+To run the test suite with every check enabled:
+
+```bash
+pip install -e ".[ui,test,coacd]"
+pytest -q --ignore=tests/e2e
+```
+
+Tests that need an optional extra that is not installed (for example
+`python-fcl` from `[ui]`, or `coacd`) are skipped with a reason instead of
+failing; run `pytest -rs` to list them.
+
 ## Use
 
 **Extract a `.sldasm` -> URDF** (Windows, with SolidWorks installed):
