@@ -149,6 +149,5 @@ window.onLangChange = () => {
     if (selectionState.selectedLink) { fillLinkInfo(selectionState.selectedLink); }
   }
 };
-document.querySelectorAll('#langbar button').forEach(b =>
-  b.addEventListener('click', () => setLang(b.dataset.lang)));
+document.getElementById('langbar')?.addEventListener('change', e => setLang(e.target.value));
 
