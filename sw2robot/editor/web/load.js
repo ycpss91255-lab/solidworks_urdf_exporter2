@@ -248,6 +248,9 @@ export function loadRobot(info, { drop = false, keepPose = false,
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
   // fresh package -> drop the old actions/camera so they can't replay onto it
   if (!keepPose) { _resetSessionLogs(); }
+  // a fresh package must not inherit another robot's collision overlay (it
+  // would be reattached by link name); only keepPose reloads reattach it
+  if (!keepPose) { collPreviewClearOverlay(); }
   op('loadRobot', { name: info?.name, keepPose, drop, previewOnly });
   treeState.pendingRobotViewMode = previewOnly ? 'collapsed_preview' : 'normal';
   cancelEndcoords();        // a rebuild invalidates any open placement session
