@@ -5309,12 +5309,18 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
         with _coll_preview_lock:
             return _coll_preview_job["cancel"]
     try:
+        # the joints.yaml collision map (CAD mode) picks the mode per link, the
+        # panel mode is the fallback -- the same resolution the export uses
+        from sw2robot.exporter.ros_export import resolve_collision_modes
+        mode, links = resolve_collision_modes(
+            mode, _read_collision_cfg(pkg_dir, urdf_rel))
+        extra = {"collision_links": links} if links else {}
         # materialise URDF-mode edits to disk for the job (no-op in CAD mode),
         # restoring the pristine base when it ends
         with _um_materialized(pkg_dir, urdf_rel):
             collision_preview_glbs(pkg_dir, robot_name, quality=quality, mode=mode,
                                progress=_progress, on_start=_on_start,
-                               should_cancel=_should_cancel)
+                               should_cancel=_should_cancel, **extra)
         with _coll_preview_lock:
             stopped = _coll_preview_job["cancel"]
             _coll_preview_job.update(running=False, current=None, inflight=[],
