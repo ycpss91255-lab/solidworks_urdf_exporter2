@@ -104,8 +104,6 @@ def test_naming_route_reads_the_addin_default_frame_names(name):
 
 # --- #3: geometric route, fallback, sub-assemblies, log -----------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="#3: two instances of one part ('3_DOF_ARM_SEGMENT-1/-2') "
-                   "get the same link name and the geometric route is dropped")
 def test_geometric_route_keeps_two_instances_of_one_part_apart(tmp_path, capsys):
     log, _ours, _addin = _build(_package(tmp_path, "3_DOF_ARM", payload=False), capsys, compat=False)
     assert "link name collision" not in log
