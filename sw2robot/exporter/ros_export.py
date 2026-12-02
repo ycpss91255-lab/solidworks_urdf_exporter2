@@ -902,7 +902,7 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache):
 
 def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=None,
                        urdf_path=None, should_cancel=None, on_start=None,
-                       max_workers=None, mode="coacd"):
+                       max_workers=None, mode="coacd", collision_links=None):
     """Build a colour-coded convex-collision preview GLB per link under
     ``meshes/.coacd_cache/preview/`` (the convex part(s), each a distinct colour,
     the collision ``<origin>`` baked in so the GLB sits at the link frame).
@@ -913,6 +913,12 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     'coacd'`` export; ``"hull"`` produces a single convex hull per link (fast,
     no optional dependency); ``"primitive"`` / ``"box"`` / ``"cylinder"`` /
     ``"sphere"`` fit a native URDF primitive per link (needs scikit-robot).
+
+    ``collision_links`` (optional ``{link name: mode}``) overrides ``mode`` per
+    link, the same map the export takes (see :func:`resolve_collision_modes`),
+    so the preview shows what that export would emit.  A link whose mode is
+    ``"copy"`` keeps its original mesh as collision and gets no preview GLB;
+    names that are not links are ignored.
 
     Links are processed CONCURRENTLY in a thread pool -- CoACD releases the GIL,
     so this scales with cores (measured ~4x on a 12-core box).  ``max_workers``
@@ -935,7 +941,17 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     import numpy as np
     import trimesh
 
-    if mode == "coacd":
+    collision_links = dict(collision_links or {})
+    for link_name, link_mode in collision_links.items():
+        if link_mode != "copy" and link_mode not in PREVIEW_COLLISION_MODES:
+            raise ValueError(f"unsupported collision mode for link "
+                             f"{link_name!r}: {link_mode!r} "
+                             f"(use one of {COLLISION_MODES})")
+    if mode not in PREVIEW_COLLISION_MODES:
+        raise ValueError(f"unsupported collision mode: {mode!r} "
+                         f"(use one of {PREVIEW_COLLISION_MODES})")
+    used = {mode, *collision_links.values()}
+    if "coacd" in used:
         if quality not in COACD_PRESETS:
             raise ValueError(f"unsupported coacd_quality: {quality!r} "
                              f"(use one of {sorted(COACD_PRESETS)})")
@@ -943,15 +959,12 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
             raise ValueError(
                 "CoACD collision decomposition needs the optional 'coacd' "
                 "package -- install it with: pip install coacd")
-    elif mode in _PRIMITIVE_MODES:
+    if used & set(_PRIMITIVE_MODES):
         if not skrobot_primitive_available():
             raise ValueError(
                 "primitive collision fitting needs scikit-robot with the "
                 "per-mesh primitive API -- install/upgrade it with: pip install "
                 "-U scikit-robot")
-    elif mode != "hull":
-        raise ValueError(f"unsupported collision mode: {mode!r} "
-                         f"(use one of {PREVIEW_COLLISION_MODES})")
     cache_dir = os.path.join(pkg_dir, "meshes", ".coacd_cache")
     preview_dir = os.path.join(cache_dir, "preview")
     os.makedirs(preview_dir, exist_ok=True)
@@ -968,8 +981,9 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     mesh_links, plain_links = [], []
     for i, link in enumerate(links):
         name = link.get("name") or f"link{i}"
+        link_mode = collision_links.get(name, mode)
         blocks = []
-        for block in link.findall("collision"):
+        for block in (link.findall("collision") if link_mode != "copy" else ()):
             ms = list(block.iter("mesh"))
             if len(ms) != 1:
                 continue
@@ -977,7 +991,10 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
                                         own_pkgs=own_pkgs)
             if src:
                 blocks.append((src, urdf_origin_matrix(block.find("origin"))))
-        (mesh_links if blocks else plain_links).append((name, blocks))
+        if blocks:
+            mesh_links.append((name, blocks, link_mode))
+        else:
+            plain_links.append((name, blocks))
 
     out = {}
     lock = threading.Lock()
@@ -993,7 +1010,7 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
             progress(d, total, name, rel)
 
     def _decompose(item):
-        name, blocks = item
+        name, blocks, link_mode = item
         if should_cancel and should_cancel():
             return name, None
         if on_start:
@@ -1001,7 +1018,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
         scene = trimesh.Scene()
         part_i = 0
         for src, mat in blocks:
-            for part in _collision_preview_meshes(src, mode, quality, cache_dir):
+            for part in _collision_preview_meshes(src, link_mode, quality,
+                                                  cache_dir):
                 part.apply_transform(mat)
                 rgb = _COLLISION_PALETTE[part_i % len(_COLLISION_PALETTE)]
                 part.visual = trimesh.visual.ColorVisuals(
