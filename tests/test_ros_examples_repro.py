@@ -160,8 +160,6 @@ def test_log_counts_continuous_joints(tmp_path, capsys):
     assert "0 revolute, 0 prismatic, 3 fixed" not in log
 
 
-@pytest.mark.xfail(strict=True, reason="#3: every part is reported MISSING although each link's "
-                   "mesh is in the URDF")
 @pytest.mark.parametrize("name", ["3_DOF_ARM", "4_WHEELER"])
 def test_no_missing_geometry_warning_when_every_mesh_is_written(tmp_path, capsys, name):
     log, ours, _addin = _build(_package(tmp_path, name), capsys)

@@ -54,13 +54,15 @@ def _origin_mat(el):
 
 
 def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=3.0, min_frac=0.15,
-                          skip_components=None):
+                          skip_components=None, *, link_components=None):
     """Print a WARNING per component whose geometry is absent from the URDF.
 
     ``skip_components`` -- component names whose geometry was left out ON
     PURPOSE (the ``frame_only:`` / ``mass_only:`` links).  Without it they read
     as accidentally dropped parts and the warning tells the user to expand a
     sub-assembly that has nothing to do with it.
+
+    ``link_components`` maps URDF link names to CAD component names for alignment.
 
     Returns the list of dropped component names (empty if all present)."""
     skip_components = {str(s) for s in (skip_components or ())}
@@ -176,11 +178,12 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=3.0, min_frac=0.15,
     for ln, items in link_mesh.items():
         if ln not in L:
             continue
-        key = None
-        for lk in dw_by_leaf:
-            if len(lk) >= 6 and (_san(ln).endswith(lk) or lk.endswith(_san(ln))):
-                key = lk
-                break
+        component = (link_components or {}).get(ln)
+        key = _san(component.split("/")[-1]) if component else None
+        if key not in dw_by_leaf:
+            link_key = _san(ln)
+            key = next((lk for lk in dw_by_leaf if len(lk) >= 6
+                        and (link_key.endswith(lk) or lk.endswith(link_key))), None)
         if key is None:
             continue
         # scene pose of this link's first mesh vs its graph world
