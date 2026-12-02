@@ -45,6 +45,19 @@ def _coord_matrix(coord):
     return vals.reshape(4, 4)
 
 
+def _addin_joint_frames(coordinate_systems, reference_axes):
+    origins = {str(_field(cs, "name")): cs for cs in coordinate_systems or []}
+    joints = {}
+    for axis in reference_axes or []:
+        name = str(_field(axis, "name"))
+        if name.startswith("Axis_"):
+            joint = name[len("Axis_"):]
+            origin = origins.get(f"Origin_{joint}")
+            if joint and joint != "global" and origin is not None:
+                joints[joint] = (origin, axis)
+    return origins.get("Origin_global"), joints
+
+
 def _unit(v):
     """Unit vector, or None when ``v`` is degenerate.
 
