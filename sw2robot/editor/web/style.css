@@ -2,6 +2,22 @@
                font: 13px/1.5 system-ui, sans-serif; }
   #app { display: flex; height: 100%; }
   #viewwrap { flex: 1; position: relative; min-width: 0; }
+  #viewmenu { position: absolute; z-index: 20; padding: 6px; min-width: 9em;
+    max-width: 100%; max-height: 100%; overflow: auto; box-sizing: border-box;
+    background: #242830; border: 1px solid #545d6a; border-radius: 6px;
+    box-shadow: 0 4px 14px #0006; }
+  #viewmenu strong { display: block; padding: 3px 8px; }
+  #viewmenu button:not([hidden]) { display: block; width: 100%; text-align: left; }
+  #navgizmo { position: absolute; right: 8px; bottom: 32px; z-index: 5;
+    width: 104px; height: 104px; border-radius: 50%; background: #242830b3;
+    cursor: grab; touch-action: none; user-select: none; }
+  #navgizmo:active { cursor: grabbing; }
+  #navgizmo line { stroke-width: 2; }
+  #navgizmo [data-axis] { cursor: pointer; }
+  #navgizmo .rear circle { fill-opacity: .45; stroke: #ddd; stroke-width: 1; }
+  #navgizmo [data-axis]:is(:hover, :focus-visible) circle { stroke: white; stroke-width: 2; }
+  #navgizmo text { fill: white; font: bold 10px system-ui, sans-serif;
+    text-anchor: middle; dominant-baseline: central; pointer-events: none; }
   urdf-manipulator { position: absolute; inset: 0; display: block;
     /* renderer is alpha:0, so this IS the 3D background (SolidWorks-ish) */
     background: linear-gradient(#f2f4f7 0%, #d6dade 70%, #b9bec6 100%); }
