@@ -818,7 +818,7 @@ def _warn_dropped_geometry_on_export(pkg_dir):
 def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
                      colors=None, collision="copy", coacd_quality="balanced",
                      floating_base=True, armature=0.0, actuator_kp=50.0,
-                     progress=None):
+                     progress=None, *, collision_links=None):
     """ZIP a MuJoCo package (MJCF + STL assets).
 
     Returns ``(pkg, bytes)`` like :func:`_export_zip`, so the same start /
@@ -841,7 +841,8 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
 
     pkg, files = build_mjcf_package(
         pkg_dir, robot_name, pkg_name=pkg_name, mjcf_name=mjcf_name,
-        colors=colors, collision=collision, coacd_quality=coacd_quality,
+        colors=colors, collision=collision, collision_links=collision_links,
+        coacd_quality=coacd_quality,
         floating_base=floating_base, armature=armature,
         actuator_kp=actuator_kp, progress=_stage)
 
@@ -862,7 +863,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 colors=None,
                 collision="copy", coacd_quality="balanced",
                 merge_fixed=False, mesh_dir=None, progress=None,
-                should_cancel=None):
+                should_cancel=None, *, collision_links=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -907,6 +908,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   robot_tag=robot_tag,
                                   colors=colors,
                                   collision=collision,
+                                  collision_links=collision_links,
                                   coacd_quality=coacd_quality,
                                   merge_fixed=merge_fixed,
                                   mesh_dir=mesh_dir,
@@ -1052,13 +1054,17 @@ def _export_fname(robot_name, pkg, params):
 
 
 def _export_target(pkg_dir, robot_name, colors, params, progress=None,
-                   should_cancel=None):
+                   should_cancel=None, *, collision_cfg=None):
     """Run whichever export ``params['target']`` names; return ``(pkg, bytes)``.
 
     Keeps the target choice in one place, so the sync endpoint, the async job
     and the filename all agree on it.
     """
+    from sw2robot.exporter.ros_export import resolve_collision_modes
+
     params = dict(params)
+    params["collision"], params["collision_links"] = resolve_collision_modes(
+        params.get("collision", "copy"), collision_cfg)
     target = params.pop("target", "ros")
     if target == "mujoco":
         # no should_cancel: the MuJoCo builder is a single call, with nothing to
@@ -1091,9 +1097,10 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         # materialize them so the exporter picks them up (no-op in CAD mode)
         colors = (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
                   else _um_colors(_um["state"]))
+        collision_cfg = _read_collision_cfg(pkg_dir, urdf_rel)
         with _um_materialized(pkg_dir, urdf_rel):
             pkg, data = _export_target(pkg_dir, robot_name, colors, params,
-                                       progress=_bp,
+                                       collision_cfg=collision_cfg, progress=_bp,
                                        should_cancel=_export_cancel.is_set)
         fname = _export_fname(robot_name, pkg, params)
         with _export_lock:
@@ -1238,9 +1245,8 @@ def _read_frame_only(pkg_dir, urdf_rel):
     return {str(x) for x in (cfg.get("frame_only") or [])}
 
 
-def _read_colors(pkg_dir, urdf_rel):
-    """``{component link name -> '#RRGGBB'}`` from the package's joints.yaml
-    ``colors:`` block; empty when there is no package/config/block."""
+def _read_package_joint_cfg(pkg_dir, urdf_rel):
+    """Read the joints.yaml mapping beside the package's URDF directory."""
     if not pkg_dir or not urdf_rel:
         return {}
     name = os.path.splitext(os.path.basename(urdf_rel))[0]
@@ -1249,11 +1255,24 @@ def _read_colors(pkg_dir, urdf_rel):
         return {}
     import yaml as _yaml
     try:
-        cfg = _yaml.safe_load(open(yml, encoding="utf-8").read()) or {}
+        with open(yml, encoding="utf-8") as f:
+            cfg = _yaml.safe_load(f)
     except Exception:
         return {}
-    colors = cfg.get("colors")
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _read_colors(pkg_dir, urdf_rel):
+    """Read the package's per-link color overrides."""
+    colors = _read_package_joint_cfg(pkg_dir, urdf_rel).get("colors")
     return colors if isinstance(colors, dict) else {}
+
+
+def _read_collision_cfg(pkg_dir, urdf_rel):
+    """Read collision settings for CAD packages."""
+    if pkg_dir and _cad_mode(pkg_dir):
+        return _read_package_joint_cfg(pkg_dir, urdf_rel).get("collision")
+    return None
 
 
 # SolidWorks uses this density (kg/m^3) when a part has no material assigned, so
@@ -6150,9 +6169,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     colors = (_read_colors(cls.pkg_dir, cls.urdf_rel)
                               if _cad_mode(cls.pkg_dir)
                               else _um_colors(_um["state"]))
+                    collision_cfg = _read_collision_cfg(cls.pkg_dir, cls.urdf_rel)
                     with _um_materialized(cls.pkg_dir, cls.urdf_rel):
                         pkg, data = _export_target(cls.pkg_dir, cls.robot_name,
-                                                   colors, params)
+                                                   colors, params,
+                                                   collision_cfg=collision_cfg)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
                 fname = _export_fname(cls.robot_name, pkg, params)
