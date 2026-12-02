@@ -5455,9 +5455,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         ports = list(ports) + cad_ports
 
     nrev = sum(1 for j in joints if j.jtype == "revolute")
+    ncon = sum(1 for j in joints if j.jtype == "continuous")
     npri = sum(1 for j in joints if j.jtype == "prismatic")
-    print(f"      joint types: {nrev} revolute, {npri} prismatic, "
-          f"{len(joints) - nrev - npri} fixed")
+    print(f"      joint types: {nrev} revolute, {ncon} continuous, "
+          f"{npri} prismatic, {len(joints) - nrev - ncon - npri} fixed")
 
     # mass-only is valid only on a FIXED child (its inertial lumps into the fixed
     # parent on export); a movable or root link must keep its geometry, so clear

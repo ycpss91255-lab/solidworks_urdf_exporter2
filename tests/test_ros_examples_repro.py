@@ -154,8 +154,6 @@ def test_reference_axes_inside_sub_assemblies_reproduce_today(tmp_path, capsys):
     assert math.isclose(sum(a * a for a in axis), 1.0, abs_tol=1e-6)
 
 
-@pytest.mark.xfail(strict=True, reason="#3: the build log counts the payload route's continuous "
-                   "joints as fixed")
 def test_log_counts_continuous_joints(tmp_path, capsys):
     log, ours, _addin = _build(_package(tmp_path, "3_DOF_ARM"), capsys)
     assert [j.get("type") for j in ours.findall("joint")] == ["continuous"] * 3
