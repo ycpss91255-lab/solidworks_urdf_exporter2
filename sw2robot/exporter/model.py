@@ -3715,6 +3715,60 @@ def _sw2urdf_attribute_payload_xml(feature):
         return None
 
 
+_SW2URDF_ATTRIBUTE_PREFIX = "URDF Export Configuration"
+_SW2URDF_VERSIONED_ATTRIBUTE = re.compile(
+    r"URDF Export Configuration \(v(\d+(?:\.\d+)*)\)$")
+
+
+def _sw2urdf_attribute_rank(name):
+    """Preference of a SW2URDF attribute by name; higher is read first.
+
+    The add-in reads the newest versioned entry ``URDF Export Configuration
+    (vX.Y)`` first.  Unversioned entries (``URDF Export Configuration``, or
+    ``URDF Export Configuration (legacy)`` once the add-in has moved it aside)
+    hold the oldest format and come last.
+    """
+    match = _SW2URDF_VERSIONED_ATTRIBUTE.match(name)
+    if match:
+        return (1, tuple(int(part) for part in match.group(1).split(".")))
+    return (0, ())
+
+
+def _pick_sw2urdf_attribute(features):
+    """Return ``(marker, payload_xml)`` for the SW2URDF configuration.
+
+    An assembly can carry several features named ``URDF Export
+    Configuration*``: the add-in keeps the old entry when it stores the
+    settings in a newer format, and it groups its entries in a feature-tree
+    folder of that name.  Folders are skipped, and among the attributes with
+    a payload the one the add-in itself would read wins (see
+    :func:`_sw2urdf_attribute_rank`).  When none has a payload the first
+    matching name is still returned as the marker, with no payload.
+    """
+    best = None
+    first_name = None
+    for fi in features:
+        name = str(safe_prop(fi, "Name") or "")
+        if not name.startswith(_SW2URDF_ATTRIBUTE_PREFIX):
+            continue
+        if first_name is None:
+            first_name = name
+        if safe_call(fi, "GetTypeName2") == "FtrFolder":
+            continue
+        payload = _sw2urdf_attribute_payload_xml(fi)
+        if not payload:
+            continue
+        rank = _sw2urdf_attribute_rank(name)
+        if best is None or rank > best[0]:
+            best = (rank, name, payload)
+    if best is not None:
+        return best[1], best[2]
+    if first_name is not None:
+        print("      WARN: SW2URDF marker found but attribute payload "
+              "could not be read")
+    return first_name, None
+
+
 def extract_sw2urdf_attribute(doc):
     """Return ``(marker, payload_xml)`` for the SW2URDF attribute feature.
 
@@ -3722,15 +3776,7 @@ def extract_sw2urdf_attribute(doc):
     Configuration`` feature.  Kept separate from the frame readers so the
     frame-refresh path can update the marker without going through them.
     """
-    for fi in _document_features(doc):
-        name = str(safe_prop(fi, "Name") or "")
-        if name.startswith("URDF Export Configuration"):
-            payload = _sw2urdf_attribute_payload_xml(fi)
-            if payload is None:
-                print("      WARN: SW2URDF marker found but attribute payload "
-                      "could not be read")
-            return name, payload
-    return None, None
+    return _pick_sw2urdf_attribute(_document_features(doc))
 
 
 def extract_reference_geometry(doc):
@@ -3744,20 +3790,14 @@ def extract_reference_geometry(doc):
     """
     coordinate_systems = []
     reference_axes = []
-    sw2urdf_marker = None
-    sw2urdf_config_xml = None
+    sw2urdf_features = []
 
     extension = as_iface(
         safe_prop(doc, "Extension"), "IModelDocExtension")
     for fi in _document_features(doc):
         name = str(safe_prop(fi, "Name") or "")
-        if (sw2urdf_marker is None and
-                name.startswith("URDF Export Configuration")):
-            sw2urdf_marker = name
-            sw2urdf_config_xml = _sw2urdf_attribute_payload_xml(fi)
-            if sw2urdf_config_xml is None:
-                print("      WARN: SW2URDF marker found but attribute payload "
-                      "could not be read")
+        if name.startswith(_SW2URDF_ATTRIBUTE_PREFIX):
+            sw2urdf_features.append(fi)
 
         kind = safe_call(fi, "GetTypeName2")
         if kind == "CoordSys":
@@ -3821,6 +3861,8 @@ def extract_reference_geometry(doc):
     if reference_axes:
         print("      reference axes: " +
               ", ".join(repr(axis.name) for axis in reference_axes))
+    sw2urdf_marker, sw2urdf_config_xml = _pick_sw2urdf_attribute(
+        sw2urdf_features)
     if sw2urdf_marker is not None:
         print(f"      SW2URDF marker: {sw2urdf_marker!r}")
     return (coordinate_systems, reference_axes,
