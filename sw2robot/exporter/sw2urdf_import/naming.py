@@ -1,9 +1,9 @@
-"""Reconstruction from the SW2URDF *naming convention*.
+"""Reconstruction from two built-in SW2URDF naming conventions.
 
-The add-in's dialog defaults name a link's coordinate system ``<link>_origin``
-and the root's ``base_origin``; assemblies authored that way can be rebuilt
-from the feature names alone.  Assemblies that used other names need
-:mod:`.geometric` or the authoritative :mod:`.bridge` payload route.
+The naming route recognizes the add-in's ``Origin_global`` root frame and
+``Origin_<joint>`` / ``Axis_<joint>`` pairs, plus the older
+``<link>_origin`` / ``base_origin`` convention. Other names require the
+add-in payload to recover the authored names.
 """
 
 from __future__ import annotations
