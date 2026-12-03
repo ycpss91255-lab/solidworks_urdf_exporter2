@@ -1,6 +1,9 @@
   html, body { margin: 0; height: 100%; background: #1a1c20; color: #ddd;
                font: 13px/1.5 system-ui, sans-serif; }
-  #app { display: flex; height: 100%; }
+  /* Reserve room for the update banner so the view toolbar stays clickable. */
+  body { display: flex; flex-direction: column; }
+  #updateBar { flex-shrink: 0; }
+  #app { display: flex; flex: 1; min-height: 0; }
   #viewwrap { flex: 1; position: relative; min-width: 0; }
   urdf-manipulator { position: absolute; inset: 0; display: block;
     /* renderer is alpha:0, so this IS the 3D background (SolidWorks-ish) */
