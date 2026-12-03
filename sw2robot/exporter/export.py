@@ -773,7 +773,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                 _graph = _json.load(_f)
             _dropped = warn_dropped_geometry(
                 pkg_dir, urdf_path, _graph,
-                skip_components=dropped_geometry_exempt(model))
+                skip_components=dropped_geometry_exempt(model),
+                link_components={c.link_name: c.name for c in model.components})
             if _dropped:
                 print("      -> add the parent sub-assembly to the joint "
                       "config's `expand:` list to bring these parts into the "

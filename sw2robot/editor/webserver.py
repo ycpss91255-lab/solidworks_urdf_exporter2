@@ -806,7 +806,8 @@ def _warn_dropped_geometry_on_export(pkg_dir):
             raw = _json.load(f)
         dropped = warn_dropped_geometry(
             pkg_dir, urdf[0], raw,
-            skip_components=dropped_geometry_exempt(model))
+            skip_components=dropped_geometry_exempt(model),
+            link_components={c.link_name: c.name for c in model.components})
         if dropped:
             print("      -> add the parent sub-assembly to the joint config's "
                   "`expand:` list to bring these parts into the exported "
