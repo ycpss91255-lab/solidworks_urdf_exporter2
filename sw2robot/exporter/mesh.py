@@ -793,15 +793,6 @@ def export_part_mesh(md, comp, meshes_dir):
     return 0
 
 
-def _subgraph_prefix(path):
-    from .model import safe_name
-
-    stem = os.path.splitext(os.path.basename(path))[0]
-    normalized_path = os.path.normcase(os.path.abspath(path))
-    digest = hashlib.md5(normalized_path.encode("utf-8")).hexdigest()[:8]
-    return f"{safe_name(stem)}_{digest}"
-
-
 def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
     """Meshes for every sub-assembly-internal component, so a build-time
     expansion has per-child visuals.  ``subgraphs`` is
@@ -820,9 +811,17 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
                 cfgs_of.setdefault(sc.part_path, set()).add(
                     getattr(sc, "configuration", None))
     divergent = {pth for pth, cc in cfgs_of.items() if len(cc) > 1}
+    from .model import safe_name, unique_name
+
     n = 0
-    for path, (scomps, _adj, _ground) in (subgraphs or {}).items():
-        prefix = _subgraph_prefix(path)
+    used = set()
+    manifest = _manifest_load(meshes_dir)
+    paths = sorted(subgraphs or {},
+                   key=lambda path: (os.path.normcase(os.path.abspath(path)), path))
+    for path in paths:
+        scomps, _adj, _ground = subgraphs[path]
+        stem = os.path.splitext(os.path.basename(path))[0]
+        prefix = unique_name(safe_name(stem), used)
         for sc in scomps:
             p = sc.part_path
             cfg = getattr(sc, "configuration", None)
@@ -841,6 +840,12 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
             reused = False
             # only a mesh the manifest records as THIS config may be reused
             for cand in (out, mesh_out_path(meshes_dir, base, ".glb")):
+                record = manifest.get(os.path.basename(cand))
+                if not isinstance(record, dict) or not record.get("source"):
+                    continue
+                # Collision suffixes can shift when the set of sub-assemblies changes.
+                if _texture_key(record["source"]) != _texture_key(p):
+                    continue
                 if _cache_is_fresh(cand, p) \
                         and _cache_holds_config(meshes_dir, cand, cfg) \
                         and _cache_textures_unchanged(meshes_dir, cand):
