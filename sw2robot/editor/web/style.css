@@ -317,6 +317,7 @@
   button.btn-ico { display: inline-flex; align-items: center; gap: 4px; }
   button.btn-ico .ico { font-size: .9em; line-height: 1; }
   #langbar { font-size: 11px; padding: 1px 4px; }
+  label[for="langbar"] { font-size: 11px; color: #999; }
   #hint { color: #666; font-size: 11px; margin: 8px 0; }
   #log { height: 150px; overflow-y: auto; background: #15171a;
          border: 1px solid #333; border-radius: 4px; padding: 6px;

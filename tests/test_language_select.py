@@ -104,3 +104,71 @@ def test_change_event_calls_setLang():
     assert re.search(
         _langbar_refs(i18n) + r"\s*\.value\s*=\s*lang\b", body), (
         "setLang does not set #langbar.value = lang")
+
+
+class _Labels(HTMLParser):
+    """Every <label> with its attributes, text and position, plus #langbar."""
+
+    def __init__(self):
+        super().__init__()
+        self.labels = []
+        self.langbar = None
+        self._open = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "label":
+            self._open = {"attrs": attrs, "text": "", "pos": self.getpos()}
+            self.labels.append(self._open)
+        if self.langbar is None and attrs.get("id") == "langbar":
+            self.langbar = {"tag": tag, "attrs": attrs, "pos": self.getpos()}
+
+    def handle_endtag(self, tag):
+        if tag == "label":
+            self._open = None
+
+    def handle_data(self, data):
+        if self._open is not None:
+            self._open["text"] += data
+
+
+def test_langbar_has_visible_label():
+    parser = _Labels()
+    parser.feed(_read("index.html"))
+    assert parser.langbar is not None, "index.html has no #langbar"
+    assert parser.langbar["attrs"].get("data-i18n-title") == "lang.title"
+    labels = [lb for lb in parser.labels
+              if lb["attrs"].get("for") == "langbar"]
+    assert len(labels) == 1, (
+        f"expected exactly one <label for=\"langbar\">, found {len(labels)}")
+    label = labels[0]
+    assert label["attrs"].get("data-i18n") == "lang.label", (
+        "the #langbar label must carry data-i18n=\"lang.label\"")
+    assert label["text"].strip(), "the #langbar label has no fallback text"
+    assert label["pos"] < parser.langbar["pos"], (
+        "the #langbar label must come before the select")
+
+
+def test_langbar_has_no_aria_label():
+    parser = _Labels()
+    parser.feed(_read("index.html"))
+    assert parser.langbar is not None, "index.html has no #langbar"
+    assert "aria-label" not in parser.langbar["attrs"], (
+        "#langbar should take its accessible name from its <label>")
+
+
+def test_lang_label_in_every_catalog():
+    assert re.search(
+        r"'lang\.label'\s*:\s*\{[^}]*\ben:\s*'[^']+'[^}]*\bja:\s*'[^']+'",
+        _read("i18n.js")), "i18n.js has no 'lang.label' with en and ja text"
+    catalogs = sorted(WEB.glob("i18n.*.js"))
+    assert catalogs, "no per-language catalogues found"
+    for path in catalogs:
+        src = path.read_text(encoding="utf-8")
+        assert re.search(r"'lang\.label'\s*:\s*'[^']+'", src), (
+            f"{path.name} has no 'lang.label' entry")
+    zh_cn = WEB / "i18n.zh-CN.js"
+    if zh_cn.exists():
+        assert re.search(r"'lang\.label'\s*:\s*'语言'",
+                         zh_cn.read_text(encoding="utf-8")), (
+            "i18n.zh-CN.js should label the language select '语言'")

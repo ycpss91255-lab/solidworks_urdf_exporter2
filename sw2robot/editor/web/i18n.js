@@ -43,6 +43,7 @@
     'common.rebuilding': { en: a => `${a.what} + rebuilding …`, ja: a => `${a.what} ・再ビルド中 …` },
     // language toggle
     'lang.title': { en: 'display language', ja: '表示言語' },
+    'lang.label': { en: 'Language', ja: '言語' },
     // status line
     'status.starting': { en: 'starting…', ja: '起動中…' },
     'status.rebuilding': { en: '⏳ rebuilding URDF …', ja: '⏳ URDF を再ビルド中 …' },
