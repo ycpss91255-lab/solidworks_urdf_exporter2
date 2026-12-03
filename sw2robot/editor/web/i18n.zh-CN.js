@@ -34,6 +34,7 @@
   'common.openFirst': '请先打开一个功能包',
   'common.rebuilding': a => `${a.what}，正在重新生成 …`,
   'lang.title': '显示语言',
+  'lang.label': '语言',
   'status.starting': '正在启动…',
   'status.rebuilding': '⏳ 正在重新生成 URDF …',
   'status.loadingUrdf': '正在加载 URDF …',
