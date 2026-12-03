@@ -855,6 +855,16 @@ tests/                   pytest (sw2robot.exporter classification) + tests/e2e (
 
 ## Tests
 
+Install all test extras and run the Python suite:
+
+```bash
+pip install -e ".[ui,test,coacd,mcp,sim,step]"
+pytest -q --ignore=tests/e2e
+```
+
+Use `pytest -rs` to list skip reasons for missing extras.
+Set `SW2ROBOT_REQUIRE_EXTRAS=fcl,...` to turn missing required extras into failures.
+
 ```bash
 PYTHONPATH= pytest                       # sw2robot.exporter unit tests
 cd tests/e2e && npm i && node run.mjs    # UI suite (needs a running sw2robot-web + Chrome)

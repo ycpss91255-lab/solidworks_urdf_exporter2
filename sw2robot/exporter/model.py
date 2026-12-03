@@ -3865,6 +3865,60 @@ def _sw2urdf_attribute_payload_xml(feature):
         return None
 
 
+_SW2URDF_ATTRIBUTE_PREFIX = "URDF Export Configuration"
+_SW2URDF_VERSIONED_ATTRIBUTE = re.compile(
+    r"URDF Export Configuration \(v(\d+(?:\.\d+)*)\)$")
+
+
+def _sw2urdf_attribute_rank(name):
+    """Preference of a SW2URDF attribute by name; higher is read first.
+
+    The add-in reads the newest versioned entry ``URDF Export Configuration
+    (vX.Y)`` first.  Unversioned entries (``URDF Export Configuration``, or
+    ``URDF Export Configuration (legacy)`` once the add-in has moved it aside)
+    hold the oldest format and come last.
+    """
+    match = _SW2URDF_VERSIONED_ATTRIBUTE.match(name)
+    if match:
+        return (1, tuple(int(part) for part in match.group(1).split(".")))
+    return (0, ())
+
+
+def _pick_sw2urdf_attribute(features):
+    """Return ``(marker, payload_xml)`` for the SW2URDF configuration.
+
+    An assembly can carry several features named ``URDF Export
+    Configuration*``: the add-in keeps the old entry when it stores the
+    settings in a newer format, and it groups its entries in a feature-tree
+    folder of that name.  Folders are skipped, and among the attributes with
+    a payload the one the add-in itself would read wins (see
+    :func:`_sw2urdf_attribute_rank`).  When none has a payload the first
+    matching name is still returned as the marker, with no payload.
+    """
+    best = None
+    first_name = None
+    for fi in features:
+        name = str(safe_prop(fi, "Name") or "")
+        if not name.startswith(_SW2URDF_ATTRIBUTE_PREFIX):
+            continue
+        if first_name is None:
+            first_name = name
+        if safe_call(fi, "GetTypeName2") == "FtrFolder":
+            continue
+        payload = _sw2urdf_attribute_payload_xml(fi)
+        if not payload:
+            continue
+        rank = _sw2urdf_attribute_rank(name)
+        if best is None or rank > best[0]:
+            best = (rank, name, payload)
+    if best is not None:
+        return best[1], best[2]
+    if first_name is not None:
+        print("      WARN: SW2URDF marker found but attribute payload "
+              "could not be read")
+    return first_name, None
+
+
 def extract_sw2urdf_attribute(doc):
     """Return ``(marker, payload_xml)`` for the SW2URDF attribute feature.
 
@@ -3872,15 +3926,7 @@ def extract_sw2urdf_attribute(doc):
     Configuration`` feature.  Kept separate from the frame readers so the
     frame-refresh path can update the marker without going through them.
     """
-    for fi in _document_features(doc):
-        name = str(safe_prop(fi, "Name") or "")
-        if name.startswith("URDF Export Configuration"):
-            payload = _sw2urdf_attribute_payload_xml(fi)
-            if payload is None:
-                print("      WARN: SW2URDF marker found but attribute payload "
-                      "could not be read")
-            return name, payload
-    return None, None
+    return _pick_sw2urdf_attribute(_document_features(doc))
 
 
 def extract_reference_geometry(doc):
@@ -3894,20 +3940,14 @@ def extract_reference_geometry(doc):
     """
     coordinate_systems = []
     reference_axes = []
-    sw2urdf_marker = None
-    sw2urdf_config_xml = None
+    sw2urdf_features = []
 
     extension = as_iface(
         safe_prop(doc, "Extension"), "IModelDocExtension")
     for fi in _document_features(doc):
         name = str(safe_prop(fi, "Name") or "")
-        if (sw2urdf_marker is None and
-                name.startswith("URDF Export Configuration")):
-            sw2urdf_marker = name
-            sw2urdf_config_xml = _sw2urdf_attribute_payload_xml(fi)
-            if sw2urdf_config_xml is None:
-                print("      WARN: SW2URDF marker found but attribute payload "
-                      "could not be read")
+        if name.startswith(_SW2URDF_ATTRIBUTE_PREFIX):
+            sw2urdf_features.append(fi)
 
         kind = safe_call(fi, "GetTypeName2")
         if kind == "CoordSys":
@@ -3971,6 +4011,8 @@ def extract_reference_geometry(doc):
     if reference_axes:
         print("      reference axes: " +
               ", ".join(repr(axis.name) for axis in reference_axes))
+    sw2urdf_marker, sw2urdf_config_xml = _pick_sw2urdf_attribute(
+        sw2urdf_features)
     if sw2urdf_marker is not None:
         print(f"      SW2URDF marker: {sw2urdf_marker!r}")
     return (coordinate_systems, reference_axes,
@@ -4319,8 +4361,8 @@ def capture_deep_worlds(doc):
     flattened tree), plus the names of components that are HIDDEN.  Records
     the AS-POSED state, so flexible sub-assembly instances keep their own
     internal poses; hidden parts (stowed mechanism states, reference
-    bodies) are excluded from the build like SolidWorks excludes them from
-    rendering."""
+    bodies) keep their links and mates at build but lose their visual,
+    collision and inertial (frame-only links, #47)."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
@@ -4337,7 +4379,7 @@ def capture_deep_worlds(doc):
         out[name] = [float(x) for x in world.flatten()]
     if hidden:
         print(f"      {len(hidden)} HIDDEN components recorded "
-              f"(excluded at build, like the SolidWorks render)")
+              f"(kept as frame-only links at build)")
     return out, hidden
 
 
@@ -4668,12 +4710,11 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     exclude = [e.lower() for e in (exclude or [])]
     hidden = set(getattr(graph, "hidden", None) or [])
     if hidden:
-        print(f"      excluding {len(hidden)} hidden components")
+        print(f"      excluding meshes of {len(hidden)} hidden components "
+              "(kept as frame-only links)")
     comps = []
     for cs in graph.components:
         if _excluded(cs.name, cs.link_name, exclude):
-            continue
-        if cs.name in hidden:
             continue
         comps.append(Component(
             name=cs.name, link_name=cs.link_name, part_path=cs.part_path,
@@ -4687,6 +4728,10 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
             mass_only=getattr(cs, "mass_only", False),
+            # hidden (not suppressed) parts stay as geometry-free frame-only links so
+            # the joints through their mates are built (#47); suppressed parts never
+            # reach the graph.  Whether this should be the default is still open.
+            frame_only=cs.name in hidden,
             configuration=getattr(cs, "configuration", None)))
     names = {c.name for c in comps}
     adjacency = {}
@@ -4943,8 +4988,6 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     flexible = 0
     for cs in sub.components:
         gname = f"{inst.name}/{cs.name}"
-        if gname in hidden:
-            continue
         ln = safe_name(f"{inst.link_name}__{cs.link_name}")
         base, i = ln, 1
         while ln in used_links:
@@ -4973,6 +5016,10 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             sw_mass_overridden=getattr(cs, "sw_mass_overridden", False),
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
+            # hidden (not suppressed) parts stay as geometry-free frame-only links so
+            # the joints through their mates are built (#47); suppressed parts never
+            # reach the graph.  Whether this should be the default is still open.
+            frame_only=gname in hidden or inst.frame_only,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
         name_map[cs.name] = gname
         local_of[cs.name] = local
@@ -5508,6 +5555,22 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         print("      SW2URDF config: using directed revolute tree "
               f"({len(directed)} joints)")
     base_hint = base_hint or getattr(graph, "base", None)
+    if not base_hint and sw2_marker and sw2cfg is None:
+        fixed_components = [c for c in comps if c.fixed]
+        if len(fixed_components) == 1:
+            base_hint = fixed_components[0].name
+        else:
+            origin = next((cs for cs in graph.coordinate_systems
+                           if cs.name == "Origin_global"), None)
+            if origin is not None:
+                point = origin.document_from_frame_matrix()[:3, 3]
+                distances = sorted((np.linalg.norm(c.world[:3, 3] - point), c.name)
+                                   for c in comps)
+                if distances and (len(distances) == 1
+                                  or distances[1][0] - distances[0][0] > 1e-5):
+                    base_hint = distances[0][1]
+        if base_hint:
+            print(f"      base from SW2URDF marker: {base_hint} (authored tree not used)")
     root_z_offset = (config.get("root_z_offset", 0.0) if config else 0.0)
     root_xyz = (config.get("root_xyz") if config else None)
 
@@ -5551,9 +5614,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         ports = list(ports) + cad_ports
 
     nrev = sum(1 for j in joints if j.jtype == "revolute")
+    ncon = sum(1 for j in joints if j.jtype == "continuous")
     npri = sum(1 for j in joints if j.jtype == "prismatic")
-    print(f"      joint types: {nrev} revolute, {npri} prismatic, "
-          f"{len(joints) - nrev - npri} fixed")
+    print(f"      joint types: {nrev} revolute, {ncon} continuous, "
+          f"{npri} prismatic, {len(joints) - nrev - ncon - npri} fixed")
 
     # mass-only is valid only on a FIXED child (its inertial lumps into the fixed
     # parent on export); a movable or root link must keep its geometry, so clear
