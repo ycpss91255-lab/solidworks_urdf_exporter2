@@ -14,16 +14,8 @@ import { hiddenLinks, toggleLinkVisible } from './link-look.js';
 import { applyLinkEdit, postArgs } from './mass-editor.js';
 import { _jointLimits, _jointUnit, typeOptionsHtml } from './selection.js';
 import { packageState, treeState } from './state.js';
-import {
-  applyCollapsedPreviewChoices, bindCollapsedJointAxisChoices,
-  bindSubassemblyDriverJointChoices, bindSubassemblyFrameChoices,
-  bindSubassemblyParentChoices, collapsedJointAxisChoicesHtml,
-  driverJointChoicesHtml, htmlEsc, parentChoicesHtml,
-  subassemblyFrameChoicesHtml, validationIssuesHtml,
-} from './subassembly-choices.js';
-import {
-  bindSubassemblyCycleBreakChoices, cycleBreakChoicesHtml,
-} from './subassembly-preview.js';
+import { htmlEsc, variantQuery } from './subassembly-choices.js';
+import { openSubassemblyPreview } from './subassembly-preview.js';
 export function syncTreeModeControls() {
   const subassemblyModeAvailable = packageState.currentInfo?.mode !== 'urdf';
   const effectiveMode = treeState.robotViewMode === 'collapsed_preview'
@@ -99,7 +91,7 @@ function collapsedPreviewSlidersHtml(plan) {
     const item = document.createElement('div');
     item.style.cssText = 'margin-top:6px';
     const label = row.child || jointLinkOf(joint, 'child') || joint.name;
-    const source = row.driver_source_joint || row.source_joint || '';
+    const source = row.source_joint || '';
     const previewName = joint.name;
     const nativeStep = um.pris ? 0.0005 : 0.01;
     item.innerHTML =
@@ -113,7 +105,7 @@ function collapsedPreviewSlidersHtml(plan) {
       `<div style="color:#6b7480;font-size:10px;overflow:hidden;` +
       `text-overflow:ellipsis;white-space:nowrap;margin-left:17px">` +
       `${htmlEsc('preview: ' + previewName)}` +
-      `${source ? htmlEsc(' / source normal: ' + source) : ''}</div>` +
+      `${source ? htmlEsc(' / source: ' + source) : ''}</div>` +
       `<div class="jslider" style="margin-left:17px">` +
       `<input type="range" min="${lo}" max="${hi}" step="${nativeStep}" ` +
       `value="${Number(joint.angle) || 0}"></div>`;
@@ -143,7 +135,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
   const countEl = document.getElementById('jfiltercount');
   if (countEl) { countEl.textContent = ''; }
   try {
-    const resp = await fetch('/api/collapse_preview');
+    const resp = await fetch('/api/collapse_preview' + variantQuery());
     const r = await resp.json();
     if (req !== treeState.subasmTreeRequest || effectiveTreeViewMode() !== 'subassembly') {
       return;
@@ -160,63 +152,18 @@ async function renderSubassemblyTreeRows(robot, movable) {
         ? t('jfilter.count', { n: treeRows.length, total: allRows.length })
         : t('tree.subasmCount', { n: treeRows.length });
     }
-    const validationHtml = validationIssuesHtml(r.validation);
-    if (validationHtml) {
-      const warn = document.createElement('div');
-      warn.innerHTML = validationHtml;
-      jointsEl.appendChild(warn);
-    }
-    const choicesHtml = parentChoicesHtml(r.parent_choices);
-    if (choicesHtml) {
-      const choices = document.createElement('div');
-      choices.innerHTML = choicesHtml;
-      jointsEl.appendChild(choices);
-      bindSubassemblyParentChoices(choices);
-    }
-    const frameChoices = subassemblyFrameChoicesHtml(r.frame_choices);
-    if (frameChoices) {
-      const frames = document.createElement('div');
-      frames.innerHTML = frameChoices;
-      jointsEl.appendChild(frames);
-    }
-    const driverChoices = driverJointChoicesHtml(r.driver_joint_choices);
-    if (driverChoices) {
-      const drivers = document.createElement('div');
-      drivers.innerHTML = driverChoices;
-      jointsEl.appendChild(drivers);
-    }
-    const axisChoices = collapsedJointAxisChoicesHtml(r.joint_axis_choices);
-    if (axisChoices) {
-      const axes = document.createElement('div');
-      axes.innerHTML = axisChoices;
-      jointsEl.appendChild(axes);
-    }
-    if (frameChoices || driverChoices || axisChoices) {
-      const coordinateBar = document.createElement('div');
-      coordinateBar.style.cssText = 'display:flex;margin:6px 0 10px';
-      const applyCoordinates = document.createElement('button');
-      applyCoordinates.className = 'subasm-preview-apply';
-      applyCoordinates.textContent = t('subasm.coordinateApplyBtn');
-      applyCoordinates.title = t('subasm.coordinateApplyTitle');
-      applyCoordinates.disabled = true;
-      applyCoordinates.addEventListener('click', () =>
-        applyCollapsedPreviewChoices(jointsEl, null, async () => {
-          if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-            buildJointRows(viewer.robot);
-          }
-        }));
-      coordinateBar.appendChild(applyCoordinates);
-      jointsEl.appendChild(coordinateBar);
-      bindSubassemblyFrameChoices(jointsEl, r.frame_choices);
-      bindSubassemblyDriverJointChoices(jointsEl);
-      bindCollapsedJointAxisChoices(jointsEl, r.joint_axis_choices);
-    }
-    const cycleChoices = cycleBreakChoicesHtml(r.cycle_break_choices);
-    if (cycleChoices) {
-      const cycles = document.createElement('div');
-      cycles.innerHTML = cycleChoices;
-      jointsEl.appendChild(cycles);
-      bindSubassemblyCycleBreakChoices(cycles);
+    // every editable decision (and the issues they resolve) lives in the
+    // docked sub-assembly card; the tree only shows the resulting tree and
+    // points there when something still needs a decision
+    const issueCount = (r.validation?.issues || []).length;
+    if (issueCount) {
+      const pointer = document.createElement('div');
+      pointer.className = 'joint subasm-issues-pointer';
+      pointer.style.cssText = 'color:#f0d49a;font-size:11px;cursor:pointer';
+      pointer.title = t('tree.subasmIssuesPointerTitle');
+      pointer.textContent = t('tree.subasmIssuesPointer', { n: issueCount });
+      pointer.addEventListener('click', () => openSubassemblyPreview());
+      jointsEl.appendChild(pointer);
     }
     const previewSliders = collapsedPreviewSlidersHtml(r.collapse_plan);
     if (previewSliders) {
