@@ -4230,8 +4230,8 @@ def capture_deep_worlds(doc):
     flattened tree), plus the names of components that are HIDDEN.  Records
     the AS-POSED state, so flexible sub-assembly instances keep their own
     internal poses; hidden parts (stowed mechanism states, reference
-    bodies) are excluded from the build like SolidWorks excludes them from
-    rendering."""
+    bodies) keep their links and mates at build but lose their visual,
+    collision and inertial (frame-only links, #47)."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
@@ -4597,6 +4597,9 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
             mass_only=getattr(cs, "mass_only", False),
+            # hidden (not suppressed) parts stay as geometry-free frame-only links so
+            # the joints through their mates are built (#47); suppressed parts never
+            # reach the graph.  Whether this should be the default is still open.
             frame_only=cs.name in hidden,
             configuration=getattr(cs, "configuration", None)))
     names = {c.name for c in comps}
@@ -4882,6 +4885,9 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             sw_mass_overridden=getattr(cs, "sw_mass_overridden", False),
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
+            # hidden (not suppressed) parts stay as geometry-free frame-only links so
+            # the joints through their mates are built (#47); suppressed parts never
+            # reach the graph.  Whether this should be the default is still open.
             frame_only=gname in hidden or inst.frame_only,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
         name_map[cs.name] = gname
