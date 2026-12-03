@@ -21,8 +21,8 @@ import os
 
 import numpy as np
 import trimesh
-
 from conftest import requires_fcl
+
 from sw2robot.editor.autoinit import SelfCollision
 
 pytestmark = requires_fcl

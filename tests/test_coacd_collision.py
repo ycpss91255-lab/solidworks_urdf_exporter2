@@ -4,8 +4,8 @@ still catching real inter-link collisions.  Uses lightweight robot stubs +
 box meshes (trimesh + python-fcl only, no skrobot)."""
 import numpy as np
 import trimesh
-
 from conftest import requires_fcl
+
 from sw2robot.editor.autoinit import SelfCollision, load_collision_parts
 
 

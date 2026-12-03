@@ -15,8 +15,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-
 from conftest import FCL_REQUIRED, requires_fcl
+
 from sw2robot.editor.autoinit import is_fcl_available
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
