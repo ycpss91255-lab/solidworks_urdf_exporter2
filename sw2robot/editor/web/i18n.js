@@ -1124,14 +1124,14 @@
   }
   window.applyStaticI18n = applyStaticI18n;
 
-  // one button per language; boot.js marks the active one, diagnostics.js
-  // wires the clicks
+  // one option per language in the #langbar drop-down; diagnostics.js wires
+  // its change event to setLang
   document.getElementById('langbar')?.replaceChildren(...LANGS.map(l => {
-    const b = document.createElement('button');
-    b.dataset.lang = l.code;
-    b.textContent = l.label;
-    b.style.cssText = 'font-size:11px;padding:1px 7px';
-    return b;
+    const o = document.createElement('option');
+    o.value = l.code;
+    o.textContent = l.label;
+    o.selected = l.code === window.__lang;
+    return o;
   }));
 
   function setLang(lang) {
@@ -1139,8 +1139,8 @@
     window.__lang = lang;
     localStorage.setItem('sw2robot.lang', lang);
     document.documentElement.lang = lang;
-    document.querySelectorAll('#langbar button').forEach(b =>
-      b.classList.toggle('active', b.dataset.lang === lang));
+    const bar = document.getElementById('langbar');
+    if (bar) { bar.value = lang; }
     applyStaticI18n();
     window.onLangChange?.();        // module re-renders its dynamic bits
   }
