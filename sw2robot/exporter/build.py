@@ -33,9 +33,9 @@ def main():
     ap.add_argument("--collision",
                     choices=("copy", "hull", "coacd",
                              "primitive", "box", "cylinder", "sphere"),
-                    default="copy",
                     help="<collision> geometry for the exported packages; see "
-                         "sw2urdf --collision")
+                         "sw2urdf --collision. A joint-config collision map "
+                         "overrides this per link.")
     ap.add_argument("--coacd-quality", choices=("balanced", "fine"),
                     default="balanced",
                     help="CoACD preset for --collision coacd")

@@ -900,9 +900,31 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache):
     return bake, tf_scale
 
 
+def collision_preview_sources(pkg_dir, robot_name, mode, collision_links,
+                              urdf_path=None):
+    """Yield each link's mode and the local collision meshes it can preview."""
+    own_pkgs = _own_pkg_names(pkg_dir)
+    urdf_path = urdf_path or os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
+    root = ET.parse(urdf_path).getroot()
+    links = root.findall("link")
+    for i, link in enumerate(links):
+        name = link.get("name") or f"link{i}"
+        link_mode = collision_links.get(name, mode)
+        blocks = []
+        for block in (link.findall("collision") if link_mode != "copy" else ()):
+            ms = list(block.iter("mesh"))
+            if len(ms) != 1:
+                continue
+            _b, src, _e = _resolve_mesh(pkg_dir, ms[0].get("filename"),
+                                        own_pkgs=own_pkgs)
+            if src:
+                blocks.append((src, urdf_origin_matrix(block.find("origin"))))
+        yield name, blocks, link_mode
+
+
 def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=None,
                        urdf_path=None, should_cancel=None, on_start=None,
-                       max_workers=None, mode="coacd"):
+                       max_workers=None, mode="coacd", collision_links=None):
     """Build a colour-coded convex-collision preview GLB per link under
     ``meshes/.coacd_cache/preview/`` (the convex part(s), each a distinct colour,
     the collision ``<origin>`` baked in so the GLB sits at the link frame).
@@ -913,6 +935,13 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     'coacd'`` export; ``"hull"`` produces a single convex hull per link (fast,
     no optional dependency); ``"primitive"`` / ``"box"`` / ``"cylinder"`` /
     ``"sphere"`` fit a native URDF primitive per link (needs scikit-robot).
+
+    ``collision_links`` (optional ``{link name: mode}``) overrides ``mode`` per
+    link, the same map the export takes (see :func:`resolve_collision_modes`),
+    so the preview shows what that export would emit.  A link whose mode is
+    ``"copy"`` keeps its original mesh as collision and gets no preview GLB
+    (``mode="copy"`` is accepted only alongside such overrides); names that
+    are not links are ignored.
 
     Links are processed CONCURRENTLY in a thread pool -- CoACD releases the GIL,
     so this scales with cores (measured ~4x on a 12-core box).  ``max_workers``
@@ -935,7 +964,24 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     import numpy as np
     import trimesh
 
-    if mode == "coacd":
+    collision_links = dict(collision_links or {})
+    for link_name, link_mode in collision_links.items():
+        if link_mode != "copy" and link_mode not in PREVIEW_COLLISION_MODES:
+            raise ValueError(f"unsupported collision mode for link "
+                             f"{link_name!r}: {link_mode!r} "
+                             f"(use one of {COLLISION_MODES})")
+    # a "copy" default is fine when the map gives some links a generated mode
+    # (joints.yaml ``default: copy`` + a few overrides); alone it has nothing
+    # to preview
+    if mode not in PREVIEW_COLLISION_MODES and not (
+            mode == "copy" and any(m != "copy"
+                                   for m in collision_links.values())):
+        raise ValueError(f"unsupported collision mode: {mode!r} "
+                         f"(use one of {PREVIEW_COLLISION_MODES})")
+    sources = list(collision_preview_sources(
+        pkg_dir, robot_name, mode, collision_links, urdf_path))
+    used = {link_mode for _, blocks, link_mode in sources if blocks}
+    if "coacd" in used:
         if quality not in COACD_PRESETS:
             raise ValueError(f"unsupported coacd_quality: {quality!r} "
                              f"(use one of {sorted(COACD_PRESETS)})")
@@ -943,41 +989,33 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
             raise ValueError(
                 "CoACD collision decomposition needs the optional 'coacd' "
                 "package -- install it with: pip install coacd")
-    elif mode in _PRIMITIVE_MODES:
+    if used & set(_PRIMITIVE_MODES):
         if not skrobot_primitive_available():
             raise ValueError(
                 "primitive collision fitting needs scikit-robot with the "
                 "per-mesh primitive API -- install/upgrade it with: pip install "
                 "-U scikit-robot")
-    elif mode != "hull":
-        raise ValueError(f"unsupported collision mode: {mode!r} "
-                         f"(use one of {PREVIEW_COLLISION_MODES})")
     cache_dir = os.path.join(pkg_dir, "meshes", ".coacd_cache")
     preview_dir = os.path.join(cache_dir, "preview")
     os.makedirs(preview_dir, exist_ok=True)
-    own_pkgs = _own_pkg_names(pkg_dir)
-    urdf_path = urdf_path or os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
-    root = ET.parse(urdf_path).getroot()
-    links = root.findall("link")
-    total = len(links)
+    total = len(sources)
     if max_workers is None:
         max_workers = max(1, min(8, (os.cpu_count() or 2) - 2))
 
-    # resolve each link's collision mesh sources up front (cheap, no CoACD), so
-    # the pool tasks are pure decomposition work
+    def _preview_path(name):
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+        return os.path.join(preview_dir, safe + ".glb")
+
     mesh_links, plain_links = [], []
-    for i, link in enumerate(links):
-        name = link.get("name") or f"link{i}"
-        blocks = []
-        for block in link.findall("collision"):
-            ms = list(block.iter("mesh"))
-            if len(ms) != 1:
-                continue
-            _b, src, _e = _resolve_mesh(pkg_dir, ms[0].get("filename"),
-                                        own_pkgs=own_pkgs)
-            if src:
-                blocks.append((src, urdf_origin_matrix(block.find("origin"))))
-        (mesh_links if blocks else plain_links).append((name, blocks))
+    for name, blocks, link_mode in sources:
+        if blocks:
+            mesh_links.append((name, blocks, link_mode))
+        else:
+            plain_links.append(name)
+            try:
+                os.unlink(_preview_path(name))
+            except FileNotFoundError:
+                pass
 
     out = {}
     lock = threading.Lock()
@@ -993,7 +1031,7 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
             progress(d, total, name, rel)
 
     def _decompose(item):
-        name, blocks = item
+        name, blocks, link_mode = item
         if should_cancel and should_cancel():
             return name, None
         if on_start:
@@ -1001,7 +1039,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
         scene = trimesh.Scene()
         part_i = 0
         for src, mat in blocks:
-            for part in _collision_preview_meshes(src, mode, quality, cache_dir):
+            for part in _collision_preview_meshes(src, link_mode, quality,
+                                                  cache_dir):
                 part.apply_transform(mat)
                 rgb = _COLLISION_PALETTE[part_i % len(_COLLISION_PALETTE)]
                 part.visual = trimesh.visual.ColorVisuals(
@@ -1011,13 +1050,13 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
                 part_i += 1
         if not part_i:
             return name, None
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
-        with open(os.path.join(preview_dir, safe + ".glb"), "wb") as f:
+        path = _preview_path(name)
+        with open(path, "wb") as f:
             f.write(scene.export(file_type="glb"))
-        return name, f"meshes/.coacd_cache/preview/{safe}.glb"
+        return name, f"meshes/.coacd_cache/preview/{os.path.basename(path)}"
 
     # links without a convertible mesh just advance the counter
-    for name, _blocks in plain_links:
+    for name in plain_links:
         _finish(name, None)
 
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
@@ -1286,12 +1325,12 @@ def ros_mesh_dir(mesh_dir=None):
     return "/".join(parts)
 
 
-def _iter_sources(root, pkg_dir, own_pkgs, contexts):
+def _iter_link_sources(links, pkg_dir, own_pkgs, contexts):
     """Yield the resolved source-mesh path for every convertible ``<mesh>`` under
     the given URDF ``contexts`` (``'visual'`` / ``'collision'``) -- used to warm
     the mesh cache (load + measure + convert) in parallel before the serial
     passes.  External/missing refs are skipped (they have no local source)."""
-    for link in root.findall("link"):
+    for link in links:
         for ctx in contexts:
             for block in link.findall(ctx):
                 for mesh in block.iter("mesh"):
@@ -1299,6 +1338,42 @@ def _iter_sources(root, pkg_dir, own_pkgs, contexts):
                                                 own_pkgs=own_pkgs)
                     if src is not None:
                         yield src
+
+
+def resolve_collision_modes(global_mode, cfg_block, *, warnings=None,
+                            source="--collision"):
+    """Resolve the joint-config collision default and per-link overrides."""
+    if cfg_block is None:
+        cfg_block = {}
+    elif isinstance(cfg_block, str):
+        cfg_block = {"default": cfg_block}
+    if not isinstance(cfg_block, dict):
+        raise ValueError("collision config must be a mode string or a mapping")
+    for key in cfg_block:
+        if key not in ("default", "links"):
+            raise ValueError(f"unknown collision config key: {key!r}")
+    default = cfg_block.get("default")
+    if default is None:
+        default = global_mode if global_mode is not None else "copy"
+    links = cfg_block.get("links")
+    if links is None:
+        links = {}
+    if not isinstance(links, dict):
+        raise ValueError("collision config links must be a mapping")
+    _validate_collision_mode(default)
+    for link, mode in links.items():
+        _validate_collision_mode(mode, link)
+    if warnings is not None and global_mode is not None and default != global_mode:
+        warnings.append(f"collision.default {default!r} in the joint config "
+                        f"overrides {source} {global_mode!r}")
+    return default, dict(links)
+
+
+def _validate_collision_mode(mode, link=None):
+    if mode not in COLLISION_MODES:
+        where = f" for link {link!r}" if link is not None else ""
+        raise ValueError(f"unsupported collision mode{where}: {mode!r} "
+                         f"(use one of {COLLISION_MODES})")
 
 
 class ExportCancelled(Exception):
@@ -1314,7 +1389,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           coacd_quality="balanced", merge_fixed=False,
                           mesh_dir=None, loop_closures=None,
                           zero_origins=True, progress=None, should_cancel=None,
-                          materials=None, url_style="package", glb_up="z"):
+                          materials=None, url_style="package", glb_up="z",
+                          *, collision_links=None, warnings=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -1355,6 +1431,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     ``url_style`` -- ``"package"`` (default) writes ``package://<pkg>/...``
     mesh refs, ``"relative"`` writes ``../<mesh_dir>/...`` relative to the
     URDF file (Isaac Sim, plain loaders).
+
+    ``collision_links`` overrides the default by final emitted URDF link name.
+    With ``merge_fixed``, folded collision blocks use the surviving parent
+    link's mode.
 
     ``collision`` chooses how ``<collision>`` geometry is produced: ``'copy'``
     (default) reuses the visual mesh as one STL (the current behaviour);
@@ -1408,10 +1488,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         raise ValueError(f"unsupported glb_up: {glb_up!r} "
                          f"(use one of {GLB_UP_AXES})")
     materials = materials or {}
-    if collision not in COLLISION_MODES:
-        raise ValueError(f"unsupported collision mode: {collision!r} "
-                         f"(use one of {COLLISION_MODES})")
-    if collision == "coacd":
+    collision, collision_links = resolve_collision_modes(
+        collision, {"links": {} if collision_links is None else collision_links})
+    modes = {collision, *collision_links.values()}
+    if "coacd" in modes:
         if coacd_quality not in COACD_PRESETS:
             raise ValueError(
                 f"unsupported coacd_quality: {coacd_quality!r} "
@@ -1420,7 +1500,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             raise ValueError(
                 "CoACD collision decomposition needs the optional 'coacd' "
                 "package -- install it with: pip install coacd")
-    if collision in _PRIMITIVE_MODES and not skrobot_primitive_available():
+    if modes.intersection(_PRIMITIVE_MODES) and not skrobot_primitive_available():
         raise ValueError(
             "primitive collision fitting needs scikit-robot with the per-mesh "
             "primitive API -- install/upgrade it with: pip install -U "
@@ -1494,7 +1574,18 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
     files = []
     used_names = set()
+    links = root.findall("link")
+    link_names = {link.get("name") for link in links}
     errors = []
+    for name in collision_links:
+        if name not in link_names:
+            warning = f"collision map: unknown or merged link {name!r}"
+            print(f"      {warning}")
+            if warnings is not None:
+                warnings.append(warning)
+
+    def _mode(link):
+        return collision_links.get(link.get("name"), collision)
 
     def _report(stage, done, total, detail=""):
         # progress(stage, done, total, detail): stage in {"collision", "meshes"}.
@@ -1518,24 +1609,24 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # source + mode so a source shared by several links is fitted once
     prim_done = {}
 
-    def _emit_collision(base, src):
+    def _emit_collision(base, src, mode):
         # build the convex collision part STL(s) for a source mesh per the
-        # selected `collision` mode; returns the emitted mesh names (one per
+        # selected mode; returns the emitted mesh names (one per
         # part -- a single hull, or N CoACD parts), or None on error.
-        key = (os.path.abspath(src), collision, coacd_quality)
+        key = (os.path.abspath(src), mode, coacd_quality)
         if key in coll_done:
             return coll_done[key]
         try:
-            blobs = _collision_part_stls(src, collision, coacd_quality,
+            blobs = _collision_part_stls(src, mode, coacd_quality,
                                          coacd_cache_dir)
         except Exception as e:
-            errors.append(f"{base}: {collision} collision failed ({e!r})")
+            errors.append(f"{base}: {mode} collision failed ({e!r})")
             return None
         names = []
         for i, data in enumerate(blobs):
             # hull is one part per link, so name it for what it is; CoACD parts
             # keep their indexed names
-            stem = f"{base}_collision_hull" if collision == "hull" \
+            stem = f"{base}_collision_hull" if mode == "hull" \
                 else f"{base}_collision_{i}"
             name, j = f"{stem}.stl", 1
             while name in used_names:
@@ -1547,7 +1638,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         coll_done[key] = names
         return names
 
-    def _expand_collision(link):
+    def _expand_collision(link, mode):
         # replace each <collision> whose single mesh is a convertible source with
         # the convex collision part(s) (one block per part -- a single hull, or N
         # CoACD parts), preserving its <origin>.  Blocks we can't convert
@@ -1564,7 +1655,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             if src is None:
                 errors.append(f"no source mesh for '{base}'")
                 continue
-            names = _emit_collision(base, src)
+            names = _emit_collision(base, src, mode)
             if not names:
                 continue
             m_bake = bake.get(id(meshes[0]))
@@ -1578,20 +1669,20 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 next(nb.iter("mesh")).set("filename", _mesh_url(name))
                 link.insert(idx + k, nb)
 
-    def _fit_primitive_cached(base, src):
+    def _fit_primitive_cached(base, src, mode):
         # fit (once per source+mode) the primitive for `src`; (params, M) or None
-        key = (os.path.abspath(src), collision)
+        key = (os.path.abspath(src), mode)
         if key in prim_done:
             return prim_done[key]
         try:
-            res = _fit_collision_primitive(src, _PRIMITIVE_MODES[collision])
+            res = _fit_collision_primitive(src, _PRIMITIVE_MODES[mode])
         except Exception as e:
-            errors.append(f"{base}: {collision} collision failed ({e!r})")
+            errors.append(f"{base}: {mode} collision failed ({e!r})")
             return None
         prim_done[key] = res
         return res
 
-    def _expand_collision_primitive(link):
+    def _expand_collision_primitive(link, mode):
         # replace each convertible <collision>'s mesh with a fitted URDF primitive
         # (<box>/<cylinder>/<sphere>), no mesh file: swap the <geometry> element
         # and set the block <origin> to the primitive pose in the link frame.
@@ -1609,7 +1700,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             if src is None:
                 errors.append(f"no source mesh for '{base}'")
                 continue
-            res = _fit_primitive_cached(base, src)
+            res = _fit_primitive_cached(base, src, mode)
             if res is None:
                 continue
             params, M = res
@@ -1638,44 +1729,34 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             done = _warm_state["n"]
         _report("collision", done, total, os.path.basename(src))
 
-    if collision == "coacd":
-        # CoACD is the heaviest per-mesh op; warm its disk cache for every unique
-        # collision source IN PARALLEL (CoACD releases the GIL) so the serial
-        # expansion below is all cache hits.  'hull' is fast and not disk-cached,
-        # so it needs no warming -- _emit_collision builds it inline.
-        _coacd_srcs = list(set(
-            _iter_sources(root, pkg_dir, own_pkgs, ("collision",))))
-        _report("collision", 0, len(_coacd_srcs))
+    # Warm CoACD's disk cache and fitted primitives before serial expansion.
+    # Hulls are fast and built inline.
+    warm_jobs = {}
+    for link in links:
+        mode = _mode(link)
+        if mode == "coacd" or mode in _PRIMITIVE_MODES:
+            for src in _iter_link_sources((link,), pkg_dir, own_pkgs,
+                                          ("collision",)):
+                warm_jobs[os.path.abspath(src), mode] = src
 
-        def _warm_coacd(src):
-            if should_cancel and should_cancel():
-                return                      # drain the pool fast once cancelled
-            try:
+    def _warm_collision(key):
+        if should_cancel and should_cancel():
+            return
+        _, mode = key
+        src = warm_jobs[key]
+        try:
+            if mode == "coacd":
                 _coacd_part_stls(src, coacd_quality, coacd_cache_dir)
-            except Exception:
-                pass                        # the real error resurfaces in _emit_collision
-            _warm_tick(src, len(_coacd_srcs))
-        _parallel_cancellable(_warm_coacd, _coacd_srcs, should_cancel)
-    elif collision in _PRIMITIVE_MODES:
-        # primitive fitting voxelises the mesh (auto mode scores several
-        # candidates by IoU) -- a few hundred ms per unique source; warm them in
-        # parallel so the serial expansion below is all cache hits
-        _prim_srcs = list(set(
-            _iter_sources(root, pkg_dir, own_pkgs, ("collision",))))
-        _report("collision", 0, len(_prim_srcs))
+            else:
+                prim_done[key] = _fit_collision_primitive(
+                    src, _PRIMITIVE_MODES[mode])
+        except Exception:
+            pass  # The serial expansion reports the error.
+        _warm_tick(src, len(warm_jobs))
 
-        def _warm_prim(src):
-            if should_cancel and should_cancel():
-                return                      # drain the pool fast once cancelled
-            key = (os.path.abspath(src), collision)
-            if key not in prim_done:
-                try:
-                    prim_done[key] = _fit_collision_primitive(
-                        src, _PRIMITIVE_MODES[collision])
-                except Exception:
-                    pass                # the real error resurfaces in expansion
-            _warm_tick(src, len(_prim_srcs))
-        _parallel_cancellable(_warm_prim, _prim_srcs, should_cancel)
+    if warm_jobs:
+        _report("collision", 0, len(warm_jobs))
+        _parallel_cancellable(_warm_collision, list(warm_jobs), should_cancel)
 
     def _verbatim(job):
         # already the target format, no colour override, no bake: the source is
@@ -1692,7 +1773,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     jobs = {}                              # key -> job dict
     job_order = []                         # keys, first-seen order (file order)
     _ckcancel()                        # cancel requested during collision warm?
-    for link in root.findall("link"):
+    for link in links:
         _ckcancel()
         # colour overrides are keyed by LINK name in URDF-input mode and by the
         # component/mesh basename in the CAD path -- accept either
@@ -1703,12 +1784,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         link_pbr = _pbr.resolve(appearance=prov.get("appearance"),
                                 material=prov.get("material"),
                                 override=materials.get(link.get("name")))
-        if collision in ("coacd", "hull"):
-            _expand_collision(link)
-        elif collision in _PRIMITIVE_MODES:
-            _expand_collision_primitive(link)
+        mode = _mode(link)
+        if mode in ("coacd", "hull"):
+            _expand_collision(link, mode)
+        elif mode in _PRIMITIVE_MODES:
+            _expand_collision_primitive(link, mode)
         for ctx, fmt in ctx_fmt:
-            if ctx == "collision" and collision != "copy":
+            if ctx == "collision" and mode != "copy":
                 continue                   # handled by the collision expanders
             for block in link.findall(ctx):
                 for mesh in block.iter("mesh"):
@@ -1877,7 +1959,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   coacd_quality="balanced",
                                   merge_fixed=False, mesh_dir=None,
                                   loop_closures=None, zero_origins=True,
-                                  ctx_fmt=None, materials=None, glb_up="z"):
+                                  ctx_fmt=None, materials=None, glb_up="z",
+                                  *, collision_links=None, warnings=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -1897,7 +1980,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   urdf_name=urdf_name, robot_tag=robot_tag,
                                   colors=colors,
                                   collision=collision,
-                                  coacd_quality=coacd_quality,
+                                  collision_links=collision_links,
+                                  warnings=warnings, coacd_quality=coacd_quality,
                                   merge_fixed=merge_fixed, mesh_dir=mesh_dir,
                                   loop_closures=loop_closures,
                                   zero_origins=zero_origins,
@@ -1947,7 +2031,7 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
                         urdf_name=None, robot_tag=None, colors=None,
                         materials=None, collision="copy",
                         coacd_quality="balanced", merge_fixed=False,
-                        mesh_dir=None, zero_origins=True):
+                        mesh_dir=None, zero_origins=True, *, collision_links=None):
     """Write an Isaac Sim package under ``dest_dir``; return its directory.
 
     The layout is the ROS description package's (``urdf/`` + ``meshes/``)
@@ -1967,6 +2051,7 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
                                   pkg_name=pkg, urdf_name=urdf_name,
                                   robot_tag=robot_tag, colors=colors,
                                   collision=collision,
+                                  collision_links=collision_links,
                                   coacd_quality=coacd_quality,
                                   merge_fixed=merge_fixed, mesh_dir=mesh_dir,
                                   zero_origins=zero_origins,

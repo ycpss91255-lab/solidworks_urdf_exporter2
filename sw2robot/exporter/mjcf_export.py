@@ -440,14 +440,14 @@ What the exporter derived from the CAD, rather than guessed:
 
 
 def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
-                       mjcf_name=None, collision="copy",
+                       mjcf_name=None, collision="copy", collision_links=None,
                        coacd_quality="balanced", merge_fixed=True, colors=None,
                        loop_closures=None, floating_base=True,
                        actuator="position", actuator_kp=50.0, actuator_kv=1.0,
                        armature=0.0, self_collision=False, add_ground=True,
                        backemf_damping=True, foot_contacts=None,
                        foot_links=None, imu_sensors=None, home=None,
-                       progress=None):
+                       progress=None, warnings=None):
     """Write a MuJoCo package under ``dest_dir`` and return its directory.
 
     Parameters
@@ -460,7 +460,7 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
         The robot/URDF name inside ``pkg_dir``.
     dest_dir : str
         Where the ``<robot>_mjcf`` directory is created.
-    collision, coacd_quality, merge_fixed, colors, loop_closures
+    collision, collision_links, coacd_quality, merge_fixed, colors, loop_closures
         Passed through to the URDF rebuild; see
         :func:`sw2robot.exporter.ros_export.build_ros_description`.
         ``merge_fixed`` defaults to True here because MuJoCo has no use for one
@@ -508,7 +508,8 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
     out_root = os.path.join(os.path.abspath(dest_dir), pkg)
     _produce_mjcf_package(
         pkg_dir, robot_name, out_root, pkg=pkg, mjcf_name=mjcf_name,
-        collision=collision, coacd_quality=coacd_quality,
+        collision=collision, collision_links=collision_links,
+        warnings=warnings, coacd_quality=coacd_quality,
         merge_fixed=merge_fixed, colors=colors, loop_closures=loop_closures,
         floating_base=floating_base, actuator=actuator,
         actuator_kp=actuator_kp, actuator_kv=actuator_kv, armature=armature,
@@ -545,7 +546,8 @@ def build_mjcf_package(pkg_dir, robot_name, *, pkg_name=None, **kwargs):
 
 
 def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
-                          mjcf_name=None, collision="copy",
+                          mjcf_name=None, collision="copy", collision_links=None,
+                          warnings=None,
                           coacd_quality="balanced", merge_fixed=True,
                           colors=None, loop_closures=None, floating_base=True,
                           actuator="position", actuator_kp=50.0,
@@ -582,7 +584,8 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         # name that need not be a legal ROS one
         ros_pkg = write_ros_description_package(
             pkg_dir, robot_name, staging, colors=colors,
-            collision=collision, coacd_quality=coacd_quality,
+            collision=collision, collision_links=collision_links,
+            warnings=warnings, coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, loop_closures=loop_closures,
             zero_origins=True)
         urdf_dir = os.path.join(ros_pkg, "urdf")

@@ -5,7 +5,7 @@ import {
   collModeSel, cqualitySel, expColFmt, expFixedBase, expLinks, expVisFmt,
   expmeshdir, exppkg, exprobot, expurdf, mergeFixedBox, viewer,
 } from './dom.js';
-import { updateCollUI } from './export-names.js';
+
 import { highlightLink } from './frames.js';
 import { initCollision } from './link-look.js';
 import { loadRobot } from './load.js';
@@ -108,8 +108,7 @@ async function collPreviewTick() {
   try { s = await (await fetch('/api/collision/preview/status')).json(); }
   catch (_e) { return; }
   // If the user switched collision mode while THIS status fetch was in flight,
-  // collPreviewAbort() already nulled the poll -- bail before the finalize
-  // block below can revert the selector to the old mode and re-apply its parts.
+  // collPreviewAbort() already nulled the poll. Discard the old job's parts.
   if (!collPreviewPoll) { return; }
   const what = collModeWord(s.mode);
   // pop each newly-finished link into the viewer + log it once
@@ -169,10 +168,7 @@ async function collPreviewTick() {
     }
     if (produced > 0 && !collisionState.collPreviewFinalized) {
       collisionState.collPreviewFinalized = true;
-      // 1) the URDF/ROS export should now ship these parts as <collision>:
-      //    point the mode selector at whatever we just generated
-      if (collModeSel && s.mode) { collModeSel.value = s.mode; updateCollUI(); }
-      // 2) rebuild the live self-collision model so the red highlight uses the
+      // Rebuild the live self-collision model so the red highlight uses the
       //    generated parts (the server dropped the old one when the job finished)
       initCollision();
       log(t('coacd.applied', { what }), 'ok');
@@ -214,13 +210,15 @@ collPreviewGenBtn?.addEventListener('click', async () => {
   setProgressStop(collPreviewStop);
   const mode = collModeSel?.value || 'coacd';
   const q = cqualitySel?.value || 'balanced';
-  const what = collModeWord(mode);
   try {
     const r = await (await fetch(
       `/api/collision/preview/init?mode=${encodeURIComponent(mode)}`
       + `&quality=${encodeURIComponent(q)}`)).json();
     if (r.error) { throw new Error(r.error); }
-    log(t('coacd.started', { q: mode === 'coacd' ? q : '', what }));
+    for (const warning of r.warnings || []) { log(warning, 'warn'); }
+    log(t('coacd.started', {
+      q: r.mode === 'coacd' ? q : '', what: collModeWord(r.mode),
+    }));
     collPreviewPoll = setInterval(collPreviewTick, 1000);
     collPreviewTick();
   } catch (e) {
@@ -305,8 +303,9 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       log(t('export.cancelling'), 'wrn');
       fetch('/api/export/zip/cancel').catch(() => { /* ignore */ });
     });
-    const { cancelled } = await pollProgress();
+    const { result, cancelled } = await pollProgress();
     if (cancelled) { log(t('export.cancelled'), 'wrn'); return; }
+    for (const warning of result?.warnings || []) { log(warning, 'warn'); }
     const resp = await fetch('/api/export/zip/download');
     if (!resp.ok) {
       let msg = resp.status;
