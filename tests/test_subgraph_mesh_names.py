@@ -132,4 +132,38 @@ def test_shared_part_exported_once(tmp_path, fake_export):
 def test_prefix_keeps_readable_stem(tmp_path, fake_export):
     pairs = [(tmp_path / "Arm_link.SLDASM", _part(tmp_path / "p.SLDPRT"))]
     _, children = _run(tmp_path, pairs)
-    assert children[0].mesh_file.startswith("meshes/Arm_link_")
+    assert children[0].mesh_file == "meshes/Arm_link__c_1.3dxml"
+
+
+def test_distinct_cjk_stems_get_readable_mesh_names(tmp_path, fake_export):
+    pairs = [(tmp_path / "立柱.SLDASM", _part(tmp_path / "mast.SLDPRT")),
+             (tmp_path / "台車.SLDASM", _part(tmp_path / "cart.SLDPRT"))]
+    meshes_dir, children = _run(tmp_path, pairs)
+    _assert_own_meshes(meshes_dir, children)
+    assert [child.mesh_file for child in children] == [
+        "meshes/LiZhu__c_1.3dxml", "meshes/TaiChe__c_1.3dxml"]
+
+
+@pytest.mark.parametrize(("paths", "stems"), [
+    pytest.param(["台車.SLDASM", "臺車.SLDASM"], ["TaiChe", "TaiChe_2"],
+                 id="homophones"),
+    pytest.param(["a/arm.SLDASM", "b/arm.SLDASM", "c/arm.SLDASM"],
+                 ["arm", "arm_2", "arm_3"], id="same-stem"),
+    pytest.param(["Arm.SLDASM", "arm.SLDASM"], ["Arm", "arm_2"],
+                 id="case-only"),
+])
+def test_collision_suffixes_follow_path_order(tmp_path, fake_export, paths, stems):
+    pairs = [(tmp_path / path, _part(tmp_path / f"part_{i}.SLDPRT"))
+             for i, path in enumerate(paths)]
+    expected = {str(sub): f"meshes/{stem}__c_1.3dxml"
+                for (sub, _), stem in zip(pairs, stems)}
+
+    def exported_names(out_dir, ordered_pairs):
+        meshes_dir, children = _run(out_dir, ordered_pairs)
+        _assert_own_meshes(meshes_dir, children)
+        return {str(sub): child.mesh_file
+                for (sub, _), child in zip(ordered_pairs, children)}
+
+    forward = exported_names(tmp_path / "forward", pairs)
+    reverse = exported_names(tmp_path / "reverse", list(reversed(pairs)))
+    assert forward == reverse == expected
