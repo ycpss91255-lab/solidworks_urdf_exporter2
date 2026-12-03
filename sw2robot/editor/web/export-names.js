@@ -107,13 +107,10 @@ expmeshdir?.addEventListener('input', () => {
 // blob to a throwaway download link.
 // Collision geometry for the ROS packages: 'copy' (visual mesh), 'hull'  or '
 // coacd' (convex decomposition into many parts).
-const collGenRow = document.getElementById('collgenrow');
-
-// quality only applies to CoACD; the Generate/preview row only to hull+coacd
-export function updateCollUI() {
+// Keep Generate available because the joint config can override the panel mode.
+function updateCollUI() {
   const mode = collModeSel?.value || 'copy';
   if (cqualitySel) { cqualitySel.style.display = mode === 'coacd' ? '' : 'none'; }
-  if (collGenRow) { collGenRow.style.display = mode === 'copy' ? 'none' : 'flex'; }
 }
 collModeSel?.addEventListener('change', () => {
   updateCollUI();

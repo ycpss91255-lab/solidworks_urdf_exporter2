@@ -588,6 +588,27 @@ python -m sw2robot.exporter.extract path/to/assembly.sldasm --attach
 python -m sw2robot.exporter.extract output/<robot> --refresh frames --attach
 ```
 
+### Per-link collision modes
+
+Set `collision` in the joint config to choose geometry for individual links in
+ROS, Isaac Sim, and MuJoCo exports, including editor ZIP exports in CAD mode.
+
+```yaml
+collision:
+  default: hull
+  links:
+    base_link: copy
+    front_left_link: box
+```
+
+A `links` entry takes precedence over `default`, which takes precedence over
+`--collision` or the editor's collision setting. A scalar such as
+`collision: hull` sets the default for all links. Use the final exported URDF
+link names. When fixed links are merged, their collision geometry uses the
+surviving parent's mode. If the joint config's default overrides an explicit
+`--collision` choice or the editor's collision setting, the CLI prints a
+warning or the editor returns one in the export and preview responses.
+
 ## `graph.json` — the intermediate representation
 
 Everything after `extract` reads only `graph.json` and the meshes beside it, so

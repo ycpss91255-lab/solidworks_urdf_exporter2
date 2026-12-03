@@ -821,7 +821,7 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
                      colors=None, collision="copy", coacd_quality="balanced",
                      floating_base=True, armature=0.0, actuator_kp=50.0,
                      progress=None, urdf_text=None, mass_only=None,
-                     loop_closures=None):
+                     loop_closures=None, *, collision_links=None, warnings=None):
     """ZIP a MuJoCo package (MJCF + STL assets).
 
     Returns ``(pkg, bytes)`` like :func:`_export_zip`, so the same start /
@@ -846,7 +846,8 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
 
     pkg, files = build_mjcf_package(
         pkg_dir, robot_name, pkg_name=pkg_name, mjcf_name=mjcf_name,
-        colors=colors, collision=collision, coacd_quality=coacd_quality,
+        colors=colors, collision=collision, collision_links=collision_links,
+        warnings=warnings, coacd_quality=coacd_quality,
         floating_base=floating_base, armature=armature,
         actuator_kp=actuator_kp, progress=_stage, urdf_text=urdf_text,
         mass_only=mass_only, loop_closures=loop_closures)
@@ -869,7 +870,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 collision="copy", coacd_quality="balanced",
                 merge_fixed=False, mesh_dir=None, progress=None,
                 should_cancel=None, urdf_text=None, mass_only=None,
-                loop_closures=None, gazebo_sensors=None):
+                loop_closures=None, gazebo_sensors=None, *,
+                collision_links=None, warnings=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -917,7 +919,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   robot_tag=robot_tag,
                                   colors=colors,
                                   collision=collision,
-                                  coacd_quality=coacd_quality,
+                                  collision_links=collision_links,
+                                  warnings=warnings, coacd_quality=coacd_quality,
                                   merge_fixed=merge_fixed,
                                   mesh_dir=mesh_dir,
                                   ctx_fmt=ctx_fmt,
@@ -1068,13 +1071,19 @@ def _export_fname(robot_name, pkg, params):
 
 
 def _export_target(pkg_dir, robot_name, colors, params, progress=None,
-                   should_cancel=None):
+                   should_cancel=None, *, collision_cfg=None, warnings=None):
     """Run whichever export ``params['target']`` names; return ``(pkg, bytes)``.
 
     Keeps the target choice in one place, so the sync endpoint, the async job
     and the filename all agree on it.
     """
+    from sw2robot.exporter.ros_export import resolve_collision_modes
+
     params = dict(params)
+    params["collision"], params["collision_links"] = resolve_collision_modes(
+        params.get("collision", "copy"), collision_cfg,
+        warnings=warnings, source="the editor collision setting")
+    params["warnings"] = warnings
     target = params.pop("target", "ros")
     params.pop("variant", None)
     if target == "mujoco":
@@ -1170,15 +1179,19 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         # materialize them so the exporter picks them up (no-op in CAD mode)
         colors = (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
                   else _um_colors(_um["state"]))
+        collision_cfg = _read_collision_cfg(pkg_dir, urdf_rel)
+        warnings = []
         with _um_materialized(pkg_dir, urdf_rel):
             pkg, data = _export_target(pkg_dir, robot_name, colors, params,
+                                       collision_cfg=collision_cfg, warnings=warnings,
                                        progress=_bp,
                                        should_cancel=_export_cancel.is_set)
         fname = _export_fname(robot_name, pkg, params)
         with _export_lock:
             _export_out.update(data=data, fname=fname)
         _prog_finish(result={"ready": True, "fname": fname,
-                             "download": "/api/export/zip/download"})
+                             "download": "/api/export/zip/download",
+                             "warnings": warnings})
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
     except ExportCancelled:
         _prog_finish(cancelled=True)
@@ -1317,9 +1330,8 @@ def _read_frame_only(pkg_dir, urdf_rel):
     return {str(x) for x in (cfg.get("frame_only") or [])}
 
 
-def _read_colors(pkg_dir, urdf_rel):
-    """``{component link name -> '#RRGGBB'}`` from the package's joints.yaml
-    ``colors:`` block; empty when there is no package/config/block."""
+def _read_package_joint_cfg(pkg_dir, urdf_rel):
+    """Read the joints.yaml mapping beside the package's URDF directory."""
     if not pkg_dir or not urdf_rel:
         return {}
     name = os.path.splitext(os.path.basename(urdf_rel))[0]
@@ -1328,11 +1340,24 @@ def _read_colors(pkg_dir, urdf_rel):
         return {}
     import yaml as _yaml
     try:
-        cfg = _yaml.safe_load(open(yml, encoding="utf-8").read()) or {}
+        with open(yml, encoding="utf-8") as f:
+            cfg = _yaml.safe_load(f)
     except Exception:
         return {}
-    colors = cfg.get("colors")
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _read_colors(pkg_dir, urdf_rel):
+    """Read the package's per-link color overrides."""
+    colors = _read_package_joint_cfg(pkg_dir, urdf_rel).get("colors")
     return colors if isinstance(colors, dict) else {}
+
+
+def _read_collision_cfg(pkg_dir, urdf_rel):
+    """Read collision settings for CAD packages."""
+    if pkg_dir and _cad_mode(pkg_dir):
+        return _read_package_joint_cfg(pkg_dir, urdf_rel).get("collision")
+    return None
 
 
 # SolidWorks uses this density (kg/m^3) when a part has no material assigned, so
@@ -3940,7 +3965,8 @@ def _build_collision(urdf_path, key, pkg_dir=None):
 # instant.  One job at a time.
 _coll_preview_job = {"running": False, "done": 0, "total": 0, "current": None,
               "inflight": [], "parts": {}, "error": None, "quality": None,
-              "mode": None, "cancel": False, "cancelled": False}
+              "mode": None, "collision_links": {}, "warnings": [],
+              "cancel": False, "cancelled": False}
 _coll_preview_lock = threading.Lock()
 
 
@@ -3948,10 +3974,24 @@ def _reset_coll_preview_job():
     with _coll_preview_lock:
         _coll_preview_job.update(running=False, done=0, total=0, current=None,
                           inflight=[], parts={}, error=None, quality=None,
-                          mode=None, cancel=False, cancelled=False)
+                          mode=None, collision_links={}, warnings=[],
+                          cancel=False, cancelled=False)
 
 
-def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
+def _collision_preview_settings(pkg_dir, urdf_rel, mode):
+    from sw2robot.exporter.ros_export import COLLISION_MODES, resolve_collision_modes
+
+    if mode not in COLLISION_MODES:
+        raise ValueError(f"unsupported collision mode: {mode}")
+    warnings = []
+    mode, links = resolve_collision_modes(
+        mode, _read_collision_cfg(pkg_dir, urdf_rel),
+        warnings=warnings, source="the editor collision setting")
+    return {"mode": mode, "collision_links": links, "warnings": warnings}
+
+
+def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd",
+                          *, settings=None):
     from sw2robot.exporter.ros_export import collision_preview_glbs
 
     def _on_start(link):                  # a link's decomposition began
@@ -3975,18 +4015,25 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
         _prog_stage("build collision preview",
                     frac=(done / total) if total else None,
                     label=(f"{done}/{total} links" if total else None))
-        _prog_update(result={"parts": parts, "mode": mode})
+        _prog_update(result={"parts": parts, **settings})
 
     def _should_cancel():
         with _coll_preview_lock:
             return _coll_preview_job["cancel"]
     try:
+        if settings is None:
+            settings = _collision_preview_settings(pkg_dir, urdf_rel, mode)
+        with _coll_preview_lock:
+            _coll_preview_job.update(settings)
+        links = settings["collision_links"]
+        extra = {"collision_links": links} if links else {}
         # materialise URDF-mode edits to disk for the job (no-op in CAD mode),
         # restoring the pristine base when it ends
         with _um_materialized(pkg_dir, urdf_rel):
-            collision_preview_glbs(pkg_dir, robot_name, quality=quality, mode=mode,
-                               progress=_progress, on_start=_on_start,
-                               should_cancel=_should_cancel)
+            collision_preview_glbs(pkg_dir, robot_name, quality=quality,
+                                   mode=settings["mode"], progress=_progress,
+                                   on_start=_on_start, should_cancel=_should_cancel,
+                                   **extra)
         with _coll_preview_lock:
             stopped = _coll_preview_job["cancel"]
             _coll_preview_job.update(running=False, current=None, inflight=[],
@@ -3996,7 +4043,7 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
         # the current one so the next /api/collision/init rebuilds with them
         with _coll_lock:
             _coll.update(key=None, ctx=None)
-        _prog_finish(result={"parts": parts, "mode": mode}, cancelled=stopped)
+        _prog_finish(result={"parts": parts, **settings}, cancelled=stopped)
         print(f"[sw2robot.web] collision preview "
               f"{'cancelled' if stopped else 'ready'}: "
               f"{len(parts)} links")
@@ -4867,9 +4914,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     colors = (_read_colors(cls.pkg_dir, cls.urdf_rel)
                               if _cad_mode(cls.pkg_dir)
                               else _um_colors(_um["state"]))
+                    collision_cfg = _read_collision_cfg(cls.pkg_dir, cls.urdf_rel)
+                    warnings = []
                     with _um_materialized(cls.pkg_dir, cls.urdf_rel):
                         pkg, data = _export_target(cls.pkg_dir, robot_name,
-                                                   colors, params)
+                                                   colors, params,
+                                                   collision_cfg=collision_cfg,
+                                                   warnings=warnings)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
                 fname = _export_fname(robot_name, pkg, params)
@@ -4878,6 +4929,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header("Content-Disposition",
                                  f'attachment; filename="{fname}"')
                 self.send_header("Content-Length", str(len(data)))
+                if warnings:
+                    self.send_header("X-Export-Warnings", json.dumps(warnings))
                 self.end_headers()
                 self.wfile.write(data)
                 return None
@@ -4974,11 +5027,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 cls = type(self)
                 if not cls.pkg_dir:
                     return self._send_json({"error": "no package open"}, 400)
-                from sw2robot.exporter.ros_export import PREVIEW_COLLISION_MODES
+                from sw2robot.exporter.ros_export import collision_preview_sources
                 mode = (query.get("mode") or ["coacd"])[0]
-                if mode not in PREVIEW_COLLISION_MODES:
-                    return self._send_json(
-                        {"error": f"unsupported collision mode: {mode}"}, 400)
                 # quality only affects CoACD, but validate it regardless so a
                 # malformed value is never silently accepted (and echoed back)
                 # for hull
@@ -4999,17 +5049,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with _coll_preview_lock:
                     if _coll_preview_job["running"]:
                         return self._send_json({"error": "already running"}, 409)
+                try:
+                    settings = _collision_preview_settings(
+                        cls.pkg_dir, cls.urdf_rel, mode)
+                    sources = collision_preview_sources(
+                        cls.pkg_dir, cls.robot_name, settings["mode"],
+                        settings["collision_links"])
+                    if not any(blocks for _, blocks, _ in sources):
+                        raise ValueError("no links have previewable collision meshes")
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
                 if not _prog_start("collision", ["build collision preview"]):
                     return self._send_json(
                         {"error": "a job is already running"}, 409)
                 _reset_coll_preview_job()
                 with _coll_preview_lock:
-                    _coll_preview_job.update(running=True, quality=quality, mode=mode)
+                    _coll_preview_job.update(running=True, quality=quality,
+                                             **settings)
                 try:
                     threading.Thread(
                         target=_run_coll_preview_job,
-                        args=(cls.pkg_dir, cls.robot_name, cls.urdf_rel, quality,
-                              mode),
+                        args=(cls.pkg_dir, cls.robot_name, cls.urdf_rel, quality),
+                        kwargs={"settings": settings},
                         daemon=True).start()
                 except Exception as e:
                     # release the guard the never-started worker can't (see the
@@ -5020,7 +5081,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"failed to start collision preview: {e}"}, 500)
                 return self._send_json(
-                    {"running": True, "quality": quality, "mode": mode})
+                    {"running": True, "quality": quality, **settings})
             if path == "/api/collision/preview/cancel":
                 # request stop; the job ends at the next link boundary (CoACD
                 # itself is not interruptible mid-link)

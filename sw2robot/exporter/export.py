@@ -680,7 +680,7 @@ def dropped_geometry_exempt(model):
 
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           ros_pkg=False, density=None, ros_version=1, ros_pkg_name=None,
-          ros_urdf_name=None, ros_robot_name=None, collision="copy",
+          ros_urdf_name=None, ros_robot_name=None, collision=None,
           coacd_quality="balanced", merge_fixed=False, ros_mesh_dir=None,
           check_geometry=True, mujoco=False, mujoco_pkg_name=None,
           mujoco_name=None, mujoco_fixed_base=False, mujoco_actuator="position",
@@ -701,6 +701,17 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 
     config = jointcfg.load(config_path) if config_path else None
+    collision_links = None
+    if ros_pkg or isaac or mujoco:
+        from .ros_export import resolve_collision_modes
+
+        collision_block = (config.get("collision")
+                           if isinstance(config, dict) else None)
+        warnings = []
+        collision, collision_links = resolve_collision_modes(
+            collision, collision_block, warnings=warnings)
+        for warning in warnings:
+            print(f"Warning: {warning}")
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):
@@ -739,6 +750,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "ros_urdf_name": ros_urdf_name,
         "ros_robot_name": ros_robot_name,
         "collision": collision,
+        "collision_links": collision_links,
         "coacd_quality": coacd_quality,
         "merge_fixed": merge_fixed,
         "ros_mesh_dir": ros_mesh_dir,
@@ -890,7 +902,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_actuator, mujoco_kp, mujoco_armature,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
-                    mass_only=None, gazebo_sensors=None):
+                    mass_only=None, gazebo_sensors=None, collision_links=None):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -910,7 +922,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
             ros_version=ros_version, pkg_name=ros_pkg_name,
             urdf_name=ros_urdf_name, robot_tag=ros_robot_name, colors=colors,
-            collision=collision, coacd_quality=coacd_quality,
+            collision=collision, collision_links=collision_links,
+            coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, mesh_dir=ros_mesh_dir,
             loop_closures=closures,
             ctx_fmt=(("visual", visual_format), ("collision", "stl")),
@@ -929,7 +942,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
             pkg_name=isaac_pkg_name, urdf_name=ros_urdf_name,
             robot_tag=ros_robot_name, colors=colors, materials=materials,
-            collision=collision, coacd_quality=coacd_quality,
+            collision=collision, collision_links=collision_links,
+            coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, mesh_dir=ros_mesh_dir,
             mass_only=mass_only)
 
@@ -943,7 +957,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         mjcf_dir = write_mjcf_package(
             pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
             pkg_name=mujoco_pkg_name, mjcf_name=mujoco_name, colors=colors,
-            collision=collision, coacd_quality=coacd_quality,
+            collision=collision, collision_links=collision_links,
+            coacd_quality=coacd_quality,
             loop_closures=closures,
             floating_base=not mujoco_fixed_base, actuator=mujoco_actuator,
             actuator_kp=mujoco_kp, armature=mujoco_armature,
@@ -1003,7 +1018,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            config_path=None, base_hint=None, exclude=None, ros_pkg=False,
            ros_version=1, ros_pkg_name=None, ros_urdf_name=None,
            ros_robot_name=None,
-           collision="copy", coacd_quality="balanced", merge_fixed=False,
+           collision=None, coacd_quality="balanced", merge_fixed=False,
            ros_mesh_dir=None, configuration=None, attach=False,
            scan_part_frames=False, mujoco=False, mujoco_pkg_name=None,
            mujoco_name=None, mujoco_fixed_base=False,
@@ -1132,14 +1147,14 @@ def main():
     ap.add_argument("--collision",
                     choices=("copy", "hull", "coacd",
                              "primitive", "box", "cylinder", "sphere"),
-                    default="copy",
                     help="--ros-pkg <collision> geometry: 'copy' (default) "
                          "reuses the visual mesh as one STL; 'hull' replaces it "
                          "with a single convex hull STL; 'coacd' runs approximate "
                          "convex decomposition into convex part STLs (needs: pip "
                          "install coacd); 'primitive'/'box'/'cylinder'/'sphere' "
                          "fit a native URDF primitive per link, no mesh file "
-                         "('primitive' auto-picks the best shape)")
+                         "('primitive' auto-picks the best shape). "
+                         "A joint-config collision map overrides this per link.")
     ap.add_argument("--coacd-quality", choices=("balanced", "fine"),
                     default="balanced",
                     help="CoACD preset for --collision coacd: 'balanced' "
