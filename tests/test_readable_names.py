@@ -8,7 +8,12 @@ import pytest
 
 from sw2robot.exporter import jointcfg
 from sw2robot.exporter.model import (
-    Component, Joint, RobotModel, resolve_directed, safe_name, to_graph_state,
+    Component,
+    Joint,
+    RobotModel,
+    resolve_directed,
+    safe_name,
+    to_graph_state,
 )
 from sw2robot.exporter.urdf_writer import write_urdf
 
