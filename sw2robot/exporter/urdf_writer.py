@@ -210,8 +210,12 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
         vorigin = (f'      <origin xyz="{fmt_urdf_vec(comp.visual_xyz)}" '
                    f'rpy="{fmt_urdf_vec(comp.visual_rpy)}"/>')
         color = getattr(comp, "color", None)
+        collision_name = getattr(comp, "collision_name", None)
         for tag in ("visual", "collision"):
-            lines.append(f"    <{tag}>")
+            if tag == "collision" and collision_name:
+                lines.append(f'    <collision name="{collision_name}">')
+            else:
+                lines.append(f"    <{tag}>")
             lines.append(vorigin)
             lines.append("      <geometry>")
             lines.append(f'        <mesh filename="{mesh_ref}"/>')
@@ -356,40 +360,10 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
     ])
 
 
-def write_urdf(model, urdf_path, ros_pkg=None, density=None,
-               link_overrides=None, joint_overrides=None, world_link=False,
-               world_link_name="world", world_frame=None,
-               emitted_names=None):
-    """Write the URDF.  ``link_overrides`` / ``joint_overrides`` map a COMPONENT
-    link name / joint name to a user-chosen display name (from the editor's
-    rename feature); they are applied before safe_name + collision suffixing, so
-    every reference (parent/child/mimic) follows automatically.  The root link
-    keeps using ``root_link_name``.
-
-    ``emitted_names``, when a dict, receives those final names:
-    ``{"links": {component link name: URDF name}, "joints": {joint name: URDF
-    name}}`` -- the editor's collapsed preview finds model links/joints in a
-    written URDF by them.
-
-    ``world_link`` adds a massless ``world`` link as the root, fixed to the
-    base link at the base's ASSEMBLY pose, so the URDF's origin is the CAD
-    assembly's origin rather than the base part's own frame.  Without it a
-    fixed-base rig whose base part sits above the CAD floor loads that far
-    into the ground in Isaac Sim / MuJoCo (74 mm on the dielectric rig).
-    ``world_link_name`` names that root link, and ``world_frame`` (4x4,
-    assembly-from-frame) places it at an assembly coordinate system instead
-    of the assembly origin.
-
-    Returns the set of FINAL (emitted) link names that are mass-only -- the
-    export step folds these into their fixed parent.  write_urdf owns the name
-    sanitising, so it is the authoritative source of those names."""
-    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
-    link_overrides = link_overrides or {}
-    joint_overrides = joint_overrides or {}
-    # The internal model keeps each component's own link name; the emitted URDF
-    # renames the root to the module convention (base_link = input port) so the
-    # module loads cleanly in robot-compiler.  Done here (not in the model) so
-    # the joint-config template / viewer keep referring to component names.
+def _name_maps(model, ports, link_overrides, joint_overrides):
+    """The emitted (sanitised, de-duplicated) names of ``model``'s links,
+    joints and ``ports``: ``(links, joints)``, keyed ``("comp", link name)``,
+    ``("joint", joint name)`` and ``("port", index)``."""
     root_name = getattr(model, "root_link_name", "") or model.base_link
 
     def _unique_safe(items):
@@ -404,11 +378,6 @@ def write_urdf(model, urdf_path, ros_pkg=None, density=None,
             used.add(cand)
         return mapping
 
-    ports = list(getattr(model, "ports", []))
-    if world_link and world_frame is not None:
-        # the root IS that coordinate system: its output port would be a
-        # second link of the same name hanging off the base (a cycle)
-        ports = [p for p in ports if p.name != world_link_name]
     comp_name_items = [
         (("comp", c.link_name),
          root_name if c.link_name == model.base_link
@@ -424,6 +393,78 @@ def write_urdf(model, urdf_path, ros_pkg=None, density=None,
         + [(("port", i), p.joint_name or ("dummy_joint" + (
             p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
             else "_" + p.name))) for i, p in enumerate(ports)])
+    return link_names, joint_names
+
+
+def emitted_link_names(model, link_overrides=None):
+    """``{component link name or port name: URDF link name}`` as
+    :func:`render_urdf` writes them (no ``world_link``)."""
+    ports = list(getattr(model, "ports", []))
+    links, _joints = _name_maps(model, ports, link_overrides or {}, {})
+    out = {}
+    for key, name in links.items():
+        out[key[1] if key[0] == "comp" else ports[key[1]].name] = name
+    return out
+
+
+def write_urdf(model, urdf_path, **kwargs):
+    """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
+    emitted mass-only link names (see :func:`render_urdf`)."""
+    os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
+    text, mass_only_links = render_urdf(model, urdf_path, **kwargs)
+    with open(urdf_path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return mass_only_links
+
+
+def render_urdf(model, urdf_path, ros_pkg=None, density=None,
+                link_overrides=None, joint_overrides=None, world_link=False,
+                world_link_name="world", world_frame=None,
+                emitted_names=None):
+    """The URDF text of ``model`` as it would be written to ``urdf_path``
+    (which locates the package's meshes for the inertials; nothing is
+    written).  Returns ``(text, mass_only_links)``.
+
+    ``link_overrides`` / ``joint_overrides`` map a COMPONENT
+    link name / joint name to a user-chosen display name (from the editor's
+    rename feature); they are applied before safe_name + collision suffixing, so
+    every reference (parent/child/mimic) follows automatically.  The root link
+    keeps using ``root_link_name``.
+
+    ``emitted_names``, when a dict, receives those final names:
+    ``{"links": {component link name: URDF name}, "joints": {joint name: URDF
+    name}}``.
+
+    ``world_link`` adds a massless ``world`` link as the root, fixed to the
+    base link at the base's ASSEMBLY pose, so the URDF's origin is the CAD
+    assembly's origin rather than the base part's own frame.  Without it a
+    fixed-base rig whose base part sits above the CAD floor loads that far
+    into the ground in Isaac Sim / MuJoCo (74 mm on the dielectric rig).
+    ``world_link_name`` names that root link, and ``world_frame`` (4x4,
+    assembly-from-frame) places it at an assembly coordinate system instead
+    of the assembly origin.
+
+    ``mass_only_links`` is the set of FINAL (emitted) link names that are
+    mass-only -- the export step folds these into their fixed parent.  The
+    writer owns the name sanitising, so it is the authoritative source of
+    those names.
+
+    ``model.lumped_links`` (component link names) are folded into their
+    fixed parents, so the URDF has one link per
+    group of lumped components."""
+    link_overrides = link_overrides or {}
+    joint_overrides = joint_overrides or {}
+    # The internal model keeps each component's own link name; the emitted URDF
+    # renames the root to the module convention (base_link = input port) so the
+    # module loads cleanly in robot-compiler.  Done here (not in the model) so
+    # the joint-config template / viewer keep referring to component names.
+    ports = list(getattr(model, "ports", []))
+    if world_link and world_frame is not None:
+        # the root IS that coordinate system: its output port would be a
+        # second link of the same name hanging off the base (a cycle)
+        ports = [p for p in ports if p.name != world_link_name]
+    link_names, joint_names = _name_maps(model, ports, link_overrides,
+                                         joint_overrides)
     if emitted_names is not None:
         emitted_names["links"] = {
             key[1]: name for key, name in link_names.items() if key[0] == "comp"}
@@ -473,9 +514,32 @@ def write_urdf(model, urdf_path, ros_pkg=None, density=None,
         parts.append(_port_xml(port, rn, link_names[("port", i)],
                                joint_names[("port", i)]))
     parts.append("</robot>\n")
-    with open(urdf_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(parts))
-    return mass_only_links
+    text = "\n".join(parts)
+    lumped = [rn(n) for n in getattr(model, "lumped_links", None) or []]
+    if lumped:
+        text = _fold_lumped_links(text, lumped)
+        mass_only_links -= set(lumped)
+    return text, mass_only_links
+
+
+def _fold_lumped_links(text, lumped):
+    """Fold the ``lumped`` links into their fixed parents.
+
+    A model lists links in ``lumped_links`` when several of its components
+    form one link (an SW2URDF config's member components, a build variant's
+    collapsed sub-assembly).  skrobot's ``merge_fixed_links`` moves their
+    visuals and collisions into the parent and combines the inertials.
+    """
+    import xml.etree.ElementTree as ET
+
+    from skrobot.urdf import merge_fixed_links
+
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root = ET.fromstring(text, parser=parser)
+    merge_fixed_links(root, keep_frames=False, only=lumped)
+    ET.indent(root, space="  ")
+    return ('<?xml version="1.0"?>\n'
+            + ET.tostring(root, encoding="unicode") + "\n")
 
 
 PACKAGE_XML = """<?xml version="1.0"?>

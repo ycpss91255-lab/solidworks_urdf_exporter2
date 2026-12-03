@@ -1,0 +1,185 @@
+"""The jefy example: its modules variant against the fully expanded robot."""
+import shutil
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "jefy"
+MODULES = ["leg_left_krs_1", "leg_left_krs_2", "leg_right_krs_1", "leg_right_krs_2"]
+
+
+@pytest.fixture(scope="module")
+def urdfs(tmp_path_factory):
+    pytest.importorskip("skrobot")
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path_factory.mktemp("jefy") / "jefy"
+    shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("cad"))
+    config = str(pkg / "jefy.joints.yaml")
+    build(str(pkg), config_path=config, check_geometry=False)
+    build(str(pkg), config_path=config, check_geometry=False, variant="modules")
+    return (ET.parse(pkg / "urdf" / "jefy.urdf").getroot(),
+            ET.parse(pkg / "urdf" / "jefy_modules.urdf").getroot())
+
+
+def _moving(root):
+    return [j for j in root.findall("joint") if j.get("type") != "fixed"]
+
+
+def test_modules_variant_keeps_the_servo_joints(urdfs):
+    normal, modules = urdfs
+    assert len(modules.findall("link")) == 22
+    assert sorted(j.get("name") for j in _moving(modules)) == \
+        sorted(j.get("name") for j in _moving(normal))
+    assert sorted(j.find("child").get("link") for j in _moving(modules)) == MODULES
+
+
+def test_modules_variant_keeps_mass_and_motion(urdfs):
+    from skrobot.assembly.module_assembly import RobotAssembly
+
+    normal, modules = urdfs
+
+    def total(root):
+        return sum(float(m.get("value")) for m in root.iter("mass"))
+
+    assert total(modules) == pytest.approx(total(normal), rel=1e-6)
+    servos = [j.get("name") for j in _moving(modules)]
+    child_in_normal = {j.get("name"): j.find("child").get("link")
+                       for j in _moving(normal)}
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        q = {s: rng.uniform(-1.0, 1.0) for s in servos}
+        tv = RobotAssembly._link_transforms(modules, q)
+        tn = RobotAssembly._link_transforms(normal, q)
+        for joint in _moving(modules):
+            leg = joint.find("child").get("link")
+            horn = child_in_normal[joint.get("name")]
+            # the leg turns exactly as the servo horn it is screwed onto
+            np.testing.assert_allclose(
+                tv[leg][:3, :3], tn[horn][:3, :3], atol=1e-8)
+
+
+FOOT = "leg_left_krs_1__foot_left_krs_1"
+SENSORS = [
+    {"name": "foot_imu", "type": "imu", "link": FOOT,
+     "pose": [0.01, 0.0, 0.02, 0.0, 0.0, 0.5]},
+    {"name": "foot_contact", "type": "contact", "link": FOOT},
+    {"name": "foot_accel", "type": "imu", "link": FOOT,
+     "pose": [0.0, 0.01, 0.0, 0.0, 0.0, 0.0]},
+]
+# where each sensor ends up: (normal package, modules package).  A turned
+# IMU reports in a frame link of its own; one only shifted stays on its link,
+# until a variant link's frame turns it too
+CARRIERS = {
+    "foot_imu": ("foot_imu_frame", "foot_imu_frame"),
+    "foot_contact": (FOOT, "leg_left_krs_1"),
+    "foot_accel": (FOOT, "foot_accel_frame"),
+}
+
+
+@pytest.fixture(scope="module")
+def sensor_packages(tmp_path_factory):
+    """ROS 2 packages of the normal robot and the modules variant, with an
+    IMU and a contact sensor on a foot inside a leg sub-assembly."""
+    pytest.importorskip("skrobot")
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    root = tmp_path_factory.mktemp("jefy_sensors")
+    pkg = root / "jefy"
+    shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("cad"))
+    config = pkg / "jefy.joints.yaml"
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    cfg["gazebo_sensors"] = SENSORS
+    config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    for variant in (None, "modules"):
+        build(str(pkg), config_path=str(config), check_geometry=False,
+              ros_pkg=True, ros_version=2, variant=variant)
+    return root
+
+
+def _package(root, name):
+    desc = root / f"{name}_description" / "urdf"
+    robot = ET.parse(desc / f"{name}_description.urdf").getroot()
+    xacro = ET.parse(desc / f"{name}_description.ros2_control.xacro").getroot()
+    sensors = {}
+    for gazebo in xacro.iter("gazebo"):
+        sensor = gazebo.find("sensor")
+        if sensor is not None:
+            sensors[sensor.get("name")] = (
+                gazebo.get("reference").replace("${prefix}", ""), sensor)
+    return robot, sensors
+
+
+def _pose(sensor):
+    from sw2robot.exporter.variant import _pose_matrix
+
+    el = sensor.find("pose")
+    v = [float(x) for x in el.text.split()] if el is not None else [0.0] * 6
+    return _pose_matrix(v[:3], v[3:])
+
+
+def test_sensors_move_onto_the_variant_link(sensor_packages):
+    from skrobot.assembly.module_assembly import RobotAssembly
+
+    normal, normal_sensors = _package(sensor_packages, "jefy")
+    modules, module_sensors = _package(sensor_packages, "jefy_modules")
+    from sw2robot.exporter.variant import _pose_matrix
+
+    working = ET.parse(sensor_packages / "jefy" / "urdf" / "jefy.urdf")
+    tw = RobotAssembly._link_transforms(working.getroot(), {})
+    tn = RobotAssembly._link_transforms(normal, {})
+    tv = RobotAssembly._link_transforms(modules, {})
+    for spec in SENSORS:
+        link_n, sensor_n = normal_sensors[spec["name"]]
+        link_v, sensor_v = module_sensors[spec["name"]]
+        assert (link_n, link_v) == CARRIERS[spec["name"]]
+        for link, sensor in ((link_n, sensor_n), (link_v, sensor_v)):
+            if link.endswith("_frame"):
+                # on its own frame: no pose, and the readings name that frame
+                assert sensor.find("pose") is None
+                assert sensor.find("gz_frame_id").text == "${prefix}" + link
+            elif spec["type"] == "imu":
+                assert sensor.find("gz_frame_id").text == "${prefix}" + link
+        own = spec.get("pose") or [0.0] * 6
+        # where the config puts it: the foot's frame in the built URDF
+        expected = tw[FOOT] @ _pose_matrix(own[:3], own[3:])
+        # the same place in the world, whichever link carries it
+        np.testing.assert_allclose(tn[link_n] @ _pose(sensor_n), expected,
+                                   atol=1e-7)
+        np.testing.assert_allclose(tv[link_v] @ _pose(sensor_v), expected,
+                                   atol=1e-7)
+
+
+def test_sensor_frame_links_hang_from_the_right_link(sensor_packages):
+    normal, _ = _package(sensor_packages, "jefy")
+    modules, _ = _package(sensor_packages, "jefy_modules")
+
+    def parent(root, link):
+        return next(j.find("parent").get("link") for j in root.findall("joint")
+                    if j.find("child").get("link") == link)
+
+    assert parent(normal, "foot_imu_frame") == FOOT
+    assert parent(modules, "foot_imu_frame") == "leg_left_krs_1"
+    assert parent(modules, "foot_accel_frame") == "leg_left_krs_1"
+    # frame links carry nothing: no geometry, no mass
+    for root in (normal, modules):
+        frame = next(l for l in root.findall("link")
+                     if l.get("name") == "foot_imu_frame")
+        assert list(frame) == []
+
+
+def test_contact_sensor_keeps_only_the_foot_collisions(sensor_packages):
+    modules, module_sensors = _package(sensor_packages, "jefy_modules")
+    folded = [c.text for c in
+              module_sensors["foot_contact"][1].iter("collision")]
+    # the foot's own parts (it is a sub-assembly of the leg), nothing else
+    # of the leg the variant folded it into
+    assert folded
+    assert all(f"lump__{FOOT}__" in name for name in folded)
+    leg = next(el for el in modules.findall("link")
+               if el.get("name") == "leg_left_krs_1")
+    assert len(leg.findall("collision")) > len(folded)
