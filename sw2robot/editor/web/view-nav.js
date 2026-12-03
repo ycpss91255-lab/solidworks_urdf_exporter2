@@ -18,8 +18,6 @@ if (gizmo) { setupGizmo(); }
 
 function setupMenu() {
   const normalButton = menu.querySelector('[data-v="normal"]');
-  const overlays = document.querySelectorAll(
-    '#fsmodal, #cfgmodal, #exclpop, #loadbackdrop, dialog, [role="dialog"]');
   const hasSelectedFace = () => faceOverlay && (alignOn() || portOn());
   let pointer = null;
   let previousFocus = null;
@@ -50,9 +48,12 @@ function setupMenu() {
       return;
     }
     const focused = document.activeElement;
+    if (focused?.closest?.('#navgizmo [data-axis]')) { return; }
     if (/INPUT|SELECT|TEXTAREA/.test(focused?.tagName) || focused?.isContentEditable) {
       return;
     }
+    const overlays = document.querySelectorAll(
+      '#fsmodal, #cfgmodal, #exclpop, #loadbackdrop, dialog, [role="dialog"]');
     if (Array.from(overlays).some(el => el.getClientRects().length &&
         getComputedStyle(el).visibility === 'visible')) {
       return;

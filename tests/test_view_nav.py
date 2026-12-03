@@ -12,6 +12,7 @@ browser; ``tests/e2e/verify_shortcuts.mjs`` drives the real page.
 import re
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "sw2robot" / "editor" / "web"
@@ -62,8 +63,10 @@ def _gizmo_axes():
 
 class _Tree(HTMLParser):
     """Each element's attributes plus the ids of the elements around it."""
-    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
-            "link", "meta", "source", "track", "wbr"}
+    VOID: ClassVar[frozenset[str]] = frozenset({
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "source", "track", "wbr",
+    })
 
     def __init__(self):
         super().__init__()
