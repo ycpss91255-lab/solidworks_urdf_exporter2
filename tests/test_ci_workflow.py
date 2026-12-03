@@ -6,7 +6,8 @@ through the merge queue.  For that to work the workflow must:
 * run on ``merge_group`` events (otherwise the queue waits forever),
 * have a ``ci-summary`` job that waits for every other job, always runs,
   and fails when any of them failed or was cancelled (skipped is fine),
-* never cancel a merge-queue run because a newer one started.
+* never cancel a merge-queue run because a newer one started,
+* run no macOS job: the fork does not require (or run) macOS CI (see #40).
 """
 
 from pathlib import Path
@@ -74,6 +75,59 @@ def test_ci_summary_needs_every_other_job(wf):
         f"ci-summary needs {sorted(needs)}, expected every other job "
         f"{sorted(expected)}"
     )
+
+
+def _runs_on_values(job):
+    """Every runner label a job can use: plain runs-on plus matrix values."""
+    values = []
+
+    def add(value):
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                add(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                add(item)
+        elif value is not None:
+            values.append(str(value))
+
+    add(job.get("runs-on"))
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if isinstance(matrix, dict):
+        for key, value in matrix.items():
+            if key == "exclude":
+                continue
+            add(value)
+    elif matrix is not None:
+        add(matrix)
+    return values
+
+
+def _is_macos(job):
+    return any("macos" in value.lower() for value in _runs_on_values(job))
+
+
+def test_no_job_runs_on_macos(wf):
+    jobs = wf.get("jobs") or {}
+    offenders = {
+        name: _runs_on_values(job)
+        for name, job in jobs.items()
+        if isinstance(job, dict) and _is_macos(job)
+    }
+    assert not offenders, f"jobs still run on macOS (see #40): {offenders}"
+
+
+def test_ci_summary_does_not_need_macos(wf):
+    jobs = wf.get("jobs") or {}
+    needs = _summary(wf).get("needs") or []
+    if isinstance(needs, str):
+        needs = [needs]
+    assert "test-macos" not in needs, f"ci-summary still needs test-macos: {needs}"
+    macos_needs = [
+        name for name in needs
+        if isinstance(jobs.get(name), dict) and _is_macos(jobs[name])
+    ]
+    assert not macos_needs, f"ci-summary requires macOS jobs: {macos_needs}"
 
 
 def test_ci_summary_runs_always(wf):
