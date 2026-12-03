@@ -22,7 +22,10 @@ import os
 import numpy as np
 import trimesh
 
+from conftest import requires_fcl
 from sw2robot.editor.autoinit import SelfCollision
+
+pytestmark = requires_fcl
 
 _FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 _PAIR = ("servo_hone_38mm_1", "single_yaw_link_1")
