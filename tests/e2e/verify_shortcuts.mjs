@@ -182,6 +182,79 @@ if (axisPosts % 2 === 1) {
   await sleep(800);
 }
 
+// ---- Space: view orientation menu and navigation gizmo -------------------
+const menuVisible = () => page.$eval('#viewmenu',
+  el => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible');
+const openViewMenu = async () => {
+  const rect = await page.$eval('#viewwrap', el => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    return { x: left + width / 2, y: top + height / 2 };
+  });
+  await page.mouse.move(rect.x, rect.y);
+  await page.keyboard.press('Space');
+};
+const viewButton = name => `#views button[data-v="${name}"]`;
+const pose = async () => [...await cam(), ...await tgt()];
+
+await page.evaluate(() => document.activeElement?.blur?.());
+await openViewMenu();
+check('Space over the viewer opens the view menu', await menuVisible());
+await page.keyboard.press('Escape');
+check('Escape closes the view menu', !(await menuVisible()));
+
+await openViewMenu();
+const openBeforeOutsideClick = await menuVisible();
+await page.click('#title');
+check('clicking outside closes the view menu',
+      openBeforeOutsideClick && !(await menuVisible()));
+
+await page.click(viewButton('front'));
+const frontPose = await pose();
+await page.click(viewButton('iso'));
+const isoPose = await pose();
+await openViewMenu();
+if (await menuVisible()) {
+  await page.click('#viewmenu button[data-v="front"]');
+  const menuPose = await pose();
+  check('menu Front matches the Front view button',
+        far(isoPose, menuPose) && !far(frontPose, menuPose), JSON.stringify(menuPose));
+  check('choosing a view closes the menu', !(await menuVisible()));
+} else {
+  check('menu Front matches the Front view button', false, 'menu did not open');
+}
+
+const inputFocused = await page.evaluate(() => {
+  const input = document.createElement('input');
+  input.id = 'shortcut-test-input';
+  document.getElementById('panel').append(input);
+  input.focus({ preventScroll: true });
+  return document.activeElement === input;
+});
+await openViewMenu();
+check('Space in a focused input leaves the view menu closed',
+      inputFocused && !(await menuVisible()));
+await page.$eval('#shortcut-test-input', el => el.remove());
+// Clear any unexpected open menu so the axis checks can still run.
+if (await menuVisible()) { await page.keyboard.press('Escape'); }
+
+for (const [axis, view] of Object.entries({
+  '+x': 'front', '-x': 'back', '+y': 'right', '-y': 'left',
+  '+z': 'top', '-z': 'bottom',
+})) {
+  await page.click(viewButton(view));
+  const want = await pose();
+  // Reproject from iso so every axis is separated and the pose must change.
+  await page.click(viewButton('iso'));
+  const before = await pose();
+  await page.evaluate(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  await page.click(`#navgizmo [data-axis="${axis}"] circle`);
+  const actual = await pose();
+  check(`gizmo ${axis} matches the ${view} view button`,
+        far(before, actual) && !far(want, actual), JSON.stringify(actual));
+}
+
 check('no page errors', errs.length === 0, errs.join(' | '));
 
 await browser.close();
