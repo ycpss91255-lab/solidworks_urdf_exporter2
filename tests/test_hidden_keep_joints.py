@@ -6,12 +6,12 @@ mate it owns, so a slider anchored on a hidden case or base loses its joint.
 Hidden parts stay in the tree as bare frames (``frame_only``) instead.
 """
 import numpy as np
+from test_expand import make_graph
+from test_limit_joints import _graph, _sub_slider_graph
 
 from sw2robot.exporter import urdf_writer
 from sw2robot.exporter.model import build_model, from_graph
 from sw2robot.exporter.state import GraphState, LimitJoint
-from test_expand import make_graph
-from test_limit_joints import _graph, _sub_slider_graph
 
 
 def test_hidden_subassembly_ground_still_anchors_limit_slider():
