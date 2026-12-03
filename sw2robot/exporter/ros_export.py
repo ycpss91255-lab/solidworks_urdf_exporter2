@@ -22,6 +22,7 @@ zip it in memory and the CLI can write it to disk.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import io
 import json
@@ -70,9 +71,325 @@ _DEFAULT_VISUAL_RGBA = (191, 191, 191, 255)   # neutral light grey (~0.75)
 # package-relative paths of the ROS 2 control configs
 _CONTROLLERS_YAML = "config/ros2_controllers.yaml"
 _GZ_BRIDGE_YAML = "config/ros_gz_bridge.yaml"
+# build() writes the joint config's `gazebo_sensors:` here, beside the
+# package, for the ROS export (CLI or editor ZIP) that only sees the package
+GZ_SENSORS_SIDECAR = "gazebo_sensors.yaml"
+_GZ_SENSOR_KEYS = ("name", "type", "link", "topic", "update_rate", "pose",
+                   "collisions")
+# a sensor pose: x y z (m) and roll pitch yaw (rad) in its link's frame
+_GZ_POSE_SIZE = 6
 
 
-def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
+def gz_sensors_from_config(entries):
+    """The joint config's ``gazebo_sensors:`` list -> ``[GzSensor]``.
+
+    Each entry is ``{name, type, link}`` plus optional ``topic`` (default
+    ``/<name>``) and ``update_rate`` (Hz, default 100); ``type`` is ``imu``
+    or ``contact``.  ``link`` is a link of the exported URDF.  Two optional
+    keys place the sensor (see :func:`gz_sensor_placements`): ``pose``,
+    ``[x, y, z, roll, pitch, yaw]`` in the link's frame, and ``collisions``,
+    the URDF ``name`` of the link's collisions a contact sensor reports
+    (default: all of them).  Raises ``ValueError`` naming the entry for
+    anything malformed."""
+    from skrobot.urdf.ros_config import GzSensor
+
+    if not entries:
+        return []
+    if not isinstance(entries, list):
+        raise ValueError("gazebo_sensors: must be a list of "
+                         "{name, type, link[, topic, update_rate]}")
+    sensors = []
+    for i, entry in enumerate(entries):
+        where = f"gazebo_sensors[{i}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{where}: must be a mapping, not {entry!r}")
+        unknown = sorted(set(entry) - set(_GZ_SENSOR_KEYS))
+        if unknown:
+            raise ValueError(f"{where}: unknown key(s) {unknown}; "
+                             f"use {list(_GZ_SENSOR_KEYS)}")
+        missing = [k for k in ("name", "type", "link") if not entry.get(k)]
+        if missing:
+            raise ValueError(f"{where}: missing {missing}")
+        kwargs = {k: str(entry[k]) for k in ("name", "type", "link")}
+        if entry.get("topic"):
+            kwargs["topic"] = str(entry["topic"])
+        if entry.get("update_rate") is not None:
+            kwargs["update_rate"] = float(entry["update_rate"])
+        try:
+            sensors.append(GzSensor(**kwargs))
+        except ValueError as e:
+            raise ValueError(f"{where}: {e}") from None
+        _gz_placement(entry, where)
+    return sensors
+
+
+def _gz_placement(entry, where):
+    pose = entry.get("pose")
+    if pose is not None:
+        if not isinstance(pose, (list, tuple)) or len(pose) != _GZ_POSE_SIZE:
+            raise ValueError(f"{where}: pose must be [x, y, z, roll, pitch, "
+                             "yaw]")
+        try:
+            pose = [float(v) for v in pose]
+        except (TypeError, ValueError):
+            raise ValueError(f"{where}: pose must be numbers") from None
+    collisions = entry.get("collisions")
+    if collisions is not None:
+        if entry.get("type") != "contact":
+            raise ValueError(f"{where}: collisions applies to a contact "
+                             "sensor only")
+        if (not isinstance(collisions, list) or not collisions
+                or not all(isinstance(c, str) and c for c in collisions)):
+            raise ValueError(f"{where}: collisions must be a list of "
+                             "collision names")
+    return {"pose": pose, "collisions": collisions}
+
+
+# a sensor pose turning less than this (rad) about any axis is a translation
+# only, and the sensor stays on its link
+SENSOR_FRAME_ROTATION_TOLERANCE = 1e-9
+# the frame link a rotated sensor gets is named <sensor name><suffix>
+SENSOR_FRAME_SUFFIX = "_frame"
+# Gazebo sensor types that report readings in a frame (their gz_frame_id)
+_FRAMED_SENSOR_TYPES = ("imu",)
+
+
+def place_sensor_frames(model, entries, link_overrides=None,
+                        joint_overrides=None):
+    """Give each rotated sensor a frame link of its own.
+
+    A sensor reports its readings in the frame its ``gz_frame_id`` names.
+    When its ``pose`` turns it relative to the link carrying it, that link
+    is not the frame of its readings, so the sensor gets a fixed, frame-only
+    link ``<name>_frame`` at its full pose (a port of ``model``, kept by every
+    export like the other coordinate frames) and moves onto it with no pose.
+    A translation-only pose stays as it is.  Only sensor types that report
+    in a frame (an IMU) are moved; a contact sensor reports the contacts of
+    its link's collisions and stays on that link.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The model the URDF is written from; the frame links are appended to
+        its ``ports``.
+    entries : list of dict
+        ``gazebo_sensors:`` entries (``link`` is a URDF link name).
+    link_overrides, joint_overrides : dict, optional
+        The config's ``link_names`` / ``joint_names`` renames.
+
+    Returns
+    -------
+    list of dict
+        The entries, rotated sensors moved onto their frame links.
+
+    Raises
+    ------
+    ValueError
+        When a frame link's or its joint's name is already taken.
+    """
+    import numpy as np
+
+    from .geometry import matrix_to_xyz_rpy
+    from .model import Port
+    from .urdf_writer import _name_maps
+
+    out = []
+    for entry in entries or []:
+        pose = entry.get("pose")
+        if (entry.get("type") not in _FRAMED_SENSOR_TYPES or not pose
+                or _rotation_angle(pose[3:]) <= SENSOR_FRAME_ROTATION_TOLERANCE):
+            out.append(entry)
+            continue
+        ports = list(model.ports)
+        links, joints = _name_maps(model, ports, link_overrides or {},
+                                   joint_overrides or {})
+        carrier = None
+        offset = np.eye(4)
+        for key, emitted in links.items():
+            if emitted != entry.get("link"):
+                continue
+            if key[0] == "comp":
+                carrier = key[1]
+            else:
+                port = ports[key[1]]
+                carrier = port.parent_link
+                offset = _xyz_rpy_matrix(port.xyz, port.rpy)
+        if carrier is None:
+            raise ValueError(
+                f"gazebo_sensors: {entry.get('name')!r} is on link "
+                f"{entry.get('link')!r}, which the model does not have")
+        frame = f"{entry['name']}{SENSOR_FRAME_SUFFIX}"
+        joint = f"{frame}_joint"
+        if frame in links.values() or joint in joints.values():
+            raise ValueError(
+                f"gazebo_sensors: {entry['name']!r} needs a frame link "
+                f"{frame!r} (joint {joint!r}) for its rotated pose, and the "
+                "model already has that name; rename the sensor")
+        xyz, rpy = matrix_to_xyz_rpy(
+            offset @ _xyz_rpy_matrix(pose[:3], pose[3:]))
+        model.ports.append(Port(name=frame, parent_link=carrier,
+                                xyz=list(xyz), rpy=list(rpy),
+                                joint_name=joint))
+        moved = {k: v for k, v in entry.items() if k != "pose"}
+        moved["link"] = frame
+        out.append(moved)
+    return out
+
+
+def _xyz_rpy_matrix(xyz, rpy):
+    from skrobot.coordinates.math import rpy2homogeneous
+
+    M = rpy2homogeneous(*[float(v) for v in rpy])
+    M[:3, 3] = [float(v) for v in xyz]
+    return M
+
+
+def _rotation_angle(rpy):
+    """The angle (rad) the rotation of ``rpy`` turns by."""
+    import numpy as np
+
+    R = _xyz_rpy_matrix([0.0, 0.0, 0.0], rpy)[:3, :3]
+    return float(np.arccos(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0)))
+
+
+def _shift_gz_placements(placements, entries, shifts):
+    """Keep each sensor where it was when the package re-centres its link.
+
+    A re-centred link's frame moves by ``d`` (see :func:`_bake_origins`); a
+    sensor on it gets the pose ``T(-d) @ pose`` in the new frame, so it
+    measures at the same place in the robot."""
+    import numpy as np
+
+    from .geometry import matrix_to_xyz_rpy, urdf_origin_matrix
+
+    out = dict(placements)
+    for entry in entries or []:
+        d = shifts.get(str(entry.get("link")))
+        if d is None:
+            continue
+        name = str(entry["name"])
+        placement = dict(out.get(name) or {"pose": None, "collisions": None})
+        pose = placement.get("pose") or [0.0] * _GZ_POSE_SIZE
+        el = ET.Element("origin", xyz=" ".join(map(str, pose[:3])),
+                        rpy=" ".join(map(str, pose[3:])))
+        moved = np.eye(4)
+        moved[:3, 3] = -np.asarray(d, float)
+        xyz, rpy = matrix_to_xyz_rpy(moved @ urdf_origin_matrix(el))
+        placement["pose"] = [float(v) for v in (*xyz, *rpy)]
+        out[name] = placement
+    return out
+
+
+def gz_sensor_placements(entries):
+    """``{sensor name: {"pose": [6] or None, "collisions": [...] or None}}``
+    for the joint config's ``gazebo_sensors:`` list (validated as by
+    :func:`gz_sensors_from_config`)."""
+    return {str(entry["name"]): _gz_placement(entry, f"gazebo_sensors[{i}]")
+            for i, entry in enumerate(entries or [])}
+
+
+def _read_gz_sensors(pkg_dir):
+    """The ``gazebo_sensors:`` entries build() persisted beside the package,
+    or ``[]`` when there is no sidecar."""
+    side = os.path.join(pkg_dir, GZ_SENSORS_SIDECAR)
+    if not os.path.isfile(side):
+        return []
+    import yaml
+    with open(side, encoding="utf-8") as f:
+        return yaml.safe_load(f) or []
+
+
+def _gz_sensor_elements(urdf_text, sensors, placements=None):
+    """``<gazebo>`` sensor blocks (and their system plugins) for the ros2_control
+    xacro macro, every link name ``${prefix}``-ed as the robot macro writes it.
+
+    Gazebo's collision names follow the link and joint names, and the macro
+    hangs the robot from a ``world`` link, so they are worked out on a copy
+    of the URDF renamed and hung the same way.
+
+    ``placements`` (:func:`gz_sensor_placements`) adds each sensor's
+    ``<pose>`` in its link's frame and narrows a contact sensor to the
+    collisions of the link whose URDF ``name`` it lists."""
+    from skrobot.urdf.ros_config import build_gz_sensor_elements
+
+    src = ET.fromstring(urdf_text)
+    links = [el.get("name") for el in src.findall("link")]
+    for sensor in sensors:
+        if sensor.link not in links:
+            raise ValueError(
+                f"gazebo_sensors: {sensor.name!r} is on link {sensor.link!r}, "
+                f"which the exported URDF does not have; its links are "
+                f"{sorted(links)}")
+    pre = "${prefix}"
+    renamed = ET.Element("robot", attrib={"name": src.get("name", "robot")})
+    ET.SubElement(renamed, "link", attrib={"name": "world"})
+    children = {j.find("child").get("link") for j in src.findall("joint")}
+    root_link = next(n for n in links if n not in children)
+    hang = ET.SubElement(renamed, "joint", attrib={
+        "name": f"world_to_{pre}{root_link}_joint", "type": "fixed"})
+    ET.SubElement(hang, "parent", attrib={"link": "world"})
+    ET.SubElement(hang, "child", attrib={"link": pre + root_link})
+    for el in src:
+        if el.tag not in ("link", "joint", "gazebo"):
+            continue
+        el = copy.deepcopy(el)
+        if el.tag == "gazebo":
+            if el.get("reference"):
+                el.set("reference", pre + el.get("reference"))
+        else:
+            el.set("name", pre + el.get("name"))
+            for end in ("parent", "child"):
+                node = el.find(end)
+                if node is not None:
+                    node.set("link", pre + node.get("link"))
+        renamed.append(el)
+    elements = build_gz_sensor_elements(
+        renamed, [dataclasses.replace(s, link=pre + s.link) for s in sensors])
+    for sensor, gazebo in zip(sensors, elements):
+        _place_gz_sensor(gazebo.find("sensor"), sensor, renamed,
+                         pre + sensor.link, (placements or {}).get(sensor.name))
+    return elements
+
+
+def _place_gz_sensor(element, sensor, robot, link, placement):
+    """Add ``placement``'s pose to the ``<sensor>`` element and narrow its
+    contact collisions to the listed ones; ValueError naming the sensor when
+    none of them is on ``link``."""
+    from skrobot.urdf.ros_config import gz_collision_names
+
+    if not placement:
+        return
+    if placement.get("pose") is not None:
+        pose = ET.Element("pose")
+        pose.text = " ".join(f"{v:.9g}" for v in placement["pose"])
+        element.insert(0, pose)
+    wanted = placement.get("collisions")
+    if not wanted:
+        return
+    link_el = next(el for el in robot.findall("link") if el.get("name") == link)
+    named = [c.get("name") for c in link_el.findall("collision")]
+    gz_names = gz_collision_names(robot, link)
+    chosen = [gz for gz, given in zip(gz_names, named) if given in wanted]
+    if not chosen:
+        raise ValueError(
+            f"gazebo_sensors: contact sensor {sensor.name!r} reports the "
+            f"collisions {wanted} of link {sensor.link!r}, which has none "
+            f"of them (its collisions are named {named})")
+    contact = element.find("contact")
+    topic = contact.find("topic")
+    for old in contact.findall("collision"):
+        contact.remove(old)
+    for i, name in enumerate(chosen):
+        col = ET.Element("collision")
+        col.text = name
+        contact.insert(i, col)
+    if topic is not None:
+        contact.remove(topic)
+        contact.append(topic)
+
+
+def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
+                        gz_sensors=(), gz_placements=None):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -84,7 +401,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
     ``config/ros_gz_bridge.yaml`` run the same xacro in Gazebo with
     ``plugin:=gz_ros2_control/GazeboSimSystem``, which also switches on the
     gz_ros2_control system plugin in the ros2_control xacro; the robot is
-    spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`).  A mimic joint
+    spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`) and ``gz_sensors``
+    (``[GzSensor]``, placed by ``gz_placements``) are added to it and
+    bridged to ROS.  A mimic joint
     follows its leader and a fixed one does not move, so neither gets an
     interface."""
     from lxml import etree
@@ -96,6 +415,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
         generate_gz_sim_launch,
         generate_ros_gz_bridge_yaml,
         gz_ros2_control_xacro_conditional,
+        gz_sensor_bridge_topics,
         parse_urdf_content,
     )
     from skrobot.urdf.ros_config.gazebo_generator import build_ros2_control_elements
@@ -132,6 +452,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
                       and j["lower_limit"] < j["upper_limit"]})
     ET.indent(ros2_control, space="  ", level=2)
     gazebo = gz_ros2_control_xacro_conditional(gazebo)
+    # sensors only exist in Gazebo, so they sit in the same conditional
+    gazebo.extend(_gz_sensor_elements(urdf_text, gz_sensors, gz_placements)
+                  if gz_sensors else [])
     ET.indent(gazebo, space="  ", level=2)
     controllers = generate_controllers_yaml(
         [{"name": "joint_trajectory_controller", "joints": joints}]
@@ -163,7 +486,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0):
          .encode("utf-8")),
         (f"{pkg}/launch/gz_sim.launch.py", gz_launch.encode("utf-8")),
         (f"{pkg}/{_GZ_BRIDGE_YAML}",
-         generate_ros_gz_bridge_yaml().encode("utf-8")),
+         generate_ros_gz_bridge_yaml(gz_sensor_bridge_topics(gz_sensors))
+         .encode("utf-8")),
     ]
 
 
@@ -174,27 +498,30 @@ def _gz_spawn_z(files, urdf_arc, pkg):
     first contact, and one fixed to ``world`` can also swing a link into
     it, so this is skrobot's ``gz_spawn_height(any_pose=True)``: clear of
     the ground for every joint value.  The package exists only as ``files``
-    (``[(arc, bytes)]``) here, so the URDF at ``urdf_arc`` and the
-    collision meshes it names inside ``pkg`` are written to a scratch
-    directory first; geometry from other packages is not measured."""
+    (``[(arc, bytes)]``) here, so the URDF at ``urdf_arc`` is measured as
+    text and its collision meshes are read from ``files``; geometry from
+    other packages is not measured."""
+    import trimesh
     from skrobot.urdf.ros_config import gz_spawn_height
 
     by_arc = dict(files)
     prefix = f"package://{pkg}/"
-    needed = {urdf_arc}
-    for mesh in ET.fromstring(by_arc[urdf_arc]).iterfind(
-            "link/collision/geometry/mesh"):
-        filename = mesh.get("filename") or ""
-        if filename.startswith(prefix):
-            needed.add(f"{pkg}/{filename[len(prefix):]}")
-    with tempfile.TemporaryDirectory() as tmp:
-        for arc in needed & set(by_arc):
-            path = os.path.join(tmp, *arc.split("/"))
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as f:
-                f.write(by_arc[arc])
-        return gz_spawn_height(os.path.join(tmp, *urdf_arc.split("/")),
-                               any_pose=True)
+
+    def vertices(filename):
+        if not filename.startswith(prefix):
+            return None
+        data = by_arc.get(f"{pkg}/{filename[len(prefix):]}")
+        if data is None:
+            return None
+        mesh = trimesh.load(io.BytesIO(data), force="mesh",
+                            file_type=os.path.splitext(filename)[1][1:].lower())
+        # gz_spawn_height wants metres before <mesh scale>
+        if mesh.units:
+            mesh = mesh.convert_units("meter")
+        return mesh.vertices
+
+    return gz_spawn_height(by_arc[urdf_arc].decode("utf-8"), any_pose=True,
+                           mesh_loader=vertices)
 
 
 def _with_exec_depends(package_xml, depends):
@@ -818,7 +1145,7 @@ def _rviz_view(root, pkg_dir, own_pkgs, cache):
             "fz": fmt_urdf_num(round(float(focal[2]), 4))}
 
 
-def _bake_origins(root, pkg_dir, own_pkgs, cache):
+def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
     """Normalise link origins for the portable package (MuJoCo-friendly):
 
     * bake every ``<visual>``/``<collision>`` ``<origin>`` into its mesh and set
@@ -833,6 +1160,8 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache):
     mesh converter bakes the matching transform into each mesh's vertices, and
     ``tf_scale`` is a TF axis ("Marker Scale") sized to the model (the median
     visual-mesh diagonal, capped at 1.0) so RViz triads do not dwarf small parts.
+    ``shifts``, when a dict, receives ``{link name: d}`` for every re-centred
+    link (its new frame is the old one translated by ``d``, in that frame).
     Best effort: a link whose mesh cannot be loaded keeps its (zeroed) origin and
     is not re-centred."""
     import numpy as np
@@ -868,6 +1197,8 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache):
         t_neg = np.eye(4)
         t_neg[:3, 3] = -d
         if moved:
+            if shifts is not None:
+                shifts[name] = d
             # F' = F . T(+d): parent joint . T(+d); child joints, inertial . T(-d)
             t_pos = np.eye(4)
             t_pos[:3, 3] = d
@@ -1314,7 +1645,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           coacd_quality="balanced", merge_fixed=False,
                           mesh_dir=None, loop_closures=None,
                           zero_origins=True, progress=None, should_cancel=None,
-                          materials=None, url_style="package", glb_up="z"):
+                          materials=None, url_style="package", glb_up="z",
+                          gazebo_sensors=None, mass_only=None, urdf_text=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -1390,6 +1722,19 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     editor's applied edits).  A missing/unconvertible mesh aborts the export
     before any entries are emitted, so a half-rewritten package never ships.
 
+    ``gazebo_sensors`` (ROS 2 only) is the joint config's ``gazebo_sensors:``
+    list (see :func:`gz_sensors_from_config`); ``None`` reads the copy build()
+    left beside the package.  Each sensor goes into the Gazebo half of the
+    ros2_control xacro and is bridged to ROS by ``gz_sim.launch.py``.
+
+    ``urdf_text``, when given, is the URDF to package instead of the on-disk
+    ``urdf/<robot_name>.urdf`` (a model rendered in memory, written as if at
+    that path, so its mesh references resolve the same way).
+
+    ``mass_only`` is the set of (emitted) mass-only link names to fold into
+    their fixed parents; ``None`` reads the list build() left beside the
+    package.
+
     ``progress`` -- if given -- is called ``progress(stage, done, total, detail)``
     as work advances, with ``stage`` one of ``"collision"`` (per unique
     CoACD/primitive source warmed) or ``"meshes"`` (per unique mesh converted),
@@ -1408,6 +1753,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         raise ValueError(f"unsupported glb_up: {glb_up!r} "
                          f"(use one of {GLB_UP_AXES})")
     materials = materials or {}
+    if gazebo_sensors is None:
+        gazebo_sensors = _read_gz_sensors(pkg_dir)
+    # malformed entries fail here, before any mesh work
+    gz_sensors = gz_sensors_from_config(gazebo_sensors) if ros_version == 2 else []
+    gz_placements = gz_sensor_placements(gazebo_sensors)
     if collision not in COLLISION_MODES:
         raise ValueError(f"unsupported collision mode: {collision!r} "
                          f"(use one of {COLLISION_MODES})")
@@ -1459,7 +1809,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # merges into the link's text).  Comment nodes have a non-string tag, so the
     # findall()/iter() traversals below ignore them.
     _parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-    root = ET.parse(urdf_path, parser=_parser).getroot()
+    if urdf_text is not None:
+        root = ET.fromstring(urdf_text, parser=_parser)
+    else:
+        root = ET.parse(urdf_path, parser=_parser).getroot()
     # the parsed <robot name> is the CAD assembly name; the export renames it so
     # the package, the .urdf file and the robot inside agree
     root.set("name", robot_tag_name)
@@ -1468,7 +1821,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # Mass-only links (weight kept, geometry dropped) are folded into their fixed
     # parent on every export, independent of merge_fixed; build() persisted their
     # (final) names beside the package so this detached step knows them.
-    mass_only = _read_mass_only(pkg_dir)
+    if mass_only is None:
+        mass_only = _read_mass_only(pkg_dir)
+    mass_only = set(mass_only)
     from skrobot.urdf import merge_fixed_links
     if merge_fixed:
         # lump ALL fixed-joint children with geometry into their parents (and the
@@ -1488,7 +1843,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # change, but the visual origins it reads are zeroed)
     rviz_view = _rviz_view(root, pkg_dir, own_pkgs, cache)
     if zero_origins:
-        bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache)
+        shifts = {}
+        bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache,
+                                       shifts=shifts)
+        gz_placements = _shift_gz_placements(gz_placements, gazebo_sensors,
+                                             shifts)
     else:
         bake, tf_scale = {}, _tf_marker_scale(root, pkg_dir, own_pkgs, cache)
 
@@ -1855,7 +2214,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       .encode("utf-8")))
         spawn_z = _gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
-                                         spawn_z=spawn_z))
+                                         spawn_z=spawn_z, gz_sensors=gz_sensors,
+                                         gz_placements=gz_placements))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))
@@ -1877,7 +2237,9 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   coacd_quality="balanced",
                                   merge_fixed=False, mesh_dir=None,
                                   loop_closures=None, zero_origins=True,
-                                  ctx_fmt=None, materials=None, glb_up="z"):
+                                  ctx_fmt=None, materials=None, glb_up="z",
+                                  gazebo_sensors=None, mass_only=None,
+                                  urdf_text=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -1889,8 +2251,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``loop_couplings`` (ROS 2 closed-loop relay node + config), ``ctx_fmt``
     (per-context mesh format, default ``.dae`` visual + ``.stl`` collision)
     ``materials`` (per-link PBR overrides for ``glb`` visuals) and ``glb_up``
-    (``"y"`` writes ``.glb`` in the glTF Y-up convention) are passed through
-    to :func:`build_ros_description`."""
+    (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``,
+    ``mass_only`` and ``urdf_text`` are passed through to :func:`build_ros_description`."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
@@ -1902,7 +2264,9 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   loop_closures=loop_closures,
                                   zero_origins=zero_origins,
                                   ctx_fmt=ctx_fmt or _CTX_FMT,
-                                  materials=materials, glb_up=glb_up)
+                                  materials=materials, glb_up=glb_up,
+                                  gazebo_sensors=gazebo_sensors,
+                                  mass_only=mass_only, urdf_text=urdf_text)
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
 
@@ -1947,7 +2311,7 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
                         urdf_name=None, robot_tag=None, colors=None,
                         materials=None, collision="copy",
                         coacd_quality="balanced", merge_fixed=False,
-                        mesh_dir=None, zero_origins=True):
+                        mesh_dir=None, zero_origins=True, mass_only=None):
     """Write an Isaac Sim package under ``dest_dir``; return its directory.
 
     The layout is the ROS description package's (``urdf/`` + ``meshes/``)
@@ -1956,8 +2320,8 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
     visuals that carry a PBR material (:data:`ISAAC_CTX_FMT`, :mod:`pbr`) and
     ``.stl`` collision.  The package is named ``pkg_name`` if given, else
     ``<robot_name>_isaac``; ``urdf_name`` / ``robot_tag`` / ``colors`` /
-    ``materials`` / ``collision`` / ``merge_fixed`` / ``mesh_dir`` are as for
-    :func:`write_ros_description_package`."""
+    ``materials`` / ``collision`` / ``merge_fixed`` / ``mesh_dir`` /
+    ``mass_only`` are as for :func:`write_ros_description_package`."""
     pkg = ros_pkg_name(robot_name, pkg_name) if pkg_name \
         else ros_pkg_name(robot_name + "_isaac", None)
     if not pkg_name:
@@ -1971,7 +2335,7 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
                                   merge_fixed=merge_fixed, mesh_dir=mesh_dir,
                                   zero_origins=zero_origins,
                                   ctx_fmt=ISAAC_CTX_FMT, materials=materials,
-                                  url_style="relative")
+                                  url_style="relative", mass_only=mass_only)
     files = [(arc, data) for arc, data in files
              if not arc.endswith(("/package.xml", "/CMakeLists.txt"))]
     files.append((f"{pkg}/README.md",

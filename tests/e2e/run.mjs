@@ -79,20 +79,30 @@ check('lang: starts in ja from the URL', langs.value === 'ja', langs.value);
 const switched = await page.evaluate(() => {
   const bar = document.getElementById('langbar');
   const pick = code => { bar.value = code; bar.dispatchEvent(new Event('change')); };
+  const label = () => document.querySelector('label[for="langbar"]');
+  const labelText = () => label()?.textContent.trim() ?? null;
+  const linked = () => !!label() && bar.labels?.[0] === label();
+  const initialLabel = labelText();
   pick('zh-CN');
   const zh = { lang: document.documentElement.lang, title: bar.title,
-               value: bar.value, saved: localStorage.getItem('sw2robot.lang') };
+               value: bar.value, saved: localStorage.getItem('sw2robot.lang'),
+               label: labelText(), linked: linked() };
   pick('ja');
-  return { zh, ja: { lang: document.documentElement.lang, title: bar.title,
-                     value: bar.value, saved: localStorage.getItem('sw2robot.lang') } };
+  return { initialLabel, zh, ja: { lang: document.documentElement.lang, title: bar.title,
+                     value: bar.value, saved: localStorage.getItem('sw2robot.lang'),
+                     label: labelText(), linked: linked() } };
 });
+check('lang: label starts in ja', switched.initialLabel === '言語',
+      JSON.stringify(switched.initialLabel));
 check('lang: switches to zh-CN', switched.zh.lang === 'zh-CN'
       && switched.zh.value === 'zh-CN' && switched.zh.saved === 'zh-CN'
-      && switched.zh.title === '显示语言',
+      && switched.zh.title === '显示语言'
+      && switched.zh.label === '语言' && switched.zh.linked,
       JSON.stringify(switched.zh));
 check('lang: switches back to ja', switched.ja.lang === 'ja'
       && switched.ja.value === 'ja' && switched.ja.saved === 'ja'
-      && switched.ja.title === '表示言語',
+      && switched.ja.title === '表示言語'
+      && switched.ja.label === '言語' && switched.ja.linked,
       JSON.stringify(switched.ja));
 
 const rootPose = async () =>
