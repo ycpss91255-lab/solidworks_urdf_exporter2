@@ -793,14 +793,22 @@ def export_part_mesh(md, comp, meshes_dir):
     return 0
 
 
+def _subgraph_prefix(path):
+    from .model import safe_name
+
+    stem = os.path.splitext(os.path.basename(path))[0]
+    normalized_path = os.path.normcase(os.path.abspath(path))
+    digest = hashlib.md5(normalized_path.encode("utf-8")).hexdigest()[:8]
+    return f"{safe_name(stem)}_{digest}"
+
+
 def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
     """Meshes for every sub-assembly-internal component, so a build-time
     expansion has per-child visuals.  ``subgraphs`` is
     ``{part_path: (comps, adjacency, ground)}``; fills each child's
-    ``mesh_file``.  Unique part files shared with the top level (via
+    ``mesh_file``.  Mesh names are unique per (sub-assembly file, child).
+    Unique part files shared with the top level (via
     ``by_path``) are not exported twice."""
-    from .model import safe_name
-
     os.makedirs(meshes_dir, exist_ok=True)
     if by_path is None:
         by_path = {}
@@ -814,7 +822,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
     divergent = {pth for pth, cc in cfgs_of.items() if len(cc) > 1}
     n = 0
     for path, (scomps, _adj, _ground) in (subgraphs or {}).items():
-        prefix = safe_name(os.path.splitext(os.path.basename(path))[0])
+        prefix = _subgraph_prefix(path)
         for sc in scomps:
             p = sc.part_path
             cfg = getattr(sc, "configuration", None)
