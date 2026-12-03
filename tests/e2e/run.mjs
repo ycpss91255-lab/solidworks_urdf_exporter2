@@ -62,26 +62,48 @@ const logText = await page.evaluate(() =>
 check('load: camera fitted', logText.includes('カメラを調整しました'));
 check('load: no page errors', pageErrors.length === 0, pageErrors[0] ?? '');
 
-// language bar: one button per language; switching re-labels the static
-// chrome from that language's catalogue, and switching back restores it
-const langs = await page.evaluate(() =>
-  [...document.querySelectorAll('#langbar button')].map(b => b.dataset.lang));
-check('lang: one button per language', langs.join(',') === 'en,ja,zh-CN',
-      langs.join(','));
+// language bar: one drop-down with an option per language, in LANGS order;
+// switching re-labels the static chrome from that language's catalogue, and
+// switching back restores it
+const langs = await page.evaluate(() => ({
+  kind: document.getElementById('langbar').tagName.toLowerCase(),
+  value: document.getElementById('langbar').value,
+  options: [...document.querySelectorAll('#langbar option')].map(o => o.value),
+}));
+check('lang: one select, an option per language',
+      langs.kind === 'select' && langs.options.length > 1
+      && new Set(langs.options).size === langs.options.length
+      && langs.options.slice(0, 3).join(',') === 'en,ja,zh-CN',
+      JSON.stringify(langs));
+check('lang: starts in ja from the URL', langs.value === 'ja', langs.value);
 const switched = await page.evaluate(() => {
   const bar = document.getElementById('langbar');
-  const click = code => bar.querySelector(`button[data-lang="${code}"]`).click();
-  click('zh-CN');
+  const pick = code => { bar.value = code; bar.dispatchEvent(new Event('change')); };
+  const label = () => document.querySelector('label[for="langbar"]');
+  const labelText = () => label()?.textContent.trim() ?? null;
+  const linked = () => !!label() && bar.labels?.[0] === label();
+  const initialLabel = labelText();
+  pick('zh-CN');
   const zh = { lang: document.documentElement.lang, title: bar.title,
-               active: bar.querySelector('button.active')?.dataset.lang };
-  click('ja');
-  return { zh, ja: { lang: document.documentElement.lang, title: bar.title } };
+               value: bar.value, saved: localStorage.getItem('sw2robot.lang'),
+               label: labelText(), linked: linked() };
+  pick('ja');
+  return { initialLabel, zh, ja: { lang: document.documentElement.lang, title: bar.title,
+                     value: bar.value, saved: localStorage.getItem('sw2robot.lang'),
+                     label: labelText(), linked: linked() } };
 });
+check('lang: label starts in ja', switched.initialLabel === '言語',
+      JSON.stringify(switched.initialLabel));
 check('lang: switches to zh-CN', switched.zh.lang === 'zh-CN'
-      && switched.zh.active === 'zh-CN' && switched.zh.title === '显示语言',
+      && switched.zh.value === 'zh-CN' && switched.zh.saved === 'zh-CN'
+      && switched.zh.title === '显示语言'
+      && switched.zh.label === '语言' && switched.zh.linked,
       JSON.stringify(switched.zh));
 check('lang: switches back to ja', switched.ja.lang === 'ja'
-      && switched.ja.title === '表示言語', JSON.stringify(switched.ja));
+      && switched.ja.value === 'ja' && switched.ja.saved === 'ja'
+      && switched.ja.title === '表示言語'
+      && switched.ja.label === '言語' && switched.ja.linked,
+      JSON.stringify(switched.ja));
 
 const rootPose = async () =>
   await page.evaluate(async () => (await (await fetch('/api/root_pose')).json()));

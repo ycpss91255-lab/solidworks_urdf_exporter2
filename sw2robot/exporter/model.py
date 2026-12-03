@@ -439,6 +439,10 @@ class Component:
     # part is not real, so there is no honest mass to keep.
     # (config `frame_only:` / the editor's per-link checkbox)
     frame_only: bool = False
+    # a ``name`` for this link's <collision> elements: set on the parts of a
+    # build variant's link, so each folded collision still says which part it
+    # came from (a Gazebo contact sensor on that part selects them by it)
+    collision_name: str | None = None
 
 
 @dataclass
@@ -2734,8 +2738,7 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
 
     def movable_anchor(name):
         cur = name
-        while cur in parent_of:
-            par = parent_of[cur]
+        for par in _parent_chain(parent_of, name):
             info = edge_info.get((cur, par))
             if info and info["type"] in _MOVABLE_TYPES:
                 return (cur, par)
@@ -2743,11 +2746,7 @@ def _auto_mimic(comps, adjacency, parent_of, edge_info):
         return None
 
     def ancestors(name):
-        out = []
-        while name in parent_of:
-            name = parent_of[name]
-            out.append(name)
-        return out
+        return _parent_chain(parent_of, name)
 
     partners = {}
     for key, rec in adjacency.items():
@@ -2852,11 +2851,7 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
     tree_pairs = {frozenset((c, p)) for c, p in parent_of.items()}
 
     def root_path(n):
-        out = [n]
-        while n in parent_of:
-            n = parent_of[n]
-            out.append(n)
-        return out
+        return [n, *_parent_chain(parent_of, n)]
 
     for key, rec in adjacency.items():
         if key in tree_pairs:
@@ -3131,11 +3126,7 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     tree_pairs = {frozenset((c, p)) for c, p in parent_of.items()}
 
     def root_path(n):
-        out = [n]
-        while n in parent_of:
-            n = parent_of[n]
-            out.append(n)
-        return out
+        return [n, *_parent_chain(parent_of, n)]
 
     def jname(te):                            # model joint name = parent__child
         c, p = te
@@ -3187,6 +3178,26 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
             "independent": sorted(movable_all - dependent)}
 
 
+def _parent_chain(parent_of, name):
+    """Ancestors of ``name`` in ``parent_of``, nearest first.
+
+    Raises
+    ------
+    ValueError
+        If the parent pointers loop: walking them would never reach a root.
+    """
+    out, seen = [], {name}
+    while name in parent_of:
+        name = parent_of[name]
+        if name in seen:
+            raise ValueError(
+                f"the joint tree has a cycle through {name!r}; check the "
+                "parent/child directions in the joint config")
+        seen.add(name)
+        out.append(name)
+    return out
+
+
 def _config_parent_map(comps, adjacency, base, directed):
     """Build parent_of + edge_info from an explicit directed joint list.
 
@@ -3201,6 +3212,14 @@ def _config_parent_map(comps, adjacency, base, directed):
     for d in directed:
         child, parent = d["child"], d["parent"]
         if child not in names or parent not in names or child == base.name:
+            continue
+        if child in _parent_chain(parent_of, parent):
+            # two entries that resolve to opposite directions between the
+            # same components -- e.g. both ends of a sub-assembly kept whole
+            # -- would make the parent pointers loop; the first one stands
+            print(f"      WARN: joint config '{parent}->{child}' closes a "
+                  f"cycle ({child} is already an ancestor of {parent}); "
+                  "skipped")
             continue
         jtype = d.get("type", "fixed")
         rec = adjacency.get(frozenset((child, parent)), {})
@@ -4211,8 +4230,8 @@ def capture_deep_worlds(doc):
     flattened tree), plus the names of components that are HIDDEN.  Records
     the AS-POSED state, so flexible sub-assembly instances keep their own
     internal poses; hidden parts (stowed mechanism states, reference
-    bodies) are excluded from the build like SolidWorks excludes them from
-    rendering."""
+    bodies) keep their links and mates at build but lose their visual,
+    collision and inertial (frame-only links, #47)."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
@@ -4229,7 +4248,7 @@ def capture_deep_worlds(doc):
         out[name] = [float(x) for x in world.flatten()]
     if hidden:
         print(f"      {len(hidden)} HIDDEN components recorded "
-              f"(excluded at build, like the SolidWorks render)")
+              f"(kept as frame-only links at build)")
     return out, hidden
 
 
@@ -4560,12 +4579,11 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     exclude = [e.lower() for e in (exclude or [])]
     hidden = set(getattr(graph, "hidden", None) or [])
     if hidden:
-        print(f"      excluding {len(hidden)} hidden components")
+        print(f"      excluding meshes of {len(hidden)} hidden components "
+              "(kept as frame-only links)")
     comps = []
     for cs in graph.components:
         if _excluded(cs.name, cs.link_name, exclude):
-            continue
-        if cs.name in hidden:
             continue
         comps.append(Component(
             name=cs.name, link_name=cs.link_name, part_path=cs.part_path,
@@ -4579,6 +4597,10 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
             mass_only=getattr(cs, "mass_only", False),
+            # hidden (not suppressed) parts stay as geometry-free frame-only links so
+            # the joints through their mates are built (#47); suppressed parts never
+            # reach the graph.  Whether this should be the default is still open.
+            frame_only=cs.name in hidden,
             configuration=getattr(cs, "configuration", None)))
     names = {c.name for c in comps}
     adjacency = {}
@@ -4835,8 +4857,6 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     flexible = 0
     for cs in sub.components:
         gname = f"{inst.name}/{cs.name}"
-        if gname in hidden:
-            continue
         ln = safe_name(f"{inst.link_name}__{cs.link_name}")
         base, i = ln, 1
         while ln in used_links:
@@ -4865,6 +4885,10 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             sw_mass_overridden=getattr(cs, "sw_mass_overridden", False),
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
+            # hidden (not suppressed) parts stay as geometry-free frame-only links so
+            # the joints through their mates are built (#47); suppressed parts never
+            # reach the graph.  Whether this should be the default is still open.
+            frame_only=gname in hidden or inst.frame_only,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
         name_map[cs.name] = gname
         local_of[cs.name] = local
@@ -5396,6 +5420,22 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         print("      SW2URDF config: using directed revolute tree "
               f"({len(directed)} joints)")
     base_hint = base_hint or getattr(graph, "base", None)
+    if not base_hint and sw2_marker and sw2cfg is None:
+        fixed_components = [c for c in comps if c.fixed]
+        if len(fixed_components) == 1:
+            base_hint = fixed_components[0].name
+        else:
+            origin = next((cs for cs in graph.coordinate_systems
+                           if cs.name == "Origin_global"), None)
+            if origin is not None:
+                point = origin.document_from_frame_matrix()[:3, 3]
+                distances = sorted((np.linalg.norm(c.world[:3, 3] - point), c.name)
+                                   for c in comps)
+                if distances and (len(distances) == 1
+                                  or distances[1][0] - distances[0][0] > 1e-5):
+                    base_hint = distances[0][1]
+        if base_hint:
+            print(f"      base from SW2URDF marker: {base_hint} (authored tree not used)")
     root_z_offset = (config.get("root_z_offset", 0.0) if config else 0.0)
     root_xyz = (config.get("root_xyz") if config else None)
 
@@ -5439,9 +5479,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         ports = list(ports) + cad_ports
 
     nrev = sum(1 for j in joints if j.jtype == "revolute")
+    ncon = sum(1 for j in joints if j.jtype == "continuous")
     npri = sum(1 for j in joints if j.jtype == "prismatic")
-    print(f"      joint types: {nrev} revolute, {npri} prismatic, "
-          f"{len(joints) - nrev - npri} fixed")
+    print(f"      joint types: {nrev} revolute, {ncon} continuous, "
+          f"{npri} prismatic, {len(joints) - nrev - ncon - npri} fixed")
 
     # mass-only is valid only on a FIXED child (its inertial lumps into the fixed
     # parent on export); a movable or root link must keep its geometry, so clear
