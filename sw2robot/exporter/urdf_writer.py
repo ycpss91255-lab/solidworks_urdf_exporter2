@@ -28,8 +28,9 @@ from skrobot.utils.inertia import (
 
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
-from .model import safe_name
+from .model import _up_axis_matrix, safe_name
 from .state import package_path
+from .variant import _pose_matrix
 
 # Fallback inertial when no mesh is available / its volume is unusable.
 _PLACEHOLDER_INERTIAL = {
@@ -238,7 +239,7 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
 
 def _world_link_xml(model, rn, name="world", frame=None):
     """A massless root link ``name`` and the fixed joint placing the base link
-    at its assembly pose (``Component.world``, metres).
+    at its link anchor in the selected world frame (metres).
 
     ``frame`` (4x4, assembly-from-frame, metres) puts the root at an assembly
     coordinate system instead of the assembly origin, e.g. a
@@ -247,10 +248,12 @@ def _world_link_xml(model, rn, name="world", frame=None):
                 None)
     if base is None:
         raise ValueError(f"base link {model.base_link!r} is not a component")
-    pose = np.asarray(base.world, dtype=float)
-    if frame is not None:
-        frame = np.asarray(frame, dtype=float).reshape(4, 4)
-        pose = np.linalg.inv(frame) @ pose
+    visual_pose = _pose_matrix(base.visual_xyz, base.visual_rpy)
+    base_link_frame = np.asarray(base.world, dtype=float) @ np.linalg.inv(visual_pose)
+    world_frame = (np.asarray(frame, dtype=float).reshape(4, 4)
+                   if frame is not None
+                   else _up_axis_matrix(getattr(model, "up_axis", "y")))
+    pose = np.linalg.inv(world_frame) @ base_link_frame
     xyz, rpy = matrix_to_xyz_rpy(pose)
     root = rn(base.link_name)
     return [
