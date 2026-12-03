@@ -151,6 +151,7 @@ def _check_declared_joints(graph, by_name, edges):
 def _check_components(graph, pkg_dir, constrained):
     out = []
     ground = set(graph.ground)
+    hidden = set(getattr(graph, "hidden", None) or [])
     names = {c.name for c in graph.components}
     if graph.base is not None and graph.base not in names:
         out.append(Finding(
@@ -173,7 +174,7 @@ def _check_components(graph, pkg_dir, constrained):
                     "mesh-outside-package", "error",
                     f"{c.name}: mesh {c.mesh_file} is outside the package",
                     [c.name], {"mesh_file": c.mesh_file}))
-            elif not os.path.exists(path):
+            elif c.name not in hidden and not os.path.exists(path):
                 out.append(Finding(
                     "mesh-missing", "error",
                     f"{c.name}: mesh {c.mesh_file} does not exist",
