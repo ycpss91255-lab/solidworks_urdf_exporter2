@@ -5541,7 +5541,8 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    subassembly_coordinate_systems=None, reference_axes=None,
                    sw2urdf_marker=None, sw2urdf_config_xml=None,
                    part_coordinate_systems=None, configuration=None,
-                   configurations=None, subassembly_limit_joints=None):
+                   configurations=None, subassembly_limit_joints=None,
+                   subassembly_reference_axes=None, part_reference_axes=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         subs[path] = SubGraph(components=_component_states(scomps),
@@ -5549,6 +5550,9 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                               ground=sorted(sground),
                               coordinate_systems=list(
                                   (subassembly_coordinate_systems or {})
+                                  .get(path, [])),
+                              reference_axes=list(
+                                  (subassembly_reference_axes or {})
                                   .get(path, [])),
                               limit_joints=[
                                   LimitJoint(**j) for j in
@@ -5563,6 +5567,9 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                           k: list(v) for k, v in
                           (part_coordinate_systems or {}).items() if v},
                       reference_axes=list(reference_axes or []),
+                      part_reference_axes={
+                          k: list(v) for k, v in
+                          (part_reference_axes or {}).items() if v},
                       sw2urdf_marker=sw2urdf_marker,
                       sw2urdf_config_xml=sw2urdf_config_xml,
                       subassemblies=subs,
