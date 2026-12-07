@@ -725,6 +725,17 @@ def _baked(mesh, transform):
     return mesh
 
 
+def _dae_z_up(data):
+    """Patch the trimesh COLLADA asset without reserializing the mesh."""
+    before, asset_start, rest = data.partition(b"<asset>")
+    asset, asset_end, after = rest.partition(b"</asset>")
+    asset, count = re.subn(rb"(<up_axis>)[XYZ]_UP(</up_axis>)",
+                           rb"\g<1>Z_UP\2", asset)
+    if not asset_start or not asset_end or count != 1:
+        raise ValueError("Expected one up_axis in the trimesh COLLADA asset")
+    return before + asset_start + asset + asset_end + after
+
+
 def _mesh_to_dae_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     """COLLADA (.dae) bytes in metres, with colours baked into materials.
     ``color`` (``'#RRGGBB'``) overrides the mesh's own colours; ``transform``
@@ -734,9 +745,11 @@ def _mesh_to_dae_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     m = mesh if mesh is not None else _load_mesh_metres(src)
     meshes = _collada_meshes(_apply_uniform_color(_baked(m, transform), color))
     if len(meshes) == 1:
-        return meshes[0].export(file_type="dae")
-    from trimesh.exchange.dae import export_collada
-    return export_collada(meshes)
+        data = meshes[0].export(file_type="dae")
+    else:
+        from trimesh.exchange.dae import export_collada
+        data = export_collada(meshes)
+    return _dae_z_up(data)
 
 
 def _mesh_to_stl_bytes(src, color=None, transform=None, mesh=None, pbr=None):
