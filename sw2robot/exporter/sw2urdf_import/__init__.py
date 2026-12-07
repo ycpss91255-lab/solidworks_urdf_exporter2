@@ -29,9 +29,11 @@ authored frame, member components), ``root_link`` and ``joints``.
 from .bridge import reconstruct_sw2urdf_config_from_payload
 from .geometric import reconstruct_sw2urdf_config_geometric
 from .naming import detect_sw2urdf_reference_geometry, reconstruct_sw2urdf_config
+from .nested import compose_nested_payloads
 from .payload import component_pid_blobs, parse_sw2urdf_payload
 
 __all__ = [
+    "compose_nested_payloads",
     "component_pid_blobs",
     "detect_sw2urdf_reference_geometry",
     "parse_sw2urdf_payload",

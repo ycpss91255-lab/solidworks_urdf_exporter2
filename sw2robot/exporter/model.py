@@ -42,6 +42,7 @@ from .state import (
     SubGraph,
 )
 from .sw2urdf_import import (
+    compose_nested_payloads,
     detect_sw2urdf_reference_geometry,
     parse_sw2urdf_payload,
     reconstruct_sw2urdf_config,
@@ -6954,8 +6955,16 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             "payload, and this graph.json carries none -- re-extract the "
             "assembly, or use 'auto' to reconstruct from the reference geometry")
     if sw2_mode != "off":
-        if sw2_payload_xml:
-            payload = parse_sw2urdf_payload(sw2_payload_xml)
+        payload = parse_sw2urdf_payload(sw2_payload_xml) if sw2_payload_xml else None
+        payload = compose_nested_payloads(
+            payload, graph.components,
+            subassemblies=getattr(graph, "subassemblies", None),
+            part_payloads=getattr(graph, "part_sw2urdf_config_xml", None),
+            part_coordinate_systems=getattr(graph, "part_coordinate_systems", None),
+            pid_names=getattr(graph, "sw2urdf_pid_names", None),
+            deep_worlds=getattr(graph, "deep_worlds", None),
+        )
+        if payload is not None or sw2_payload_xml:
             if payload is not None:
                 sw2cfg = reconstruct_sw2urdf_config_from_payload(
                     payload,

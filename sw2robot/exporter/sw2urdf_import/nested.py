@@ -18,7 +18,7 @@ Per annotated instance ``I``, from the shallowest to the deepest:
 - every link and joint name of ``I``'s annotation is prefixed with ``I``'s
   sanitised instance path (``carts_1__wheel``), so repeated instances each
   get their own links and joints;
-- a parent link naming ``I`` whole as its main component becomes ``I``'s root
+- a parent link naming ``I`` whole as the instance origin becomes ``I``'s root
   link (its name and joint win); otherwise ``I``'s root link hangs from the
   link holding ``I`` (or the root link) by a fixed ``<prefix>__mount_joint``
   at the mount datum: the root's own coordinate system, else the one named
@@ -94,7 +94,7 @@ def _mount_datum(root, frames, instance):
     if not names:
         _warn(f"instance {instance!r} has no mount datum (no root coordinate "
               "system, no 'mount_link*' frame); its root link is placed at "
-              "its main component")
+              "the instance origin")
         return None
     if len(names) > 1:
         _warn(f"instance {instance!r} has several mount datums {names!r}; "
@@ -131,6 +131,11 @@ def compose_nested_payloads(payload, components, subassemblies=None,
         The composed payload (``payload`` unchanged when no nested
         annotation applies); None when there is neither.
     """
+    if not part_payloads and not any(
+        _field(sub, "sw2urdf_config_xml") for sub in (subassemblies or {}).values()
+    ):
+        return payload
+
     comp_by = _nested_components(components, subassemblies, deep_worlds)
     found = []
     for path, comp in comp_by.items():
@@ -258,6 +263,7 @@ def compose_nested_payloads(payload, components, subassemblies=None,
                 "components": root_pids,
                 "main_component": root_main,
                 "joint": {"name": f"{prefix}__mount_joint", "type": "fixed",
+                          "mount_instance": inst,
                           "axis_name": None, "coordsys_name": mount,
                           "origin_xyz": None, "origin_rpy": None,
                           "axis_xyz": None, "limit": None, "dynamics": None,
