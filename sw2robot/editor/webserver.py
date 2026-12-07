@@ -4514,6 +4514,8 @@ def _set_joint_limit(txt, child, lower, upper, continuous):
     inline ``# mates: ...`` comment.  continuous → set type + drop limits;
     else keep the type and write/replace lower/upper.  Returns (text, n)."""
     import re
+
+    from sw2robot.exporter.jointcfg import yaml_num
     pat = re.compile(
         r"(- parent:\s*\S+\n)(\s*)child:(\s*)" + re.escape(child) +
         r"\s*\n(\s*)type:(\s*)(\S+)([^\n]*)\n"
@@ -4526,7 +4528,8 @@ def _set_joint_limit(txt, child, lower, upper, continuous):
                     f"{ti}type:{ts}continuous{comment}\n")
         return (f"{parent_l}{ci}child:{cs}{child}\n"
                 f"{ti}type:{ts}{typ}{comment}\n"
-                f"{ti}lower: {lower:.5f}\n{ti}upper: {upper:.5f}\n")
+                f"{ti}lower: {yaml_num(lower)}\n"
+                f"{ti}upper: {yaml_num(upper)}\n")
 
     return pat.subn(repl, txt)
 
