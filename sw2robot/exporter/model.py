@@ -2661,17 +2661,138 @@ def _limit_side(names, top, owner):
     return max(hits, key=len) if hits else None
 
 
-def _attach_limit_joints(comps, adjacency, specs):
+def _rigid_host(name, avoid, names, dropped, adjacency, skip=()):
+    """The kept component an excluded part ``name`` is rigidly held by.
+
+    Walks rigid mate edges (``dropped`` holds the edges removed with the
+    excluded parts) from ``name`` through other excluded parts until a kept
+    component is reached.  ``avoid`` -- the limit mate's other side -- is
+    never a host: that edge is the joint itself.  Edges in ``skip`` (every
+    limit mate's pair) are never walked: before its limit is attached such
+    an edge can read as fixed.  None when nothing holds it.
+    """
+    seen = {name}
+    frontier = [name]
+    edges = list(dropped.items()) + list(adjacency.items())
+    while frontier:
+        nxt = []
+        for cur in frontier:
+            hosts = []
+            for key, rec in edges:
+                if cur not in key or len(key) != 2 or key in skip:
+                    continue
+                (other,) = key - {cur}
+                if other in seen or other == avoid:
+                    continue
+                try:
+                    rigid = classify_edge_auto(rec)[0] == "fixed"
+                except Exception:
+                    rigid = False
+                if not rigid:
+                    continue
+                seen.add(other)
+                if other in names:
+                    hosts.append(other)
+                else:
+                    nxt.append(other)
+            if hosts:
+                return sorted(hosts)[0]
+        frontier = nxt
+    return None
+
+
+def _held_by_nothing(name, names, dropped, adjacency, skip=()):
+    """True when no mate at all links excluded part ``name`` -- through other
+    excluded parts -- to a kept component (a mate-less pattern copy, say).
+    Such a part stays where it was placed, so it is held with the base."""
+    seen = {name}
+    frontier = [name]
+    edges = list(dropped.items()) + list(adjacency.items())
+    while frontier:
+        nxt = []
+        for cur in frontier:
+            for key, _rec in edges:
+                if cur not in key or len(key) != 2 or key in skip:
+                    continue
+                (other,) = key - {cur}
+                if other in names:
+                    return False
+                if other not in seen:
+                    seen.add(other)
+                    nxt.append(other)
+        frontier = nxt
+    return True
+
+
+def attach_base_held_limits(adjacency, base, pending):
+    """Attach the limit mates whose excluded side nothing holds (see
+    :func:`_attach_limit_joints`) to the pair of their kept side and the
+    ``base``, once the base is known.  Marked ``carried``, so the configured
+    tree checks type and axis before using them (#72)."""
+    n = 0
+    for s, kept, gone in pending:
+        if kept == base.name:
+            continue
+        if adjacency.get(frozenset((kept, base.name)), {}).get("limit_joint"):
+            print(f"      WARN: limit mate {s['a']!r} <-> {s['b']!r} not "
+                  f"carried to {kept!r} <-> {base.name!r}: that pair has "
+                  "its own limit")
+            continue
+        # the mate's reference side keeps its role: the base stands in for
+        # the excluded side
+        rec = _attach_limit_joint(adjacency, kept, base.name, s["type"],
+                                  np.asarray(s["axis_point"], float),
+                                  np.asarray(s["axis_dir"], float),
+                                  s["lower"], s["upper"])
+        lj = rec["limit_joint"]
+        if s["a"] == gone:
+            lj["ref"] = base.name
+        lj["mate"] = f"{s['a']} <-> {s['b']}"
+        lj["carried"] = f"{gone} is excluded and held by no mate, so by the base"
+        n += 1
+    return n
+
+
+def _attach_limit_joints(comps, adjacency, specs, dropped=None,
+                         base_held_out=None):
     """Attach limit-mate ``specs`` (see :func:`from_graph`) to the edges
     between the components they land on, AFTER every expansion: a side whose
     instance was expanded moves to the child that owns its mated face.
+
+    A side that was excluded moves to the kept component it is rigidly held
+    by (``dropped`` holds the mate edges removed with the excluded parts), and
+    the limit is marked ``carried`` so the configured tree checks its type and
+    axis before using it (#72).  One that no mate links to a kept part at all
+    goes to ``base_held_out`` as ``(spec, kept side, excluded side)``, for
+    :func:`attach_base_held_limits` once the base is chosen.
+
     Returns how many were attached; a mate that cannot be placed is reported,
     never dropped silently."""
     names = {c.name for c in comps}
+    dropped = dropped or {}
+    limit_pairs = {frozenset((s["a"], s["b"])) for s in specs}
     n = 0
     for s in specs:
         a = _limit_side(names, s["a"], s.get("a_owner"))
         b = _limit_side(names, s["b"], s.get("b_owner"))
+        carried = None
+        if (a is None) != (b is None):
+            gone, kept = (s["a"], b) if a is None else (s["b"], a)
+            if not any(gone == m or m.startswith(gone + "/") for m in names):
+                host = _rigid_host(gone, kept, names, dropped, adjacency,
+                                   skip=limit_pairs)
+                if host is None and base_held_out is not None \
+                        and _held_by_nothing(gone, names, dropped, adjacency,
+                                             skip=limit_pairs):
+                    base_held_out.append((s, kept, gone))
+                    continue
+                if host is None or host == kept:
+                    print(f"      WARN: limit mate {s['a']!r} <-> {s['b']!r} "
+                          f"not applied: {gone!r} is excluded and no kept "
+                          f"part holds it rigidly")
+                    continue
+                carried = f"{gone} is excluded, held by {host}"
+                a, b = (host, b) if a is None else (a, host)
         if a is None or b is None or a == b:
             gone = [x for x, got in ((s["a"], a), (s["b"], b)) if got is None]
             if gone and all(any(x == m or m.startswith(x + "/")
@@ -2681,10 +2802,18 @@ def _attach_limit_joints(comps, adjacency, specs):
                       f"and this graph.json does not record which part the "
                       f"mate holds -- re-extract to apply it")
             continue
-        _attach_limit_joint(adjacency, a, b, s["type"],
-                            np.asarray(s["axis_point"], float),
-                            np.asarray(s["axis_dir"], float),
-                            s["lower"], s["upper"])
+        if carried and adjacency.get(frozenset((a, b)), {}).get("limit_joint"):
+            print(f"      WARN: limit mate {s['a']!r} <-> {s['b']!r} not "
+                  f"carried to {a!r} <-> {b!r} ({carried}): that pair has "
+                  f"its own limit")
+            continue
+        rec = _attach_limit_joint(adjacency, a, b, s["type"],
+                                  np.asarray(s["axis_point"], float),
+                                  np.asarray(s["axis_dir"], float),
+                                  s["lower"], s["upper"])
+        rec["limit_joint"]["mate"] = f"{s['a']} <-> {s['b']}"
+        if carried:
+            rec["limit_joint"]["carried"] = carried
         n += 1
     return n
 
@@ -4020,8 +4149,15 @@ def _config_parent_map(comps, adjacency, base, directed):
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
-        if lj and jtype == lj["type"]:        # oriented limit-mate travel
+        limit_source = ("joint config" if lo is not None or up is not None
+                        else None)
+        # a limit carried here from an excluded part is checked against this
+        # joint's axis by _carry_limits, like one from a folded part
+        if lj and jtype == lj["type"] and not lj.get("carried"):
             _, olo, ohi = _oriented_limit(lj, by_name[child], by_name[parent])
+            if lo is None or up is None:
+                limit_source = (("joint config + " if limit_source else "")
+                                + f"limit mate {lj.get('mate') or ''}".strip())
             lo = olo if lo is None else lo
             up = ohi if up is None else up
         # Carry the classifier's reason through even though the CONFIG decided
@@ -4047,6 +4183,7 @@ def _config_parent_map(comps, adjacency, base, directed):
             "flip_axis": bool(d.get("flip_axis")),
             "limits_given": (d.get("lower") is not None
                              or d.get("upper") is not None),
+            "limit_source": limit_source,
             "lower": -3.141592 if lo is None else lo,
             "upper": 3.141592 if up is None else up,
             "mimic": d.get("mimic"),
@@ -4075,6 +4212,7 @@ def _config_parent_map(comps, adjacency, base, directed):
                 continue                      # ambiguous mirror twin -- leave it
             info["axis"] = (by_name[child].world[:3, 3].copy(),
                             np.array([0.0, 0.0, 1.0]))
+            info["axis_defaulted"] = True
             print(f"      note: {parent}->{child} {info['type']}: no CAD axis, "
                   f"defaulting to world +Z (set axis_dir to change)")
     # flip_axis: reverse the joint's + direction (the editor's `f`).  Applied
@@ -4101,7 +4239,86 @@ def _config_parent_map(comps, adjacency, base, directed):
             parent_of[c.name] = parent
             edge_info[(c.name, parent)] = {"type": "fixed", "axis": None,
                                            "lower": None, "upper": None}
+    _carry_limits(adjacency, parent_of, edge_info)
     return parent_of, edge_info
+
+
+# |cos| between a joint's axis and a limit mate's axis for them to count as
+# parallel.  A hand-typed axis_dir has about 6 digits, so allow ~0.8 degrees.
+_CARRY_PARALLEL_COS = 0.9999
+
+
+def _carry_limits(adjacency, parent_of, edge_info):
+    """Give configured movable joints the limit mates between their links.
+
+    A limit mate between two components reaches the joint that now joins the
+    links holding them: one side was excluded and moved to its rigid host
+    (see :func:`_attach_limit_joints`), or was folded by fixed joints into the
+    link of a configured joint's parent or child (#72).  The joint takes the
+    travel when its type matches and its axis is parallel to the mate's; a
+    reversed axis flips the sign.  A joint with limits in the config keeps
+    them.  Each movable joint's limit source is logged.
+    """
+    def link_of(name):
+        seen = set()
+        while name in parent_of and name not in seen:
+            seen.add(name)
+            info = edge_info.get((name, parent_of[name]))
+            if info is None or info["type"] in _MOVABLE_TYPES:
+                break
+            name = parent_of[name]
+        return name
+
+    limits = sorted(((tuple(sorted(key)), rec["limit_joint"])
+                     for key, rec in adjacency.items()
+                     if len(key) == 2 and rec.get("limit_joint")
+                     and rec["limit_joint"].get("lower") is not None
+                     and rec["limit_joint"].get("upper") is not None),
+                    key=lambda kv: kv[0])
+    for (child, parent), info in sorted(edge_info.items()):
+        if info["type"] not in _MOVABLE_TYPES or info["type"] == "continuous":
+            continue
+        if not info.get("limit_source"):
+            pl = link_of(parent)
+            for pair, lj in limits:
+                links = [link_of(x) for x in pair]
+                if set(links) != {child, pl} or child == pl:
+                    continue
+                mate = lj.get("mate") or " <-> ".join(pair)
+                if lj["type"] != info["type"]:
+                    print(f"      note: {parent}->{child}: limit mate {mate} "
+                          f"is {lj['type']}, the joint is {info['type']}; "
+                          "not carried")
+                    continue
+                side = pair[links.index(child)]
+                pt, d = lj["axis"]
+                d = np.asarray(d, float)
+                if lj.get("ref") and side != lj["ref"]:
+                    d = -d
+                if info.get("axis") is None or info.get("axis_defaulted"):
+                    info["axis"] = (np.asarray(pt, float),
+                                    -d if info.get("flip_axis") else d)
+                    info.pop("axis_defaulted", None)
+                ax = np.asarray(info["axis"][1], float)
+                na, nd = np.linalg.norm(ax), np.linalg.norm(d)
+                cos = float(ax @ d) / (na * nd) if na and nd else 0.0
+                if abs(cos) < _CARRY_PARALLEL_COS:
+                    print(f"      note: {parent}->{child}: limit mate {mate} "
+                          "axis is not parallel to the joint axis; "
+                          "not carried")
+                    continue
+                lo, up = float(lj["lower"]), float(lj["upper"])
+                if cos < 0:
+                    lo, up = -up, -lo
+                info["lower"], info["upper"] = lo, up
+                via = f"; {lj['carried']}" if lj.get("carried") else ""
+                info["limit_source"] = (
+                    f"limit mate {mate} carried"
+                    f"{' (axis reversed)' if cos < 0 else ''}{via}")
+                break
+        print(f"      limits {parent}->{child}: {info.get('lower')} .. "
+              f"{info.get('upper')} from "
+              f"{info.get('limit_source') or 'default range'}")
 
 
 # Mates that align directions but pin no position, so they cannot carry a part
@@ -5619,13 +5836,15 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
-               fasteners=(None, None)):
+               fasteners=(None, None), base_held_out=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
     LimitDistance/LimitAngle mates -- top-level and inside expanded
     sub-assemblies -- into the slider/hinge on their edge.  ``fasteners``
-    is passed to :func:`observed_turning_pairs`."""
+    is passed to :func:`observed_turning_pairs`.  ``base_held_out``
+    collects limit mates whose excluded side no mate holds (see
+    :func:`_attach_limit_joints`)."""
     exclude = [e.lower() for e in (exclude or [])]
     hidden = set(getattr(graph, "hidden", None) or [])
     if hidden:
@@ -5654,8 +5873,13 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             configuration=getattr(cs, "configuration", None)))
     names = {c.name for c in comps}
     adjacency = {}
+    # edges of excluded parts: a limit mate on one is carried to the kept part
+    # that holds it (see _attach_limit_joints)
+    dropped = {}
     for e in graph.edges:
         if e.a not in names or e.b not in names:
+            if exclude:
+                dropped[frozenset((e.a, e.b))] = _edge_rec(e)
             continue
         adjacency[frozenset((e.a, e.b))] = _edge_rec(e)
     ground = {g for g in graph.ground if g in names}
@@ -5676,6 +5900,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         keep = {c.name for c in comps
                 if not _excluded(c.name, c.link_name, exclude)}
         comps = [c for c in comps if c.name in keep]
+        dropped.update({k: v for k, v in adjacency.items()
+                        if not all(n in keep for n in k)})
         adjacency = {k: v for k, v in adjacency.items()
                      if all(n in keep for n in k)}
         ground = {g for g in ground if g in keep}
@@ -5686,7 +5912,9 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     if use_limit_joints:
         limit_specs = [_limit_spec(lj) for lj in
                        getattr(graph, "limit_joints", None) or []] + limit_specs
-        n_lim = _attach_limit_joints(comps, adjacency, limit_specs)
+        n_lim = _attach_limit_joints(comps, adjacency, limit_specs,
+                                     dropped=dropped,
+                                     base_held_out=base_held_out)
         if n_lim:
             print(f"      limit-mate joints: {n_lim} "
                   f"(SolidWorks sliders/hinges)")
@@ -6437,6 +6665,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     fastener_rule = (config.get("fastener") if config else None,
                      config.get("not_fastener") if config else None)
 
+    base_held = []         # limit mates on excluded parts that nothing holds
     # `strict_min_radius:` (metres) moves the fastener/bearing cut-off that
     # welds a small free axis inside a sub-assembly.  A robot built from hobby
     # servos needs it: the default 3 mm reads their 2.4 mm horn boss as a screw.
@@ -6447,7 +6676,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         strict_min_radius_cfg=(config.get("strict_min_radius")
                                if config else None),
         force_no_expand=sw2_force_no_expand,
-        use_limit_joints=use_limit_joints, fasteners=fastener_rule)
+        use_limit_joints=use_limit_joints, fasteners=fastener_rule,
+        base_held_out=base_held)
 
     if sw2cfg is not None and sw2_link_names is not None:
         for c in comps:
@@ -6596,6 +6826,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
 
     base = choose_base(comps, ground, base_hint, adjacency)
     print(f"      base link: {base.link_name}")
+    if base_held:
+        attach_base_held_limits(adjacency, base, base_held)
     closures_out = []
     # authored link frames (CoordSys) -> anchors, so the URDF comes out in
     # the frames the SW2URDF config declares
