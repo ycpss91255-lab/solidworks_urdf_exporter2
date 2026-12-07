@@ -283,7 +283,7 @@ def test_frame_link_has_no_visual_collision_or_inertial(tmp_path):
     comps = _parts(("base", _eye(), "base.SLDPRT"))
     graph = _graph(comps, part_coordinate_systems={
         "base.SLDPRT": [_frame("tcp", _xlate(0, 0, 0.3))]})
-    model = build_model(graph, config={"base": "base"})
+    model = build_model(graph, config={"base": "base", "up_axis": "y"})
     out = tmp_path / "urdf" / "r.urdf"
     write_urdf(model, str(out))
 

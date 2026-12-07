@@ -39,6 +39,7 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
     const r = await (await fetch('/api/root_pose')).json();
     if (r.error) { return; }
     setRootFields(r.rpy, r.xyz);
+    document.getElementById("root-up-axis").textContent = `up_axis: ${r.up_axis}`;
     packageState.rootBaseName = r.base ?? null;
     const rc = document.querySelector('.joint.root .rootcomp');
     if (rc) {

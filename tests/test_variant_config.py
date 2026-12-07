@@ -143,8 +143,10 @@ def test_variant_never_changes_the_normal_build():
 # ------------------------------------------------------------------ origin
 def test_origin_member_link_reexpresses_joint_and_visuals(tmp_path):
     graph = make_graph()
-    model, plan = _variant(graph, {"links": {"servo_1": {
+    config = _config({"links": {"servo_1": {
         "origin": {"link": "servo_1__horn_1"}}}})
+    config["up_axis"] = "y"
+    model, plan = build_variant(graph, config, "v")
     np.testing.assert_allclose(plan.frames["servo_1"][:3, 3], [0.1, 0, 0.02])
     joint = next(j for j in model.joints if j.child == "servo_1")
     np.testing.assert_allclose(joint.xyz, [0.1, 0, 0.02], atol=1e-12)

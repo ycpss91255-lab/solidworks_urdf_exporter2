@@ -1,4 +1,5 @@
 base: body_1
+up_axis: y   # authored Z-up: keep the CAD frame
 joints:
 - parent: body_1
   child: hook_1

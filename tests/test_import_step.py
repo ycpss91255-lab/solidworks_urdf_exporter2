@@ -87,8 +87,11 @@ def test_pin_in_hole_is_concentric_with_both_radii(package):
     assert frozenset(("arm-1", "cap-1")) not in edges
 
 
-def test_builds_a_urdf_with_the_inferred_hinge(package):
-    root = ET.parse(build(package)).getroot()
+def test_builds_a_urdf_with_the_inferred_hinge(package, tmp_path):
+    # The STEP fixture is authored Z-up, with the hinge along Z.
+    config = tmp_path / "hinge.joints.yaml"
+    config.write_text("up_axis: y\n", encoding="utf-8")
+    root = ET.parse(build(package, config_path=str(config))).getroot()
     links = {link.get("name") for link in root.iter("link")}
     assert links == {"base_link", "arm_1", "cap_1"}
     joints = {j.find("child").get("link"): j for j in root.iter("joint")}

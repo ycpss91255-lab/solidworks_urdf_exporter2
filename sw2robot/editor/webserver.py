@@ -4796,8 +4796,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 rpy, xyz, z0 = _read_root_pose(txt)
                 xyz = [xyz[0], xyz[1], xyz[2] + z0]
                 m = re.search(r"(?m)^base:\s*(\S+)", txt)
+                up = re.search(r"(?m)^up_axis:[ \t]*(\S+)", txt)
                 return self._send_json({"rpy": rpy, "xyz": xyz,
-                                        "base": m.group(1) if m else None})
+                                        "base": m.group(1) if m else None,
+                                        "up_axis": up.group(1).lower() if up else "z"})
             if path == "/api/mirror_attach_suggest":
                 # Where the mirrored limb's mount ALREADY is, so the panel can
                 # offer it rather than making the user find the far side's
@@ -5924,7 +5926,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # root_rpy/root_xyz were authored relative to the OLD base;
                 # carrying them onto a new base puts the origin in a
                 # nonsense place -- re-rooting starts from the new
-                # component's own frame (undo restores the whole yaml)
+                # component's own frame (undo restores the whole yaml).
+                # Keep up_axis because it is a property of the CAD.
                 txt = re.sub(r"(?m)^root_(rpy|xyz|z_offset):.*$\n?", "", txt)
                 dropped = []
                 if _cad_mode(cls.pkg_dir):
@@ -5955,6 +5958,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in
                 # the CURRENT root frame).  Compose with the existing
                 # root_rpy/root_xyz/root_z_offset and write back.
+                # Keep up_axis as authored and write root_rpy relative to it.
                 cls = type(self)
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")

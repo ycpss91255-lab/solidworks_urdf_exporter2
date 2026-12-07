@@ -2,6 +2,7 @@
 # Exercises the edits that will migrate to the unified overlay: rename
 # (link_names/joint_names), type override, per-joint limits, mimic, colors.
 base: fingertip_front_2
+up_axis: y   # authored Z-up: keep the CAD frame
 root_link_name: base_link
 link_names:
   fingertip_back_1: tip

@@ -23,7 +23,6 @@ from tempfile import NamedTemporaryFile
 from xml.sax.saxutils import quoteattr
 
 import numpy as np
-from skrobot.coordinates.math import rpy2homogeneous
 from skrobot.utils.inertia import (
     DEFAULT_DENSITY,
     rescale_inertial_to_mass,
@@ -34,8 +33,14 @@ from skrobot.utils.inertia import (
 from .collision import collision_xml_lines
 from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
-from .model import canonical_link_overrides, safe_name, unique_name
+from .model import (
+    _up_axis_matrix,
+    canonical_link_overrides,
+    safe_name,
+    unique_name,
+)
 from .state import package_path
+from .variant import _pose_matrix
 
 SOURCE_MESH_VISUAL_PREFIX = "source_mesh:"
 
@@ -263,7 +268,7 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None,
 
 def _world_link_xml(model, rn, name="world", frame=None):
     """A massless root link ``name`` and the fixed joint placing the base link
-    at its assembly pose (metres).
+    at its assembly pose (metres), in a Z-up world when ``up_axis`` is z.
 
     The base LINK frame is not always the base part's own frame
     (``Component.world``): ``root_rpy`` / ``root_xyz`` / ``root_z_offset``,
@@ -279,13 +284,12 @@ def _world_link_xml(model, rn, name="world", frame=None):
                 None)
     if base is None:
         raise ValueError(f"base link {model.base_link!r} is not a component")
-    visual = rpy2homogeneous(*[float(v) for v in base.visual_rpy])
-    visual[:3, 3] = [float(v) for v in base.visual_xyz]
-    pose = (np.asarray(base.world, dtype=float).reshape(4, 4)
-            @ np.linalg.inv(visual))
-    if frame is not None:
-        frame = np.asarray(frame, dtype=float).reshape(4, 4)
-        pose = np.linalg.inv(frame) @ pose
+    visual_pose = _pose_matrix(base.visual_xyz, base.visual_rpy)
+    base_link_frame = np.asarray(base.world, dtype=float) @ np.linalg.inv(visual_pose)
+    world_frame = (np.asarray(frame, dtype=float).reshape(4, 4)
+                   if frame is not None
+                   else _up_axis_matrix(getattr(model, "up_axis", "y")))
+    pose = np.linalg.inv(world_frame) @ base_link_frame
     xyz, rpy = matrix_to_xyz_rpy(pose)
     root = rn(base.link_name)
     return [
