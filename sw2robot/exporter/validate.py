@@ -77,9 +77,13 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     as accidentally dropped parts and the warning tells the user to expand a
     sub-assembly that has nothing to do with it.
 
+    Hidden instances and their descendants are skipped by full graph path.
+
     Returns the list of dropped component names (empty if all present, and
     when the check cannot align the URDF with the CAD scene, which it says)."""
     skip_components = {str(s) for s in (skip_components or ())}
+    hidden = set(graph.get("hidden") or ())
+    hidden_prefixes = tuple(f"{key}/" for key in hidden)
     try:
         from scipy.spatial import cKDTree
     except Exception:
@@ -361,6 +365,8 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     dropped = []
     drawn = 0
     for key, wl in (graph.get("deep_worlds") or {}).items():
+        if key in hidden or key.startswith(hidden_prefixes):
+            continue
         nm2 = key.split("/")[-1]
         mf = _leaf_mesh(key)
         if not mf:
