@@ -97,6 +97,7 @@ def _edge(a, b, geos, point, direction):
 
 
 MODULE = r"C:\cad\stopper_module.SLDASM"
+STOPPER = r"C:\cad\stopper.SLDPRT"
 CARTS = r"C:\cad\cart_module.SLDASM"
 
 
@@ -121,7 +122,7 @@ def _graph(config_xml):
         sw2urdf_config_xml=config_xml)
     graph.subassemblies = {
         MODULE: SubGraph(
-            components=[_comp("stopper-1", [0.0, 0.0, 0.0]),
+            components=[_comp("stopper-1", [0.0, 0.0, 0.0], STOPPER),
                         _comp("screw-1", [0.01, 0.0, 0.02]),
                         _comp("screw-2", [-0.01, 0.0, 0.02])],
             ground=["stopper-1", "screw-1", "screw-2"],
@@ -211,3 +212,17 @@ def test_a_nested_link_inside_a_link_held_whole_stays_a_frame():
     model = build_model(_graph(xml), config={"sw2urdf_config": "require"})
     assert "screw_01" in {p.name for p in model.ports}
     assert "module" in {c.link_name for c in model.components}
+
+
+def test_a_coordinate_system_inside_a_nested_part_anchors_its_link():
+    # the add-in scopes a coordinate system drawn in a nested part's own
+    # document by that part's instance path: "<name> <module-1/stopper-1>"
+    xml = _payload().replace("stopper_frame &lt;module-1&gt;",
+                             "stopper_mount &lt;module-1/stopper-1&gt;")
+    graph = _graph(xml)
+    graph.part_coordinate_systems = {
+        STOPPER: [_coord("stopper_mount", [0.0, 0.0, 0.03])]}
+    model = build_model(graph, config={"sw2urdf_config": "require",
+                                       "up_axis": "y"})
+    joint = next(j for j in model.joints if j.name == "stopper_joint")
+    np.testing.assert_allclose(joint.xyz, [0.0, 0.0, 0.13], atol=1e-9)
