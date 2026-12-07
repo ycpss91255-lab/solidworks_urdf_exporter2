@@ -1671,7 +1671,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
 
 def extract_components(doc, exclude=None, progress=None,
                        part_coordinate_systems_out=None,
-                       part_frames_scanned=None):
+                       part_frames_scanned=None,
+                       part_reference_axes_out=None):
     """``progress(link_name)`` -- if given -- is called as each component is
     about to be read (its material/mass-property lookup is the per-part cost),
     so a UI can show WHICH part the (multi-minute) load is on, not just a stage.
@@ -1690,7 +1691,12 @@ def extract_components(doc, exclude=None, progress=None,
     falls back to ``path in part_coordinate_systems_out``, which only records
     parts that HAVE a coordinate system, so every part without one -- almost all
     of them -- is re-walked in each document and each referenced configuration
-    it appears in."""
+    it appears in.
+
+    ``part_reference_axes_out`` -- if given, alongside
+    ``part_coordinate_systems_out`` -- is filled with ``{part_path:
+    [ReferenceAxisState, ...]}`` for the parts that define a reference axis,
+    read in the same feature walk."""
     exclude = [e.lower() for e in (exclude or [])]
     raw = list(safe_call(doc, "GetComponents", True) or [])
     comps = []
@@ -1737,13 +1743,15 @@ def extract_components(doc, exclude=None, progress=None,
                 if part_frames_scanned is not None:
                     part_frames_scanned[scan_key] = path
                 try:
-                    frames = extract_coordinate_systems(md)
+                    frames, axes = extract_part_reference_geometry(md)
                 except Exception as e:
                     print(f"      WARN: coordinate systems of "
                           f"{os.path.basename(path)} could not be read: {e!r}")
-                    frames = []
+                    frames, axes = [], []
                 if frames:
                     part_coordinate_systems_out[path] = frames
+                if axes and part_reference_axes_out is not None:
+                    part_reference_axes_out[path] = axes
         matcache[key] = props
         return props
     for c in raw:
@@ -4930,19 +4938,21 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
 
 def extract_graph(doc, robot_name, source_assembly, progress=None,
                   part_coordinate_systems_out=None,
-                  part_frames_scanned=None):
+                  part_frames_scanned=None,
+                  part_reference_axes_out=None):
     """SolidWorks -> internal (comps, adjacency, ground).
 
     Extracts ALL (non-suppressed) components and their mate graph.  Exclusion
     of parts is a BUILD-time decision, so nothing is excluded here.  Mesh files
     are filled in later (by mesh.export_meshes) before serializing.
     ``progress(link_name)`` is forwarded per component (see
-    :func:`extract_components`), as are ``part_coordinate_systems_out`` and
-    ``part_frames_scanned``."""
+    :func:`extract_components`), as are ``part_coordinate_systems_out``,
+    ``part_frames_scanned`` and ``part_reference_axes_out``."""
     comps = extract_components(
         doc, progress=progress,
         part_coordinate_systems_out=part_coordinate_systems_out,
-        part_frames_scanned=part_frames_scanned)
+        part_frames_scanned=part_frames_scanned,
+        part_reference_axes_out=part_reference_axes_out)
     # DOF-folder mode: if the top assembly marks its real joints in a 'dof' mate
     # folder, switch on the whitelist for this whole extraction (top + subgraphs).
     global _DOF_ACTIVE
@@ -5667,7 +5677,9 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                       coordinate_systems_out=None,
                       part_coordinate_systems_out=None,
                       part_frames_scanned=None,
-                      limit_joints_out=None):
+                      limit_joints_out=None,
+                      reference_axes_out=None,
+                      part_reference_axes_out=None):
     """{part_path: (comps, adjacency, ground)} for every unique sub-assembly
     appearing in ``comps``, RECURSIVELY (each sub-assembly's own internals in
     its own local frame).  Prefers the in-memory doc the parent resolved;
@@ -5677,7 +5689,11 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     forwarded per child component (see :func:`extract_components`) so the load
     indicator shows which part is being read.  ``limit_joints_out``, when
     given, receives ``{part_path: [limit joint spec, ...]}`` for the limit
-    mates authored inside each sub-assembly (see :func:`extract_limit_joints`)."""
+    mates authored inside each sub-assembly (see :func:`extract_limit_joints`).
+    ``reference_axes_out``, when given, receives ``{part_path:
+    [ReferenceAxisState, ...]}`` for the reference axes drawn in each
+    sub-assembly document; ``part_reference_axes_out`` is forwarded to
+    :func:`extract_components` for the parts inside."""
     live = {}
     for c in list(safe_call(doc, "GetComponents", True) or []):
         ct = as_iface(c, "IComponent2")
@@ -5738,7 +5754,8 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         subcomps = extract_components(
             md, progress=progress,
             part_coordinate_systems_out=part_coordinate_systems_out,
-            part_frames_scanned=part_frames_scanned)
+            part_frames_scanned=part_frames_scanned,
+            part_reference_axes_out=part_reference_axes_out)
         if color is not None:
             for sc in subcomps:
                 sc.color = list(color)
@@ -5747,6 +5764,8 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         if coordinate_systems_out is not None:
             coordinate_systems_out[path] = extract_coordinate_systems(
                 md, owners=True)
+        if reference_axes_out is not None:
+            reference_axes_out[path] = extract_reference_axes(md)
         if limit_joints_out is not None:
             limit_joints_out[path] = extract_limit_joints(md, subcomps)
         print(f"      sub-assembly {os.path.basename(path)}: "
