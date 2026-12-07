@@ -249,6 +249,115 @@ def test_sw2urdf_link_name_collision_falls_back():
         build_model(graph, config={"sw2urdf_config": "require"})
 
 
+# ------------------------------------------- the add-in's default frame names
+#
+# The add-in's dialog names the root frame 'Origin_global' and, per joint,
+# 'Origin_<joint>' (the joint frame) and 'Axis_<joint>' (its axis).  The name
+# route reads those without the payload.
+
+
+def _addin_graph(components, joints, root):
+    """``joints``: {joint: (parent, child, origin_xyz, axis_point, axis_dir)}."""
+    for comp in components:
+        comp.fixed = comp.name == root
+    coords = [_coord("Origin_global", [0.0, 0.0, 0.0])]
+    axes = []
+    edges = []
+    for joint, (parent, child, origin, point, direction) in joints.items():
+        coords.append(_coord(f"Origin_{joint}", origin))
+        axes.append(_axis(f"Axis_{joint}", point, direction))
+        edges.append(_edge(parent, child, origin, direction))
+    return GraphState(
+        robot_name="sw2", source_assembly="sw2.SLDASM",
+        components=components, edges=edges, ground=[root],
+        coordinate_systems=coords, reference_axes=axes,
+        sw2urdf_marker="URDF Export Configuration (v1.4)",
+    )
+
+
+def _two_segment_arm(dist_origin=(0.0, 0.0, 0.3)):
+    # Two instances of ONE part: segment-1 and segment-2.
+    return _addin_graph(
+        [_comp("base-1", [0.0, 0.0, 0.0]),
+         _comp("segment-1", [0.0, 0.0, 0.1]),
+         _comp("segment-2", [0.0, 0.0, 0.3])],
+        {"prox_joint": ("base-1", "segment-1", [0.0, 0.0, 0.1],
+                        [0.0, 0.0, 0.1], [1.0, 0.0, 0.0]),
+         "dist_joint": ("segment-1", "segment-2", list(dist_origin),
+                        [0.0, 0.0, 0.3], [1.0, 0.0, 0.0])},
+        root="base-1")
+
+
+@pytest.mark.parametrize("mate_offset", [0.0, 0.05])
+def test_addin_names_tell_collinear_wheel_axes_apart_by_the_joint_origin(mate_offset):
+    """Mirrored wheels share ONE axis line, and here both Axis_ features are
+    defined at the same point, so only the Origin_<joint> position says which
+    wheel each joint drives."""
+    graph = _addin_graph(
+        [_comp("chassis-1", [0.0, 0.0, 0.0]),
+         _comp("left_wheel-1", [0.0, 0.1, 0.0]),
+         _comp("right_wheel-1", [0.0, -0.1, 0.0])],
+        {"left_joint": ("chassis-1", "left_wheel-1", [0.0, 0.1, 0.0],
+                        [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+         "right_joint": ("chassis-1", "right_wheel-1", [0.0, -0.1, 0.0],
+                         [0.0, 0.0, 0.0], [0.0, 1.0, 0.0])},
+        root="chassis-1")
+    graph.edges[0].axis_point = [0.0, 0.1 + mate_offset, 0.0]
+    graph.edges[1].axis_point = [0.0, -0.1 - mate_offset, 0.0]
+    cfg = _reconstruct(graph)
+    assert cfg is not None
+    assert cfg["root_link"] == "chassis-1"
+    assert {j["name"]: (j["parent"], j["child"]) for j in cfg["joints"]} == {
+        "left_joint": ("chassis-1", "left_wheel-1"),
+        "right_joint": ("chassis-1", "right_wheel-1"),
+    }
+    assert cfg["links"]["chassis-1"]["origin_name"] == "Origin_global"
+    assert cfg["links"]["left_wheel-1"]["origin_name"] == "Origin_left_joint"
+    assert cfg["links"]["right_wheel-1"]["origin_name"] == "Origin_right_joint"
+
+
+def test_addin_names_decline_a_joint_origin_off_its_axis(capsys):
+    """Origin_<joint> must lie on Axis_<joint>; when it does not, the add-in
+    branch declines and says which frame is off, rather than guess."""
+    graph = _two_segment_arm(dist_origin=(0.0, 0.05, 0.3))
+    capsys.readouterr()
+    assert _reconstruct(graph) is None
+    out = capsys.readouterr().out
+    assert "SW2URDF config warning" in out
+    assert "Origin_dist_joint" in out
+
+
+def test_addin_names_warn_about_unpaired_frames(capsys):
+    graph = _two_segment_arm()
+    graph.coordinate_systems.append(_coord("Origin_lonely", [0.0, 0.0, 0.0]))
+    graph.reference_axes.append(_axis("Axis_orphan", [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]))
+    cfg = _reconstruct(graph)
+    assert cfg is not None
+    assert {joint["name"] for joint in cfg["joints"]} == {"prox_joint", "dist_joint"}
+    out = capsys.readouterr().out
+    assert "SW2URDF config warning: add-in frame Axis_orphan has no Origin_orphan" in out
+    assert "SW2URDF config warning: add-in frame Origin_lonely has no Axis_lonely" in out
+
+
+def test_addin_names_give_two_instances_of_one_part_distinct_links():
+    """segment-1 and segment-2 share the stem 'segment'; that is two links,
+    not a link name collision."""
+    graph = _two_segment_arm()
+    cfg = _reconstruct(graph)
+    assert cfg is not None
+    assert cfg["root_link"] == "base-1"
+    assert {j["name"]: (j["parent"], j["child"]) for j in cfg["joints"]} == {
+        "prox_joint": ("base-1", "segment-1"),
+        "dist_joint": ("segment-1", "segment-2"),
+    }
+    names = [cfg["links"][c]["link_name"] for c in ("base-1", "segment-1", "segment-2")]
+    assert len(set(names)) == 3, names
+
+    model = build_model(graph, config={"sw2urdf_config": "auto"})
+    assert {j.name for j in model.joints} == {"prox_joint", "dist_joint"}
+    assert len({c.link_name for c in model.components}) == len(model.components)
+
+
 def _pid_blob(name):
     raw = (b"\x10\x00\x00\x00\x01\x00\x00\x00" + b"\xff\xfe\xff"
            + bytes([len(name)]) + name.encode("utf-16-le"))
@@ -323,6 +432,35 @@ def test_sw2urdf_payload_route_wins_without_naming_convention():
     np.testing.assert_allclose(by_name["hip_y"].axis, [1.0, 0.0, 0.0])
 
 
+def test_sw2urdf_payload_follows_a_renamed_component():
+    # The hip was replaced after the configuration was saved: the PID still
+    # stores "hip_link-1", the assembly now has "hip_link_v2-1".  SolidWorks
+    # resolves the PID to the new component at extract time.
+    graph = _payload_graph(_payload_xml())
+    graph.components[1].name = "hip_link_v2-1"
+    graph.components[1].link_name = "hip_link_v2-1"
+    graph.edges = [_edge("base_link-1", "hip_link_v2-1",
+                         [0.0, 0.0, 0.1], [1.0, 0.0, 0.0])]
+    model = build_model(graph, config={"sw2urdf_config": "auto"})
+    assert [j.name for j in model.joints] != ["hip_y"]  # the stored name fails
+
+    graph.sw2urdf_pid_names = {"hip_link-1@asm": "hip_link_v2-1"}
+    model = build_model(graph, config={"sw2urdf_config": "auto"})
+    by_name = {j.name: j for j in model.joints}
+    assert set(by_name) == {"hip_y"}
+    assert by_name["hip_y"].child == "hip_link"
+
+
+def test_component_pid_blobs_lists_every_stored_id():
+    from sw2robot.exporter.sw2urdf_import import component_pid_blobs
+
+    blobs = component_pid_blobs(_payload_xml())
+    assert sorted(n for _, names in blobs for n in names) == [
+        "base_link-1@asm", "hip_link-1@asm"]
+    assert all(isinstance(raw, bytes) and raw for raw, _ in blobs)
+    assert component_pid_blobs("<not xml") == []
+
+
 def test_sw2urdf_payload_malformed_falls_back():
     model = build_model(_payload_graph("<not-a-link/>"),
                         config={"sw2urdf_config": "auto"})
@@ -382,6 +520,91 @@ def test_sw2urdf_payload_multi_component_link_gets_fixed_members():
     assert fixed[0].child == "bracket_1"
 
 
+def _expanded_link_graph():
+    # hip_link-1 is a sub-assembly: a horn turning on the base and a bracket
+    # fixed to the sub-assembly's frame with it
+    from test_classify_geo import X, conc, dup
+
+    from sw2robot.exporter.state import MateGeo, SubGraph
+
+    graph = _payload_graph(_payload_xml())
+    hip = next(c for c in graph.components if c.name == "hip_link-1")
+    hip.is_subassembly = True
+    hip.part_path = r"C:\cad\hip_link.SLDASM"
+    graph.subassemblies = {hip.part_path: SubGraph(
+        components=[_comp("horn-1", [0.0, 0.0, 0.0]),
+                    _comp("bracket-1", [0.0, 0.0, 0.03])],
+        edges=[], ground=["horn-1", "bracket-1"])}
+    geos = [MateGeo(**m) for m in dup(conc([0.0, 0.0, 0.1], X))]
+    for g in geos:
+        g.owners = ["base_link-1", "hip_link-1/horn-1"]
+    graph.edges = [MateEdge(a="base_link-1", b="hip_link-1",
+                            types=[g.type for g in geos],
+                            axis_point=[0.0, 0.0, 0.1], axis_dir=X,
+                            mates=geos)]
+    return graph
+
+
+def test_sw2urdf_joint_moves_to_the_part_of_an_expanded_link():
+    # a variant expands every sub-assembly, the SW2URDF link components
+    # too: the joint must land on the part that carries it, not vanish
+    model = build_model(_expanded_link_graph(),
+                        config={"sw2urdf_config": "auto",
+                                "expand": ["hip_link"]})
+    by_name = {j.name: j for j in model.joints}
+    assert by_name["hip_y"].jtype == "revolute"
+    assert by_name["hip_y"].parent == "base_link"
+    assert by_name["hip_y"].child == "hip_link_1__horn_1"
+    np.testing.assert_allclose(by_name["hip_y"].axis, [1.0, 0.0, 0.0])
+    parent = {j.child: (j.parent, j.jtype) for j in model.joints}
+    assert parent["hip_link_1__bracket_1"] == ("hip_link_1__horn_1", "fixed")
+
+
+def _bolted_across_the_joint(graph):
+    """The bracket inside hip_link-1 is also bolted to the base."""
+    from test_classify_geo import Z, conc, dup
+
+    from sw2robot.exporter.state import MateGeo
+
+    geos = [MateGeo(**m) for m in dup(conc([0.01, 0.0, 0.03], Z),
+                                      conc([-0.01, 0.0, 0.03], Z))]
+    for g in geos:
+        g.owners = ["base_link-1", "hip_link-1/bracket-1"]
+    graph.edges[0].mates.extend(geos)
+    graph.edges[0].types.extend(g.type for g in geos)
+    return graph
+
+
+def test_an_expanded_sw2urdf_link_stays_rigid():
+    # SW2URDF makes the whole sub-assembly one link: a part of it bolted to
+    # the parent link must still move with the link, not stay on the parent
+    model = build_model(_bolted_across_the_joint(_expanded_link_graph()),
+                        config={"sw2urdf_config": "auto",
+                                "expand": ["hip_link"]})
+    parent = {j.child: (j.parent, j.jtype) for j in model.joints}
+    assert parent["hip_link_1__horn_1"] == ("base_link", "revolute")
+    assert parent["hip_link_1__bracket_1"] == ("hip_link_1__horn_1", "fixed")
+
+
+def test_a_config_row_naming_sw2urdf_links_keeps_the_sw2urdf_joint():
+    # the generated joints.yaml restates each SW2URDF joint by link name;
+    # with the link expanded the row must still mean that joint -- its
+    # limits apply to it -- and not join another part of the link
+    model = build_model(
+        _bolted_across_the_joint(_expanded_link_graph()),
+        config={"sw2urdf_config": "auto", "expand": ["hip_link"],
+                "joints": [{"parent": "base_link", "child": "hip_link",
+                            "type": "revolute", "lower": -0.4,
+                            "upper": 0.7}]})
+    into = [(j.name, j.child, j.jtype) for j in model.joints
+            if j.child.startswith("hip_link_1__")
+            and not j.parent.startswith("hip_link_1__")]
+    assert into == [("hip_y", "hip_link_1__horn_1", "revolute")]
+    hip = next(j for j in model.joints if j.name == "hip_y")
+    assert (hip.lower, hip.upper) == (pytest.approx(-0.4),
+                                      pytest.approx(0.7))
+
+
 def test_sw2urdf_payload_shared_component_fails_partition_check():
     # A component claimed by TWO links (transmission-style config) cannot
     # form a URDF tree; the payload route must fail loudly and fall back.
@@ -391,6 +614,54 @@ def test_sw2urdf_payload_shared_component_fails_partition_check():
     graph = _payload_graph(xml)
     model = build_model(graph, config={"sw2urdf_config": "auto"})
     assert [j.name for j in model.joints] == ["base_link_1__hip_link_1"]
+
+
+def _fixed_hip(xml):
+    return xml.replace("<Value>revolute</Value>", "<Value>fixed</Value>")
+
+
+def test_a_fixed_link_listing_a_held_component_keeps_the_rest():
+    # A holder listed both in the base link and in a fixed accessory link
+    # stays with the base; the accessory keeps its own component.
+    xml = _fixed_hip(_payload_xml().replace(
+        _pid_blob("hip_link-1@asm"),
+        _pid_blob2("base_link-1@asm", "hip_link-1@asm")))
+    model = build_model(_payload_graph(xml), config={"sw2urdf_config": "auto"})
+    by_name = {j.name: j for j in model.joints}
+    assert by_name["hip_y"].jtype == "fixed"
+    assert (by_name["hip_y"].parent, by_name["hip_y"].child) == (
+        "base_link", "hip_link")
+
+
+def test_a_fixed_link_inside_a_held_component_becomes_a_frame():
+    # A sensor link naming only a part of the component its mount already
+    # holds: no component is left for it, so it is a frame on the mount.
+    xml = _fixed_hip(_payload_xml().replace(
+        _pid_blob("hip_link-1@asm"), _pid_blob("base_link-1@asm")))
+    model = build_model(_payload_graph(xml), config={"sw2urdf_config": "auto"})
+    assert "hip_link" in {p.name for p in model.ports}
+    assert model.base_link == "base_link"
+
+
+def test_joints_sharing_a_name_get_unique_names():
+    from sw2robot.exporter.sw2urdf_import import reconstruct_sw2urdf_config_from_payload
+
+    def link(name, parent, comp):
+        return {"link_name": name, "parent_link_name": parent,
+                "components": [f"{comp}@asm"], "main_component": None,
+                "joint": {"name": "fixed", "type": "fixed"}}
+
+    graph = GraphState(
+        robot_name="r", source_assembly="r.SLDASM",
+        components=[_comp("base-1", [0, 0, 0]), _comp("a-1", [0.1, 0, 0]),
+                    _comp("b-1", [0.2, 0, 0])],
+        coordinate_systems=[_coord("Origin_global", [0, 0, 0])])
+    payload = {"root": {"link_name": "base", "components": ["base-1@asm"],
+                        "main_component": None},
+               "links": [link("a", "base", "a-1"), link("b", "base", "b-1")]}
+    cfg = reconstruct_sw2urdf_config_from_payload(
+        payload, graph.components, graph.coordinate_systems, [])
+    assert sorted(j["name"] for j in cfg["joints"]) == ["fixed", "fixed_2"]
 
 
 def test_sw2urdf_payload_limits_mirrored_on_axis_flip():
@@ -607,3 +878,55 @@ def test_sw2urdf_compat_refuses_a_graph_without_the_payload():
     graph.sw2urdf_config_xml = None
     with pytest.raises(RuntimeError, match="sw2urdf_compat"):
         build_model(graph, config={"sw2urdf_config": "sw2urdf_compat"})
+
+
+def test_sw2urdf_geometric_tied_assignment_of_collinear_axes_is_ambiguous(capsys):
+    # Two axes on one line, each pair's mate geometry on that line too.  Both ways of giving
+    # the axes to the pairs cost the same (0.2 + 0.2 == 0.3 + 0.1), so step 1 must refuse to
+    # pick one instead of guessing.
+    from sw2robot.exporter.sw2urdf_import.geometric import (
+        reconstruct_sw2urdf_config_geometric,
+    )
+    comps = [
+        _comp("body-1", [0.0, 0.0, 0.0]),
+        _comp("left-1", [0.2, 0.0, 0.1]),
+        _comp("right-1", [0.3, 0.0, 0.1]),
+    ]
+    coords = [_coord("Origin_global", [0.0, 0.0, 0.0])]
+    axes = [
+        _axis("axis_a", [0.0, 0.0, 0.1], [1.0, 0.0, 0.0]),
+        _axis("axis_b", [0.1, 0.0, 0.1], [1.0, 0.0, 0.0]),
+    ]
+    edges = [
+        _edge("body-1", "left-1", [0.2, 0.0, 0.1], [1.0, 0.0, 0.0]),
+        _edge("body-1", "right-1", [0.3, 0.0, 0.1], [1.0, 0.0, 0.0]),
+    ]
+    capsys.readouterr()
+    cfg = reconstruct_sw2urdf_config_geometric(comps, coords, axes, edges, ["body-1"])
+    out = capsys.readouterr().out
+    assert cfg is None
+    assert "geometric step 1 failed" in out
+    assert "ambiguous" in out
+
+
+def test_the_build_log_counts_continuous_joints():
+    from types import SimpleNamespace
+
+    from sw2robot.exporter.model import _joint_type_summary
+
+    joints = [SimpleNamespace(jtype=t) for t in
+              ("continuous", "continuous", "revolute", "fixed")]
+    assert _joint_type_summary(joints) == \
+        "1 revolute, 2 continuous, 0 prismatic, 1 fixed"
+    # without continuous joints the line reads as it always did
+    assert _joint_type_summary(joints[2:]) == \
+        "1 revolute, 0 prismatic, 1 fixed"
+
+
+def test_actuated_joints_only_leaves_an_sw2urdf_joint_alone():
+    # no motor anywhere, yet the configuration's author defined the hip
+    model = build_model(_payload_graph(_payload_xml()),
+                        config={"sw2urdf_config": "auto",
+                                "actuated_joints_only": True})
+    by_name = {j.name: j for j in model.joints}
+    assert by_name["hip_y"].jtype == "revolute"

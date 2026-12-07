@@ -56,7 +56,8 @@ def server(_built_cad, tmp_path):
     shutil.copytree(_built_cad, pkg)
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
     httpd.daemon_threads = True
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
     try:
         r = _get_json(base, f"/api/open?path={pkg}")
@@ -189,7 +190,8 @@ def test_set_limits_reflected_without_rebuild(server):
                          if l.get("name") == TIP_LINK)
     assert after_inertia == tip_inertia
     # joints.yaml persisted the limit (survives re-extract / undo)
-    assert "-0.30000" in _joints_yaml(pkg) and "0.70000" in _joints_yaml(pkg)
+    yml = _joints_yaml(pkg)
+    assert "lower: -0.3\n" in yml and "upper: 0.7\n" in yml
 
 
 def test_set_limits_then_undo(server):
@@ -256,28 +258,27 @@ def test_mass_only_folds_in_merged_view_matching_export(server):
     assert FIXED_JOINT not in {j.get("name") for j in merged.findall("joint")}
 
 
-def test_collapsed_preview_urdf_endpoint_is_preview_only(server):
+def test_variant_preview_urdf_is_rendered_in_memory(server):
     base, pkg = server
+    before = sorted(p.name for p in (pkg / "urdf").iterdir())
 
     r = _get_json(base, "/api/collapsed_preview_urdf")
-    assert r["ok"] is True
-    assert r["preview_only"] is True
-    assert r["rebuilt"] is False
-    assert r["urdf"].endswith(".collapsed-preview.urdf")
-    assert Path(r["path"]).is_file()
-    assert Path(r["path"]).name.startswith(".")
+    assert r["ok"] is True and r["variant"] == "collapsed"
+    assert r["urdf"].endswith(".collapsed.variant-preview.urdf")
+    # served from memory: nothing is written beside the package's URDF
+    assert sorted(p.name for p in (pkg / "urdf").iterdir()) == before
 
     preview = ET.fromstring(_get(base, r["urdf"]))
     normal = _served_urdf(base)
-    assert preview.get("name").endswith("_collapsed_preview")
+    assert preview.get("name") == "fingertip_collapsed"
+    # the fingertip has no sub-assemblies: its variant is the same robot
     assert {l.get("name") for l in preview.findall("link")} == {
         l.get("name") for l in normal.findall("link")}
-    assert (pkg / "urdf" / "fingertip.urdf").is_file()
-    assert not list((pkg / "urdf").glob(
-        ".*.expanded-preview-source.urdf"))
+    assert {j.get("name") for j in preview.findall("joint")} == {
+        j.get("name") for j in normal.findall("joint")}
 
 
-def test_collapsed_preview_urdf_rejects_invalid_joints_yaml(server):
+def test_variant_preview_urdf_rejects_invalid_joints_yaml(server):
     base, pkg = server
     (pkg / "fingertip.joints.yaml").write_text(
         "joints: [unterminated\n", encoding="utf-8")
@@ -288,8 +289,6 @@ def test_collapsed_preview_urdf_rejects_invalid_joints_yaml(server):
     assert caught.value.code == 400
     payload = json.loads(caught.value.read().decode("utf-8"))
     assert "invalid joints.yaml" in payload["error"]
-    assert not list((pkg / "urdf").glob(
-        ".*.expanded-preview-source.urdf"))
 
 
 def test_set_mimic_reflected_without_rebuild(server):
@@ -315,3 +314,14 @@ def test_set_mimic_reflected_without_rebuild(server):
                     {"changes": [{"child": TIP_LINK, "clear": True}]})
     assert code == 200
     assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
+
+
+def test_joint_drives_are_read_from_the_urdf(tmp_path):
+    from sw2robot.editor.webserver import _joint_drives_from_urdf
+    (tmp_path / "r.urdf").write_text(
+        '<robot name="r"><link name="a"/><link name="b"/>'
+        '<joint name="j" type="revolute"><parent link="a"/><child link="b"/>'
+        '<!-- sw2robot-drive: motor; turned by a motor (XL430_1) -->'
+        '</joint></robot>', encoding="utf-8")
+    assert _joint_drives_from_urdf(str(tmp_path), "r.urdf") == {
+        "b": {"drive": "motor", "why": "turned by a motor (XL430_1)"}}

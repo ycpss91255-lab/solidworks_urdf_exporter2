@@ -67,6 +67,7 @@ def _hinge_origin(tmp_path, extra=""):
     cfg = pkg / "joints.yaml"
     cfg.write_text(
         "base: fingertip_front_2\n"
+        "up_axis: y\n"
         "joints:\n"
         "  - parent: fingertip_front_2\n"
         "    child: screwlock_male_hard_jointbase_v4_1\n"

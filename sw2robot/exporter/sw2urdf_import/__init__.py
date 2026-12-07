@@ -14,8 +14,10 @@ and each says loudly why it declined:
     :func:`parse_sw2urdf_payload` + :func:`reconstruct_sw2urdf_config_from_payload`
     read the add-in's own serialized tree.  Nothing is inferred.
 ``naming``
-    :func:`reconstruct_sw2urdf_config` rebuilds from the ``<link>_origin``
-    dialog-default feature names.
+    :func:`reconstruct_sw2urdf_config` recognizes two built-in conventions:
+    the add-in's ``Origin_global``, ``Origin_<joint>``, and ``Axis_<joint>``
+    names and the older ``<link>_origin`` / ``base_origin`` names.
+    Other names require the add-in payload to recover the authored names.
 ``geometric``
     :func:`reconstruct_sw2urdf_config_geometric` matches reference axes to
     mate edges, so no naming convention is needed.
@@ -27,9 +29,10 @@ authored frame, member components), ``root_link`` and ``joints``.
 from .bridge import reconstruct_sw2urdf_config_from_payload
 from .geometric import reconstruct_sw2urdf_config_geometric
 from .naming import detect_sw2urdf_reference_geometry, reconstruct_sw2urdf_config
-from .payload import parse_sw2urdf_payload
+from .payload import component_pid_blobs, parse_sw2urdf_payload
 
 __all__ = [
+    "component_pid_blobs",
     "detect_sw2urdf_reference_geometry",
     "parse_sw2urdf_payload",
     "reconstruct_sw2urdf_config",

@@ -1,0 +1,171 @@
+"""Static checks on .github/workflows/ci.yml for the merge queue.
+
+The ruleset requires a single "ci-summary" check, and pull requests land
+through the merge queue.  For that to work the workflow must:
+
+* run on ``merge_group`` events (otherwise the queue waits forever),
+* have a ``ci-summary`` job that waits for every other job, always runs,
+  and fails when any of them failed or was cancelled (skipped is fine),
+* never cancel a merge-queue run because a newer one started,
+* run no macOS job: the fork does not require (or run) macOS CI (see #40).
+"""
+
+from pathlib import Path
+
+import pytest
+
+yaml = pytest.importorskip("yaml")
+
+CI_YML = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
+SUMMARY = "ci-summary"
+
+
+@pytest.fixture(scope="module")
+def wf():
+    with CI_YML.open(encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def _triggers(wf):
+    # PyYAML (YAML 1.1) loads the bare key ``on`` as the boolean True.
+    trig = wf.get("on", wf.get(True))
+    if isinstance(trig, str):
+        return {trig}
+    if isinstance(trig, list):
+        return set(trig)
+    return set(trig or {})
+
+
+def _summary(wf):
+    jobs = wf.get("jobs") or {}
+    assert SUMMARY in jobs, f"no {SUMMARY!r} job in ci.yml; jobs: {sorted(jobs)}"
+    return jobs[SUMMARY]
+
+
+def _strip_expr(value):
+    text = str(value).strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    return "".join(text.split())
+
+
+def test_triggers_include_merge_group(wf):
+    trig = _triggers(wf)
+    assert "merge_group" in trig, f"merge_group missing from triggers: {sorted(trig)}"
+    assert "pull_request" in trig
+    assert "workflow_dispatch" in trig
+
+
+def test_ci_summary_job_exists(wf):
+    job = _summary(wf)
+    # the ruleset requires the check name "ci-summary"; without a name the
+    # check name falls back to the job id
+    assert job.get("name", SUMMARY) == SUMMARY
+
+
+def test_ci_summary_needs_every_other_job(wf):
+    jobs = wf.get("jobs") or {}
+    job = _summary(wf)
+    needs = job.get("needs") or []
+    if isinstance(needs, str):
+        needs = [needs]
+    expected = set(jobs) - {SUMMARY}
+    assert expected, "ci.yml has no jobs besides ci-summary"
+    assert set(needs) == expected, (
+        f"ci-summary needs {sorted(needs)}, expected every other job "
+        f"{sorted(expected)}"
+    )
+
+
+def _runs_on_values(job):
+    """Every runner label a job can use: plain runs-on plus matrix values."""
+    values = []
+
+    def add(value):
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                add(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                add(item)
+        elif value is not None:
+            values.append(str(value))
+
+    add(job.get("runs-on"))
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if isinstance(matrix, dict):
+        for key, value in matrix.items():
+            if key == "exclude":
+                continue
+            add(value)
+    elif matrix is not None:
+        add(matrix)
+    return values
+
+
+def _is_macos(job):
+    return any("macos" in value.lower() for value in _runs_on_values(job))
+
+
+def test_no_job_runs_on_macos(wf):
+    jobs = wf.get("jobs") or {}
+    offenders = {
+        name: _runs_on_values(job)
+        for name, job in jobs.items()
+        if isinstance(job, dict) and _is_macos(job)
+    }
+    assert not offenders, f"jobs still run on macOS (see #40): {offenders}"
+
+
+def test_ci_summary_does_not_need_macos(wf):
+    jobs = wf.get("jobs") or {}
+    needs = _summary(wf).get("needs") or []
+    if isinstance(needs, str):
+        needs = [needs]
+    assert "test-macos" not in needs, f"ci-summary still needs test-macos: {needs}"
+    macos_needs = [
+        name for name in needs
+        if isinstance(jobs.get(name), dict) and _is_macos(jobs[name])
+    ]
+    assert not macos_needs, f"ci-summary requires macOS jobs: {macos_needs}"
+
+
+def test_ci_summary_runs_always(wf):
+    job = _summary(wf)
+    assert "if" in job, "ci-summary has no 'if'; it would be skipped when a job fails"
+    assert _strip_expr(job["if"]) == "always()"
+
+
+def test_ci_summary_fails_on_failure_or_cancelled(wf):
+    job = _summary(wf)
+    steps = job.get("steps") or []
+    run = "\n".join(str(s.get("run", "")) for s in steps if isinstance(s, dict))
+    assert run.strip(), "ci-summary has no run step"
+    assert "failure" in run, "ci-summary does not check for failed jobs"
+    assert "cancelled" in run, "ci-summary does not check for cancelled jobs"
+    assert "toJSON(needs)" in run or "needs." in run, (
+        "ci-summary does not read the results of its needs"
+    )
+    # a skipped job (e.g. a path-filtered one) must not fail the summary
+    failing_lines = [
+        line for line in run.splitlines() if "failure" in line or "cancelled" in line
+    ]
+    for line in failing_lines:
+        assert "skipped" not in line, f"ci-summary treats skipped as failure: {line!r}"
+
+
+def test_queue_runs_are_not_cancelled(wf):
+    conc = wf.get("concurrency")
+    if conc is None or isinstance(conc, str):
+        return  # no cancel-in-progress at all
+    cancel = conc.get("cancel-in-progress")
+    if cancel is None:
+        return
+    assert cancel is not True, (
+        "concurrency.cancel-in-progress is literally true, so a newer run "
+        "cancels a running merge-queue run"
+    )
+    if isinstance(cancel, str):  # literal false is fine as well
+        assert "pull_request" in cancel, (
+            f"cancel-in-progress {cancel!r} is not limited to pull_request events"
+        )

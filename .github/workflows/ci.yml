@@ -1,12 +1,15 @@
 name: CI
 
-# Runs on every PR (and on demand), so problems are caught BEFORE a release
-# tag is cut (the release workflow only runs on a vX.Y.Z tag, so without
-# this the PyInstaller freeze would fail at release time with no warning).
+# Runs on every PR, on every merge-queue entry (merge_group) and on demand,
+# so problems are caught BEFORE a release tag is cut (the release workflow
+# only runs on a vX.Y.Z tag, so without this the PyInstaller freeze would
+# fail at release time with no warning).
 #
-# PR-only on purpose: everything lands via the bump-version PR flow, so a
-# push to main is always a just-tested merge -- re-running CI on that push
-# is pure duplication.  workflow_dispatch is kept for manual main runs.
+# Pushes to main are not built on purpose: everything lands through the
+# merge queue, which already tested the exact merge result, so re-running
+# CI on that push is pure duplication.  workflow_dispatch is kept for
+# manual main runs.  The merge-queue ruleset requires the single check
+# "ci-summary" (last job below).
 #
 #   lint        -- ruff (bug-focused rule set; config in pyproject.toml)
 #   test        -- the pytest suite (Linux, no SolidWorks needed)
@@ -19,6 +22,7 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -26,7 +30,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -41,7 +45,7 @@ jobs:
   # NOTE: this job's check is named exactly "pytest" and is a required check in
   # branch protection -- do NOT rename it or put it behind a matrix (a matrix
   # renames the checks to "pytest (ubuntu-latest)" etc., which the required
-  # "pytest" gate would then wait for forever).  macOS lives in a SEPARATE job.
+  # "pytest" gate would then wait for forever).  Other platforms live in SEPARATE jobs.
   test:
     name: pytest
     runs-on: ubuntu-latest
@@ -53,9 +57,13 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Install
         run: |
-          python -m pip install --upgrade pip
           # ui    -> skrobot (loads the exported URDF + resolves package:// meshes)
           # test  -> catkin_pkg (validates the exported package.xml)
           # coacd -> exercise the REAL convex-decomposition wheel (the smoke test
@@ -66,39 +74,18 @@ jobs:
           # step  -> build123d + python-fcl: the STEP importer
           #          (test_import_step.py) and the code-CAD path of
           #          GraphBuilder (test_graph_builder.py)
-          pip install ".[ui,test,coacd,mcp,sim,step]"
+          uv pip install --system ".[ui,test,coacd,mcp,sim,step]"
 
       - name: Run tests
         # the extras installed above must import: a broken wheel fails the
         # job instead of quietly skipping the MCP and simulation tests
         env:
           SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl
-        run: pytest -q
+        run: pytest -q -n auto
 
-  # Separate (non-required) job so the cross-platform coacd/python-fcl wheels are
-  # exercised on macOS without touching the required "pytest" check name above.
-  test-macos:
-    name: pytest (macOS)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install ".[ui,test,coacd]"
-
-      - name: Run tests
-        run: pytest -q
-
-  # Separate (non-required) job, like macOS: the Win32-only tests (named mutexes,
-  # SLDWORKS.exe launch/stop in tests/test_sw_dedicated.py) are skipped on Linux
-  # and macOS, so without this they never ran in CI. No SolidWorks on the runner:
+  # Separate job: the Win32-only tests (named mutexes,
+  # SLDWORKS.exe launch/stop in tests/test_sw_dedicated.py) are skipped on Linux,
+  # so without this they never ran in CI. No SolidWorks on the runner:
   # the SolidWorks-backed tests skip themselves.
   test-windows:
     name: pytest (Windows)
@@ -111,13 +98,17 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Install
         run: |
-          python -m pip install --upgrade pip
-          pip install ".[ui,test,coacd]"
+          uv pip install --system ".[ui,test,coacd]"
 
       - name: Run tests
-        run: pytest -q -rs
+        run: pytest -q -rs -n auto --durations=25
 
   build-check:
     name: PyInstaller freeze (x64)
@@ -130,13 +121,17 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Install build dependencies
         run: |
-          python -m pip install --upgrade pip
           # the exe is the full-feature build, so install the same optional extras
           # it bundles ([ui] = skrobot/fcl, [coacd]); trimesh[easy] (core) already
           # pulls the pycollada/scipy/networkx mesh backends the freeze needs.
-          pip install ".[ui,coacd]" pyinstaller
+          uv pip install --system ".[ui,coacd]" pyinstaller
 
       - name: Freeze the web editor .exe (no release)
         run: |
@@ -157,6 +152,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -170,8 +170,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install ".[ui]"
+          uv pip install --system ".[ui]"
 
       - name: Build the fingertip example into a URDF package
         run: |
@@ -204,10 +203,96 @@ jobs:
           E2E_SMOKE: '1'
         run: node run.mjs http://localhost:8090
 
+      # The focused scripts run.mjs does not cover are in the e2e-focused job,
+      # in parallel with this one.
+
+      # fingertip has no CAD sub-assemblies, so the sub-assembly view (tree
+      # panel vs collapse-preview card) runs against a copy of jefy, which
+      # does, served on a second port.
+      - name: Build and serve the jefy example (sub-assemblies)
+        run: |
+          cp -r examples/jefy "$RUNNER_TEMP/jefy"
+          python -m sw2robot.exporter.build "$RUNNER_TEMP/jefy" \
+            --config "$RUNNER_TEMP/jefy/jefy.joints.yaml"
+          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/jefy" \
+            --port 8093 > server-jefy.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8093/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-jefy.log; exit 1
+
+      - name: Run the sub-assembly view e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+        run: node verify_subassembly_ui.mjs http://localhost:8093
+
+      - name: Server log (on failure)
+        if: failure()
+        run: |
+          cat server.log
+          cat server-jefy.log 2>/dev/null || true
+
+  # Split out of the e2e job so the two run side by side (~1 min each instead
+  # of ~2 min in a row).  Same fixture, server, Chrome and flags as e2e.
+  e2e-focused:
+    name: web e2e -- focused scripts (puppeteer)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Install Python dependencies
+        run: |
+          uv pip install --system ".[ui]"
+
+      - name: Build the fingertip example into a URDF package
+        run: |
+          python -m sw2robot.exporter.build examples/fingertip \
+            --config examples/fingertip/fingertip.joints.yaml
+
+      - name: Start the web editor server
+        run: |
+          nohup python -m sw2robot.editor.webserver examples/fingertip --port 8090 \
+            > server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8090/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server.log; exit 1
+
+      - name: Install e2e dependencies
+        working-directory: tests/e2e
+        run: npm install
+
       # run.mjs does not touch the op-log / replay / recording / frame-only
-      # paths.  Those live in focused scripts next to it that nothing ever
-      # ran, so they have been guarding nothing on pull requests.  They need
-      # no extra setup: same server, same Chrome, same flags.
+      # paths.  Those live in focused scripts next to it.
       #
       # The other three scripts in that directory stay out for now:
       # verify_bulk_types, verify_shiftclick and verify_type_optimistic
@@ -227,6 +312,8 @@ jobs:
           node verify_replay.mjs    http://localhost:8090
           node verify_jointrec.mjs  http://localhost:8090
           node verify_mirrorlimb.mjs http://localhost:8090
+          node verify_variant_export.mjs http://localhost:8090
+          node verify_collision.mjs http://localhost:8090
           # LAST on purpose: proving the bare 'f' shortcut still works POSTs
           # /api/set_axis, which edits the served URDF.  The script flips back
           # when the count is odd, but keeping it after the others means no
@@ -248,6 +335,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -263,8 +355,7 @@ jobs:
         # no [ui]/mesh deps: the fixture is a box-geometry URDF (no meshes), so
         # the viewer renders it without the glb converter
         run: |
-          python -m pip install --upgrade pip
-          pip install .
+          uv pip install --system .
 
       - name: Start the web editor on the box URDF fixture (URDF-input mode)
         run: |
@@ -308,12 +399,16 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
       - name: Install
         run: |
-          python -m pip install --upgrade pip
           # trimesh[easy] (a core dep) pulls the .dae writer (pycollada) plus the
           # scipy/networkx mesh-processing deps the converter needs.
-          pip install .
+          uv pip install --system .
 
       - name: Build ROS 1 + ROS 2 <name>_description packages from the example
         run: |
@@ -321,6 +416,15 @@ jobs:
           for ver in 1 2; do
             rm -rf work && cp -r examples/fingertip work
             flag=$([ "$ver" = 2 ] && echo --ros2 || echo --ros-pkg)
+            # Gazebo sensors (ROS 2 only): an IMU on the moving link and a
+            # contact sensor on the fixed one Gazebo lumps into base_link;
+            # the ros2-gz-sim job checks both
+            if [ "$ver" = 2 ]; then
+              printf '%s\n' 'gazebo_sensors:' \
+                '  - {name: fingertip_imu, type: imu, link: fingertip_back_1}' \
+                '  - {name: front_contact, type: contact, link: fingertip_front_2}' \
+                >> work/fingertip.joints.yaml
+            fi
             python -m sw2robot.exporter.build work \
               --config work/fingertip.joints.yaml "$flag"
             # build() writes <name>_description next to the package dir (here ./)
@@ -430,7 +534,8 @@ jobs:
             "{trajectory: {joint_names: [$joint], points: [{positions: [0.3], time_from_start: {sec: 1}}]}}" \
             | tee /tmp/goal.log
           grep -q SUCCEEDED /tmp/goal.log
-          ros2 topic echo --once /joint_states > /tmp/js.txt
+          # a lost-message report would land in the parsed output
+          ros2 topic echo --once --no-lost-messages /joint_states > /tmp/js.txt
           cat /tmp/js.txt
           pos=$(sed -n '/^position:/,/^[a-z]/p' /tmp/js.txt | grep -oE -- '-?[0-9]+\.?[0-9]*(e-?[0-9]+)?' | head -1)
           echo "joint position after the goal: $pos"
@@ -472,7 +577,7 @@ jobs:
           colcon build
           test -f install/fingertip_description/share/fingertip_description/launch/gz_sim.launch.py
 
-      - name: headless gz sim, controllers active, joint follows a trajectory
+      - name: headless gz sim, controllers active, joint follows a trajectory, sensors publish
         shell: bash
         run: |
           set -e
@@ -500,9 +605,32 @@ jobs:
             "{trajectory: {joint_names: [$joint], points: [{positions: [0.3], time_from_start: {sec: 2}}]}}" \
             | tee /tmp/goal.log
           grep -q SUCCEEDED /tmp/goal.log
-          ros2 topic echo --once /joint_states > /tmp/js.txt
+          # a lost-message report would land in the parsed output
+          ros2 topic echo --once --no-lost-messages /joint_states > /tmp/js.txt
           cat /tmp/js.txt
           pos=$(sed -n '/^position:/,/^[a-z]/p' /tmp/js.txt | grep -oE -- '-?[0-9]+\.?[0-9]*(e-?[0-9]+)?' | head -1)
           echo "joint position after the goal: $pos"
           # simulated physics: close, not exact as with mock hardware
           python3 -c "import sys; sys.exit(abs(float('$pos') - 0.3) > 0.05)"
+          # the IMU reads gravity through the bridge, and the contact sensor
+          # names a collision Gazebo really has
+          .github/scripts/gz-sensor-check.sh "$share" fingertip_description
+
+  # ci-summary is the single check the merge-queue ruleset requires.
+  # Add every new job to `needs` below. tests/test_ci_workflow.py enforces this.
+  ci-summary:
+    name: ci-summary
+    if: always()
+    needs: [lint, test, test-windows, build-check, e2e, e2e-focused, e2e-urdf, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any needed job failed or was cancelled
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          # NEEDS contains the job results from toJSON(needs).
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if echo "$NEEDS" | jq -e '[.[] | .result] | any(. == "failure" or . == "cancelled")' >/dev/null; then
+            echo "::error::a required CI job failed or was cancelled"
+            exit 1
+          fi

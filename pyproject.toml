@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sw2robot"
-version = "0.5.8"
+version = "0.5.12"
 description = "SolidWorks assembly -> URDF exporter with a browser-based editor"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -28,6 +28,7 @@ classifiers = [
     "Topic :: Multimedia :: Graphics :: 3D Modeling",
 ]
 dependencies = [
+    "anyascii",  # transliterate non-ASCII CAD names for readable link/mesh names (ISC)
     "numpy>=2",
     # trimesh core + the backends its [easy] extra pulls, listed EXPLICITLY
     # instead of as `trimesh[easy]` so we can drop exactly ONE of them --
@@ -35,7 +36,9 @@ dependencies = [
     # embreex is just an optional ray/mesh accelerator; trimesh runs without it,
     # so linux-arm64 loses nothing user-visible.  This mirrors trimesh 4.x's
     # [easy] set; keep it in sync when bumping trimesh (see release.yml arm job).
-    "trimesh>=3.9",
+    # 4.4.9 is the oldest release the test suite passes on: older ones use
+    # ndarray.ptp (gone in numpy 2) or lack Scene.to_geometry.
+    "trimesh>=4.4.9",
     "colorlog",
     "manifold3d>=2.3.0",
     "charset-normalizer",
@@ -67,7 +70,7 @@ dependencies = [
     # zero-volume stamped part, a perfectly flat sheet) so a real robot fails to
     # compile in MuJoCo, and has neither joint_damping='backemf' nor
     # home_base_height='auto', which sw2robot asks it for by name.
-    "scikit-robot>=0.4.25",
+    "scikit-robot>=0.4.27",
     # only the EXTRACT step (driving SolidWorks COM) needs this, and only on Windows
     "pywin32>=306; sys_platform == 'win32'",
 ]
@@ -114,6 +117,8 @@ step = [
 test = [
     "catkin_pkg",
     "pytest",
+    # `pytest -n auto` in CI: the suite is ~1100 independent tests
+    "pytest-xdist",
     "packaging",
     # validates graph.json against graph.schema.json (test_graph_schema.py)
     "jsonschema",
@@ -134,8 +139,9 @@ sw2robot-check = "sw2robot.exporter.check:main"  # graph/model findings (--json)
 sw2robot-sim = "sw2robot.exporter.sim_check:main"  # run an MJCF (needs [sim])
 sw2robot-mcp = "sw2robot.mcp_server:main"      # MCP tools (needs [mcp])
 sw2robot-solidworks = "sw2robot.exporter.swinstance:main"  # one SolidWorks per runner
+sw2robot-pack = "sw2robot.exporter.pack:main"  # copy an assembly + its references into one folder
 sw2robot-import-step = "sw2robot.exporter.import_step:main"  # STEP -> package (needs [step])
-sw2robot-scrub = "sw2robot.exporter.sw_metadata:main"  # find / mask personal metadata in .SLD* files
+sw2robot-scrub = "sw2robot.exporter.sw_metadata:main"  # find / mask personal metadata in .SLD* / .3dxml files
 
 # hatchling's default sdist sweeps in every non-gitignored path in the repo --
 # INCLUDING untracked scratch directories.  A local docs/ tree took the sdist

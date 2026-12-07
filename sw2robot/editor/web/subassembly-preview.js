@@ -2,17 +2,18 @@ import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
-import { packageState } from './state.js';
+import { packageState, treeState } from './state.js';
 import {
   applyCollapsedPreviewChoices, bindCollapsedJointAxisChoices,
-  bindSubassemblyDriverJointChoices, bindSubassemblyFrameChoices,
-  bindSubassemblyParentChoices, collapsedJointAxisChoicesHtml,
-  dockPanelBelowViews, driverJointChoicesHtml, htmlEsc, parentChoicesHtml,
-  subassemblyFrameChoicesHtml, subassemblyFrameSummaryHtml,
-  validationIssuesHtml,
+  bindJointTypeChoices, bindSubassemblyDriverJointChoices,
+  bindSubassemblyFrameChoices, bindSubassemblyParentChoices,
+  cardNames, collapsedJointAxisChoicesHtml, detailsHtml, dockPanelBelowViews,
+  driverJointChoicesHtml, edgeHtml, edgeText, htmlEsc, jointTypeChoicesHtml,
+  nameHtml, optionHtml, parentChoicesHtml, shortName,
+  subassemblyFrameChoicesHtml, validationIssuesHtml, variantQuery, withVariant,
 } from './subassembly-choices.js';
 import { buildJointRows, effectiveTreeViewMode } from './tree.js';
-export function cycleBreakChoicesHtml(cycleChoices) {
+function cycleBreakChoicesHtml(cycleChoices, nm) {
   const choices = (cycleChoices || []).filter(c =>
     (c.candidates || []).length || c.selected_source_joint);
   if (!choices.length) { return ''; }
@@ -29,29 +30,32 @@ export function cycleBreakChoicesHtml(cycleChoices) {
         return true;
       }).map(j => {
         const source = j.source_joint || j.joint || '';
-        const edge = j.parent && j.child
-          ? `${j.parent} → ${j.child}` : source;
-        return `<option value="${htmlEsc(source)}"` +
-          `${selected === source ? ' selected' : ''}>` +
-          `drop: ${htmlEsc(edge)}</option>`;
+        const label = j.parent && j.child
+          ? edgeText(nm, j.parent, j.child) : shortName(nm, source);
+        const full = j.parent && j.child
+          ? `${j.parent} → ${j.child}\n${source}` : source;
+        return optionHtml(source, `drop: ${label}`, `drop: ${full}`,
+          selected === source);
       })).join('');
-    const path = stale
-      ? `<div style="color:#d6c18c">${t('subasm.cycleBreakStale')}</div>`
-      : `<div style="color:#6b7480">links: ` +
-        `${(c.links || []).map(htmlEsc).join(' → ')}</div>`;
+    // a stale saved drop needs attention, so it stays in view
+    const stalePath = stale
+      ? `<div style="color:#d6c18c">${t('subasm.cycleBreakStale')}</div>` : '';
+    const path = stale ? '' : `<div style="color:#6b7480">links: ` +
+      `${(c.links || []).map(l => nameHtml(nm, l)).join(' → ')}</div>`;
     const joints = (c.candidates || []).map(j => {
       const source = j.source_joint || j.joint || '';
-      const edge = j.parent && j.child ? `${j.parent} → ${j.child}` : '';
-      return `<div style="color:#6b7480">${htmlEsc(source)}` +
-        `${edge ? `: ${htmlEsc(edge)}` : ''}</div>`;
+      const edge = j.parent && j.child ? edgeHtml(nm, j.parent, j.child) : '';
+      return `<div style="color:#6b7480">${nameHtml(nm, source)}` +
+        `${edge ? `: ${edge}` : ''}</div>`;
     }).join('');
-    return `<div style="display:grid;grid-template-columns:minmax(80px,0.6fr) ` +
-      `minmax(150px,1.8fr);gap:6px;align-items:start;margin-top:5px">` +
+    return `<div class="subasm-grid" style="display:grid;` +
+      `grid-template-columns:minmax(0,0.6fr) minmax(0,1.8fr);` +
+      `gap:6px;align-items:start;margin-top:5px">` +
       `<div><div style="color:#cfe3ff">${stale ? 'saved drop' : `cycle ${i + 1}`}</div>` +
-      path + `</div>` +
+      stalePath + `</div>` +
       `<div><select class="subasm-cycle-break-choice" ` +
       `data-prev="${htmlEsc(selected)}">` + opts +
-      `</select>${joints}</div></div>`;
+      `</select>${detailsHtml(path + joints)}</div></div>`;
   }).join('');
   return `<div style="border:1px solid #5a3940;background:#271e22;` +
     `border-radius:4px;padding:6px 8px;margin:8px 0;font-size:11px">` +
@@ -71,39 +75,26 @@ async function setSubassemblyCycleBreakChoice(sourceJoint, previousSourceJoint, 
     const resp = await fetch('/api/set_subassembly_cycle_break', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(withVariant({
         source_joint: sourceJoint,
         previous_source_joint: previousSourceJoint,
         drop: !!sourceJoint,
-      }) });
+      })) });
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('subasm.cycleBreakSetOk', { sourceJoint: target || label }), 'ok');
     refreshHistory();
-    if (ov) {
-      await openSubassemblyPreview(ov);
-    } else {
-      document.querySelectorAll('.subasm-cycle-break-choice')
-        .forEach(x => { x.disabled = false; });
-    }
+    await openSubassemblyPreview(ov);
     if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
       buildJointRows(viewer.robot);
     }
   } catch (e) {
     log(t('subasm.cycleBreakSetFail', { e: e.message ?? e }), 'err');
-    if (ov) {
-      await openSubassemblyPreview(ov);
-    } else {
-      document.querySelectorAll('.subasm-cycle-break-choice')
-        .forEach(x => { x.disabled = false; });
-      if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-        buildJointRows(viewer.robot);
-      }
-    }
+    await openSubassemblyPreview(ov);
   }
 }
 
-export function bindSubassemblyCycleBreakChoices(root, ov) {
+function bindSubassemblyCycleBreakChoices(root, ov) {
   root.querySelectorAll('.subasm-cycle-break-choice').forEach(sel => {
     sel.addEventListener('change', () => {
       const sourceJoint = sel.value;
@@ -119,12 +110,12 @@ async function loadCollapsedPreviewRobot() {
   if (!packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
   log(t('subasm.previewRobotLoading'));
   try {
-    const resp = await fetch('/api/collapsed_preview_urdf');
+    const resp = await fetch('/api/collapsed_preview_urdf' + variantQuery());
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     loadRobot({
       ...packageState.currentInfo,
-      name: `${packageState.currentInfo.name} collapsed preview`,
+      name: `${packageState.currentInfo.name} [${r.variant}]`,
       urdf: r.urdf,
     }, {
       keepPose: false,
@@ -132,12 +123,6 @@ async function loadCollapsedPreviewRobot() {
       followCamera: true,
       restoreAngles: {},
     });
-    const meshIssues = (r.mesh_report || []).filter(x =>
-      Number(x.missing_count || 0) || Number(x.visuals || 0) === 0);
-    for (const issue of meshIssues.slice(0, 5)) {
-      log(`collapsed mesh: ${issue.link} visuals=${issue.visuals} ` +
-          `missing=${issue.missing_count}`, 'wrn');
-    }
     log(t('subasm.previewRobotOk'), 'ok');
   } catch (e) {
     log(t('subasm.previewRobotFail', { e: e.message ?? e }), 'err');
@@ -148,6 +133,47 @@ function loadNormalRobot() {
   if (!packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
   loadRobot(packageState.currentInfo, { keepPose: false });
   log(t('subasm.normalRobotOk'), 'ok');
+}
+
+// the build variant the panel edits: one of the config's `variants:`, or a
+// new name (it is saved on the first change)
+function variantPickerHtml(r) {
+  const names = r.variants || [];
+  const opts = names.map(n => `<option value="${htmlEsc(n)}"` +
+    `${n === r.variant ? ' selected' : ''}>${htmlEsc(n)}</option>`).join('');
+  return `<div style="display:flex;gap:6px;align-items:center;` +
+    `margin-bottom:8px;font-size:12px">` +
+    `<span style="color:#cfe3ff">${htmlEsc(t('subasm.variantLabel'))}</span>` +
+    `<select class="subasm-variant">${opts}</select>` +
+    `<button class="subasm-variant-new">${htmlEsc(t('subasm.variantNew'))}` +
+    `</button></div>`;
+}
+
+// the tree panel's sub-assembly view shows the variant the card edits, so a
+// switch re-renders both
+async function switchVariant(name, ov) {
+  const prev = treeState.variant;
+  treeState.variant = name;
+  if (!await openSubassemblyList(ov)) {
+    // refused (e.g. a name whose packages would take another's): stay on
+    // the variant the panel was editing
+    treeState.variant = prev;
+    return;
+  }
+  if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
+    buildJointRows(viewer.robot);
+  }
+}
+
+function bindVariantPicker(card, ov) {
+  card.querySelector('.subasm-variant')?.addEventListener('change', e => {
+    switchVariant(e.target.value, ov);
+  });
+  card.querySelector('.subasm-variant-new')?.addEventListener('click', () => {
+    const name = (prompt(t('subasm.variantNewPrompt')) || '').trim();
+    if (!name) { return; }
+    switchVariant(name, ov);
+  });
 }
 
 function pathBase(p) {
@@ -168,7 +194,7 @@ async function setSubassemblyMode(name, mode, ov) {
     const resp = await fetch('/api/set_subassembly_mode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, mode }) });
+      body: JSON.stringify(withVariant({ name, mode })) });
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('subasm.setPreviewOk', { name, mode }), 'ok');
@@ -183,24 +209,27 @@ async function setSubassemblyMode(name, mode, ov) {
   }
 }
 
+// resolves true when the card was drawn, false when the server refused
 export async function openSubassemblyList(ov) {
-  if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
+  if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return false; }
   document.getElementById('masslist')?.remove();
   if (!ov) { document.getElementById('renamelist')?.remove(); }
   const owned = ov || document.createElement('div');
   owned.id = 'renamelist';
   dockPanelBelowViews(owned);
   try {
-    const resp = await fetch('/api/subassemblies');
+    const resp = await fetch('/api/subassemblies' + variantQuery());
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+    if (r.variant) { treeState.variant = r.variant; }
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card subasm-card';
+    card.dataset.subasmView = 'list';
     let html =
       '<div style="font-size:14px;margin-bottom:2px;color:#9fe0a8">' +
       t('subasm.title') + '</div>' +
       '<div style="font-size:11px;color:#8a93a3;margin-bottom:8px">' +
-      t('subasm.help') + '</div>';
+      t('subasm.help') + '</div>' + variantPickerHtml(r);
     const rows = r.subassemblies || [];
     if (r.mode === 'urdf') {
       html += '<div style="color:#d6b36b">' + t('subasm.urdfMode') + '</div>';
@@ -249,6 +278,7 @@ export async function openSubassemblyList(ov) {
     bar.append(preview, close);
     card.appendChild(bar);
     owned.replaceChildren(card);
+    bindVariantPicker(card, owned);
     card.querySelectorAll('.subasm-mode').forEach(sel => {
       sel.addEventListener('change', () => {
         const name = sel.dataset.name;
@@ -261,25 +291,42 @@ export async function openSubassemblyList(ov) {
       (document.getElementById('viewer').parentElement || document.body)
         .appendChild(owned);
     }
+    return true;
   } catch (e) {
     log(t('subasm.fail', { e: e.message ?? e }), 'err');
+    return false;
   }
 }
 
+// undo / redo can change what the open card shows (a mode, parent, frame or
+// variant edit), so re-fetch the card that is open; none open, nothing to do
+function refreshOpenSubassemblyCard() {
+  const owned = document.getElementById('renamelist');
+  const view = owned?.querySelector('.subasm-card')?.dataset.subasmView;
+  if (view === 'list') { openSubassemblyList(owned); }
+  if (view === 'preview') { openSubassemblyPreview(owned); }
+}
+treeState.refreshSubasmCard = refreshOpenSubassemblyCard;
+
 export async function openSubassemblyPreview(ov, preparedPayload = null) {
   if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
+  if (!ov) { document.getElementById('masslist')?.remove(); }
   const owned = ov || document.getElementById('renamelist') ||
     document.createElement('div');
   owned.id = 'renamelist';
+  dockPanelBelowViews(owned);
   try {
     let r = preparedPayload;
     if (!r) {
-      const resp = await fetch('/api/collapse_preview');
+      const resp = await fetch('/api/collapse_preview' + variantQuery());
       r = await resp.json();
       if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     }
+    if (r.variant) { treeState.variant = r.variant; }
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card subasm-card';
+    card.dataset.subasmView = 'preview';
+    const nm = cardNames(r);
     const cc = r.canonical_counts || {};
     const pc = r.preview_counts || {};
     let html =
@@ -292,12 +339,13 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
         cl: cc.links ?? 0, cj: cc.joints ?? 0,
         pl: pc.links ?? 0, pj: pc.joints ?? 0,
       }) + '</div>' +
-      validationIssuesHtml(r.validation) +
-      parentChoicesHtml(r.parent_choices) +
-      subassemblyFrameChoicesHtml(r.frame_choices) +
-      driverJointChoicesHtml(r.driver_joint_choices) +
-      collapsedJointAxisChoicesHtml(r.joint_axis_choices) +
-      cycleBreakChoicesHtml(r.cycle_break_choices);
+      validationIssuesHtml(r.validation, nm) +
+      parentChoicesHtml(r.parent_choices, nm) +
+      subassemblyFrameChoicesHtml(r.frame_choices, nm) +
+      driverJointChoicesHtml(r.driver_joint_choices, nm) +
+      collapsedJointAxisChoicesHtml(r.joint_axis_choices, nm) +
+      jointTypeChoicesHtml(r.joint_type_choices, nm) +
+      cycleBreakChoicesHtml(r.cycle_break_choices, nm);
     const rows = r.collapsed_subassemblies || [];
     if (!rows.length) {
       html += '<div style="color:#8a93a3">' + t('subasm.previewNone') + '</div>';
@@ -306,44 +354,23 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
         t('subasm.thName') + '</th><th>' + t('subasm.thLink') +
         '</th><th>' + t('subasm.thMembers') + '</th><th>' +
         t('subasm.thDropped') + '</th><th>' +
-        t('subasm.thOrigin') + '</th><th>' +
         t('subasm.thMode') + '</th></tr></thead><tbody>';
       for (const s of rows) {
         html += `<tr title="${htmlEsc(s.reason)}">` +
-          `<td>${htmlEsc(s.name)}</td>` +
-          `<td style="color:#cfe3ff">${htmlEsc(s.link_name)}</td>` +
+          `<td>${nameHtml(nm, s.name)}</td>` +
+          `<td style="color:#cfe3ff">${nameHtml(nm, s.link_name)}</td>` +
           `<td>${s.member_links?.length ?? 0}</td>` +
           `<td>${s.internal_joints?.length ?? 0}</td>` +
-          `<td>${subassemblyFrameSummaryHtml(s)}</td>` +
           `<td>${subasmOverrideLabel(s.override)}</td></tr>`;
-      }
-      html += '</tbody></table>';
-    }
-    const treeRows = r.tree_rows || [];
-    if (treeRows.length) {
-      html += '<div style="font-size:13px;margin:12px 0 4px;color:#9fe0a8">' +
-        t('subasm.previewTreeTitle') + '</div>' +
-        '<table class="rntable"><thead><tr><th>' +
-        t('subasm.thTreeLink') + '</th><th>' + t('subasm.thTreeJoint') +
-        '</th><th>' + t('rename.thType') + '</th></tr></thead><tbody>';
-      for (const row of treeRows) {
-        const indent = Math.max(0, Number(row.depth || 0)) * 14;
-        const marker = row.root ? '⌂' : '·';
-        const collapsed = row.collapsed
-          ? ` <span style="color:#d6b36b">(${t('subasm.collapsedTag')})</span>`
-          : '';
-        html += `<tr><td><span style="display:inline-block;margin-left:${indent}px">` +
-          `${marker} ${htmlEsc(row.link)}${collapsed}</span></td>` +
-          `<td>${htmlEsc(row.joint || '')}</td>` +
-          `<td>${htmlEsc(row.joint_type || '')}</td></tr>`;
       }
       html += '</tbody></table>';
     }
     card.innerHTML = html;
     bindSubassemblyParentChoices(card, owned);
-    bindSubassemblyFrameChoices(card, r.frame_choices);
+    bindSubassemblyFrameChoices(card, r.frame_choices, nm);
     bindSubassemblyDriverJointChoices(card);
-    bindCollapsedJointAxisChoices(card, r.joint_axis_choices);
+    bindCollapsedJointAxisChoices(card, r.joint_axis_choices, nm);
+    bindJointTypeChoices(card);
     bindSubassemblyCycleBreakChoices(card, owned);
     const bar = document.createElement('div');
     bar.style.cssText = 'display:flex;gap:8px;margin-top:10px';
@@ -373,6 +400,12 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
     if (!owned.parentElement) {
       (document.getElementById('viewer').parentElement || document.body)
         .appendChild(owned);
+    }
+    // the card holds the decisions; the collapsed tree they produce is shown
+    // in the tree panel, so bring that into its sub-assembly view
+    if (treeState.treeViewMode !== 'subassembly') {
+      treeState.treeViewMode = 'subassembly';
+      if (viewer.robot) { buildJointRows(viewer.robot); }
     }
   } catch (e) {
     log(t('subasm.fail', { e: e.message ?? e }), 'err');

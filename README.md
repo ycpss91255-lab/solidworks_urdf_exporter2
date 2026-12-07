@@ -253,6 +253,9 @@ Everything below edits the package server-side and rebuilds the URDF in place
 - **Root frame** — rotate the root about its current axes or type exact numbers;
   or click a face to **align the root** to it (origin = face center). Written as
   `root_rpy` / `root_xyz` in `joints.yaml`.
+  Set `up_axis: y` to keep the CAD frame before these offsets, or use the default
+  `up_axis: z` to turn SolidWorks Y-up into URDF Z-up (SW2URDF configs default
+  to `y` to preserve their authored frames).
 - **⊕ Port (end-coords)** — click a face to drop a named, coordinate-only link
   there with **+Z = the face normal**, then nudge it with the gizmo
   (`g` move / `r` rotate) and **Place**. Handy for end-effector, sensor, or
@@ -271,6 +274,20 @@ Everything below edits the package server-side and rebuilds the URDF in place
   from. Turn it off or pick a subset with `coordinate_system_links: off | all |
   [<name>, ...]` in `joints.yaml`; the default skips frames an embedded SW2URDF
   config already uses as link origins.
+
+**Build variants** — the **sub-assemblies** panel turns CAD sub-assemblies
+into single links of a variant robot (see *Build variants* under Use): choose
+which sub-assemblies collapse, each link's parent, origin frame, boundary joint,
+axis, joint type and limits, and preview the variant robot. The settings are
+saved under `variants:` in `joints.yaml`; the normal robot is untouched.
+
+**Collision geometry** — the link panel's *Collision* section picks the link's
+collision source (CAD mesh / convex hull / CoACD / a mesh file / none) and
+adds box, cylinder, sphere and capsule primitives that replace or add to it:
+move / rotate / resize them with a gizmo or exact numbers, copy them along a
+line or round an axis, or fit spheres / a capsule chain to the link (or a
+picked region of it). Saved under `collision:` in `joints.yaml` (see
+*Collision geometry per link* under Use); **⬭ prims** shows every link's.
 
 **Authoring aids** — live self-collision highlight as you drag a joint, an
 **auto joint-limit** sweep, per-link materials/densities, a `tf` view (frame
@@ -378,6 +395,19 @@ the same size: folders in paths (drive and file name kept, so assemblies still
 find their parts next to them), the account names, summary fields and
 custom-property values. Dates are reported, not changed. Run it as the last
 step: saving in SolidWorks again writes the current account and folder back.
+
+A folder run also picks up an extracted package's `graph.json` (absolute CAD
+paths), its `meshes/cache_manifest.json` (the part file and texture images
+each cached mesh came from) and its `meshes/*.3dxml`, whose `<Header><Author>`
+holds the Windows account of whoever exported them. A cleaned manifest keeps
+each mesh's configuration, so the mesh cache still reuses untextured meshes;
+a mesh whose texture image paths were masked is exported again on the next
+extract. In a `.3dxml` the author, absolute paths and
+`--term` strings are masked in the XML entries; entry names, order, timestamps
+and compression are kept, and the geometry entries are copied byte for byte.
+A `--term` is masked in file names too (`lid_krs_2.3dxml` with `--term krs`
+is written as `lid_____2.3dxml`), as `graph.json` and the assemblies name the
+files once cleaned; two files that would get one name are refused.
 
 **Open the browser editor** on an already-extracted package (no SolidWorks
 needed — a sample is included):
@@ -504,6 +534,198 @@ convert the package with scikit-robot's `urdf_to_usd` instead (it binds a
 as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
+**Build variants: sub-assemblies as single links.** A robot assembled from
+CAD modules (a servo with its bracket, a leg) is often wanted twice: once with
+every part, and once with each module as one rigid link. A *variant* is that
+second robot, built from the same model: every sub-assembly is expanded, the
+links of each collapsed sub-assembly are folded into one link named after it
+(visuals, collisions and inertials combined by skrobot's `merge_fixed_links`,
+so the total mass is unchanged), and the joints between them are the expanded
+model's own joints. When a module is only screwed onto a servo horn, the servo
+joint that turns the horn becomes the module's joint and the horn moves with
+the module, as it does in the CAD. Variants live in `joints.yaml` and never
+change the normal build:
+
+```yaml
+variants:
+  modules:                        # variant name
+    default: no_expand            # mode of sub-assemblies not listed below
+    subassemblies:                # CAD instance -> auto | expand | no_expand
+      arm-1: expand               #   expand keeps its parts as links;
+      gripper-1: auto             #   auto: one link unless it moves inside
+    links:                        # per variant link (a collapsed
+      leg_left_1:                 #   sub-assembly's link name)
+        parent: body_1            # pick the parent when several fit
+        origin: {subassembly_coordinate_system: hip_frame}
+        #   or {link: <member link>} / {coordinate_system: <top-level frame>}
+        joint:                    # the joint into this link
+          source: <expanded joint name>  # when detection is ambiguous
+          type: revolute          # override the type and limits ...
+          lower: -1.57
+          upper: 1.57
+          axis_reference: hip_axis       # ... or take the axis from a
+                                         # top-level reference axis
+    drop_joints: [<expanded joint name>] # break a loop
+```
+
+Names are the expanded model's link and joint names; `link_names:` /
+`joint_names:` renames apply to the variant's output as they do to the normal
+build's. A `gazebo_sensors:` entry on a part the variant folds into a bigger
+link moves onto that link with its name, at the same place (its `pose` is
+re-expressed in the variant link's frame), and a contact sensor there reports
+only the collisions of its own part. An IMU whose pose turns it relative to
+the link carrying it (its own `pose`, or a variant link oriented differently)
+reports in a frame-only link `<name>_frame` added at that pose, in the normal
+build and in variants alike; a closed loop whose two ends become
+different variant links is carried over, one that closes inside a single
+variant link is dropped with a note (that link is rigid). Build one with `--variant`:
+
+```bash
+python -m sw2robot.exporter.build output/<robot> --config output/<robot>/<robot>.joints.yaml \
+    --variant modules --ros2
+```
+
+This writes `urdf/<robot>_modules.urdf` beside the normal URDF, and every
+package option (`--ros-pkg`, `--ros2` with its Gazebo launch, `--isaac`,
+`--mujoco`) makes its package from the variant, named after it. A variant that
+cannot be resolved -- a link entered by two joints with no `parent` or `joint`
+choice, a loop, a rotary joint whose link origin is off its axis, a name that
+is not in the model -- fails with the list of problems instead of guessing.
+So does a per-link setting (`masses:`, `densities:`, `mass_only:`,
+`frame_only:`, `collision:`, `colors:`, `materials:`) keyed by a link the
+normal build folds (a sub-assembly it keeps whole) when the variant builds that
+sub-assembly from its parts: a setting on the whole is not split among the
+parts. Key it by the parts instead (one entry each) or remove it.
+In the editor, the **sub-assemblies** panel and the tree's *subassembly* mode
+show and edit a variant (pick or create one at the top of the panel),
+**preview robot** loads the variant exactly as it is built, and the export
+box's **robot** selector exports a variant instead of the normal robot.
+`sw2robot-web <pkg> --variant NAME` opens the editor on that variant, and the
+headless `python -m sw2robot.editor <pkg> --config <yaml> --variant NAME`
+builds and exports it. Configs that still
+carry the older top-level `subassembly_modes:` / `subassembly_*` /
+`collapsed_*` keys are read as the variant `collapsed` (with a deprecation
+warning) and saved in the new form on the next edit.
+
+**Only the joints a motor turns.** Mates often leave hardware free to spin
+(a spacer on a bolt, a clamp on a pipe), and each becomes a revolute joint.
+`actuated_joints_only: true` in `joints.yaml` keeps a movable joint only when a
+motor turns it, and fixes the rest:
+
+```yaml
+actuated_joints_only: true
+actuators: [pump_unit]        # name substrings that also mark a motor
+not_actuator: [motor_dummy]   # ... and ones that never do
+```
+
+Motors are found by name: Robstride, Dynamixel (`XL430`, `XM430`, `XC330`, also
+a servo modelled as a sub-assembly of its case and horn), a brushless motor
+named by its KV rating, and parts named `motor` (not a mount, an ESC or a
+propeller). A joint stays when it lies on a motor's axis (the motor's own
+joint, a propeller or horn on its shaft) or on a shaft the motor turns through
+pulleys or gears; parallel pulleys and gears within 0.3 m of a driven one are
+taken to share its belt or mesh, since belts are rarely mated. Each motor or
+pulley then turns ONE joint in each direction it has: of the joints on its
+axis, the one whose moving side does not carry the motor (the horn's link, not
+the servo body; the propeller, not the motor can) and that moves the most
+parts. Belts and fasteners on a driven shaft are fixed. The build log lists
+every joint it fixed and why. Joints an embedded SW2URDF configuration defines
+are left as authored. A joint driven by a wire or by air is fixed
+too; list its parts under `actuators:` to keep it.
+
+**Collision geometry per link.** By default a link's `<collision>` is the same
+CAD mesh as its `<visual>`, and simulators reduce that mesh to its convex
+hull — so the concave features a robot relies on (the inner arc of a hook it
+hangs from, a slot, a cradle) are filled in. The joint config's `collision:`
+mapping sets each link's collision apart from its visual. Keys are component
+link names (or SolidWorks names, as for `densities:`); the entry is validated
+when the config is read and unknown keys are an error:
+
+```yaml
+collision:
+  hook_1:
+    mode: coacd                    # mesh | hull | coacd | file | none
+    coacd: {quality: fine, threshold: 0.05, max_convex_hull: 12}
+  bracket_2:
+    mode: file
+    file: meshes/bracket_2_collision.stl   # relative to the package
+  hanger_3:
+    combine: replace               # the primitives replace the mode (default)
+    primitives:                    #   ... or add to it: combine: add
+      - {name: arc_0, type: cylinder, xyz: [0, 0.02, 0], rpy: [1.5708, 0, 0],
+         radius: 0.006, length: 0.03}
+      - {name: tip, type: sphere, xyz: [0, 0.05, 0], radius: 0.008}
+      - {name: shank, type: box, xyz: [0, 0, -0.02], size: [0.01, 0.01, 0.04]}
+      - {name: grip, type: capsule, xyz: [0, 0, 0.01], radius: 0.005, length: 0.02}
+```
+
+* `mode` is the collision *source*: `mesh` (the CAD mesh, the default — an
+  export's global `--collision` mode still converts it), `hull` (its convex
+  hull), `coacd` (a CoACD convex decomposition with this link's `quality`
+  preset and optional `threshold` / `max_convex_hull`; needs the optional
+  `coacd` package), `file` (your mesh, placed like the visual: export it from
+  CAD in the part's own coordinates; `.stl` / `.obj` / `.dae` / `.glb` in
+  metres, `.3dxml` in mm; a missing file fails the build) or `none`.
+* `primitives` are in the **link frame** (metres, URDF `xyz` / `rpy`):
+  `box` (`size`), `cylinder` (`radius`, `length`), `sphere` (`radius`) and
+  `capsule` (`radius`, `length` = the straight part between its end-sphere
+  centres). Cylinders and capsules run along their local Z. Each one's
+  `name` becomes its `<collision name>`, so a Gazebo contact sensor can report
+  exactly it (`gazebo_sensors: [{..., type: contact, collisions: [arc_0]}]`).
+  With primitives, `combine: replace` (the default) drops the source and
+  `combine: add` keeps it.
+* Inertia never depends on any of this: it stays the SolidWorks mass
+  properties (or the visual mesh with its density).
+
+What each output writes: the **working URDF** has the hull / CoACD parts as
+`meshes/collision/<link>_hull.stl` / `<link>_coacd_<i>.stl` (cached by the
+source mesh's content), and primitives as native `<box>` / `<cylinder>` /
+`<sphere>`. **URDF has no capsule**, so a capsule is written as a cylinder
+plus a sphere at each end, all three carrying the capsule's name. The **ROS 1
+/ ROS 2 packages** (and the Gazebo xacro) take that URDF as it is; a global
+`--collision hull|coacd|primitive` there converts only the links left on
+`mesh` (configured collisions carry a `<!-- sw2robot: collision from
+joints.yaml -->` marker), and primitives keep their pose when the export
+re-centres a fixed link. The **MuJoCo** export turns each capsule's cylinder
++ spheres back into one native `capsule` geom. **Build variants** keep every
+folded part's own collision, re-expressed in the variant link's frame and
+named after the part; `mirror_limbs` reflects the primitives onto the
+generated side (a `file` mesh cannot be mirrored, so a generated link of a
+`file` link needs its own entry).
+
+In the **editor**, the link panel's *Collision* section edits all of it for the
+selected link: the source selector (with the CoACD settings or the file path),
+*replace / add*, `+ box` / `+ cylinder` / `+ sphere` / `+ capsule`, and a list
+of the primitives. Click one to edit it: a gizmo in the 3D view (move /
+rotate / resize) and numeric fields in mm and degrees; copy it N times along a
+line to an end offset, or round an axis through a point by an angle;
+duplicate or delete. Primitives are drawn orange under their link (the
+selected one blue) and a configured hull / CoACD / file mesh teal; the
+toolbar's **⬭ prims** shows every link's, the selected link's always show.
+Each change is one undo step, rebuilds the URDF, and is rolled back with the
+reason if the build refuses it (a missing file, CoACD not installed).
+
+**Fitting.** *Fit and add* in the same section fits primitives to the link's
+mesh — or, after *pick region*, to the part of it within `r` of the clicked
+point (that needs a watertight mesh, as the cut is capped) — and adds them as
+ordinary primitives to tune by hand:
+
+* **spheres** cover the solid the mesh encloses (scikit-robot's
+  `compute_fitted_spheres` on the mesh itself, not its hull, so an inner arc
+  stays open), to a *max error* (how far a sphere may reach past the part) or
+  a target *count*;
+* a **capsule chain** follows a curve-like part (a hook, a rod, a handle) in N
+  *segments*, or with as many as a *max error* needs; each capsule encloses
+  the surface nearest to it.
+
+On the test hook (a 240° bend of an 8 mm-radius wire on a 50 mm radius) every
+fit covers the whole surface; spheres at 2 mm max error take 60 spheres that
+reach at most 4.8 mm past it, and 6 capsules reach at most 6.3 mm past it
+(mostly at the flat wire ends, where a round cap has to overhang); the hook's
+centre stays 34–38 mm clear of every primitive. The fits are also a Python
+API: `sw2robot.exporter.collision_fit.fit_spheres` / `fit_capsule_chain` /
+`crop_to_box` / `fit_report`.
+
 **Fast re-extract while debugging.** Keep the assembly open in SolidWorks, then:
 
 ```bash
@@ -534,8 +756,12 @@ sw2robot.
   such as an STL written from code. It reaches the URDF as a `<material>` and
   every export built from it. A joint config `colors:` entry still wins, and
   a part with neither keeps its mesh's own colours.
-- `schema_version` is 2. A file without it loads as version 1. A file newer
+- `schema_version` is 3. A file without it loads as version 1. A file newer
   than the installed sw2robot is refused.
+- A component's `sw_inertia` is `(ixx, ixy, ixz, iyy, iyz, izz)` about its
+  centre of mass, with URDF's products of inertia (−∫xy dm). Before version
+  3 they were SolidWorks' (+∫xy dm); an older file is turned around as it
+  loads.
 
 ```bash
 python -m sw2robot.exporter.schema --validate output/<robot>/graph.json
@@ -645,7 +871,8 @@ sw2urdf-extract robot.SLDASM
 ```
 
 Every `.3dxml` in the package is stamped at the end of the extract, meshes
-reused from the cache included. Unset, the login stays. The exporter's temp
+reused from the cache included. Unset, the login stays; `sw2robot-scrub clean
+meshes/ --in-place` masks it afterwards. The exporter's temp
 name `~sw2robot` in `<Title>` is replaced by the file's own name either way.
 
 ## Mass of parts modelled solid
@@ -672,6 +899,16 @@ tests/                   pytest (sw2robot.exporter classification) + tests/e2e (
 ```
 
 ## Tests
+
+Install all test extras and run the Python suite:
+
+```bash
+pip install -e ".[ui,test,coacd,mcp,sim,step]"
+pytest -q --ignore=tests/e2e
+```
+
+Use `pytest -rs` to list skip reasons for missing extras.
+Set `SW2ROBOT_REQUIRE_EXTRAS=fcl,...` to turn missing required extras into failures.
 
 ```bash
 PYTHONPATH= pytest                       # sw2robot.exporter unit tests

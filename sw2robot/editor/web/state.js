@@ -68,16 +68,28 @@ export const treeState = {
   // when on, the joint list shows ONLY the joints the classifier flagged as
   // guesses (compMeta[...].joint_attention) -- the review worklist
   jointCheckOnly: false,
+  // when on, the joint list shows every MOVABLE joint grouped by how likely
+  // a motor turns it (compMeta[...].joint_drive), the likely ones first
+  jointDriveView: false,
   jointFilter: '',          // substring filter: when set, the tree collapses
                             // to a FLAT list of joints whose link/joint name
                             // matches -- so select-all / Set / Delete scope
                             // to exactly the matches (see buildJointRows)
   treeViewMode: 'expanded', // expanded = editable URDF tree; subassembly =
-                            // read-only collapse_preview tree
+                            // the build variant's tree (collapse_preview)
   robotViewMode: 'normal',  // normal | collapsed_preview
   pendingRobotViewMode: null,
   subasmTreeRequest: 0,     // discard stale async preview responses
+  variant: null,            // build variant the sub-assembly panels show
+                            // (null: the server picks the config's first)
+  refreshSubasmCard: null,  // re-fetches the open sub-assembly card, set by
+                            // subassembly-preview.js; undo / redo call it
+                            // (root-frame.js cannot import that module back)
   playMode: false,          // movable-joints-only panel active
+  revealLink: null,         // opens the tree rows that hide a link (tree.js;
+                            // link-info.js cannot import tree.js back)
+  onCompMeta: null,         // called after /api/components is re-read
+                            // (cad-tree.js re-renders when groups arrive)
 };
 
 // What the user has selected / hovered, and the UI hooks that follow it.

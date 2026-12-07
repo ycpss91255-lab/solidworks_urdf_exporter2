@@ -23,8 +23,8 @@ the SolidWorks files, the script that builds them, and the extracted package.
 
 ## 0. Before you start
 
-- **SolidWorks 2024 or later** on Windows (the example files are saved in 2024
-  SP5 and do not open in older releases).
+- **SolidWorks 2024 or later** on Windows (the example files are saved in
+  SolidWorks 2024, which earlier major releases cannot open).
 - **sw2robot**: either the prebuilt editor (see [Install](index.md#install))
   or the command-line tools (`pip install sw2robot`, or `uv run` inside a clone
   of this repository).
@@ -185,7 +185,10 @@ than like a robot:
     Open the package (`sw2robot-web examples/quadruped`). Every joint gets a
     slider in the tree on the right; drag one to see it move.
 
-    - **= rename**: give links and joints readable names.
+    - **= rename** gives links and joints readable names. Non-ASCII names
+      are transliterated (`擋板模組` → `DangBanMoZu`) and clashes get
+      `_2`, `_3`, etc. Mesh filenames follow the final link name on rebuild.
+      Old `c_...` keys still work and print a note.
     - Select a right knee and press **`f`** to flip its axis.
     - Set each joint's limits in its row. On a robot whose links can hit
       each other, **auto joint limits** finds them from a self-collision sweep.
@@ -298,6 +301,9 @@ Measured on WSL 2 with ROS 2 Jazzy, the build took 3.4 s.
 
 - [Make it walk in MuJoCo](walk.md): export this robot to MuJoCo and
   train it to trot with reinforcement learning, on a CPU.
+- [Collision geometry for simulation](collision.md): replace a link's CAD
+  mesh with primitives where its shape matters for contact, such as a hook
+  that hangs on a bar.
 - Real servos: put the servo body and its horn in the assembly and mate the
   horn concentric to the servo shaft. The same two-mate rule applies, and
   everything bolted together comes out `fixed`.
