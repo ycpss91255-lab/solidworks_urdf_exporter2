@@ -197,6 +197,8 @@ def _part_frames_cache_load(pkg_dir, part_sw2urdf_out=None):
         except (TypeError, ValueError):
             continue                    # stale schema -> re-scan
         xml = rec.get("sw2urdf_config_xml")
+        if xml is not None and not isinstance(xml, str):
+            continue
         if xml and part_sw2urdf_out is not None:
             part_sw2urdf_out[src] = xml
         scanned[key] = src
@@ -636,7 +638,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
             part_frames = dict(graph.part_coordinate_systems)
             part_axes = dict(graph.part_reference_axes)
             part_payloads = dict(graph.part_sw2urdf_config_xml)
-            seen_parts, unloaded = set(), 0
+            seen_parts, unloaded = set(), set()
             for c in list(safe_call(doc, "GetComponents", False) or []):
                 ct = as_iface(c, "IComponent2")
                 path = str(safe_prop(ct, "GetPathName") or "")
@@ -645,11 +647,11 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 key = _file_key(path)
                 if key in seen_parts:
                     continue
-                seen_parts.add(key)
                 md = safe_call(ct, "GetModelDoc2")
                 if md is None:
-                    unloaded += 1
+                    unloaded.add(key)
                     continue
+                seen_parts.add(key)
                 target = known.get(key, path)
                 frames, axes = extract_part_reference_geometry(
                     md, sw2urdf_out=part_payloads, part_path=target)
@@ -660,8 +662,9 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                         store[target] = found
                     else:
                         store.pop(target, None)
+            unloaded -= seen_parts
             if unloaded:
-                print(f"      WARN: {unloaded} part document(s) are not loaded "
+                print(f"      WARN: {len(unloaded)} part document(s) are not loaded "
                       f"in this session; keeping their cached coordinate "
                       f"systems")
             graph.part_coordinate_systems = part_frames

@@ -1741,8 +1741,6 @@ def extract_components(doc, exclude=None, progress=None,
                     if part_frames_scanned is not None
                     else path in part_coordinate_systems_out)
             if not done:
-                if part_frames_scanned is not None:
-                    part_frames_scanned[scan_key] = path
                 try:
                     frames, axes = extract_part_reference_geometry(
                         md, sw2urdf_out=part_sw2urdf_out, part_path=path)
@@ -1750,6 +1748,9 @@ def extract_components(doc, exclude=None, progress=None,
                     print(f"      WARN: coordinate systems of "
                           f"{os.path.basename(path)} could not be read: {e!r}")
                     frames, axes = [], []
+                else:
+                    if part_frames_scanned is not None:
+                        part_frames_scanned[scan_key] = path
                 if frames:
                     part_coordinate_systems_out[path] = frames
                 if axes and part_reference_axes_out is not None:
