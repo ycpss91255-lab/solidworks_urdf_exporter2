@@ -5643,10 +5643,11 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
-               fasteners=(None, None)):
+               fasteners=(None, None), force_expand=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
-    :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
+    :func:`_expand_subassemblies`; ``force_expand`` names instances, by
+    exact instance path, that are expanded whatever they contain).  ``use_limit_joints`` turns the
     LimitDistance/LimitAngle mates -- top-level and inside expanded
     sub-assemblies -- into the slider/hinge on their edge.  ``fasteners``
     is passed to :func:`observed_turning_pairs`."""
@@ -5689,7 +5690,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
         force_no_expand=force_no_expand, min_radius=strict_min_radius_cfg,
         use_limit_joints=use_limit_joints, limit_specs=limit_specs,
-        fasteners=fasteners)
+        fasteners=fasteners, force_expand=force_expand)
     if exclude:
         # Apply `exclude` AGAIN after expansion: the filter at the top of this
         # function only sees top-level graph.components, so a part excluded from
@@ -6167,13 +6168,16 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                           expand=None, no_expand=None,
                           force_no_expand=None, min_radius=None,
                           use_limit_joints=True, limit_specs=None,
-                          fasteners=(None, None)):
+                          fasteners=(None, None), force_expand=None):
     """Expand instances whose internals move.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
 
     ``expand``/``no_expand`` are case-insensitive substring overrides from the
     joint config. ``force_no_expand`` is an exact-name hold list used by
     auto-applied SW2URDF link components; explicit ``expand`` still wins.
+    ``force_expand`` is an exact-name list of instances that must open
+    because a SW2URDF link names a component inside them; it wins over
+    everything else.
     """
     subs = getattr(graph, "subassemblies", None) or {}
     if not subs:
@@ -6181,6 +6185,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     expand = [s.lower() for s in (expand or [])]
     no_expand = [s.lower() for s in (no_expand or [])]
     force_no_expand = {s.lower() for s in (force_no_expand or [])}
+    force_expand = {s.lower() for s in (force_expand or [])}
     movable = {}
     turning = observed_turning_pairs(graph, fasteners)
     hidden = set(getattr(graph, "hidden", None) or [])
@@ -6188,6 +6193,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
 
     def want(inst):
         nm = inst.name.lower()
+        if nm in force_expand and subs.get(inst.part_path) is not None:
+            return True
         if any(s in nm for s in no_expand):
             return False
         if nm in force_no_expand and not any(s in nm for s in expand):
@@ -6353,6 +6360,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     sw2cfg = None
     sw2_link_names = None
     sw2_force_no_expand = None
+    sw2_force_expand = None
     sw2_route = None
     if sw2_compat and not sw2_payload_xml:
         raise RuntimeError(
@@ -6371,6 +6379,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     subassemblies=getattr(graph, "subassemblies", None),
                     compat=sw2_compat,
                     pid_names=getattr(graph, "sw2urdf_pid_names", None),
+                    deep_worlds=getattr(graph, "deep_worlds", None),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"
@@ -6440,6 +6449,17 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 for rec in sw2cfg["links"].values():
                     sw2_force_no_expand.update(
                         rec.get("extra_components") or [])
+                # a link naming a component inside a sub-assembly: open
+                # every sub-assembly on its instance path (#69)
+                sw2_force_expand = {
+                    name.rsplit("/", i)[0]
+                    for name in sw2_force_no_expand
+                    for i in range(1, name.count("/") + 1)}
+                if sw2_force_expand:
+                    print("      SW2URDF config: expanding "
+                          f"{len(sw2_force_expand)} sub-assembly instance(s) "
+                          "that hold configured links: "
+                          + ", ".join(sorted(sw2_force_expand)))
                 exp = [s.lower() for s in
                        ((config.get("expand") if config else None) or [])]
                 if exp:
@@ -6471,6 +6491,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         strict_min_radius_cfg=(config.get("strict_min_radius")
                                if config else None),
         force_no_expand=sw2_force_no_expand,
+        force_expand=sw2_force_expand,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule)
 
     if sw2cfg is not None and sw2_link_names is not None:
