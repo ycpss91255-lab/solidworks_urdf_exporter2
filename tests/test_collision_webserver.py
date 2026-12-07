@@ -8,15 +8,24 @@ import threading
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import pytest
+import trimesh
 import yaml
+
+from sw2robot.exporter import collision, ros_export
 
 EXAMPLE = os.path.join("examples", "fingertip")
 BACK = "fingertip_back_1"
 BASE = "screwlock_male_hard_jointbase_v4_1"     # the root: URDF base_link
 ARC = {"name": "arc_0", "type": "cylinder", "xyz": [0, 0.01, 0],
        "rpy": [0, 0, 0], "radius": 0.005, "length": 0.02}
+_needs_skrobot = pytest.mark.skipif(
+    not ros_export.skrobot_primitive_available(),
+    reason="scikit-robot per-mesh primitive API not installed")
+FIT_PATH = "/api/collision/fit"
+FIT_CENTER = (0.31, -0.12, 0.24)
 
 
 def _free_port():
@@ -146,3 +155,117 @@ def test_fit_returns_editable_primitives(server):
     status, r = _post(base, "/api/collision/fit",
                       {"link": BACK, "method": "cones"})
     assert status == 400 and "method" in r["error"]
+
+
+def _set_fit_mesh(pkg, mesh):
+    rel = "meshes/test_fit.stl"
+    mesh.export(pkg / rel)
+    path = pkg / "urdf" / "fingertip.urdf"
+    tree = ET.parse(path)
+    link = tree.find(f"./link[@name='{BACK}']")
+    for visual in link.findall("visual"):
+        link.remove(visual)
+    visual = ET.SubElement(link, "visual")
+    ET.SubElement(visual, "origin", xyz=" ".join(map(str, FIT_CENTER)))
+    ET.SubElement(ET.SubElement(visual, "geometry"), "mesh", filename=f"../{rel}")
+    tree.write(path)
+
+
+@_needs_skrobot
+@pytest.mark.parametrize("method", ["box", "cylinder", "sphere", "auto"])
+def test_fit_single_primitive(server, method):
+    base, pkg = server
+    if method == "cylinder":
+        mesh = trimesh.creation.cylinder(radius=0.02, height=0.09, sections=64)
+    elif method == "sphere":
+        mesh = trimesh.creation.icosphere(radius=0.03)
+    else:
+        mesh = trimesh.creation.box(extents=(0.04, 0.06, 0.08))
+    _set_fit_mesh(pkg, mesh)
+
+    taken = [f"fit_{shape}_0" for shape in ("box", "cylinder", "sphere", "capsule")]
+    status, result = _post(base, FIT_PATH, {"link": BACK, "method": method, "taken": taken})
+    assert status == 200, result
+    primitive, = result["primitives"]
+    assert result["link"] == BACK
+    assert result["report"]["count"] == 1
+    assert result["report"]["uncovered"] < 0.001
+    assert primitive["name"] and primitive["name"] not in taken
+    assert primitive["xyz"] == pytest.approx(FIT_CENTER, abs=0.001)
+    if method == "auto":
+        assert primitive["type"] in {"box", "cylinder", "sphere", "capsule"}
+        return
+    assert primitive["type"] == method
+    if method == "box":
+        assert sorted(primitive["size"]) == pytest.approx([0.04, 0.06, 0.08], abs=0.001)
+    elif method == "cylinder":
+        assert primitive["radius"] == pytest.approx(0.02, abs=0.001)
+        assert primitive["length"] == pytest.approx(0.09, abs=0.001)
+    else:
+        assert primitive["radius"] == pytest.approx(0.03, abs=0.001)
+
+
+@_needs_skrobot
+def test_fit_single_primitive_crops_region(server):
+    base, pkg = server
+    _set_fit_mesh(pkg, trimesh.creation.box(extents=(0.10, 0.08, 0.06)))
+    center = (FIT_CENTER[0] + 0.01, *FIT_CENTER[1:])
+    status, result = _post(base, FIT_PATH, {
+        "link": BACK, "method": "box",
+        "region": {"center": center, "half_extents": [0.02, 0.015, 0.01]},
+    })
+    assert status == 200, result
+    primitive, = result["primitives"]
+    assert primitive["xyz"] == pytest.approx(center, abs=0.001)
+    assert sorted(primitive["size"]) == pytest.approx([0.02, 0.03, 0.04], abs=0.001)
+
+
+def test_fit_unknown_method_lists_options(server):
+    base, _pkg = server
+    status, result = _post(base, FIT_PATH, {"link": BACK, "method": "cones"})
+    assert status == 400
+    for method in ("spheres", "capsules", "box", "cylinder", "sphere", "auto"):
+        assert f"'{method}'" in result["error"]
+
+
+def test_fit_missing_scikit_robot(server, monkeypatch):
+    base, _pkg = server
+    monkeypatch.setattr(ros_export, "skrobot_primitive_available", lambda: False)
+    status, result = _post(base, FIT_PATH, {"link": BACK, "method": "box"})
+    assert status == 400
+    assert "scikit-robot" in result["error"]
+
+
+@pytest.mark.parametrize("entry", [
+    {"mode": "hull"},
+    {"mode": "coacd"},
+    {"mode": "file", "file": "meshes/override.stl"},
+    {"primitives": [ARC]},
+], ids=["hull", "coacd", "file", "primitives"])
+def test_global_collision_preview_skips_configured_collision(server, monkeypatch, entry):
+    base, pkg = server
+    if entry.get("mode") == "coacd":
+        monkeypatch.setattr(collision, "generated_parts", lambda *_: [
+            trimesh.creation.box(extents=(0.01, 0.01, 0.01)).export(file_type="stl")])
+    if entry.get("mode") == "file":
+        trimesh.creation.box(extents=(0.01, 0.01, 0.01)).export(pkg / entry["file"])
+    status, result = _post(base, "/api/set_collision", {"link": BACK, "entry": entry})
+    assert status == 200, result
+    overlays = ros_export.collision_preview_glbs(str(pkg), "fingertip", mode="hull")
+    assert "base_link" in overlays
+    assert BACK not in overlays
+
+
+@pytest.mark.parametrize("method", ["box", "cylinder", "sphere", "auto"])
+def test_panel_single_primitive_method_is_localized(method):
+    web = Path(__file__).resolve().parents[1] / "sw2robot" / "editor" / "web"
+    key = f"coll.fit{method.title()}"
+    panel = (web / "collision-edit.js").read_text(encoding="utf-8")
+    select = panel.split("sel('cl-fmethod',", 1)[1].split("]], f.method)", 1)[0]
+    assert f"['{method}', t('{key}')" in select
+    translations = (web / "i18n.js").read_text(encoding="utf-8")
+    entry = translations.split(f"'{key}':", 1)[1].split("}", 1)[0]
+    assert "en:" in entry and "ja:" in entry
+    for locale in ("zh-CN", "zh-TW"):
+        translations = (web / f"i18n.{locale}.js").read_text(encoding="utf-8")
+        assert f"'{key}':" in translations

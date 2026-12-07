@@ -6508,6 +6508,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 import xml.etree.ElementTree as ET
 
                 from sw2robot.exporter import collision_fit as F
+                method = body.get("method")
+                methods = ("spheres", "capsules", *F.SINGLE_PRIMITIVE_METHODS)
+                if method not in methods:
+                    allowed = ", ".join(repr(m) for m in methods)
+                    return self._send_json(
+                        {"error": f"method must be one of {allowed}, got {method!r}"}, 400)
                 try:
                     urdf_path = os.path.join(cls.pkg_dir, cls.urdf_rel)
                     mesh = F.link_mesh(ET.parse(urdf_path).getroot(),
@@ -6517,7 +6523,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         mesh = F.crop_to_box(mesh, region.get("center"),
                                              region.get("half_extents"))
                     taken = set(body.get("taken") or [])
-                    method = body.get("method")
                     if method == "spheres":
                         prims = F.fit_spheres(
                             mesh, max_error=body.get("max_error"),
@@ -6527,9 +6532,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             mesh, segments=body.get("segments"),
                             max_error=body.get("max_error"), taken=taken)
                     else:
-                        return self._send_json(
-                            {"error": f"method must be 'spheres' or "
-                                      f"'capsules', got {method!r}"}, 400)
+                        prims = [F.fit_single_primitive(mesh, method, taken=taken)]
                     report = F.fit_report(mesh, prims)
                 except (ValueError, TypeError) as e:
                     return self._send_json({"error": str(e)}, 400)
