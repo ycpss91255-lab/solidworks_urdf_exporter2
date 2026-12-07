@@ -7047,6 +7047,68 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
     return _bind_free_port(handler, port, wait_first=wait_first)
 
 
+# Modules the request handlers import lazily (inside the handler functions).
+# They are imported once in serve(), before the first request is accepted:
+# the server answers each request on its own thread, and two threads that
+# enter the same package through different modules at the same moment
+# deadlock on Python's per-module import locks (one gets _DeadlockError and
+# its call answers 500).  On the first page load that happened with
+# ``skrobot.utils``: one handler imported the package (whose ``__init__``
+# imports ``skrobot.utils.inertia``) while another imported
+# ``skrobot.utils.inertia`` first (via the exporter's urdf_writer).
+# Packages come before their submodules so each ``__init__`` runs whole.
+_WARM_IMPORTS = (
+    "skrobot",
+    "skrobot.utils",
+    "skrobot.utils.inertia",
+    "skrobot.utils.convex_decomposition",
+    "skrobot.coordinates.math",
+    "skrobot.urdf",
+    "skrobot.urdf.ros_config",
+    "skrobot.models.urdf",
+    "sw2robot.exporter.state",
+    "sw2robot.exporter.model",
+    "sw2robot.exporter.geometry",
+    "sw2robot.exporter.collision",
+    "sw2robot.exporter.collision_fit",
+    "sw2robot.exporter.variant",
+    "sw2robot.exporter.jointcfg",
+    "sw2robot.exporter.urdf_writer",
+    "sw2robot.exporter.ros_export",
+    "sw2robot.exporter.export",
+    "sw2robot.exporter.validate",
+    "sw2robot.exporter.limb_mirror",
+    "sw2robot.exporter.mjcf_export",
+    "sw2robot.exporter.swcom",
+    "sw2robot.editor.autoinit",
+    "sw2robot.editor.package_uri",
+    "sw2robot.editor.state",
+)
+
+
+def _warm_imports(modules=_WARM_IMPORTS):
+    """Import ``modules`` now, on the starting thread, in order.
+
+    Called before the server accepts requests, so no two request threads
+    can race to import the same package (see ``_WARM_IMPORTS``).  A module
+    that cannot be imported here (an optional dependency that is not
+    installed) is skipped: the handler that needs it reports that itself.
+
+    Returns
+    -------
+    list of str
+        The modules that could not be imported.
+    """
+    import importlib
+    missing = []
+    for name in modules:
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            missing.append(name)
+    return missing
+
+
 def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
           reclaim_port=False, variant=None):
     """Serve the editor.  ``port=None`` means "pick one": DEFAULT_PORT, walking
@@ -7100,6 +7162,7 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
     else:
         print(f"[sw2robot.web] no package yet -- pick one in the browser "
               f"(root: {_Handler.root_dir})")
+    _warm_imports()      # before any request thread exists (issue #60)
     httpd, bound = _bind(_Handler, port, explicit_port, reclaim_port)
     if bound != port:
         print(f"[sw2robot.web] port {port} busy -> using {bound}")
