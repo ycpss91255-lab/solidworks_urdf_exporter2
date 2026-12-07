@@ -207,3 +207,79 @@ def test_world_link_is_z_up_at_the_assembly_origin(tmp_path):
     rpy = [float(v) for v in joint.find("origin").get("rpy").split()]
     np.testing.assert_allclose(xyz, [0, 0, 0.074], atol=1e-6)
     np.testing.assert_allclose(rpy, [0, 0, 0], atol=1e-6)
+
+
+def test_named_world_link_keeps_the_robot_where_the_cad_puts_it(tmp_path):
+    """``world_link: <name>`` roots the URDF at an authored assembly
+    coordinate system.  That frame is used as drawn, whatever ``up_axis``
+    says, so the base part sits at the same place in it with either up axis:
+    only the base link frame between them turns."""
+    from sw2robot.exporter.export import world_link_kwargs
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import CoordinateSystemState
+    from sw2robot.exporter.urdf_writer import write_urdf
+    # a Z-up footprint frame 0.1 m below the base along SolidWorks -Y
+    footprint = _pose([0.0, -0.1, 0.0], [-np.pi / 2, 0.0, 0.0])
+    graph = _graph()
+    graph.coordinate_systems = [CoordinateSystemState(
+        name="base_footprint", document_from_frame=list(footprint.flatten()))]
+    kwargs = world_link_kwargs(graph, {"world_link": "base_footprint"})
+    placed = {}
+    for up in ("y", "z"):
+        model = build_model(graph, config=_config(up_axis=up))
+        out = tmp_path / up / "r.urdf"
+        write_urdf(model, str(out), **kwargs)
+        root = ET.parse(out).getroot()
+        joint = root.find("joint[@name='base_footprint_to_base_link']")
+        origin = joint.find("origin")
+        link_pose = _pose([float(v) for v in origin.get("xyz").split()],
+                          [float(v) for v in origin.get("rpy").split()])
+        base = next(c for c in model.components if c.link_name == "base")
+        placed[up] = link_pose @ _pose(base.visual_xyz, base.visual_rpy)
+    np.testing.assert_allclose(placed["z"], placed["y"], atol=1e-6)
+    # the base part is 0.1 m up the footprint's +Z
+    np.testing.assert_allclose(placed["z"][:3, 3], [0, 0, 0.1], atol=1e-6)
+
+
+# ---------------------------------------------------------------- collision
+
+def _hook_robot_urdf(tmp_path, name, **extra):
+    """examples/hook_robot built with its joint config minus its
+    ``up_axis: y`` line, plus ``extra`` and a sphere on the base link."""
+    import shutil
+    from pathlib import Path
+
+    import yaml
+
+    from sw2robot.exporter.export import build
+    src = Path(__file__).resolve().parents[1] / "examples" / "hook_robot"
+    pkg = tmp_path / name
+    pkg.mkdir()
+    shutil.copy2(src / "graph.json", pkg / "graph.json")
+    shutil.copytree(src / "meshes", pkg / "meshes")
+    cfg = yaml.safe_load((src / "hook_robot.joints.yaml").read_text("utf-8"))
+    cfg.pop("up_axis", None)
+    cfg["collision"]["body_1"] = {"combine": "add", "primitives": [
+        {"name": "top", "type": "sphere", "xyz": [0.0, 0.05, 0.0],
+         "radius": 0.01}]}
+    cfg.update(extra)
+    path = pkg / "hook_robot.joints.yaml"
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    urdf = build(str(pkg), config_path=str(path), check_geometry=False)
+    return Path(urdf).read_text("utf-8")
+
+
+def test_collisions_turn_with_the_base_link_frame(tmp_path):
+    """Collision meshes are placed like the visuals and primitives are
+    written in the LINK frame, so ``up_axis: z`` turns them with the base
+    link exactly as a hand-written ``root_rpy: [-pi/2, 0, 0]`` does: both
+    give the same URDF, mesh collisions, the hook's capsule chain and a
+    primitive on the base link included."""
+    default = _hook_robot_urdf(tmp_path, "z")
+    by_hand = _hook_robot_urdf(tmp_path, "y", up_axis="y",
+                               root_rpy=[-np.pi / 2, 0.0, 0.0])
+    assert 'name="top"' in default and 'name="fit_capsule_0' in default
+    assert default.count("<collision") == by_hand.count("<collision") > 12
+    assert default == by_hand
+    # and the turn is real: the CAD frame build differs
+    assert _hook_robot_urdf(tmp_path, "cad", up_axis="y") != default
