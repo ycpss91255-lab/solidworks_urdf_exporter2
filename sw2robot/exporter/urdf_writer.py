@@ -585,7 +585,10 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     # urdf lives at <pkg>/urdf/<name>.urdf -> the package root is two levels up.
     mesh_dir = os.path.dirname(os.path.dirname(os.path.abspath(urdf_path)))
 
-    parts = ['<?xml version="1.0"?>', f'<robot name="{model.name}">']
+    # the robot name is free text (a build variant's is `<robot>_<variant>`,
+    # which may hold `&`, `<` or a quote), unlike the safe_name'd links/joints
+    parts = ['<?xml version="1.0"?>',
+             f'<robot name={quoteattr(str(model.name))}>']
     if world_link and world_link_name in set(link_names.values()):
         raise ValueError(
             f"root link name {world_link_name!r} is already a link of the "
