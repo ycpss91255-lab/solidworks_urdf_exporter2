@@ -343,6 +343,51 @@ def part_keys(block, link_name, folded):
 
 
 # ------------------------------------------------------------------ GLB write
+def mesh_to_glb(mesh):
+    """Export face colours as uniform materials, preserving other visuals."""
+    if mesh.visual.kind == "face" and len(mesh.faces):
+        finish = resolve()
+        return glb_with_materials(mesh, finish["metallic"], finish["roughness"],
+                                  name=finish["preset"])
+    return mesh.export(file_type="glb")
+
+
+def restore_glb_face_colors(loaded):
+    """Recover uniform material colours before flattening a colour-only GLB."""
+    import numpy as np
+    import trimesh
+    from trimesh.visual.color import to_rgba
+    from trimesh.visual.material import PBRMaterial, SimpleMaterial
+
+    geometries = (loaded.geometry.values() if isinstance(loaded, trimesh.Scene)
+                  else (loaded,))
+    colors = []
+    # Keep the original visuals together when trimesh needs to pack a texture
+    # atlas. Converting any pieces early changes the inputs to that pack.
+    for mesh in geometries:
+        if not isinstance(mesh, trimesh.Trimesh) or mesh.visual.kind != "texture":
+            continue
+        material = mesh.visual.material
+        if isinstance(material, PBRMaterial):
+            if any(getattr(material, name, None) is not None for name in (
+                "baseColorTexture", "metallicRoughnessTexture", "normalTexture",
+                "occlusionTexture", "emissiveTexture",
+            )):
+                return
+            color = material.baseColorFactor
+        elif isinstance(material, SimpleMaterial):
+            if material.image is not None:
+                return
+            color = material.main_color
+        else:
+            return
+        if color is not None:
+            colors.append((mesh, to_rgba(color)))
+    for mesh, color in colors:
+        mesh.visual = trimesh.visual.ColorVisuals(
+            mesh=mesh, face_colors=np.tile(color, (len(mesh.faces), 1)))
+
+
 def _merge_by_image(textured):
     """``textured`` pieces (UVs + image) joined into one piece per distinct
     image, compared by its pixels; first-seen order kept.  New meshes: the

@@ -624,6 +624,8 @@ def _load_mesh_metres(src):
             loaded = trimesh.load(plain, file_type="3dxml")
     if loaded is None:
         loaded = trimesh.load(src)
+    if str(src).lower().endswith((".glb", ".gltf")):
+        _pbr.restore_glb_face_colors(loaded)
     if isinstance(loaded, trimesh.Scene):
         # to_geometry() is trimesh's current single-mesh flatten; fall back to
         # the older dump() on versions that predate it
@@ -784,7 +786,7 @@ def _mesh_to_glb_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     if pbr:
         return _pbr.glb_with_materials(m, pbr["metallic"], pbr["roughness"],
                                        name=pbr.get("preset"))
-    return m.export(file_type="glb")
+    return _pbr.mesh_to_glb(m)
 
 
 _CONVERT = {"dae": _mesh_to_dae_bytes, "stl": _mesh_to_stl_bytes,
