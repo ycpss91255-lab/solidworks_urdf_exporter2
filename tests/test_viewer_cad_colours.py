@@ -212,8 +212,8 @@ async def _render(base, browser, read_page):
         shutil.rmtree(profile, ignore_errors=True)
 
 
-@pytest.fixture(scope="module")
-def load_viewer(tmp_path_factory):
+@pytest.fixture(scope="module", name="load_viewer")
+def _load_viewer(tmp_path_factory):
     browser = _chromium()
     if not browser:
         pytest.skip("no Chrome/Chromium/Edge found (set CHROME_PATH)")

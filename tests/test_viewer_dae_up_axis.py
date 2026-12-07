@@ -2,7 +2,7 @@
 
 import pytest
 import trimesh
-from test_viewer_cad_colours import load_viewer  # noqa: F401
+from test_viewer_cad_colours import _load_viewer  # noqa: F401
 
 from sw2robot.exporter.ros_export import _mesh_to_dae_bytes
 

@@ -3,8 +3,18 @@
 // that reads THREE at evaluation time is guaranteed to see it filled in.
 // The top-level await makes every importer async -- which the whole block
 // already was.
-export let THREE, GLTFLoader, STLLoader, ColladaLoader, OBJLoader, mergeGeometries,
+export let THREE, GLTFLoader, STLLoader, OBJLoader, mergeGeometries,
     TransformControls;
+let ColladaLoader;
+
+export function loadLinkFrameDae(url, manager, onLoad, onError) {
+  new ColladaLoader(manager).load(url, ({ scene }) => {
+    // URDF meshes are already in link coordinates. Keep COLLADA unit scaling.
+    scene.quaternion.identity();
+    onLoad(scene);
+  }, null, onError);
+}
+
 try {
   THREE = await import('three');
   ({ GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js'));
