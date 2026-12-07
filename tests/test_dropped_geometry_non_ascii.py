@@ -47,7 +47,7 @@ def _shared_mesh_package(tmp_path, links):
             for name in POSTS]}},
         "deep_worlds": {"棚架-1": _world(ROOT)},
     }
-    graph["deep_worlds"].update({f"棚架-1/{name}": _world(ROOT + (x, 0, 0))
+    graph["deep_worlds"].update({f"棚架-1/{name}": _world(np.add(ROOT, (x, 0, 0)))
                                  for name, x in POSTS.items()})
     body = []
     for i, (name, x) in enumerate(POSTS.items()):
@@ -116,7 +116,7 @@ def test_excluded_components_are_not_reported(tmp_path, capsys):
         trimesh.creation.box(extents=(0.05 + 0.01 * i, 0.04, 0.03)).export(
             pkg / "meshes" / mesh)
         comps.append(ComponentState(
-            name=name, link_name=f"part_{i}", world=_world(ROOT + xyz),
+            name=name, link_name=f"part_{i}", world=_world(np.add(ROOT, xyz)),
             fixed=i == 0, mesh_file=f"meshes/{mesh}", material="ABS",
             density=1040.0, sw_mass=0.5, sw_com=[0, 0, 0],
             sw_inertia=[1, 0, 0, 1, 0, 1]))
