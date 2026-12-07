@@ -194,7 +194,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                                             compat=False,
                                             pid_names=None,
                                             deep_worlds=None,
-                                            part_coordinate_systems=None):
+                                            part_coordinate_systems=None,
+                                            part_reference_axes=None):
     """Reconstruct SW2URDF mapping from parsed SW2URDF payload data.
 
     Parameters
@@ -231,6 +232,10 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
     part_coordinate_systems : mapping, optional
         ``GraphState.part_coordinate_systems``: coordinate systems drawn in
         each part document, by part path.
+    part_reference_axes : mapping, optional
+        ``GraphState.part_reference_axes``: reference axes drawn in each part
+        document, by part path.  With ``subassemblies[...].reference_axes``
+        these resolve a scoped ``"<axis> <component path>"`` joint axis.
 
     A link naming a component inside a sub-assembly is keyed by its instance
     path (``"module-1/stopper-1"``); the caller expands the sub-assemblies on
@@ -334,6 +339,48 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             coord = coord_by_name.get(base)
             if coord is not None:
                 return _coord_matrix(coord)
+        return None
+
+    def resolve_axis_line(axis_name):
+        """Document-frame ``(point, unit direction)`` for a payload reference
+        axis, or None when it is not found.
+
+        Raises ValueError for a found axis whose direction is degenerate.
+        Same lookup order as :func:`resolve_coordsys_matrix`: exact top-level
+        name; a scoped ``"<name> <component path>"`` reference resolved
+        through the reference axes of that component's sub-assembly or part
+        document (moved by the component's world transform); the bare name at
+        top level.
+        """
+        def line_of(axis):
+            line = _axis_line(axis)
+            if line is None:
+                raise ValueError(axis_name)
+            return line
+
+        axis = axis_by_name.get(axis_name)
+        if axis is not None:
+            return line_of(axis)
+        m = _SCOPED_COORDSYS_RE.match(axis_name)
+        if not m:
+            return None
+        base = m.group(1)
+        component = component_by_name.get(m.group(2).strip())
+        if component is not None:
+            part_path = _field(component, "part_path")
+            sub = (subassemblies or {}).get(part_path)
+            local = (_field(sub, "reference_axes", None)
+                     or (part_reference_axes or {}).get(part_path))
+            for ax in local or []:
+                if str(_field(ax, "name")) == base:
+                    point, direction = line_of(ax)
+                    world = np.asarray(
+                        _field(component, "world"), float).reshape(4, 4)
+                    return (world[:3, :3] @ point + world[:3, 3],
+                            _unit(world[:3, :3] @ direction))
+        axis = axis_by_name.get(base)
+        if axis is not None:
+            return line_of(axis)
         return None
 
     def origin_from_coordsys(component_name, coordsys_name, axis_point=None,
@@ -548,15 +595,15 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         axis_point = None
         axis_direction = None
         if axis_name:
-            axis_feature = axis_by_name.get(axis_name)
-            if axis_feature is not None:
-                line = _axis_line(axis_feature)
-                if line is None:
-                    _warn("payload step 3 failed: reference axis "
-                          f"{axis_name!r} has degenerate direction")
-                    return None
-                axis_point = line[0].copy()
-                axis_direction = line[1].copy()
+            try:
+                line = resolve_axis_line(axis_name)
+            except ValueError:
+                _warn("payload step 3 failed: reference axis "
+                      f"{axis_name!r} has degenerate direction")
+                return None
+            if line is not None:
+                axis_point = np.array(line[0], float)
+                axis_direction = np.array(line[1], float)
             else:
                 _warn("payload step 3 warning: reference axis "
                       f"{axis_name!r} is missing; falling back to payload axis "
