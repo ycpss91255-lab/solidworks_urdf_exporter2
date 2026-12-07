@@ -5596,7 +5596,7 @@ def _component_states(comps):
 
 def _mate_edges(adjacency):
     edges = []
-    for key, rec in adjacency.items():
+    for key, rec in (adjacency or {}).items():
         a, b = tuple(key)
         ax = rec.get("axis")
         mates = [MateGeo(**g) for g in rec.get("mates", [])] or None
@@ -7261,7 +7261,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if sw2cfg is not None:
         anchor_frames = {sw2_bound.get(comp, comp): rec["origin"]
                          for comp, rec in sw2cfg["links"].items()
-                         if rec.get("origin_name")}
+                         if rec.get("origin_name") or rec.get("origin_from_instance")}
         if anchor_frames:
             print(f"      SW2URDF config: {len(anchor_frames)} authored link "
                   "frame(s) used as anchors")

@@ -624,7 +624,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                     return None
 
         mount_instance = joint.get("mount_instance")
-        if mount_instance and not coordsys_name:
+        origin_from_instance = bool(mount_instance and not coordsys_name)
+        if origin_from_instance:
             instance = component_by_name[mount_instance]
             origin = np.asarray(_field(instance, "world"), float).reshape(4, 4)
             origin_name = None
@@ -662,6 +663,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                     members_by_component.get(child_component) or []),
                 "inertial": rec.get("inertial") if compat else None,
             }
+
+        if origin_from_instance:
+            links[child_component]["origin_from_instance"] = True
 
         axis_from_payload = axis_point is None
         if axis_direction is not None and axis_from_payload:
