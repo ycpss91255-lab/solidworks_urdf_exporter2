@@ -190,7 +190,8 @@ def test_set_limits_reflected_without_rebuild(server):
                          if l.get("name") == TIP_LINK)
     assert after_inertia == tip_inertia
     # joints.yaml persisted the limit (survives re-extract / undo)
-    assert "-0.30000" in _joints_yaml(pkg) and "0.70000" in _joints_yaml(pkg)
+    yml = _joints_yaml(pkg)
+    assert "lower: -0.3\n" in yml and "upper: 0.7\n" in yml
 
 
 def test_set_limits_then_undo(server):
