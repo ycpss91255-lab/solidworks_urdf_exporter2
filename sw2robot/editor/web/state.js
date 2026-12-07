@@ -86,6 +86,10 @@ export const treeState = {
                             // subassembly-preview.js; undo / redo call it
                             // (root-frame.js cannot import that module back)
   playMode: false,          // movable-joints-only panel active
+  revealLink: null,         // opens the tree rows that hide a link (tree.js;
+                            // link-info.js cannot import tree.js back)
+  onCompMeta: null,         // called after /api/components is re-read
+                            // (cad-tree.js re-renders when groups arrive)
 };
 
 // What the user has selected / hovered, and the UI hooks that follow it.

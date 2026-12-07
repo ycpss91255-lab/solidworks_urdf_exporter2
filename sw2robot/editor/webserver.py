@@ -1565,6 +1565,69 @@ def _urdf_link_names(pkg_dir, urdf_rel):
     return [ln.get("name") for ln in root.findall("link") if ln.get("name")]
 
 
+def _link_cad_paths(graph, names, inv):
+    """The CAD instance path of every built link, for the editor's tree view.
+
+    The side panel groups link rows by the sub-assembly they come from, as in
+    the FeatureManager tree.  This only describes where each link's part sits
+    in the CAD assembly; it never changes the build.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The package's extracted CAD graph.
+    names : list of str
+        The built URDF's link names (display names).
+    inv : dict
+        Display link name -> graph component key (link name or Name2), as
+        ``_link_names_inverse`` returns it.
+
+    Returns
+    -------
+    dict
+        Display link name -> list of SolidWorks Name2 segments from the top
+        assembly down to the link's own component, for example
+        ``["leg-1", "foot-1", "horn-1"]``.  A link that names no component at
+        any depth (a coordinate-system frame, a generated link) is left out;
+        the editor places it next to its kinematic parent.
+    """
+    from sw2robot.exporter.model import safe_name
+
+    by_link, by_name = {}, {}
+    subs = graph.subassemblies or {}
+
+    def walk(comps, prefix, link_prefix, depth):
+        for c in comps:
+            path = [*prefix, c.name]
+            # the build names an expanded child "<instance link>__<child link>"
+            # (model._expand_one), so the same rule finds it here
+            link = (safe_name(f"{link_prefix}__{c.link_name}")
+                    if link_prefix else c.link_name)
+            by_link.setdefault(link, path)
+            by_name.setdefault("/".join(path), path)
+            sub = subs.get(c.part_path) if c.is_subassembly else None
+            if sub is not None and depth < 32:
+                walk(sub.components, path, link, depth + 1)
+
+    walk(graph.components, [], "", 0)
+    longest_first = sorted(by_link, key=len, reverse=True)
+    out = {}
+    for dl in names:
+        key = str(inv.get(dl, dl))
+        path = by_link.get(key) or by_name.get(key) or by_link.get(dl)
+        if path is None:
+            # a link the build named below a component (a merged or renamed
+            # child whose exact name the walk above cannot predict) sits in
+            # that component's group
+            owner = next((ln for ln in longest_first
+                          if key.startswith(ln + "__")), None)
+            if owner is not None:
+                path = [*by_link[owner], key]
+        if path is not None:
+            out[dl] = list(path)
+    return out
+
+
 def _urdf_link_masses(pkg_dir, urdf_rel):
     """``{link name -> mass (kg)}`` parsed from the built URDF's ``<inertial>``.
 
@@ -4904,6 +4967,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # metadata that drives its own checkbox
                 names = _urdf_link_names(cls.pkg_dir, cls.urdf_rel) \
                     or list(urdf_masses) or [c.link_name for c in gs.components]
+                cad_paths = _link_cad_paths(gs, names, inv)
                 links = {}
                 for dl in names:
                     key = inv.get(dl, dl)
@@ -4950,7 +5014,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         # how likely a motor turns its parent joint (motor /
                         # authored / shaft / hardware / free / unknown)
                         "joint_drive": (jdrives.get(dl) or {}).get("drive"),
-                        "joint_drive_why": (jdrives.get(dl) or {}).get("why")}
+                        "joint_drive_why": (jdrives.get(dl) or {}).get("why"),
+                        # where the link's part sits in the CAD assembly
+                        # (Name2 segments); the tree groups rows by it
+                        "cad_path": cad_paths.get(dl)}
                 excluded = []
                 if yml_txt:
                     m = re.search(r"(?m)^exclude:\n((?:- .*\n)*)", yml_txt)
