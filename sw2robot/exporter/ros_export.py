@@ -891,7 +891,8 @@ def _atomic_write(path, data):
 # -- v3: faces textured in SolidWorks keep their image in the glb
 # -- v4: a part with textured faces keeps its other faces' colours
 # -- v5: a mesh with no colour gets the default grey in a dae, not black
-_MESH_CACHE_VERSION = 5
+# Regenerate cached DAE meshes that still declare Y_UP.
+_MESH_CACHE_VERSION = 6
 
 
 class _MeshCache:
