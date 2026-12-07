@@ -91,6 +91,21 @@ from __future__ import annotations
 
 import yaml
 
+from .geometry import fmt_urdf_num
+
+
+def yaml_num(v):
+    """A float as YAML text that reads back as the same float.
+
+    ``fmt_urdf_num`` (``%.10g``) keeps the value; a dot is added to an
+    exponent form (``1e-05`` -> ``1.0e-05``) because YAML 1.1, as PyYAML
+    reads it, takes a float without one for a string."""
+    s = fmt_urdf_num(v)
+    if "e" in s and "." not in s:
+        mant, exp = s.split("e")
+        s = f"{mant}.0e{exp}"
+    return s
+
 
 def _inline_map(d, keys):
     """A YAML flow-mapping ``{k: v, ...}`` for present float keys, or ''."""
@@ -196,8 +211,8 @@ def write_template(model, path):
         # the default on the next build.  continuous joints have no endpoints.
         if j.jtype in ("revolute", "prismatic") \
                 and j.lower is not None and j.upper is not None:
-            lines.append(f"    lower: {float(j.lower):.5f}")
-            lines.append(f"    upper: {float(j.upper):.5f}")
+            lines.append(f"    lower: {yaml_num(j.lower)}")
+            lines.append(f"    upper: {yaml_num(j.upper)}")
         # round-trip an axis the pair's mates do not give back (a slide found
         # by the closed-loop analysis, say): without it the joint reads back
         # with no axis and silently becomes fixed.  Assembly frame, metres.

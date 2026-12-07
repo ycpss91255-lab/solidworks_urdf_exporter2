@@ -31,7 +31,7 @@ from skrobot.utils.inertia import (
 )
 
 from .collision import collision_xml_lines
-from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
+from .geometry import fmt_urdf_num, fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
 from .model import (
     _up_axis_matrix,
@@ -311,7 +311,7 @@ def _attrs(spec, source):
     for key in spec:
         v = source.get(key)
         if v is not None:
-            parts.append(f'{key}="{float(v):.6g}"')
+            parts.append(f'{key}="{fmt_urdf_num(v)}"')
     return " ".join(parts)
 
 
@@ -347,14 +347,17 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
     if joint.jtype in ("revolute", "prismatic"):
         lo = joint.lower if joint.lower is not None else -3.14159
         up = joint.upper if joint.upper is not None else 3.14159
-        lines.append(f'    <limit lower="{lo:.6g}" upper="{up:.6g}" '
-                     f'effort="{eff:.6g}" velocity="{vel:.6g}"/>')
+        lines.append(f'    <limit lower="{fmt_urdf_num(lo)}" '
+                     f'upper="{fmt_urdf_num(up)}" '
+                     f'effort="{fmt_urdf_num(eff)}" '
+                     f'velocity="{fmt_urdf_num(vel)}"/>')
     elif joint.jtype == "continuous" and (
             getattr(joint, "effort", None) is not None
             or getattr(joint, "velocity", None) is not None):
         # continuous joints carry no lower/upper, but a <limit> may still pin
         # effort/velocity when the user set them
-        lines.append(f'    <limit effort="{eff:.6g}" velocity="{vel:.6g}"/>')
+        lines.append(f'    <limit effort="{fmt_urdf_num(eff)}" '
+                     f'velocity="{fmt_urdf_num(vel)}"/>')
     lines.extend(_physics_lines(joint))
     if joint.mimic:
         mj = jn(joint.mimic.get("joint"))
@@ -582,7 +585,10 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     # urdf lives at <pkg>/urdf/<name>.urdf -> the package root is two levels up.
     mesh_dir = os.path.dirname(os.path.dirname(os.path.abspath(urdf_path)))
 
-    parts = ['<?xml version="1.0"?>', f'<robot name="{model.name}">']
+    # the robot name is free text (a build variant's is `<robot>_<variant>`,
+    # which may hold `&`, `<` or a quote), unlike the safe_name'd links/joints
+    parts = ['<?xml version="1.0"?>',
+             f'<robot name={quoteattr(str(model.name))}>']
     if world_link and world_link_name in set(link_names.values()):
         raise ValueError(
             f"root link name {world_link_name!r} is already a link of the "
