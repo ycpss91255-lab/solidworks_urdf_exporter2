@@ -142,6 +142,26 @@ def test_two_carts_on_locked_slots_each_reach_the_rack():
         assert j.upper == pytest.approx(TRAVEL, abs=1e-12)
 
 
+def test_slot_held_by_no_mate_carries_travel_to_the_base():
+    # a pattern copy of the cart module has no mate to the rack at all: the
+    # slot stays where it was placed, i.e. with the base, so rack->cart (the
+    # rack is the base) takes the travel
+    rack = _comp("rack")
+    rack.fixed = True
+    comps = [rack, _comp("slot", (0, 0.2, 0)), _comp("cart", (0, 0.2, 0.1))]
+    lj = LimitJoint(a="cart", b="slot", type="prismatic",
+                    axis_point=[0, 0.2, 0.1], axis_dir=[1, 0, 0],
+                    lower=0.0, upper=TRAVEL)
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=comps,
+                   edges=[MateEdge(a="cart", b="slot", types=["DISTANCE"])],
+                   ground=["rack"], limit_joints=[lj])
+    model = build_model(g, config=_config(axis_dir=(-1, 0, 0)))
+    j = next(j for j in model.joints if j.child == "cart")
+    assert j.lower == pytest.approx(-TRAVEL, abs=1e-12)
+    assert j.upper == pytest.approx(0.0, abs=1e-12)
+
+
 def test_carried_limit_source_is_logged(capsys):
     _cart_joint(_config())
     out = capsys.readouterr().out
