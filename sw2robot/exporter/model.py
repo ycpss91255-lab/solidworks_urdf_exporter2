@@ -982,6 +982,8 @@ class RobotModel:
     # has the link granularity the config author intended.
     lumped_links: list = field(default_factory=list)
     up_axis: str = "y"
+    # Graph instance paths bound to configured SW2URDF visuals.
+    configured_components: set[str] = field(default_factory=set)
 
 
 def legacy_link_aliases(comps):
@@ -7312,10 +7314,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if ports:
         print(f"      output ports: {n_ports}")
     lumped = []
+    configured_components = set()
     if sw2cfg is not None:
         by_comp = {c.name: c.link_name for c in comps}
-        for rec in sw2cfg["links"].values():
+        for anchor, rec in sw2cfg["links"].items():
+            configured_components.add(sw2_bound.get(anchor, anchor))
             for member in rec.get("extra_components") or []:
+                configured_components.add(sw2_bound.get(member, member))
                 ln = by_comp.get(member)
                 if ln:
                     lumped.append(ln)
@@ -7324,7 +7329,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        ports=ports,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
-                       lumped_links=lumped, up_axis=up_axis)
+                       lumped_links=lumped, up_axis=up_axis,
+                       configured_components=configured_components)
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --
     # and its output then goes back through the per-link overrides, so a mass or

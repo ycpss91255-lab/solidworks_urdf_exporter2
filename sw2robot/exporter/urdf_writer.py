@@ -20,6 +20,7 @@ import os
 import shutil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
 
 import numpy as np
@@ -209,7 +210,7 @@ def _report_inertia_problems(bad):
 
 
 def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None,
-              mesh_file=None):
+              mesh_file=None, source_component=False):
     lines = [f'  <link name="{rn(comp.link_name)}">']
     # a frame-only link is a bare coordinate frame: a CAD-only part (dummy axis)
     # has no real shape AND no real weight, so emit neither
@@ -242,6 +243,11 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None,
                 lines.append(f"    <visual name={name}>")
             else:
                 lines.append("    <visual>")
+            if source_component:
+                # Keep the exact graph path with the visual through fixed-link
+                # folding. Escape hyphens so arbitrary paths are XML-safe.
+                path = quote(comp.name, safe="").replace("-", "%2D")
+                lines.append(f'      <!-- sw2robot source_component="{path}" -->')
             lines.append(vorigin)
             lines.append("      <geometry>")
             lines.append(f'        <mesh filename="{mesh_ref(mesh_file)}"/>')
@@ -602,10 +608,12 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     methods = {}
     bad_inertia = {}
     mass_only_links = set()
+    configured = getattr(model, "configured_components", ())
     for comp in model.components:
         xml, method, problems = _link_xml(comp, ros_pkg, rn, mesh_dir=mesh_dir,
                                           density=density,
-                                          mesh_file=renamed.get(comp.link_name))
+                                          mesh_file=renamed.get(comp.link_name),
+                                          source_component=comp.name in configured)
         parts.append(xml)
         if method is not None:      # a frame-only link has no <inertial> to report
             methods[method] = methods.get(method, 0) + 1
