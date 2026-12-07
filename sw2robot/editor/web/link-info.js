@@ -502,6 +502,7 @@ export function selectLink(linkName) {
       if (pr) { pr.row.classList.add('hl'); pr.row.scrollIntoView({ block: 'nearest' }); }
     }
   } else {
+    for (const r of rows.values()) { r.row.classList.remove('selrow'); }
     if (treeState.playMode) {
       for (const r of playRows.values()) { r.row.classList.remove('hl'); }
     }
