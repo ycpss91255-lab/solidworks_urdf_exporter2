@@ -235,34 +235,44 @@ def test_an_outer_override_wins_over_the_childrens(assembly):
 def test_composed_sub_assembly_mesh_paints_overridden_children(
         assembly, monkeypatch, tmp_path):
     from sw2robot.exporter import mesh
+    from sw2robot.exporter.ros_export import _load_mesh_metres
 
-    def fake_save(_doc, out):
+    accent = (11, 23, 42)
+
+    def fake_load(path, **kwargs):
+        if not str(path).endswith(".3dxml"):
+            return real_load(path, **kwargs)
         box = trimesh.creation.box((10.0, 10.0, 10.0))       # mm
-        box.visual.face_colors = np.tile([*PART_GREEN, 255],
-                                         (len(box.faces), 1))
-        box.export(out, file_type="glb")
-        return True
+        colors = np.tile([*PART_GREEN, 255], (len(box.faces), 1))
+        colors[0] = (*accent, 255)
+        box.visual.face_colors = colors
+        return box
 
     real_load = trimesh.load
-    monkeypatch.setattr(mesh, "_save_3dxml", fake_save)
-    monkeypatch.setattr(trimesh, "load",
-                        lambda f, **kw: real_load(f, file_type="glb"))
+    monkeypatch.setattr(mesh, "_save_3dxml", lambda *_: True)
+    monkeypatch.setattr(trimesh, "load", fake_load)
     sub_doc = _AssemblyDoc([
         _Component("cart-1", _PartDoc(), (0.0, 0.0, 0.0)),
         _Component("cart-2", _PartDoc(), (1.0, 0.0, 0.0),
                    override=OVERRIDE_BLUE),
     ])
     out = str(tmp_path / "rack.glb")
+    meshes = tmp_path / "meshes"
+    meshes.mkdir()
+    by_path = {}
 
-    assert mesh._compose_from_parts(None, sub_doc, r"C:\cad\rack.SLDASM", out)
+    assert mesh._compose_from_parts(
+        None, sub_doc, r"C:\cad\rack.SLDASM", out, str(meshes), by_path)
 
-    merged = real_load(out, file_type="glb")
-    merged = merged.to_mesh() if isinstance(merged, trimesh.Scene) else merged
-    visual = merged.visual
-    if visual.kind == "texture":
-        visual = visual.to_color()
-    colours = {tuple(int(v) for v in c[:3]) for c in visual.face_colors}
-    assert colours == {PART_GREEN, OVERRIDE_BLUE}
+    def face_counts(path):
+        colors = _load_mesh_metres(str(path)).visual.face_colors[:, :3]
+        unique, counts = np.unique(colors, axis=0, return_counts=True)
+        return {tuple(color): count for color, count in zip(unique, counts)}
+
+    assert face_counts(out) == {PART_GREEN: 11, accent: 1, OVERRIDE_BLUE: 12}
+    assert by_path
+    for cached in by_path.values():
+        assert face_counts(tmp_path / cached) == {PART_GREEN: 11, accent: 1}
 
 
 class _Recorded:
