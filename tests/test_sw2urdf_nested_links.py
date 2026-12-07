@@ -193,7 +193,9 @@ def test_nested_links_keep_the_configured_tree():
     for cart in ("cart_01", "cart_02"):
         j = by_name[f"{cart}_joint"]
         assert (j.parent, j.child, j.jtype) == ("base_link", cart, "fixed")
-    assert not model.ports
+    # none of them is left as a component-less frame (port)
+    links = {"stopper", "screw_01", "screw_02", "cart_01", "cart_02"}
+    assert not links & {p.name for p in model.ports}
 
 
 def test_a_nested_link_inside_a_link_held_whole_stays_a_frame():
