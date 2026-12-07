@@ -382,6 +382,8 @@ class GraphState(BaseModel):
     # instances pose their internals differently per instance; expansion
     # prefers these actual worlds over (instance transform x local layout).
     deep_worlds: dict[str, list[float]] = {}
+    # Full nested Name2 -> component-level RGBA, or None for no override.
+    deep_colors: dict[str, list[float] | None] = {}
     # full nested Name2 of components that are HIDDEN in the assembly --
     # SolidWorks renders (and exports) without them, so the build drops them
     hidden: list[str] = []

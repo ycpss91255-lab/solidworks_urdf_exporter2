@@ -5601,7 +5601,8 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    sw2urdf_marker=None, sw2urdf_config_xml=None,
                    part_coordinate_systems=None, configuration=None,
                    configurations=None, subassembly_limit_joints=None,
-                   subassembly_reference_axes=None, part_reference_axes=None):
+                   subassembly_reference_axes=None, part_reference_axes=None,
+                   deep_colors=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         subs[path] = SubGraph(components=_component_states(scomps),
@@ -5632,7 +5633,8 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                       sw2urdf_marker=sw2urdf_marker,
                       sw2urdf_config_xml=sw2urdf_config_xml,
                       subassemblies=subs,
-                      deep_worlds=deep_worlds or {}, hidden=hidden or [],
+                      deep_worlds=deep_worlds or {},
+                      deep_colors=deep_colors or {}, hidden=hidden or [],
                       limit_joints=[LimitJoint(**j) for j in
                                     (limit_joints or [])],
                       configuration=configuration,
@@ -5645,20 +5647,23 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc):
+def capture_deep_worlds(doc, colors_out=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
     the AS-POSED state, so flexible sub-assembly instances keep their own
     internal poses; hidden parts (stowed mechanism states, reference
     bodies) keep their links and mates at build but lose their visual,
-    collision and inertial (frame-only links, #47)."""
+    collision and inertial (frame-only links, #47). If provided, colors_out
+    receives each nested occurrence's component-level RGBA or None."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
         name = safe_prop(ct, "Name2")
         if not name:
             continue
+        if colors_out is not None and "/" in name:
+            colors_out[name] = component_appearance_color(ct)
         if not safe_prop(ct, "Visible"):
             hidden.append(name)
         td = safe_prop(ct, "Transform2")
@@ -5701,17 +5706,12 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
 
     out = {}
     out_cfg = {}
-    out_color = {}
     opened_docs = []
-    # each item carries the appearance override of the sub-assembly instance
-    # (its own or one inherited from further out): an appearance set on an
-    # assembly component covers everything inside it, so it wins over the
-    # children's own overrides
     work = [(c.part_path, live.get(c.name),
-             getattr(c, "configuration", None), getattr(c, "color", None))
+             getattr(c, "configuration", None))
             for c in comps if c.is_subassembly and c.part_path]
     while work:
-        path, ct, cfg, color = work.pop(0)
+        path, ct, cfg = work.pop(0)
         if not path:
             continue
         if path in out:
@@ -5719,12 +5719,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                 print(f"      WARN: {os.path.basename(path)} is used with "
                       f"configurations {out_cfg[path]!r} AND {cfg!r}; its "
                       f"internals were extracted as {out_cfg[path]!r}")
-            if out_color.get(path) != color:
-                print(f"      WARN: {os.path.basename(path)} is used with "
-                      f"different appearance overrides; its children keep "
-                      f"the first one's colours")
             continue
-        out_color[path] = color
         md = safe_call(ct, "GetModelDoc2") if ct is not None else None
         if md is None and sw is not None:
             try:
@@ -5756,9 +5751,6 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
             part_coordinate_systems_out=part_coordinate_systems_out,
             part_frames_scanned=part_frames_scanned,
             part_reference_axes_out=part_reference_axes_out)
-        if color is not None:
-            for sc in subcomps:
-                sc.color = list(color)
         subadj, subground = build_mate_graph(md, subcomps)
         out[path] = (subcomps, subadj, subground)
         if coordinate_systems_out is not None:
@@ -5777,8 +5769,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         for sc in subcomps:
             if sc.is_subassembly and sc.part_path:
                 work.append((sc.part_path, live2.get(sc.name),
-                             getattr(sc, "configuration", None),
-                             getattr(sc, "color", None)))
+                             getattr(sc, "configuration", None)))
     if sw is not None:
         for md in opened_docs:
             sw.close_doc(md)
@@ -6550,11 +6541,12 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
 
 def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 min_radius=None, use_limit_joints=True, limit_specs=None,
-                turning=None, fasteners=None):
+                turning=None, fasteners=None, deep_colors=None):
     T = inst.world
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
     deep = deep or {}
+    deep_colors = deep_colors or {}
     hidden = hidden or set()
     print(f"      expanding sub-assembly '{inst.name}' "
           f"({len(sub.components)} children)")
@@ -6580,13 +6572,18 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             world = actual
         else:
             world = composed
+        # An outer component override covers all descendants. Otherwise keep
+        # the occurrence's own appearance, including an explicit lack of one.
+        color = inst.color
+        if color is None:
+            color = deep_colors.get(gname, getattr(cs, "color", None))
         children.append(Component(
             name=gname, link_name=ln, part_path=cs.part_path,
             is_subassembly=cs.is_subassembly, world=world,
             fixed=False, dof=None, mesh_file=cs.mesh_file,
             material=cs.material, density=cs.density,
             appearance=getattr(cs, "appearance", None),
-            color=getattr(cs, "color", None),
+            color=color,
             sw_mass=cs.sw_mass, sw_com=cs.sw_com, sw_inertia=cs.sw_inertia,
             sw_mass_overridden=getattr(cs, "sw_mass_overridden", False),
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
@@ -6779,6 +6776,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         return movable[inst.part_path]
 
     deep = getattr(graph, "deep_worlds", None) or {}
+    deep_colors = getattr(graph, "deep_colors", None) or {}
     while True:
         inst = next((c for c in comps if c.is_subassembly and want(c)), None)
         if inst is None:
@@ -6787,7 +6785,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             inst, subs[inst.part_path], comps, adjacency, ground,
             deep=deep, hidden=hidden, min_radius=min_radius,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
-            turning=turning.get(inst.part_path), fasteners=fasteners)
+            turning=turning.get(inst.part_path), fasteners=fasteners,
+            deep_colors=deep_colors)
 
 
 # ====================================================================

@@ -847,6 +847,24 @@
       "title": "Coordinate Systems",
       "type": "array"
     },
+    "deep_colors": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "default": {},
+      "title": "Deep Colors",
+      "type": "object"
+    },
     "deep_worlds": {
       "additionalProperties": {
         "items": {
