@@ -710,6 +710,13 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if isinstance(config, dict):
         urdf_kwargs["link_overrides"] = config.get("link_names") or {}
         urdf_kwargs["joint_overrides"] = config.get("joint_names") or {}
+        if urdf_kwargs["link_overrides"]:
+            # Excluded and collapsed components still own their extracted meshes.
+            groups = [graph.components, *(sub.components for sub in
+                      (graph.subassemblies or {}).values())]
+            urdf_kwargs["extracted_meshes"] = {
+                comp.mesh_file for group in groups for comp in group
+                if comp.mesh_file}
     # a `world` root at the CAD assembly origin: explicit arg, else the joint
     # config's `world_link:`, else off.  Whether the model is welded to the
     # CAD origin is a property of the model (a fixture: yes; a mobile robot:
