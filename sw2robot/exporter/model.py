@@ -703,6 +703,51 @@ def _part_appearance(md):
     return None
 
 
+_SW_THIS_CONFIGURATION = 1      # swInConfigurationOpts_e.swThisConfiguration
+
+
+def component_appearance_color(ct):
+    """RGBA (0..1) of an appearance set ON the component ``ct`` in its parent
+    assembly, or None when the component shows its part's own appearance.
+
+    A component-level appearance lives in the parent assembly's display state,
+    not in the part document, so neither the part's ``GetRenderMaterials2``
+    nor the per-part mesh sees it (fork issue #66).  It is read from the
+    component itself: ``HasMaterialPropertyValues`` says whether there is one,
+    and ``GetMaterialPropertyValues2(swThisConfiguration)`` (falling back to
+    the ``MaterialPropertyValues`` property) gives ``[R, G, B, ambient,
+    diffuse, specular, shininess, transparency, emission]``, colours 0..1 and
+    -1 for "not set".  Best-effort: any COM failure leaves it None."""
+    if ct is None:
+        return None
+    if safe_call(ct, "HasMaterialPropertyValues") is False:
+        return None
+    vals = safe_call(ct, "GetMaterialPropertyValues2",
+                     _SW_THIS_CONFIGURATION, None)
+    if not _material_values_set(vals):
+        vals = safe_prop(ct, "MaterialPropertyValues")
+    if not _material_values_set(vals):
+        return None
+    rgb = [float(v) for v in list(vals)[:3]]
+    alpha = 1.0
+    try:
+        transparency = float(list(vals)[7])
+        if 0.0 <= transparency <= 1.0:
+            alpha = 1.0 - transparency
+    except (IndexError, TypeError, ValueError):
+        pass
+    return [*rgb, alpha]
+
+
+def _material_values_set(vals):
+    """Do ``vals`` (a MaterialPropertyValues array) carry a real colour?"""
+    try:
+        rgb = [float(v) for v in list(vals)[:3]]
+    except (TypeError, ValueError):
+        return False
+    return len(rgb) == 3 and all(0.0 <= v <= 1.0 for v in rgb)
+
+
 def _part_material(md):
     """``(material name, density)`` of a PART, or ``(None, None)``.
 
@@ -784,8 +829,10 @@ class Component:
     # the SolidWorks appearance (.p2m under the materials library, e.g.
     # 'metal/aluminum/satin finish aluminum'); what the PBR export keys on
     appearance: str | None = None
-    # one RGBA (0..1) for the part when its mesh has no colour (graph.json
-    # ``color``); written as the URDF <visual> <material>
+    # one RGBA (0..1) for the part when its mesh has no colour, or the
+    # appearance set on this component in its parent assembly (which the
+    # per-part mesh does not carry) -- graph.json ``color``; written as the
+    # URDF <visual> <material>
     color: list | None = None
     # the SolidWorks configuration this INSTANCE references.  Two instances of
     # one part file can reference different configurations with different
@@ -1596,7 +1643,8 @@ def extract_components(doc, exclude=None, progress=None,
                                sw_mass=sw.get("mass"), sw_com=sw.get("com"),
                                sw_inertia=sw.get("inertia"),
                                sw_mass_overridden=sw.get("overridden", False),
-                               configuration=cfg))
+                               configuration=cfg,
+                               color=component_appearance_color(ct)))
     if n_skipped or n_excluded:
         print(f"      (skipped {n_skipped} suppressed/unnamed, "
               f"excluded {n_excluded} components)")
@@ -5194,12 +5242,17 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
 
     out = {}
     out_cfg = {}
+    out_color = {}
     opened_docs = []
+    # each item carries the appearance override of the sub-assembly instance
+    # (its own or one inherited from further out): an appearance set on an
+    # assembly component covers everything inside it, so it wins over the
+    # children's own overrides
     work = [(c.part_path, live.get(c.name),
-             getattr(c, "configuration", None))
+             getattr(c, "configuration", None), getattr(c, "color", None))
             for c in comps if c.is_subassembly and c.part_path]
     while work:
-        path, ct, cfg = work.pop(0)
+        path, ct, cfg, color = work.pop(0)
         if not path:
             continue
         if path in out:
@@ -5207,7 +5260,12 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                 print(f"      WARN: {os.path.basename(path)} is used with "
                       f"configurations {out_cfg[path]!r} AND {cfg!r}; its "
                       f"internals were extracted as {out_cfg[path]!r}")
+            if out_color.get(path) != color:
+                print(f"      WARN: {os.path.basename(path)} is used with "
+                      f"different appearance overrides; its children keep "
+                      f"the first one's colours")
             continue
+        out_color[path] = color
         md = safe_call(ct, "GetModelDoc2") if ct is not None else None
         if md is None and sw is not None:
             try:
@@ -5238,6 +5296,9 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
             md, progress=progress,
             part_coordinate_systems_out=part_coordinate_systems_out,
             part_frames_scanned=part_frames_scanned)
+        if color is not None:
+            for sc in subcomps:
+                sc.color = list(color)
         subadj, subground = build_mate_graph(md, subcomps)
         out[path] = (subcomps, subadj, subground)
         if coordinate_systems_out is not None:
@@ -5254,7 +5315,8 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         for sc in subcomps:
             if sc.is_subassembly and sc.part_path:
                 work.append((sc.part_path, live2.get(sc.name),
-                             getattr(sc, "configuration", None)))
+                             getattr(sc, "configuration", None),
+                             getattr(sc, "color", None)))
     if sw is not None:
         for md in opened_docs:
             sw.close_doc(md)
