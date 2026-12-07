@@ -554,6 +554,7 @@ def test_dropped_geometry_with_configured_links_sharing_a_mesh(tmp_path, capsys)
 
     output = capsys.readouterr().out
     assert "no alignment" not in output
+    assert "dropped-geometry check skipped" not in output
     assert "MISSING from the URDF" not in output
     urdf = tmp_path / "urdf" / "sw2.urdf"
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
@@ -566,6 +567,13 @@ def test_dropped_geometry_with_configured_links_sharing_a_mesh(tmp_path, capsys)
     tree.write(urdf, encoding="utf-8")
     dropped = warn_dropped_geometry(str(tmp_path), str(urdf), graph.model_dump())
     assert dropped == [arm]
+
+    # The folded member can also supply the only surviving alignment anchor.
+    base_link = tree.find("link[@name='base_link']")
+    base_link.remove(base_link.find("visual"))
+    tree.write(urdf, encoding="utf-8")
+    assert warn_dropped_geometry(str(tmp_path), str(urdf), graph.model_dump()) == [
+        base, arm]
 
 
 def _expanded_link_graph():
