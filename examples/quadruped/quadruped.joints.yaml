@@ -32,6 +32,7 @@
 #   uv run python -m sw2robot.exporter.build examples/quadruped \
 #       --config examples/quadruped/quadruped.joints.yaml
 base: body_1
+up_axis: y   # authored Z-up: keep the CAD frame
 joints:
   - parent: body_1
     child:  thigh_1

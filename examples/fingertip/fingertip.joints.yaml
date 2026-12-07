@@ -5,6 +5,7 @@
 # Sub-assemblies with moving internals expand automatically;
 # override with  expand: [name-substr]  /  no_expand: [name-substr]
 base: screwlock_male_hard_jointbase_v4_1
+up_axis: y   # authored Z-up: keep the CAD frame
 joints:
   - parent: screwlock_male_hard_jointbase_v4_1
     child:  fingertip_front_2
