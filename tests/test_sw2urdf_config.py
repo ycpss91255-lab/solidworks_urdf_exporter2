@@ -520,6 +520,54 @@ def test_sw2urdf_payload_multi_component_link_gets_fixed_members():
     assert fixed[0].child == "bracket_1"
 
 
+def test_dropped_geometry_with_configured_links_sharing_a_mesh(tmp_path, capsys):
+    import xml.etree.ElementTree as ET
+
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.validate import warn_dropped_geometry
+
+    base, arm, member = "底板-1", "支架-1", "支架-2"
+    xml = _payload_xml().replace(_pid_blob("base_link-1@asm"), _pid_blob(f"{base}@asm"))
+    xml = xml.replace(_pid_blob("hip_link-1@asm"),
+                      _pid_blob2(f"{arm}@asm", f"{member}@asm"))
+    graph = _payload_graph(xml)
+    graph.components = [_comp(base, [0.3, 0.2, 0.1]),
+                        _comp(arm, [0.3, 0.2, 0.2]),
+                        _comp(member, [0.3, 0.4, 0.2])]
+    graph.edges = [_edge(base, arm, [0.3, 0.2, 0.2], [1, 0, 0])]
+    graph.ground = [base]
+    graph.coordinate_systems = [_coord("Origin_global", [0.3, 0.2, 0.1]),
+                                _coord("frameA", [0.3, 0.2, 0.2])]
+    graph.reference_axes = [_axis("hip_y", [0.3, 0.2, 0.2], [1, 0, 0])]
+    graph.deep_worlds = {comp.name: comp.world for comp in graph.components}
+    for comp in graph.components:
+        comp.mesh_file = "meshes/shared.glb"
+    (tmp_path / "meshes").mkdir()
+    trimesh.creation.box(extents=(0.03, 0.02, 0.01)).export(
+        tmp_path / "meshes" / "shared.glb")
+    (tmp_path / "graph.json").write_text(graph.model_dump_json(), encoding="utf-8")
+    config = tmp_path / "sw2.joints.yaml"
+    config.write_text("sw2urdf_config: require\nup_axis: z\n")
+    build(str(tmp_path), config_path=str(config))
+
+    output = capsys.readouterr().out
+    assert "no alignment" not in output
+    assert "MISSING from the URDF" not in output
+    urdf = tmp_path / "urdf" / "sw2.urdf"
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    tree = ET.parse(urdf, parser=parser)
+    arm_link = tree.find("link[@name='hip_link']")
+    visuals = arm_link.findall("visual")
+    assert len(visuals) == 2
+    arm_link.remove(visuals[0])
+    assert len(tree.findall(".//visual")) == 2
+    tree.write(urdf, encoding="utf-8")
+    dropped = warn_dropped_geometry(str(tmp_path), str(urdf), graph.model_dump())
+    assert dropped == [arm]
+
+
 def _expanded_link_graph():
     # hip_link-1 is a sub-assembly: a horn turning on the base and a bracket
     # fixed to the sub-assembly's frame with it
