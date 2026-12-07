@@ -92,3 +92,19 @@ def test_the_graph_keeps_every_nested_annotation():
     again = GraphState.model_validate_json(graph.model_dump_json())
     assert again.subassemblies[CART].sw2urdf_config_xml == PAYLOAD
     assert again.part_sw2urdf_config_xml == graph.part_sw2urdf_config_xml
+
+
+
+def test_part_feature_scan_reads_and_clears_the_annotation():
+    from sw2robot.exporter.model import extract_part_reference_geometry
+
+    path = "sensor.SLDPRT"
+    annotations = {}
+    annotated = _Document([_attribute(MARKER, PAYLOAD)])
+    assert extract_part_reference_geometry(
+        annotated, sw2urdf_out=annotations, part_path=path) == ([], [])
+    assert annotations == {path: PAYLOAD}
+
+    extract_part_reference_geometry(
+        _Document([_folder("Origin")]), sw2urdf_out=annotations, part_path=path)
+    assert annotations == {}
