@@ -329,6 +329,7 @@ the first `mount_link*` coordinate system if the root has none, or the instance
 origin if neither datum exists. A parent with only nested annotations gets a
 `base_link` root.
 
+Include `--part-frames` in the initial extraction to collect part annotations.
 Use `sw2urdf-extract <pkg_dir> --refresh frames` to reread annotations from
 loaded documents. Set `sw2urdf_config: off` in the joint configuration to
 disable SW2URDF annotation import.
