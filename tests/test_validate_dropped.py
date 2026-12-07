@@ -371,3 +371,99 @@ def test_load_glb_verts_reads_3dxml_in_metres():
     assert verts is not None
     extents = verts.max(axis=0) - verts.min(axis=0)
     assert 0.1 < extents.max() < 0.2
+
+
+_CART_URDF = """<robot name="cart">
+  <link name="base_link"><visual>
+    <geometry><mesh filename="../meshes/base.glb"/></geometry></visual></link>
+  <link name="cart_1"><visual>
+    <geometry><mesh filename="../meshes/cart_composed.glb"/></geometry></visual>
+  </link>
+  <joint name="cart" type="fixed"><parent link="base_link"/>
+    <child link="cart_1"/><origin xyz="0 0 0.1"/></joint>
+</robot>
+"""
+
+
+@pytest.mark.parametrize("hidden, unreported", [
+    (["cart-1/slot-1"], ["slot-1"]),
+    (["cart-1/stop-1"], ["pad-1"]),
+])
+def test_hidden_components_are_not_reported_missing(tmp_path, hidden,
+                                                    unreported):
+    """A component hidden in SolidWorks is left out of the build on purpose,
+    like the SolidWorks render: a kept-whole sub-assembly's composed mesh
+    omits it.  The check reported it -- and every part under a hidden
+    sub-assembly instance -- as MISSING and told the user to add its parent
+    to `expand:`, which cannot bring it back (#50).  A part lost that way
+    without being hidden is still reported."""
+    import trimesh
+
+    from sw2robot.exporter.export import build_model, dropped_geometry_exempt
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.validate import warn_dropped_geometry
+
+    (tmp_path / "meshes").mkdir()
+    (tmp_path / "urdf").mkdir()
+    at = {"frame-1": (0.0, 0.0, 0.0), "slot-1": (0.2, 0.0, 0.0),
+          "bolt-1": (-0.2, 0.0, 0.0), "stop-1/pad-1": (0.0, 0.2, 0.0)}
+    sizes = {"frame-1": (0.10, 0.04, 0.02), "slot-1": (0.03, 0.03, 0.03),
+             "bolt-1": (0.01, 0.01, 0.04), "stop-1/pad-1": (0.02, 0.05, 0.01)}
+
+    def box(name):
+        b = trimesh.creation.box(extents=sizes[name])
+        b.apply_translation(at[name])
+        return b
+
+    def file_of(name):
+        return f"meshes/{name.split('/')[-1].replace('-', '_')}.glb"
+
+    for name in at:                                  # each part's own file
+        b = trimesh.creation.box(extents=sizes[name])
+        b.export(tmp_path / file_of(name))
+    base = trimesh.creation.box(extents=(0.3, 0.3, 0.01))
+    base.export(tmp_path / "meshes" / "base.glb")
+    # the composed mesh holds the frame only: the slot or the stop
+    # sub-assembly is hidden in the CAD; the bolt is really lost
+    box("frame-1").export(tmp_path / "meshes" / "cart_composed.glb")
+    urdf = tmp_path / "urdf" / "cart.urdf"
+    urdf.write_text(_CART_URDF)
+
+    def world(xyz):
+        w = np.eye(4)
+        w[:3, 3] = xyz
+        return list(w.flatten())
+
+    graph = {
+        "robot_name": "cart", "source_assembly": "cart.SLDASM",
+        "components": [
+            {"name": "base", "link_name": "base_link", "part_path": "base.SLDPRT",
+             "world": world((0, 0, -0.1)), "mesh_file": "meshes/base.glb"},
+            {"name": "cart-1", "link_name": "cart_1", "is_subassembly": True,
+             "part_path": "cart.SLDASM", "world": world((0, 0, 0)),
+             "mesh_file": "meshes/cart_composed.glb"}],
+        "edges": [{"a": "base", "b": "cart-1", "types": ["COINCIDENT"],
+                   "force_fixed": True}],
+        "ground": ["base"],
+        "subassemblies": {"cart.SLDASM": {"components": [
+            {"name": n.split("/")[0], "link_name": n.split("/")[0],
+             "part_path": n.split("/")[0] + ".SLDPRT",
+             "world": world(at[n]), "mesh_file": file_of(n)}
+            for n in ("frame-1", "slot-1", "bolt-1")]}},
+        "deep_worlds": {"base": world((0, 0, -0.1)), "cart-1": world((0, 0, 0)),
+                        "cart-1/stop-1": world((0, 0.2, 0)),
+                        **{f"cart-1/{n}": world(xyz) for n, xyz in at.items()}},
+        "hidden": hidden,
+    }
+    model = build_model(GraphState.model_validate(graph))
+    exempt = dropped_geometry_exempt(model, graph)
+    # the stop's pad is a part of a nested sub-assembly: the check finds its
+    # mesh file by its part name (it is added after the build, which reads
+    # the cart's own parts only)
+    graph["subassemblies"]["cart.SLDASM"]["components"].append(
+        {"name": "pad-1", "mesh_file": file_of("stop-1/pad-1")})
+    missing = warn_dropped_geometry(str(tmp_path), str(urdf), graph,
+                                    skip_components=exempt)
+    assert "bolt-1" in missing
+    for name in unreported:
+        assert name not in missing
