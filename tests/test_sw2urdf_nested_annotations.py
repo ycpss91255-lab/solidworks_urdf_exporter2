@@ -244,3 +244,15 @@ def test_a_part_annotation_with_a_sensing_frame_is_reused():
     assert port.parent_link == "sensor_1__sensor_body"
     # the sensing frame relative to the mount frame, as drawn in the part
     np.testing.assert_allclose(port.xyz, [0.02, 0.0, 0.04], atol=1e-9)
+
+
+
+def test_child_without_mount_datum_attaches_at_the_instance_origin():
+    graph = _graph(None)
+    sub = graph.subassemblies[CART]
+    sub.coordinate_systems = [_coord("wheel_frame", [0.1, 0.0, 0.05])]
+    # The authored root's main component does not sit on the instance origin.
+    sub.components[0].world = _flat(_pose([0.1, 0.2, 0.3]))
+    mount = _joints(_build(graph))["carts_2__mount_joint"]
+    np.testing.assert_allclose(mount.xyz, CART_2[:3, 3], atol=1e-9)
+    np.testing.assert_allclose(mount.rpy, [0.0, 0.0, np.pi / 2], atol=1e-9)

@@ -18,7 +18,7 @@ Per annotated instance ``I``, from the shallowest to the deepest:
 - every link and joint name of ``I``'s annotation is prefixed with ``I``'s
   sanitised instance path (``carts_1__wheel``), so repeated instances each
   get their own links and joints;
-- a parent link naming ``I`` whole as the instance origin becomes ``I``'s root
+- a parent link naming ``I`` whole as its main component becomes ``I``'s root
   link (its name and joint win); otherwise ``I``'s root link hangs from the
   link holding ``I`` (or the root link) by a fixed ``<prefix>__mount_joint``
   at the mount datum: the root's own coordinate system, else the one named
