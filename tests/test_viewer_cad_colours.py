@@ -165,7 +165,7 @@ class _Cdp:
         return r["result"].get("value")
 
 
-async def _render(base, browser):
+async def _render(base, browser, read_page):
     import websockets
 
     port = _free_port()
@@ -202,11 +202,7 @@ async def _render(base, browser):
                 await asyncio.sleep(0.5)
             assert fitted, "the viewer never finished loading the package"
             await asyncio.sleep(1.0)
-            out = {}
-            for name, _rgb, _kind in BOXES:
-                out[name] = {a: await cdp.eval(f"{_SAMPLE_JS}({json.dumps({'link': name, 'angle': a})})")
-                             for a in (0, 60)}
-            return out
+            return await read_page(cdp)
     finally:
         proc.terminate()
         try:
@@ -217,7 +213,7 @@ async def _render(base, browser):
 
 
 @pytest.fixture(scope="module")
-def rendered(tmp_path_factory):
+def load_viewer(tmp_path_factory):
     browser = _chromium()
     if not browser:
         pytest.skip("no Chrome/Chromium/Edge found (set CHROME_PATH)")
@@ -229,20 +225,35 @@ def rendered(tmp_path_factory):
 
     from sw2robot.editor import webserver
 
-    pkg = tmp_path_factory.mktemp("colours") / "colours"
-    _write_package(pkg)
-    httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
-    httpd.daemon_threads = True
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{port}"
-    try:
-        with urllib.request.urlopen(f"{base}/api/open?path={pkg}") as r:
-            assert json.load(r).get("name") == "colours"
-        return asyncio.run(_render(base, browser))
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        webserver._um["state"] = None
+    def load(name, write_package, read_page):
+        pkg = tmp_path_factory.mktemp(name) / name
+        write_package(pkg)
+        httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
+        httpd.daemon_threads = True
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            with urllib.request.urlopen(f"{base}/api/open?path={pkg}") as r:
+                assert json.load(r).get("name") == name
+            return asyncio.run(_render(base, browser, read_page))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            webserver._um["state"] = None
+
+    return load
+
+
+@pytest.fixture(scope="module")
+def rendered(load_viewer):
+    async def read_colours(cdp):
+        out = {}
+        for name, _rgb, _kind in BOXES:
+            out[name] = {a: await cdp.eval(f"{_SAMPLE_JS}({json.dumps({'link': name, 'angle': a})})")
+                         for a in (0, 60)}
+        return out
+
+    return load_viewer("colours", _write_package, read_colours)
 
 
 @pytest.mark.parametrize("name,rgb,kind", BOXES, ids=[b[0] for b in BOXES])
