@@ -331,6 +331,9 @@ class SubGraph(BaseModel):
     # own frame, ``a``/``b`` naming its children (empty on older extracts)
     limit_joints: list[LimitJoint] = []
 
+    sw2urdf_config_xml: str | None = None
+    sw2urdf_pid_names: dict[str, str] = {}
+
 
 class GraphState(BaseModel):
     """The raw CAD graph extracted from the assembly (UI/build independent)."""
@@ -362,6 +365,7 @@ class GraphState(BaseModel):
     # in the part's own frame.  Read together with part_coordinate_systems.
     # Empty on graphs from older extracts.
     part_reference_axes: dict[str, list[ReferenceAxisState]] = {}
+    part_sw2urdf_config_xml: dict[str, str] = {}
     # Definitive SW2URDF fingerprint: top-level feature name
     # "URDF Export Configuration (vX.Y)". None on older extracts / assemblies
     # not authored with the add-in.
