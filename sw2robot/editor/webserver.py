@@ -1596,7 +1596,7 @@ def _link_cad_paths(graph, names, inv):
 
     def walk(comps, prefix, link_prefix, depth):
         for c in comps:
-            path = prefix + [c.name]
+            path = [*prefix, c.name]
             # the build names an expanded child "<instance link>__<child link>"
             # (model._expand_one), so the same rule finds it here
             link = (safe_name(f"{link_prefix}__{c.link_name}")
@@ -1620,7 +1620,7 @@ def _link_cad_paths(graph, names, inv):
             owner = next((ln for ln in longest_first
                           if key.startswith(ln + "__")), None)
             if owner is not None:
-                path = by_link[owner] + [key]
+                path = [*by_link[owner], key]
         if path is not None:
             out[dl] = list(path)
     return out
