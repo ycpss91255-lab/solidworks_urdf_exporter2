@@ -26,6 +26,7 @@ import copy
 import hashlib
 import http.server
 import json
+import math
 import os
 import posixpath
 import re
@@ -208,9 +209,48 @@ def _clear_mesh_cache(pkg_dir):
     return n, size
 
 
+def _cad_robot_name(pkg_dir):
+    """The robot a CAD package builds: graph.json's ``robot_name``.
+
+    ``build`` writes that robot to ``urdf/<robot_name>.urdf`` and a variant
+    of it to ``urdf/<robot_name>_<variant>.urdf``; the editor reads its
+    joint config from ``<robot_name>.joints.yaml``.
+
+    Parameters
+    ----------
+    pkg_dir : str
+        A package directory holding graph.json.
+
+    Returns
+    -------
+    str
+        The robot name.
+
+    Raises
+    ------
+    ValueError
+        When graph.json cannot be read or names no robot.
+    """
+    gj = os.path.join(pkg_dir, "graph.json")
+    try:
+        with open(gj, encoding="utf-8") as f:
+            name = json.load(f).get("robot_name")
+    except (OSError, ValueError, AttributeError) as e:
+        raise ValueError(f"cannot read the robot name from {gj}: {e}") from e
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"{gj} names no robot (robot_name: {name!r})")
+    return name
+
+
 def _resolve_package(path):
     """Accept a package dir, a dir containing urdf/, or a .urdf path; return
-    ``(pkg_dir, urdf_rel)`` or raise ValueError."""
+    ``(pkg_dir, urdf_rel)`` or raise ValueError.
+
+    A CAD package (one with graph.json) is the robot graph.json names:
+    ``urdf/<robot_name>.urdf``, whichever other URDFs (build variants)
+    ``urdf/`` holds, and whether or not that one has been built yet (see
+    :func:`_build_missing_base_urdf`).  Any other directory opens its
+    alphabetically first URDF."""
     path = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
     if os.path.isfile(path) and path.lower().endswith(".urdf"):
         urdf_dir = os.path.dirname(path)
@@ -226,10 +266,55 @@ def _resolve_package(path):
                                if f.lower().endswith(".urdf")
                                and not f.startswith("."))
                 if urdfs:
+                    if _cad_mode(path):
+                        return path, posixpath.join(
+                            "urdf", _cad_robot_name(path) + ".urdf")
                     rel = os.path.relpath(os.path.join(d, urdfs[0]), path)
                     return path, rel.replace("\\", "/")
         raise ValueError(f"no *.urdf under {path}")
     raise ValueError(f"not a package dir or .urdf file: {path}")
+
+
+def _build_missing_base_urdf(pkg_dir, urdf_rel):
+    """Build a CAD package's robot URDF when only its variants were built.
+
+    The editor shows ``urdf_rel`` and rebuilds it on every edit, so a
+    package where ``build --variant`` wrote only ``<robot>_<variant>.urdf``
+    gets its robot built from its joint config before it is opened.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        :func:`_resolve_package`'s result.
+
+    Returns
+    -------
+    bool
+        True when the URDF was built, False when there was nothing to do
+        (it exists, or the package has no CAD graph to build from).
+
+    Raises
+    ------
+    ValueError
+        When the build fails or does not write ``urdf_rel``.
+    """
+    full = os.path.join(pkg_dir, *urdf_rel.split("/"))
+    if os.path.isfile(full) or not _cad_mode(pkg_dir):
+        return False
+    from sw2robot.exporter.export import build
+
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
+    config = yml if os.path.exists(yml) else None
+    print(f"[sw2robot.web] {urdf_rel} has not been built; building it from "
+          f"graph.json{' and ' + yml if config else ''}")
+    try:
+        build(pkg_dir, config_path=config, check_geometry=False)
+    except Exception as e:
+        raise ValueError(f"could not build {full}: {e}") from e
+    if not os.path.isfile(full):
+        raise ValueError(f"the build of {pkg_dir} did not write {full}")
+    return True
 
 
 def _dir_is_package(path):
@@ -1117,13 +1202,18 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     ------
     _VariantExportError
         When the variant's plan has errors: nothing is packaged.
+    ValueError
+        When the joint config does not define the variant, as
+        ``build --variant`` refuses it.
     """
     from sw2robot.exporter.export import _loop_closures_cfg
     from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import variant_robot_name
 
     name = params.get("variant") or ""
     if not name:
         return robot_name, params
+    _require_variant(pkg_dir, urdf_rel, name)
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     stem = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, stem + ".joints.yaml")
@@ -1131,6 +1221,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     if os.path.exists(yml):
         with open(yml, encoding="utf-8") as f:
             txt = f.read()
+    variant_robot = variant_robot_name(robot_name, name, _yaml_config(txt))
     preview = _variant_preview_cached(pkg_dir, graph, yml, txt, name,
                                       urdf_rel)
     if preview["urdf"] is None:
@@ -1145,7 +1236,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
                mass_only=set(preview["mass_only"]), loop_closures=closures)
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
-    return f"{robot_name}_{preview['name']}", out
+    return variant_robot, out
 
 
 def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
@@ -1616,6 +1707,36 @@ def _joint_notes_from_urdf(pkg_dir, urdf_rel):
     return out
 
 
+def _joint_drives_from_urdf(pkg_dir, urdf_rel):
+    """``{child link -> {"drive", "why"}}``: how likely a motor turns each
+    movable joint, from the ``<!-- sw2robot-drive: class; reason -->``
+    comment the build writes (exporter.model.review_joint_drives).  Empty for
+    a URDF built before it existed."""
+    if not pkg_dir or not urdf_rel:
+        return {}
+    path = os.path.join(pkg_dir, urdf_rel)
+    if not os.path.exists(path):
+        return {}
+    import xml.etree.ElementTree as ET
+    try:
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+        root = ET.parse(path, parser=parser).getroot()
+    except Exception:
+        return {}
+    out = {}
+    for j in root.findall("joint"):
+        child = j.find("child")
+        if child is None or not child.get("link"):
+            continue
+        for node in j:
+            text = (node.text or "").strip() if callable(node.tag) else ""
+            if text.startswith("sw2robot-drive:"):
+                drive, _, why = text.split(":", 1)[1].partition(";")
+                out[child.get("link")] = {"drive": drive.strip(),
+                                          "why": why.strip()}
+    return out
+
+
 def _joint_notes(yml_txt):
     """The joints.yaml copy -- the fallback for packages built before the
     note was written into the URDF."""
@@ -1769,19 +1890,23 @@ def _editor_variant_spec(cfg, graph, name, known_links=()):
 
 def _top_level_block_span(txt, key):
     """``(start, end)`` of the top-level ``key:`` block in YAML text (the key
-    line plus its indented / list continuation lines), or None."""
+    line plus its indented / list continuation lines), or None.
+
+    A column-0 comment (a commented-out entry) inside the block is part of
+    it when the block goes on after it; comments before the next key are
+    left to that key."""
     m = re.search(r"(?m)^" + _yaml_key_re(key) + r":[^\n]*(?:\n|$)", txt)
     if not m:
         return None
     end = m.end()
     tail = []
     for line in txt[end:].splitlines(keepends=True):
-        if (not line.strip() or line[0] in " \t"
+        if (not line.strip() or line[0] in " \t#"
                 or line.startswith("-")):
             tail.append(line)
             continue
         break
-    while tail and not tail[-1].strip():
+    while tail and (not tail[-1].strip() or tail[-1].startswith("#")):
         tail.pop()
     return m.start(), end + sum(len(x) for x in tail)
 
@@ -1802,6 +1927,87 @@ def _set_top_level_block(txt, key, block):
     if rest and not block.endswith("\n"):
         block += "\n"
     return txt[:start] + block + rest
+
+
+# ---- per-link collision geometry (`collision:`, see exporter.collision) ----
+def _collision_block_yaml(raw):
+    """The top-level ``collision:`` block for the mapping ``raw`` (None when
+    it is empty), number lists (xyz / rpy / size) in flow style."""
+    import yaml as _yaml
+
+    from sw2robot.exporter.collision import COLLISION_KEY
+
+    if not raw:
+        return None
+
+    class _Dumper(_yaml.SafeDumper):
+        pass
+
+    def _list(dumper, data):
+        flow = all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                   for v in data)
+        return dumper.represent_sequence("tag:yaml.org,2002:seq", data,
+                                         flow_style=flow)
+
+    _Dumper.add_representer(list, _list)
+    return _yaml.dump({COLLISION_KEY: raw}, Dumper=_Dumper, sort_keys=False,
+                      default_flow_style=False, allow_unicode=True)
+
+
+def _collision_display_names(txt):
+    """``{config key -> URDF link name}`` for the joint config ``txt``: the
+    inverse of the editor's display -> component map, else the key's safe
+    name (what the URDF writer emits for an un-renamed link)."""
+    from sw2robot.exporter.model import safe_name
+
+    inverse = _link_names_inverse(txt)
+    forward = {key: disp for disp, key in inverse.items()}
+    return lambda key: forward.get(key) or safe_name(key)
+
+
+def _collision_payload(txt):
+    """What the editor's collision panel reads: every configured link's
+    entry keyed by its URDF link name, plus the choices the panel offers."""
+    from skrobot.utils.convex_decomposition import COACD_PRESETS
+
+    from sw2robot.exporter import collision as C
+
+    cfg = _yaml_config(txt)
+    raw = cfg.get(C.COLLISION_KEY) or {}
+    specs = C.parse_collision_config(raw)
+    display = _collision_display_names(txt)
+    links = {display(key): {"key": key, "entry": spec.to_config()}
+             for key, spec in specs.items()}
+    return {"links": links, "modes": list(C.MODES),
+            "default_mode": C.DEFAULT_MODE, "combines": list(C.COMBINES),
+            "default_combine": C.DEFAULT_COMBINE,
+            "types": {k: list(v) for k, v in C.PRIMITIVE_SIZE_KEYS.items()},
+            "coacd_qualities": sorted(COACD_PRESETS)}
+
+
+def _set_link_collision_yaml(txt, link, entry, key=None):
+    """joints.yaml text with link ``link``'s ``collision:`` entry set to
+    ``entry`` (None or all-defaults removes it).
+
+    ``link`` is the URDF link name; ``key`` the config key the entry already
+    has, if any (it may be a SolidWorks name).  Returns ``(text, key,
+    normalised entry)``; CollisionConfigError for a malformed entry."""
+    from sw2robot.exporter import collision as C
+
+    cfg = _yaml_config(txt)
+    raw = dict(cfg.get(C.COLLISION_KEY) or {})
+    if not key or key not in raw:
+        key = _link_names_inverse(txt).get(link, link)
+    normal = {}
+    if entry is not None:
+        normal = C.parse_link_collision(
+            entry, f"{C.COLLISION_KEY}.{key}").to_config()
+    if normal:
+        raw[key] = normal
+    else:
+        raw.pop(key, None)
+    return (_set_top_level_block(txt, C.COLLISION_KEY,
+                                 _collision_block_yaml(raw)), key, normal)
 
 
 def _save_variant_yaml(txt, name, spec, graph, known_links=()):
@@ -1835,9 +2041,9 @@ def _save_variant_yaml(txt, name, spec, graph, known_links=()):
 
 
 def _subassembly_member_links(model, name):
-    prefix = name + "/"
-    return [c.link_name for c in model.components
-            if c.name.startswith(prefix)]
+    from sw2robot.exporter.variant import subassembly_member_links
+
+    return subassembly_member_links(model, name)
 
 
 def _canonical_tree_payload(graph, yml_txt=""):
@@ -1882,7 +2088,10 @@ def _subassemblies_payload(rows, name, cfg):
     names = variant_names(cfg)
     return {
         "variant": name,
+        # the panel also lists the variant it works on before it is saved;
+        # the export box offers only the ones the joint config defines
         "variants": names if name in names else [*names, name],
+        "defined_variants": names,
         "subassemblies": [{
             "name": r["name"], "link_name": r["link_name"], "path": r["path"],
             "children": r["children"], "internal_edges": r["internal_edges"],
@@ -1947,6 +2156,9 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     ``mass_only`` (its emitted mass-only link names) and ``sensors`` (the
     config's Gazebo sensors placed on the variant).
     """
+    from dataclasses import replace
+
+    from sw2robot.exporter.export import world_link_kwargs
     from sw2robot.exporter.model import safe_name
     from sw2robot.exporter.urdf_writer import render_urdf
     from sw2robot.exporter.variant import (
@@ -1954,12 +2166,17 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         MOVABLE,
         expanded_model,
         plan_variant,
+        quiet_normal_model,
         variant_model,
+        variant_ports,
     )
 
     cfg = _yaml_config(yml_txt)
     name = _variant_name(cfg, variant)
-    expanded = expanded_model(graph, cfg)
+    # as `build --variant` does: `mirror_limbs:` writes its reflected meshes
+    # into the package (reused while fresh, as the normal build does)
+    meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
+    expanded = expanded_model(graph, cfg, meshes_dir=meshes_dir)
     known = [c.link_name for c in expanded.components]
     spec = _editor_variant_spec(cfg, graph, name, known)
     plan = plan_variant(expanded, graph, spec, cfg)
@@ -1969,8 +2186,18 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     emitted = {"links": {}, "joints": {}}
     sensors = []
     if plan.ok:
+        try:
+            expanded = replace(expanded, ports=variant_ports(
+                expanded, plan, cfg,
+                lambda: quiet_normal_model(graph, cfg,
+                                           meshes_dir=meshes_dir)))
+        except ValueError as e:
+            plan.issues.append({"severity": "error", "code": "port",
+                                "message": str(e)})
+    if plan.ok:
         model = variant_model(expanded, plan,
-                              name=f"{expanded.name}_{name}")
+                              name=f"{expanded.name}_{name}",
+                              joint_names=cfg.get("joint_names"))
         try:
             sensors = _variant_sensors(graph, cfg, expanded, plan, model)
         except ValueError as e:
@@ -1983,6 +2210,15 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
                       "joint_overrides": cfg.get("joint_names") or {}}
             if cfg.get("density") is not None:
                 kwargs["density"] = float(cfg["density"])
+            try:
+                # the root `build --variant` gives it (`world_link:`)
+                kwargs.update(world_link_kwargs(graph, cfg))
+            except ValueError as e:
+                plan.issues.append({"severity": "error",
+                                    "code": "world_link",
+                                    "message": str(e)})
+                model = None
+        if model is not None and pkg_dir and urdf_rel:
             path = os.path.join(pkg_dir, *str(urdf_rel).split("/"))
             urdf, mass_only = render_urdf(model, path, emitted_names=emitted,
                                           **kwargs)
@@ -2241,7 +2477,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
     }
     payload.update(_subassemblies_payload(plan.rows, name, cfg))
     return {"payload": payload, "spec": spec, "plan": plan, "name": name,
-            "sensors": sensors,
+            "sensors": sensors, "graph": graph,
             "expanded": expanded, "model": model, "urdf": urdf,
             "mass_only": mass_only,
             "known_links": known, "config": cfg}
@@ -2345,6 +2581,8 @@ def _tidy_spec(spec):
 
 
 def _apply_mode(spec, preview, row):
+    """Set a sub-assembly's mode (the settings it strands are dropped by
+    :func:`_drop_stranded_settings`)."""
     from sw2robot.exporter.variant import MODES
 
     name = str(row.get("name") or "").strip()
@@ -2354,6 +2592,91 @@ def _apply_mode(spec, preview, row):
     if name not in {r["name"] for r in preview["plan"].rows}:
         raise ValueError(f"no CAD sub-assembly '{name}'")
     spec.subassemblies[name] = mode
+
+
+def _drop_stranded_settings(spec, preview):
+    """Drop the settings an edit strands, so the variant still builds.
+
+    An edit to one link or sub-assembly can change what another link's
+    settings refer to.  A mode change removes links (a module expanded
+    loses its collapsed link, a module collapsed its member links); it, or
+    a new driver joint, can change a surviving link's boundary joint, make
+    its origin link no member of it, or make it the variant's root.  Left
+    in place, those settings name what the variant no longer has, and it
+    stops building.  Only settings this edit did not set itself are
+    dropped: the user's own choice is kept and reported.
+
+    Parameters
+    ----------
+    spec : VariantSpec
+        The variant after the edit; changed in place.
+    preview : dict
+        :func:`_variant_preview` of the variant before the edit.
+    """
+    from sw2robot.exporter.variant import LinkSpec, plan_variant
+
+    before = preview["plan"]
+    old_links = preview["spec"].links
+    after = plan_variant(preview["expanded"], preview["graph"], spec,
+                         preview["config"])
+
+    def codes(plan, link):
+        return {i["code"] for i in plan.issues if i.get("link") == link}
+
+    removed = set(before.groups) - set(after.groups)
+    for link in removed:
+        spec.links.pop(link, None)
+    for link, ls in spec.links.items():
+        old = old_links.get(link, LinkSpec())
+        if ls.parent in removed and ls.parent == old.parent:
+            ls.parent = None
+        new_codes = codes(after, link) - codes(before, link)
+        if ls.joint is not None and ls.joint == old.joint and (
+                before.boundary.get(link) != after.boundary.get(link)
+                or "root_link_joint" in new_codes):
+            ls.joint = None
+        if (ls.parent is not None and ls.parent == old.parent
+                and "root_link_joint" in new_codes):
+            ls.parent = None
+        if (ls.origin is not None and ls.origin == old.origin
+                and "invalid_origin_link" in new_codes):
+            ls.origin = None
+
+
+def _drop_root_variant_settings(txt, graph):
+    """joints.yaml text with the parent and joint settings of each build
+    variant's root link dropped, after a re-root (``/api/set_base``).
+
+    A link that becomes a variant's root has no parent and no boundary joint,
+    so such settings fail the variant (``root_link_joint``), and the panel
+    offers no row to clear them.  A variant that does not plan is left as it
+    is: its own errors already say why.
+
+    Returns
+    -------
+    (str, list of str)
+        The text and the ``<variant>: <link>`` entries dropped.
+    """
+    from sw2robot.exporter.variant import VariantError, variant_names
+
+    dropped = []
+    for name in variant_names(_yaml_config(txt)):
+        try:
+            preview = _variant_preview(graph, txt, name)
+        except VariantError:
+            continue
+        root = preview["plan"].base_link
+        ls = preview["spec"].links.get(root)
+        if ls is None or (ls.parent is None and ls.joint is None):
+            continue
+        spec = copy.deepcopy(preview["spec"])
+        spec.links[root].parent = None
+        spec.links[root].joint = None
+        _tidy_spec(spec)
+        txt = _save_variant_yaml(txt, name, spec, graph,
+                                 preview["known_links"])
+        dropped.append(f"{name}: {root}")
+    return txt, dropped
 
 
 def _apply_parent(spec, preview, row):
@@ -2428,7 +2751,9 @@ def _apply_axis(spec, preview, row):
     if axis_name not in choice["top_level_reference_axes"]:
         raise ValueError(f"'{axis_name}' is not a top-level reference axis "
                          f"candidate for {link}")
-    _edit_link(spec, link).joint.axis_reference = axis_name
+    joint = _edit_link(spec, link).joint
+    joint.axis_reference = axis_name
+    joint.axis = None       # the reference axis replaces a written one
 
 
 def _apply_type(spec, preview, row):
@@ -2445,15 +2770,23 @@ def _apply_type(spec, preview, row):
         raise ValueError(f"joint type must be one of {list(JOINT_TYPES)}")
     joint = _edit_link(spec, link).joint
     joint.type = jtype or None
+    # a limit the row leaves out is kept (the panel edits only lower and
+    # upper; effort and velocity written in the joints.yaml stay); one sent
+    # empty is cleared
     for key in ("lower", "upper", "effort", "velocity"):
-        value = row.get(key)
+        if key not in row:
+            continue
+        value = row[key]
         if value is None or value == "":
             setattr(joint, key, None)
             continue
         try:
-            setattr(joint, key, float(value))
+            number = float(value)
         except (TypeError, ValueError):
             raise ValueError(f"{key} must be a number") from None
+        if not math.isfinite(number):
+            raise ValueError(f"{key} must be a finite number")
+        setattr(joint, key, number)
     if (joint.lower is not None and joint.upper is not None
             and joint.lower > joint.upper):
         raise ValueError(f"lower {joint.lower:g} is above upper "
@@ -2506,9 +2839,11 @@ def _apply_variant_body(path, spec, preview, body):
     the caller saves anything, so a batch applies entirely or not at all."""
     if path == "/api/set_subassembly_origin_link":
         _apply_frame(spec, preview, {**body, "source": "origin_link"})
+        _drop_stranded_settings(spec, preview)
         return {}
     if path in _VARIANT_SINGLE_EDITS:
         _VARIANT_SINGLE_EDITS[path](spec, preview, body)
+        _drop_stranded_settings(spec, preview)
         return {}
     lists = {key: body.get(key) or [] for key in _VARIANT_BATCH_EDITS}
     if not all(isinstance(rows, list) for rows in lists.values()):
@@ -2525,6 +2860,7 @@ def _apply_variant_body(path, spec, preview, body):
                 raise ValueError(f"duplicate {key} choice for '{link}'")
             seen.add(link)
             _VARIANT_BATCH_EDITS[key](spec, preview, row)
+    _drop_stranded_settings(spec, preview)
     return {f"{key}_applied": len(rows) for key, rows in lists.items()}
 
 
@@ -4241,7 +4577,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return graph, yml, txt
 
     def _variant_get(self, path, variant):
-        from sw2robot.exporter.variant import VariantError
+        from sw2robot.exporter.variant import (
+            VariantError,
+            variant_names,
+            variant_robot_name,
+        )
 
         cls = type(self)
         if path == "/api/subassemblies" and cls.pkg_dir \
@@ -4257,6 +4597,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             preview = _variant_preview_cached(
                 cls.pkg_dir, graph, yml, txt,
                 variant or cls.default_variant or "", cls.urdf_rel)
+            if preview["name"] not in variant_names(preview["config"]):
+                # a new variant: refuse a name whose packages would take
+                # another's before the panel offers to save it
+                variant_robot_name(graph.robot_name, preview["name"],
+                                   preview["config"])
         except (ValueError, VariantError) as e:
             return self._send_json({"error": str(e)}, 400)
         payload = preview["payload"]
@@ -4283,6 +4628,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             has_legacy_keys,
             unparse_variant,
             variant_names,
+            variant_robot_name,
+            variant_spec,
         )
 
         cls = type(self)
@@ -4310,6 +4657,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if changed:
                 new_txt = _save_variant_yaml(
                     txt, preview["name"], spec, graph, preview["known_links"])
+                # refuse an edit whose variant no longer parses before
+                # writing it: written, it would break every later request
+                variant_spec(_yaml_config(new_txt), preview["name"], graph,
+                             preview["known_links"])
+                variant_robot_name(graph.robot_name, preview["name"],
+                                   _yaml_config(new_txt))
                 _snapshot(cls.pkg_dir, yml, f"variant {preview['name']}: "
                           f"{path.rsplit('/', 1)[-1]}")
                 with open(yml, "w", encoding="utf-8") as f:
@@ -4418,6 +4771,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/recent":
                 from . import core
                 return self._send_json(core.sw_recent_assemblies())
+            if path == "/api/collision_config":
+                # per-link collision geometry (`collision:`) for the panel
+                if not cls.pkg_dir or not _cad_mode(cls.pkg_dir):
+                    return self._send_json(
+                        {"error": "collision geometry is set in a CAD "
+                                  "package's joints.yaml"}, 400)
+                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
+                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
+                txt = open(yml, encoding="utf-8").read() \
+                    if os.path.exists(yml) else ""
+                try:
+                    return self._send_json(_collision_payload(txt))
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
             if path == "/api/root_pose":
                 cls = type(self)
                 if not cls.pkg_dir:
@@ -4510,6 +4877,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # config, and the editor always rebuilds with one.
                 jnotes = dict(_joint_notes(yml_txt))
                 jnotes.update(_joint_notes_from_urdf(cls.pkg_dir, cls.urdf_rel))
+                jdrives = _joint_drives_from_urdf(cls.pkg_dir, cls.urdf_rel)
                 colors = _read_colors(cls.pkg_dir, cls.urdf_rel)
                 # the actual per-link mass in the built URDF (after density /
                 # target-mass resolution) + which links still need review
@@ -4576,7 +4944,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "joint_attention": (
                             None if key in jreviewed
                             else (jnotes.get(key) or {}).get("attention")),
-                        "joint_reviewed": key in jreviewed}
+                        "joint_reviewed": key in jreviewed,
+                        # how likely a motor turns its parent joint (motor /
+                        # authored / shaft / hardware / free / unknown)
+                        "joint_drive": (jdrives.get(dl) or {}).get("drive"),
+                        "joint_drive_why": (jdrives.get(dl) or {}).get("why")}
                 excluded = []
                 if yml_txt:
                     m = re.search(r"(?m)^exclude:\n((?:- .*\n)*)", yml_txt)
@@ -4859,6 +5231,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 target = (query.get("path") or [""])[0]
                 try:
                     pkg, rel = _resolve_package(target)
+                    _build_missing_base_urdf(pkg, rel)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
                 cls.pkg_dir, cls.urdf_rel = pkg, rel
@@ -5556,6 +5929,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # component's own frame (undo restores the whole yaml).
                 # Keep up_axis because it is a property of the CAD.
                 txt = re.sub(r"(?m)^root_(rpy|xyz|z_offset):.*$\n?", "", txt)
+                dropped = []
+                if _cad_mode(cls.pkg_dir):
+                    from sw2robot.exporter.state import GraphState
+
+                    txt, dropped = _drop_root_variant_settings(
+                        txt, GraphState.load(
+                            os.path.join(cls.pkg_dir, "graph.json")))
                 _snapshot(cls.pkg_dir, yml, f"re-root to {new_root}")
                 with open(yml, "w", encoding="utf-8") as f:
                     f.write(txt)
@@ -5567,7 +5947,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": f"rebuild failed: {e}"}, 500)
                 print(f"[sw2robot.web] set_base: {new_root} "
                       f"({flips} edges re-rooted)")
-                return self._send_json({"base": new_root, "flipped": flips})
+                if dropped:
+                    print("[sw2robot.web] set_base: dropped the parent/joint "
+                          "settings of variant root links: "
+                          + ", ".join(dropped))
+                return self._send_json({"base": new_root, "flipped": flips,
+                                        "variant_root_settings_dropped":
+                                        dropped})
             if parsed.path == "/api/set_root_pose":
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in
                 # the CURRENT root frame).  Compose with the existing
@@ -5937,6 +6323,101 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                       f"applied={applied}")
                 return self._send_json({"link": link, "on": on,
                                         "applied": applied})
+            if parsed.path == "/api/set_collision":
+                # one link's `collision:` entry (mode + primitives); entry
+                # None clears it.  Validated, saved with an undo step, and
+                # rebuilt -- a build the entry breaks (a missing file, CoACD
+                # not installed) rolls the config back and says why.
+                cls = type(self)
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                link = body.get("link")
+                if not cls.pkg_dir or not link:
+                    return self._send_json({"error": "no package/link"}, 400)
+                if not _cad_mode(cls.pkg_dir):
+                    return self._send_json(
+                        {"error": "collision geometry is set in a CAD "
+                                  "package's joints.yaml"}, 400)
+                name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
+                yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
+                if not os.path.exists(yml):
+                    return self._send_json(
+                        {"error": "joints.yaml not found"}, 400)
+                with open(yml, encoding="utf-8") as f:
+                    before = f.read()
+                try:
+                    txt, key, entry = _set_link_collision_yaml(
+                        before, link, body.get("entry"), key=body.get("key"))
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
+                if txt == before:
+                    return self._send_json({"link": link, "key": key,
+                                            "entry": entry, "changed": False})
+                _snapshot(cls.pkg_dir, yml, body.get("label")
+                          or f"collision of {link[:30]}")
+                with open(yml, "w", encoding="utf-8") as f:
+                    f.write(txt)
+                from sw2robot.exporter.export import build
+                try:
+                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                except Exception as e:
+                    with open(yml, "w", encoding="utf-8") as f:
+                        f.write(before)
+                    _hist(cls.pkg_dir)["undo"].pop()
+                    try:
+                        build(cls.pkg_dir, config_path=yml,
+                              check_geometry=False)
+                    except Exception as e2:
+                        print(f"[sw2robot.web] set_collision: restoring the "
+                              f"previous build failed too: {e2!r}")
+                    return self._send_json(
+                        {"error": f"rebuild failed, collision of {link} not "
+                                  f"changed: {e}"}, 400)
+                print(f"[sw2robot.web] set_collision: {link} ({key}) -> {entry}")
+                return self._send_json({"link": link, "key": key,
+                                        "entry": entry, "changed": True})
+            if parsed.path == "/api/collision/fit":
+                # fit primitives to a link's mesh (or a box of it); returns
+                # them for the panel to add -- nothing is saved here
+                cls = type(self)
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                link = body.get("link")
+                if not cls.pkg_dir or not link:
+                    return self._send_json({"error": "no package/link"}, 400)
+                import xml.etree.ElementTree as ET
+
+                from sw2robot.exporter import collision_fit as F
+                try:
+                    urdf_path = os.path.join(cls.pkg_dir, cls.urdf_rel)
+                    mesh = F.link_mesh(ET.parse(urdf_path).getroot(),
+                                       cls.pkg_dir, link)
+                    region = body.get("region")
+                    if region:
+                        mesh = F.crop_to_box(mesh, region.get("center"),
+                                             region.get("half_extents"))
+                    taken = set(body.get("taken") or [])
+                    method = body.get("method")
+                    if method == "spheres":
+                        prims = F.fit_spheres(
+                            mesh, max_error=body.get("max_error"),
+                            count=body.get("count"), taken=taken)
+                    elif method == "capsules":
+                        prims = F.fit_capsule_chain(
+                            mesh, segments=body.get("segments"),
+                            max_error=body.get("max_error"), taken=taken)
+                    else:
+                        return self._send_json(
+                            {"error": f"method must be 'spheres' or "
+                                      f"'capsules', got {method!r}"}, 400)
+                    report = F.fit_report(mesh, prims)
+                except (ValueError, TypeError) as e:
+                    return self._send_json({"error": str(e)}, 400)
+                print(f"[sw2robot.web] collision fit: {link} {method} -> "
+                      f"{len(prims)} primitive(s), {report}")
+                return self._send_json(
+                    {"link": link, "primitives": [p.to_config() for p in prims],
+                     "report": report})
             if parsed.path == "/api/set_frame_only":
                 # toggle a link's frame-only flag: the link stays in the tree
                 # (it may carry a joint axis) but exports as a BARE FRAME -- no
@@ -6493,6 +6974,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class _EditorServer(socketserver.ThreadingTCPServer):
+    """The editor's HTTP server, with a listen backlog the page can fill.
+
+    The editor page fetches about a hundred scripts at once.  socketserver's
+    default backlog is 5; when it is full, Windows refuses the connection
+    instead of leaving it to be retried, so on a busy machine (the accept
+    thread short of CPU) a script such as i18n.js fails to load and the page
+    comes up without it.
+    """
+
+    request_queue_size = 128
+
+
 def _bind_free_port(handler, port, tries=20, wait_first=0.0):
     """Bind a ThreadingTCPServer on the first free port >= ``port``.
 
@@ -6511,13 +7005,13 @@ def _bind_free_port(handler, port, tries=20, wait_first=0.0):
         deadline = time.time() + wait_first
         while time.time() < deadline:
             try:
-                return socketserver.ThreadingTCPServer(("", port), handler), port
+                return _EditorServer(("", port), handler), port
             except OSError as e:
                 last = e
                 time.sleep(0.3)
     for p in range(port, port + tries):
         try:
-            return socketserver.ThreadingTCPServer(("", p), handler), p
+            return _EditorServer(("", p), handler), p
         except OSError as e:
             last = e
     raise OSError(f"no free port in {port}..{port + tries - 1}: {last}")
@@ -6541,7 +7035,7 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
     drift -- the instance it replaces is mid-exit, hence the wait."""
     if explicit and not reclaim_port:
         try:
-            return socketserver.ThreadingTCPServer(("", port), handler), port
+            return _EditorServer(("", port), handler), port
         except OSError as e:
             raise PortInUse(
                 f"port {port} is already in use ({e}); nothing was served. "
@@ -6567,6 +7061,9 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
             raise ValueError("--variant needs a package_dir to open")
         pkg, rel = _resolve_package(package_dir)
         _require_variant(pkg, rel, variant)
+    if package_dir:
+        # before anything else starts: a failed build is reported, not served
+        _build_missing_base_urdf(*_resolve_package(package_dir))
     explicit_port = port is not None
     if not explicit_port:
         port = DEFAULT_PORT

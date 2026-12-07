@@ -128,6 +128,35 @@ _FASTENER_SIZE = re.compile(
 # https://www.ekinsun.com/custom-fasteners/fastener-types-chart/
 _FASTENER_CATALOG_CODE = re.compile(
     r"(?i)(?<![a-z0-9])[pkt][abm]\d+(?:\.\d+)?\s*[x*" + chr(0xD7) + r"]\s*\d+")
+# MISUMI catalogue numbers used as the part name: CB<d>-<L> socket head cap
+# screw, SCB the stainless one ("SCB2.5-6", saved as "SCB2_5_6"), LBNR / SLBNR
+# hex nut, CBSS / CBSTS (stainless) the extra-low-head cap screw.  Matched
+# as the WHOLE name (an instance suffix "-1" allowed), so a
+# board or bracket that merely starts with "CB" stays a part.  Sources:
+# https://us.misumi-ec.com/vona2/detail/110100141750/ (CB),
+# https://us.misumi-ec.com/vona2/detail/110300239250/ (SCB),
+# https://uk.misumi-ec.com/vona2/detail/110300250630/ (SLBNR),
+# https://uk.misumi-ec.com/vona2/detail/110302603510/ (CBSS, CBSTS)
+# MSSF / MSSFS (stainless) hex-socket set screws, flat end ("MSSF2_3"):
+# https://us.misumi-ec.com/vona2/detail/110302679970/ (MSSF)
+# A 3D-printed copy of one may carry its material after the code
+# ("CB3_8_pla", "SLBNR3_pla"); only a print material is accepted there.
+_PRINT_MATERIAL = r"(?:[-_](?:pla|abs|petg|asa|tpu|nylon|pa12|resin))?"
+_FASTENER_MISUMI_CODE = re.compile(
+    r"(?i)(?:^|[/\\])(?:s?cb(?:ss|sts)?\d+(?:[._]\d+)?[-_]\d+|s?lbnr\d+(?:[._]\d+)?"
+    r"|mssfs?\d+(?:[._]\d+)?[-_]\d+)"
+    + _PRINT_MATERIAL + r"(?:-\d+)?$")
+# MISUMI parts that sit still once assembled though their mates leave them
+# free: CIMRS shim rings, threaded on a shaft with only a concentric mate, and
+# HBLFSN / HBLFSSW reversing frame brackets, mated to slide in an extrusion
+# slot until their bolts are tightened.  The code starts the name (a mirrored
+# copy may carry the "ﾐﾗｰ" / "ミラー" prefix); what follows is its size and
+# option ("CIMRS4-9-0.2", "HBLFSN6_SEP_3", "HBLFSSW6-SET.stp").  Sources:
+# https://us.misumi-ec.com/vona2/detail/110302677870/ (CIMRS),
+# https://th.misumi-ec.com/en/vona2/detail/110300442340/ (HBLFSN6),
+# https://th.misumi-ec.com/en/vona2/detail/110311296629/ (HBLFSSW6)
+_FIXED_MISUMI_CODE = re.compile(
+    r"(?i)(?:^|[/\\])(?:ﾐﾗｰ|ミラー)?(?:cimrs|hblfs(?:n|sw))\d+(?![0-9a-z])")
 # a bare metric thread call-out used as a stand-alone library folder (e.g. "M3")
 _FASTENER_FOLDER_BARE = re.compile(r"(?i)^(?:fs[\s_-]*)?m\d+(?:[\s_-]\w+)*$")
 # The size pattern above only fires on the "M4x8" form, but purchased-hardware
@@ -135,7 +164,12 @@ _FASTENER_FOLDER_BARE = re.compile(r"(?i)^(?:fs[\s_-]*)?m\d+(?:[\s_-]\w+)*$")
 # ("SSFJW8-31-M4-N4"), which would otherwise spawn a spurious revolute per screw.
 # Require the WHOLE token to be M<digits>, so longer codes that merely START
 # with M ("MB080xxxxxxDNx00", "MRA080BC055DSE00", "MAGNET") are left alone.
-_FASTENER_THREAD_TOKEN = re.compile(r"(?i)(?:^|[\s_-])m\d+(?:\.\d+)?(?=[\s_-]|$)")
+# A part of an expanded sub-assembly is named "<instance>/<part>", so the
+# token may also start the name's last segment ("unit-1/M3-10-spacer-2").
+# A metric thread is at most two digits (M1.6 ... M64); a longer number is a
+# model code ("M2006", a geared motor), not a thread.
+_FASTENER_THREAD_TOKEN = re.compile(
+    r"(?i)(?:^|[\s_/\\-])m\d{1,2}(?:\.\d+)?(?=[\s_-]|$)")
 # A lead / ball / feed screw is the DRIVEN shaft of a linear axis, not
 # hardware: it spins in its bearings and that rotation is a real motion.  The
 # bare 'screw' noun (and its M8x300-style size) would weld it, so these
@@ -171,13 +205,341 @@ def is_fastener_part(name, part_path, extra=None, keep=None):
         return False
     if (_FASTENER_WORD.search(hay) or _FASTENER_SIZE.search(hay)
             or _FASTENER_CATALOG_CODE.search(hay)
-            or _FASTENER_THREAD_TOKEN.search(hay_name)):
+            or _FASTENER_THREAD_TOKEN.search(hay_name)
+            or _FASTENER_MISUMI_CODE.search(hay_name)
+            or _FIXED_MISUMI_CODE.search(hay_name)):
         return True
     # a leaf part sitting directly in a folder whose whole name is a thread
     # call-out ("Bolt/", "M3/") -- folder is the library category, very reliable
     if folder and _FASTENER_FOLDER_BARE.match(folder):
         return True
     return False
+
+
+# Motors and servos by catalogue name: Robstride, Dynamixel (XL/XM/XC/XH/XD
+# + three digits, MX-), and any brushless motor named by its KV rating.  The
+# bare word "motor" counts too, unless the part is a mount or a speed
+# controller named after one ("motor_mount", "esc_t_motor_air_40A").
+_SERVO_NAME = r"robstride|dynamixel|(?<![a-z])(?:x[lmchd]|mx)[\s_-]?\d{3}"
+_SERVO_ASSEMBLY = re.compile(
+    r"(?i)(?:x[lmchd]|mx)[\s_,.-]?(?:x[lmchd][\s_,.-]?)?\d{3}[\w,.\s-]{0,16}"
+    r"|(?:robstride|dynamixel)[\w,.\s-]{0,16}")
+_ACTUATOR_NAME = re.compile(
+    r"(?i)" + _SERVO_NAME + r"|(?<![a-z0-9])kv\d{3,}"
+    r"|(?<![a-z])motor(?![\s_-]*(?:mount|holder|bracket|base|plate|cover|cap|box))")
+# A T-Motor speed controller is named by its current rating ("F35A", "air_40A"),
+# and its propellers by the brand ("T-motor-CFProp-15x5"): neither is a motor.
+_NOT_ACTUATOR_NAME = re.compile(
+    r"(?i)(?<![a-z])esc(?![a-z])|horn|prop|blade|(?<![a-z0-9])(?:f|air[\s_-]?)\d+a(?![a-z0-9])")
+# the drive classes of joints no motor turns (Joint.drive)
+UNDRIVEN = ("shaft", "hardware", "free")
+# a joint counts as on a motor's axis within these (metres, |cos|)
+_ACTUATED_AXIS_TOL = 2e-3
+_ACTUATED_PARALLEL = 0.999
+
+
+def is_actuator_part(name, extra=None, keep=None):
+    """True if component ``name`` looks like a motor or servo.
+
+    ``extra`` -- substrings that also mark one (config ``actuators:``);
+    ``keep`` -- substrings that veto the match (config ``not_actuator:``).
+    """
+    path = (name or "").split("/")
+    own = path[-1]
+    low = own.lower()
+    if keep and any(k.lower() in low for k in keep):
+        return False
+    if extra and any(e.lower() in low for e in extra):
+        return True
+    if _NOT_ACTUATOR_NAME.search(own):
+        return False
+    # a servo modelled as an assembly (its case and horn as parts): the case
+    # is named for the servo only through the sub-assembly that holds it.
+    # That sub-assembly must be the servo itself ("XL,XC-330.stp-1"), not a
+    # module that merely mounts one ("gimbal_xh430_module-1").
+    return bool(_ACTUATOR_NAME.search(own)
+                or (len(path) > 1 and _SERVO_ASSEMBLY.fullmatch(path[-2])))
+
+
+def _on_line(point, direction, line):
+    """True if the axis ``(point, direction)`` lies on ``line`` (point, dir)."""
+    lp, ld = (np.asarray(v, float) for v in line)
+    d = np.asarray(direction, float)
+    nd, nl = float(np.linalg.norm(d)), float(np.linalg.norm(ld))
+    if nd < 1e-9 or nl < 1e-9:
+        return False
+    d, ld = d / nd, ld / nl
+    if abs(float(d @ ld)) < _ACTUATED_PARALLEL:
+        return False
+    v = np.asarray(point, float) - lp
+    return float(np.linalg.norm(v - ld * float(v @ ld))) <= _ACTUATED_AXIS_TOL
+
+
+# Pulleys, gears and sprockets carry a motor's turn to another shaft
+# ("HTPB50S3M060": a 50-tooth S3M pulley).  Idlers and tensioners only guide
+# a belt, and a cap, holder or belt ("S3M219", "60S3M276U") is not a shaft.
+_TRANSMISSION_NAME = re.compile(
+    r"(?i)pulley|pully|gear|sprocket|htp[bm]\d|(?<=\d)s\dm\d")
+_NOT_TRANSMISSION_NAME = re.compile(r"(?i)idler|tensioner|cap|holder|belt|htbn")
+# a timing belt: wraps the pulleys, so it lies on their axis, but is no link
+# ("S3M219"; MISUMI HTBN "HTBN171S3M-60", whose code also names its pitch)
+_BELT_NAME = re.compile(r"(?i)belt|htbn\d|(?<![a-z0-9])s\dm\d+(?![a-z])")
+# a belt or gear pair joins two parallel shafts at most this far apart (metres)
+_TRANSMISSION_REACH = 0.3
+
+
+def _mate_lines(comps, adjacency, names):
+    """``(point, direction, link)`` for each mate axis on a part in ``names``.
+
+    Adjacency is keyed by component name, which an expanded assembly can
+    repeat; of the parts so named, the axis goes to the one nearest it.
+    """
+    named = {}
+    for c in comps:
+        if c.name in names:
+            named.setdefault(c.name, []).append(c)
+    out = []
+    for key, rec in adjacency.items():
+        if rec.get("axis") is None:
+            continue
+        p, d = rec["axis"]
+        here = np.asarray(p, float)
+        for n in key:
+            if named.get(n):
+                c = min(named[n], key=lambda c: float(
+                    np.linalg.norm(np.asarray(c.world)[:3, 3] - here)))
+                out.append((p, d, c.link_name))
+    return out
+
+
+def _transmission_lines(comps, adjacency, actuators, lines):
+    """The shafts a motor turns through pulleys and gears.
+
+    A pulley or gear is driven when it sits on a motor axis, touches a motor,
+    or is named for one ("servo_pulley"); a parallel one within
+    ``_TRANSMISSION_REACH`` of a driven one is then taken to share its belt or
+    mesh with it.  Belts are rarely mated, so the coupling is read from where
+    the parts are, not from mates.  Returns ``(point, direction, part)`` for
+    the axes of the driven parts' mates, ``part`` being the pulley's or
+    gear's link name.
+    """
+    names = {c.name for c in comps
+             if _TRANSMISSION_NAME.search(c.name.split("/")[-1])
+             and not _NOT_TRANSMISSION_NAME.search(c.name.split("/")[-1])}
+    if not names:
+        return []
+    parts = {c.link_name: c for c in comps if c.name in names}
+    axes = {n: [] for n in parts}
+    for p, d, link in _mate_lines(comps, adjacency, names):
+        axes[link].append((p, d))
+    touches = {c.link_name for c in comps if c.name in names
+               and any(c.name in key and any(m in actuators for m in key
+                                             if m != c.name)
+                       for key in adjacency)}
+    lines = list(lines)
+    found = []
+
+    def on_shaft(n):
+        return any(_on_line(p, d, ln[:2]) for p, d in axes[n] for ln in lines)
+
+    driven = {n for n in parts
+              if axes[n] and (n in touches or on_shaft(n)
+                              or re.search(r"(?i)servo|motor",
+                                           parts[n].name.split("/")[-1]))}
+    todo = list(driven)
+    while todo:
+        n = todo.pop()
+        # every driven part keeps its own axes, even on a line another part
+        # already gave: which driver a joint goes to is decided by distance
+        new = [(p, d, n) for p, d in axes[n]]
+        lines += new
+        found += new
+        here = np.asarray(parts[n].world)[:3, 3]
+        dirs = [np.asarray(d, float) / np.linalg.norm(d) for _, d in axes[n]]
+        for m in parts:
+            if m in driven or not axes[m]:
+                continue
+            near = (np.linalg.norm(np.asarray(parts[m].world)[:3, 3] - here)
+                    <= _TRANSMISSION_REACH)
+            parallel = any(
+                abs(float(np.asarray(d, float) @ e)) / np.linalg.norm(d)
+                >= _ACTUATED_PARALLEL for _, d in axes[m] for e in dirs)
+            if (near and parallel) or on_shaft(m):
+                driven.add(m)
+                todo.append(m)
+    return found
+
+
+def _fix_joint(j):
+    j.jtype, j.lower, j.upper = "fixed", None, None
+    j.effort = j.velocity = j.dynamics = j.safety = j.calibration = None
+    j.mimic = None
+
+
+def _actuated_decisions(joints, comps, adjacency, extra=None, keep=None,
+                        authored=()):
+    """Which movable joints a motor turns: ``({joint: (class, reason)},
+    n_motors, n_axes)``, the classes as ``review_joint_drives`` lists them.
+
+    A motor's axes are those of its mates that carry one (the output shaft
+    and its bearings) and of the movable joints on the motor itself; to these
+    come the shafts it turns through pulleys and gears
+    (``_transmission_lines``).  Each axis belongs to the motor, pulley or
+    gear it came from, its *driver*.  A movable joint off every axis is
+    ``free``: a spacer or clamp left free by its mates turns about no motor
+    (so is one driven by a wire or air; list its parts under ``actuators:``).
+
+    A driver turns one joint in each direction it has (``motor``).  The
+    others on it -- the motor body free in its mount while the horn turns
+    the next link, a clamp or bearing on the shaft a pulley turns -- are
+    ``shaft``.  The one that turns is, of the joints that do not carry a
+    motor driver on their moving side (the horn's link, not the servo body;
+    the propeller, not the motor can), the one that moves the most parts.  A
+    joint on several drivers' axes (left and right hips on one line) goes to
+    the driver nearest it.  A belt or a fastener is ``hardware``; a joint
+    without a recorded world axis is ``unknown``, and one named in
+    ``authored`` (an SW2URDF configuration defines it) is ``authored``.
+    """
+    movable = ("revolute", "continuous", "prismatic")
+    actuators = {c.name for c in comps
+                 if is_actuator_part(c.name, extra=extra, keep=keep)}
+    motor_links = {c.link_name for c in comps if c.name in actuators}
+    by_link = {c.link_name: c for c in comps}
+    # Drivers are named by LINK: an expanded assembly can hold several parts
+    # of one component name (four servos all "XL330-1", one per arm module).
+    # the horn of a servo modelled as an assembly turns on its output shaft:
+    # its mates give that axis though the horn is not the motor
+    horns = {c.name for c in comps
+             if len(c.name.split("/")) > 1
+             and _SERVO_ASSEMBLY.fullmatch(c.name.split("/")[-2])}
+    lines = [(p, d, ln) for p, d, ln in
+             _mate_lines(comps, adjacency, actuators | horns)]
+    # a motor mated only by faces (a propeller seated by two tangent mates)
+    # has no mate axis; the joint the tree gives the motor itself carries it
+    for j in joints:
+        if j.jtype not in movable or j.sw_axis_dir is None:
+            continue
+        for end in (j.parent, j.child):
+            if end in motor_links:
+                lines.append((j.sw_axis_point, j.sw_axis_dir, end))
+    lines += _transmission_lines(comps, adjacency, actuators, lines)
+
+    children = {}
+    for j in joints:
+        children.setdefault(j.parent, []).append(j.child)
+
+    def subtree(link):
+        out, todo = set(), [link]
+        while todo:
+            n = todo.pop()
+            if n not in out:
+                out.add(n)
+                todo += children.get(n, [])
+        return out
+
+    def where(link):
+        return np.asarray(by_link[link].world)[:3, 3]
+
+    decisions = {}
+    groups = {}
+    for j in joints:
+        if j.jtype not in movable:
+            continue
+        if j.name in authored:
+            decisions[j.name] = ("authored", "defined by the SW2URDF "
+                                 "configuration")
+            continue
+        if j.sw_axis_dir is None:
+            decisions[j.name] = ("unknown", "no recorded axis")
+            continue
+        drivers = {ln[2] for ln in lines
+                   if _on_line(j.sw_axis_point, j.sw_axis_dir, ln[:2])}
+        child = by_link.get(j.child)
+        if child is not None and _BELT_NAME.search(child.name.split("/")[-1]):
+            decisions[j.name] = ("hardware", "a belt")
+            continue
+        if child is not None and getattr(child, "is_fastener", False):
+            # a set screw in a pulley's hub lies on its shaft, and turns
+            # with it
+            decisions[j.name] = ("hardware", "a fastener")
+            continue
+        if not drivers:
+            decisions[j.name] = ("free", "no motor on its axis")
+            continue
+        pt = np.asarray(j.sw_axis_point, float)
+        driver = min(sorted(drivers),
+                     key=lambda n: float(np.linalg.norm(where(n) - pt)))
+        # one group per driver and DIRECTION: a gimbal joint whose child is
+        # the rotor's motor turns about another axis than the rotor does.
+        # Parallel axes stay one group -- a motor's or pulley's mounting
+        # screws are parallel to its shaft and turn nothing.
+        same = groups.setdefault(driver, [])
+        d = np.asarray(j.sw_axis_dir, float)
+        for g in same:
+            e = np.asarray(g[0].sw_axis_dir, float)
+            if abs(float(d @ e)) >= _ACTUATED_PARALLEL * float(
+                    np.linalg.norm(d) * np.linalg.norm(e)):
+                g.append(j)
+                break
+        else:
+            same.append([j])
+    for driver, js in ((d, g) for d, gs in groups.items() for g in gs):
+        kind = "a motor" if driver in motor_links else "a pulley or gear"
+        moving = {j.name: subtree(j.child) for j in js}
+        carries = {j.name: driver in motor_links and driver in moving[j.name]
+                   for j in js}
+        best = min(js, key=lambda j: (carries[j.name], -len(moving[j.name]),
+                                      j.name))
+        for j in js:
+            decisions[j.name] = (
+                ("motor", f"turned by {kind} ({driver})") if j is best
+                else ("shaft", f"rides with {best.name}"))
+    return decisions, len(actuators), len(lines)
+
+
+def review_joint_drives(joints, comps, adjacency, extra=None, keep=None,
+                        authored=()):
+    """Tag every movable joint with how likely a motor turns it.
+
+    Sets ``Joint.drive`` to one of ``motor`` (on a motor's axis, or a shaft
+    it turns through pulleys or gears), ``authored`` (an SW2URDF joint),
+    ``shaft`` (on a driven axis, but another joint there is the one that
+    turns), ``hardware`` (a belt or fastener), ``free`` (no motor on its
+    axis: most often hardware the mates leave free) or ``unknown`` (no axis
+    recorded), and ``Joint.drive_note`` to the reason.  Changes nothing
+    else; ``keep_actuated_joints`` acts on the same decisions.
+    """
+    decisions, _, _ = _actuated_decisions(joints, comps, adjacency,
+                                          extra=extra, keep=keep,
+                                          authored=authored)
+    for j in joints:
+        j.drive, j.drive_note = decisions.get(j.name, (None, None))
+    return decisions
+
+
+def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
+                         authored=()):
+    """Fix every movable joint that no motor turns (config
+    ``actuated_joints_only: true``).  See ``_actuated_decisions`` for which
+    joints those are.  Returns the names of the joints made fixed."""
+    decisions, n_motors, n_lines = _actuated_decisions(
+        joints, comps, adjacency, extra=extra, keep=keep, authored=authored)
+    fixed = []
+    for j in joints:
+        cls, why = decisions.get(j.name, (None, None))
+        if cls in UNDRIVEN:
+            _fix_joint(j)
+            fixed.append((j.name, why))
+    kept = sum(j.jtype in ("revolute", "continuous", "prismatic")
+               for j in joints)
+    print(f"      actuated joints only: {n_motors} motor(s), "
+          f"{n_lines} driven axis/axes; {kept} movable joint(s) kept, "
+          f"{len(fixed)} fixed")
+    # every one, so a real joint fixed by mistake can be found and listed
+    # under actuators:
+    for name, why in fixed:
+        print(f"        fixed ({why}): {name}")
+    return [n for n, _ in fixed]
 
 
 def _sw_mass_props(mp):
@@ -226,6 +588,16 @@ def _sw_mass_props(mp):
                 return vals
         return None
 
+    def _axis(k):
+        for name in ("PrincipalAxesOfInertia", "PrincipleAxesOfInertia"):
+            try:
+                vals = [float(x) for x in getattr(mp, name)(k)]
+            except Exception:
+                continue
+            if len(vals) == 3:
+                return vals
+        return None
+
     try:
         mass = safe_prop(mp, "Mass")
         mass = float(mass) if mass is not None else None
@@ -238,6 +610,12 @@ def _sw_mass_props(mp):
     pm = _arr(("PrincipalMomentsOfInertia", "PrincipleMomentsOfInertia"), 3)
     pax = _arr(("PrincipalAxesOfInertia", "PrincipleAxesOfInertia",
                 "IGetPrincipleAxesOfInertia"), 9)
+    if pax is None:
+        # SolidWorks 2024's late binding gives one axis per call
+        # (PrincipleAxesOfInertia(k), k = 0..2), not all nine at once
+        rows = [_axis(k) for k in range(3)]
+        if all(r is not None for r in rows):
+            pax = [x for r in rows for x in r]
     if pm and pax and np.all(np.isfinite(pm)) and np.all(np.isfinite(pax)):
         R = np.asarray(pax, float).reshape(3, 3)  # rows = principal axes (part frame)
         I = R.T @ np.diag(pm) @ R                   # tensor about COM, part axes
@@ -249,8 +627,10 @@ def _sw_mass_props(mp):
     t9 = _arr(("MomentOfInertia", "GetMomentOfInertia"), 9)
     if t9 and np.all(np.isfinite(t9)):
         I = np.asarray(t9, float).reshape(3, 3)
-        inertia6 = (float(I[0, 0]), float(I[0, 1]), float(I[0, 2]),
-                    float(I[1, 1]), float(I[1, 2]), float(I[2, 2]))
+        # SolidWorks' products are +int xy dm, URDF's (and the tensor the
+        # principal path builds) -int xy dm: off the diagonal it is negated
+        inertia6 = (float(I[0, 0]), -float(I[0, 1]), -float(I[0, 2]),
+                    float(I[1, 1]), -float(I[1, 2]), float(I[2, 2]))
         return mass, com, inertia6
     # no usable tensor: keep mass + COM (the mass editor / rescale still use
     # them); the inertia falls back to the mesh estimate downstream
@@ -452,6 +832,10 @@ class Component:
     # moves relative to.  When the unit has no mates outside, the tree hangs it
     # from here -- not from whichever child sits nearest -- see _expand_one
     sub_anchor: bool = False
+    # the expanded instances whose frame this child is fixed to: its own
+    # sub-assembly, and each enclosing one whose frame-fixed child was the
+    # sub-assembly this child came from -- see _lock_mate_less_children
+    frame_anchor_of: tuple = ()
     # mass-only: emit <inertial> but no <visual>/<collision>, and lump the
     # inertial into the fixed parent on export (config `mass_only:` / the editor)
     mass_only: bool = False
@@ -466,6 +850,10 @@ class Component:
     # build variant's link, so each folded collision still says which part it
     # came from (a Gazebo contact sensor on that part selects them by it)
     collision_name: str | None = None
+    # the link's collision geometry from the joint config's ``collision:``
+    # (a sw2robot.exporter.collision.LinkCollision); None = the CAD mesh, as
+    # the visual.  It never feeds the inertial.
+    collision: object | None = None
 
 
 @dataclass
@@ -497,8 +885,17 @@ class Joint:
     # debug: the SolidWorks concentric-axis line in WORLD coords (revolute only)
     sw_axis_point: list | None = None
     sw_axis_dir: list | None = None
+    # the axis is not what the pair's edge gives a joints.yaml row, so the
+    # template writes it (axis_point/axis_dir) to read back the same joint;
+    # the point is the joint origin actually used, in WORLD coords
+    axis_for_config: bool = False
+    config_axis_point: list | None = None
     # human-readable reason from the geometric classifier (template comment)
     geo_note: str | None = None
+    # how likely a motor turns this movable joint (review_joint_drives):
+    # motor / authored / shaft / hardware / free / unknown, and why
+    drive: str | None = None
+    drive_note: str | None = None
 
 
 @dataclass
@@ -630,6 +1027,117 @@ def _collapsed_anchor_for(comps, ref):
     return sorted(cands, key=lambda c: (-len(c), c))[0] if cands else None
 
 
+def _expanded_members(comps, ref):
+    """Components inside the expanded sub-assembly ``ref`` names.
+
+    A joints.yaml written by a build that kept a sub-assembly whole names it
+    by its link name (``leg_1__foot_1``) or instance path (``leg-1/foot-1``).
+    Once a later build expands that sub-assembly, no component carries the
+    name; its parts are named below it (``leg_1__foot_1__horn_1``).
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components.
+    ref : str
+        A joints.yaml link reference.
+
+    Returns
+    -------
+    list of str
+        Name2 of every component below ``ref``, in ``comps`` order; empty when
+        a component matches ``ref`` exactly or nothing sits below it.
+    """
+    raw = str(ref)
+    if any(c.link_name == raw or c.name == raw for c in comps):
+        return []
+    link_prefix = safe_name(raw) + "__"
+    path_prefix = raw + "/"
+    return [c.name for c in comps
+            if c.link_name.startswith(link_prefix)
+            or c.name.startswith(path_prefix)]
+
+
+def _edge_has_axis(rec):
+    """Whether a mate edge carries a motion axis a movable joint can use.
+
+    The same sources ``_config_parent_map`` reads a configured joint's axis
+    from: a limit / declared joint, a CAD reference axis, the concentric mate
+    axis, or the axis the mate geometry leaves free.
+    """
+    if rec.get("limit_joint") or rec.get("reference_axis"):
+        return True
+    if rec.get("axis") is not None:
+        return True
+    if not rec.get("mates"):
+        return False
+    try:
+        geo = classify_edge_geo(rec["mates"])
+    except Exception:
+        return False
+    return bool(geo) and geo[1] is not None
+
+
+def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
+    """Pick the member of an expanded sub-assembly a joint row means.
+
+    The row's joint is the mate that carries the sub-assembly to the row's
+    other end, so the member mated to that end is the one the joint binds to
+    (a servo horn, not the first-listed screw).  For a movable row the mate
+    must carry an axis.
+
+    Parameters
+    ----------
+    members : list of str
+        Name2 of the expanded sub-assembly's components.
+    others : list of str
+        Name2 candidates for the row's other end.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate edge record``.
+    movable : bool
+        Whether the row's type is revolute / continuous / prismatic.
+    ref, other_ref : str
+        The row's references, for the warnings.
+
+    Returns
+    -------
+    str or None
+        The chosen member, or None when no member mates with the other end.
+    """
+    other_set = set(others)
+    hits = []
+    for m in members:
+        for o in others:
+            rec = adjacency.get(frozenset((m, o)))
+            if rec is None or m in other_set:
+                continue
+            if movable and not _edge_has_axis(rec):
+                continue
+            hits.append(m)
+            break
+    if not hits:
+        need = "a mate with an axis" if movable else "a mate"
+        print(f"      WARN: joint config '{ref}' names an expanded "
+              f"sub-assembly, and none of its {len(members)} parts has "
+              f"{need} to '{other_ref}'")
+        return None
+    if len(hits) > 1:
+        print(f"      WARN: joint config '{ref}' names an expanded "
+              f"sub-assembly with {len(hits)} parts mated to '{other_ref}' "
+              f"({', '.join(hits)}); using '{hits[0]}' -- name the part "
+              "in joints.yaml to choose another")
+    return hits[0]
+
+
+def _resolve_row_end(comps, ref):
+    """``(Name2 candidates, expanded)`` for one end of a joint row."""
+    members = _expanded_members(comps, ref)
+    if members:
+        return members, True
+    name = _match_component(comps, ref) or _collapsed_anchor_for(comps, ref)
+    return ([name] if name else []), False
+
+
 def _num(v):
     """Coerce a YAML scalar to float, or None if absent / unparseable."""
     if v is None:
@@ -670,12 +1178,17 @@ def physics_from_cfg(j):
     }
 
 
-def resolve_directed(comps, joints_cfg):
+def resolve_directed(comps, joints_cfg, adjacency=None):
     """Config 'joints' -> ordered list of directed edges.
 
     Each entry uses ``parent``/``child`` (preferred, defines the kinematic
     chain) or legacy ``between: [parent, child]``.  Returns dicts with resolved
-    component Name2 plus type/limits/axis overrides."""
+    component Name2 plus type/limits/axis overrides.
+
+    An end naming a sub-assembly this build expanded (a row written by a build
+    that kept it whole) binds to the part whose mate carries the joint to the
+    row's other end -- see ``_bind_expanded``.  ``adjacency`` supplies those
+    mates; without it such an end resolves by substring, as any other name."""
     out = []
     aliases = legacy_link_aliases(comps) if joints_cfg else {}
     for j in joints_cfg or []:
@@ -687,6 +1200,20 @@ def resolve_directed(comps, joints_cfg):
             continue
         np_ = _match_component(comps, pa, aliases) or _collapsed_anchor_for(comps, pa)
         nc = _match_component(comps, ca, aliases) or _collapsed_anchor_for(comps, ca)
+        if adjacency is not None:
+            # a row that states its own axis needs only a mate, not one
+            # with an axis
+            movable = (j.get("type", "fixed") in _MOVABLE_TYPES
+                       and j.get("axis_dir") is None)
+            p_cands, p_exp = _resolve_row_end(comps, pa)
+            c_cands, c_exp = _resolve_row_end(comps, ca)
+            if p_exp:
+                np_ = _bind_expanded(p_cands, c_cands, adjacency, movable,
+                                     pa, ca) or np_
+                p_cands = [np_] if np_ else p_cands
+            if c_exp:
+                nc = _bind_expanded(c_cands, p_cands, adjacency, movable,
+                                    ca, pa) or nc
         if np_ and nc and np_ == nc:
             continue
         if not (np_ and nc):
@@ -1493,7 +2020,9 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
     origin is just as arbitrary; the frame everything attaches to is the
     highest-degree node.  Ties break toward a grounded/fixed part, then the part
     nearest the assembly centroid.  (Falls back to grounded/centroid when no
-    adjacency is supplied.)"""
+    adjacency is supplied.)  Standard hardware is never picked while any other
+    part is left: a screw mated into many parts is a hub of the mate graph,
+    but the robot is not built from it."""
     if base_hint:
         for c in comps:
             if base_hint in (c.name, c.link_name):
@@ -1529,7 +2058,8 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
         p = np.asarray(c.world, float)[:3, 3]
         return (deg[c.name], bool(c.fixed) or c.name in ground,
                 -float(np.sum((p - centroid) ** 2)))
-    return max(comps, key=score)
+    pool = [c for c in comps if not c.is_fastener] or comps
+    return max(pool, key=score)
 
 
 def classify_edge(types, axis):
@@ -2414,6 +2944,11 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
         rec = adjacency.setdefault(key, {"types": [], "axis": None,
                                          "mates": []})
         rec["reference_axis"] = {"name": name, "axis": line}
+        # a part locked to its sub-assembly only for having no mate now has
+        # the joint its author drew: the lock must not compete with it
+        for other in [k for k, r in adjacency.items()
+                      if r.get("mate_less_lock") and k != key and k & key]:
+            del adjacency[other]
         applied += 1
     if applied:
         print(f"      reference axes: {applied} joint(s) taken from "
@@ -3275,6 +3810,74 @@ def _parent_chain(parent_of, name):
     return out
 
 
+def _row_axis(rec, jtype, child, parent):
+    """The axis a joints.yaml row with no ``axis_dir`` gets from its edge.
+
+    Parameters
+    ----------
+    rec : dict
+        The pair's mate edge record.
+    jtype : str
+        The row's joint type.
+    child, parent : Component
+        The row's ends.
+
+    Returns
+    -------
+    tuple or None
+        ``(point, direction)`` in the document frame, or None when the
+        edge gives no axis.
+    """
+    lj = rec.get("limit_joint")
+    if lj and jtype == lj["type"]:
+        # a SolidWorks LimitDistance/LimitAngle mate is authoritative -- use
+        # its CAD axis (the joints.yaml the editor rebuilds from stores the
+        # TYPE but not the axis, so without this the limit joint silently
+        # falls back to the world +Z default), oriented parent -> child
+        ax, _lo, _hi = _oriented_limit(lj, child, parent)
+        return ax
+    ax = rec.get("axis")
+    if ax is None and rec.get("mates"):
+        # No CONCENTRIC mate axis -- e.g. a MIRRORED part whose hinge is
+        # constrained by an ANGLE + coincident-plane mate set rather than
+        # a concentric cylinder.  Derive the rotation axis from the full
+        # mate geometry (the twist nullspace), the same way the auto
+        # classifier does, so the configured revolute keeps its axis
+        # instead of silently degrading to fixed.
+        try:
+            geo = classify_edge_geo(rec["mates"])
+        except Exception:
+            geo = None
+        if geo and geo[1] is not None:
+            ax = geo[1]
+    return ax
+
+
+def _same_axis(a, b, jtype):
+    """Whether two ``(point, direction)`` axes make the same joint.
+
+    The direction must agree in sign (it sets which way the joint value
+    runs).  A turning joint's line must also pass through the same place; a
+    slide's point is its child frame's origin, so it must be the same point.
+    """
+    if a is None or b is None:
+        return False
+    da = np.asarray(a[1], float)
+    db = np.asarray(b[1], float)
+    na, nb = np.linalg.norm(da), np.linalg.norm(db)
+    if na < 1e-12 or nb < 1e-12:
+        return False
+    da, db = da / na, db / nb
+    if float(da @ db) < 1.0 - 1e-6:
+        return False
+    if a[0] is None or b[0] is None:
+        return a[0] is None and b[0] is None
+    off = np.asarray(b[0], float) - np.asarray(a[0], float)
+    if jtype == "prismatic":
+        return float(np.linalg.norm(off)) < 1e-6
+    return float(np.linalg.norm(np.cross(off, da))) < 1e-6
+
+
 def _config_parent_map(comps, adjacency, base, directed):
     """Build parent_of + edge_info from an explicit directed joint list.
 
@@ -3307,27 +3910,8 @@ def _config_parent_map(comps, adjacency, base, directed):
             pt = (np.asarray(d["axis_point"], float) if d.get("axis_point")
                   else by_name[child].world[:3, 3].copy())
             ax = (pt, np.asarray(d["axis_dir"], float))
-        elif lj and jtype == lj["type"]:
-            # a SolidWorks LimitDistance/LimitAngle mate is authoritative -- use
-            # its CAD axis (the joints.yaml the editor rebuilds from stores the
-            # TYPE but not the axis, so without this the limit joint silently
-            # falls back to the world +Z default below), oriented parent -> child
-            ax, _lo, _hi = _oriented_limit(lj, by_name[child], by_name[parent])
         else:
-            ax = rec.get("axis")
-            if ax is None and rec.get("mates"):
-                # No CONCENTRIC mate axis -- e.g. a MIRRORED part whose hinge is
-                # constrained by an ANGLE + coincident-plane mate set rather than
-                # a concentric cylinder.  Derive the rotation axis from the full
-                # mate geometry (the twist nullspace), the same way the auto
-                # classifier does, so the configured revolute keeps its axis
-                # instead of silently degrading to fixed.
-                try:
-                    geo = classify_edge_geo(rec["mates"])
-                except Exception:
-                    geo = None
-                if geo and geo[1] is not None:
-                    ax = geo[1]
+            ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
         if lj and jtype == lj["type"]:        # oriented limit-mate travel
@@ -3423,6 +4007,11 @@ _ORIENTATION_ONLY_MATES = {"PARALLEL", "PERPENDICULAR", "ANGLE"}
 # joint's bearing rather than a bolt circle around it.
 _BEARING_RADIAL_TOL = 0.003
 
+# How far (metres) along a hinge's axis, from the axis point it was given, an
+# unmated part on that axis is still its pin: a hinge is a few centimetres
+# wide, while the axis line runs on through the rest of the robot.
+_PIN_REACH = 0.05
+
 
 def _is_bearing_of(rec, axes, radial_tol=_BEARING_RADIAL_TOL):
     """Does this edge touch only through a configured joint's bearing?
@@ -3484,6 +4073,14 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
     movable joint is fixed to the part it was reached from.  Parts reached
     without crossing one keep the base, as before.
 
+    A part with no mate at all, only fixed in place in its sub-assembly (a
+    single LOCK to that sub-assembly's ground, which names the ground, not
+    what holds the part), is a hinge's pin when it sits on a configured
+    hinge's axis next to the hinge, and rides the hinge's parent side.
+    Bearings are never walked: a frame tube that a shaft runs through sits on
+    the shaft's axis too and must not turn with it, and the parts of a servo
+    modelled as a sub-assembly carry the chain through their own mates.
+
     Parameters
     ----------
     comps : list of Component
@@ -3510,9 +4107,46 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
             if info["type"] in ("revolute", "continuous")
             and info.get("axis") is not None]
     listed = {frozenset(k) for k in edge_info}
+    by_name = {c.name: c for c in comps}
+    hinges = [(parent, info["axis"]) for (_child, parent), info
+              in sorted(edge_info.items())
+              if info["type"] in ("revolute", "continuous")
+              and info.get("axis") is not None]
+
+    def hinge_of(name):
+        """The parent of the configured hinge whose axis ``name`` sits on."""
+        if name in parent_of or name == base.name:
+            return None
+        p = by_name[name].world[:3, 3]
+        for parent, (q, d) in hinges:
+            d = np.asarray(d, float) / np.linalg.norm(d)
+            v = p - np.asarray(q, float)
+            along = float(v @ d)
+            if (abs(along) <= _PIN_REACH
+                    and np.linalg.norm(v - along * d) <= _BEARING_RADIAL_TOL):
+                return parent
+        return None
+
+    # a part held by nothing but one LOCK to its sub-assembly's ground (the
+    # ground is LOCKed to every other fixed part, so it never qualifies)
+    holds = {}
+    for key, rec in adjacency.items():
+        if len(key) != 2 or not key <= names:
+            continue
+        lock = set(rec.get("types") or []) == {"LOCK"}
+        for n in key:
+            holds.setdefault(n, []).append(lock)
+    pins = {}
+    for n, kinds in holds.items():
+        if kinds == [True]:
+            parent = hinge_of(n)
+            if parent is not None:
+                pins[n] = parent
     bonds = {}
     for key, rec in adjacency.items():
         if len(key) != 2 or key in listed or not key <= names:
+            continue
+        if key & pins.keys():
             continue
         positional = [t for t in rec.get("types") or []
                       if t not in _ORIENTATION_ONLY_MATES
@@ -3524,17 +4158,11 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
         bonds.setdefault(a, []).append(b)
         bonds.setdefault(b, []).append(a)
 
-    seen = {base.name}
+    seen = {base.name, *pins}
     rides = {base.name: False}
     found = {}
-    roots = [base.name, *sorted(n for n in names
-                                if n != base.name and n not in parent_of)]
-    for root in roots:
-        if root != base.name and root in seen:
-            continue
-        seen.add(root)
-        rides.setdefault(root, False)
-        queue = [root]
+
+    def walk(queue):
         while queue:
             u = queue.pop(0)
             for c in sorted(kids.get(u, ())):
@@ -3552,6 +4180,20 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                 if rides[m]:
                     found[m] = u
                 queue.append(m)
+
+    walk([base.name])
+    # a configured joint whose parent the base does not reach still carries
+    # what its child holds
+    for root in sorted(n for n in names
+                       if n != base.name and n not in parent_of):
+        if root not in seen:
+            seen.add(root)
+            rides[root] = False
+            walk([root])
+    # a pin rides its hinge's parent side
+    for n, parent in sorted(pins.items()):
+        if rides.get(parent):
+            found[n] = parent
     return found
 
 
@@ -3646,12 +4288,19 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
         rec = adjacency.get(frozenset((child, parent)), {})
         jtype = info["type"]
         axis = lower = upper = sw_pt = sw_dir = None
+        axis_for_config = False
         if jtype in ("revolute", "continuous", "prismatic"):
             if info.get("axis") is None:
                 print(f"      WARN: {jtype} {pa.link_name}->{ch.link_name} "
                       f"has no axis; using fixed")
                 jtype = "fixed"
             else:
+                # an axis the pair's own edge would not give back (a
+                # closed-loop slide, a sign the inference flipped): the
+                # joints.yaml template must carry it, or reading it back
+                # loses or turns the joint
+                axis_for_config = not _same_axis(
+                    _row_axis(rec, jtype, ch, pa), info["axis"], jtype)
                 pt, d = info["axis"]
                 d = np.asarray(d, float)
                 sw_dir = [round(float(x), 8) for x in d]
@@ -3695,6 +4344,10 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
             calibration=info.get("calibration") if movable else None,
             mate_types=rec.get("types", []), mimic=info.get("mimic"),
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
+            axis_for_config=axis_for_config,
+            config_axis_point=([round(float(x), 9)
+                                for x in anchor[child][:3, 3]]
+                               if axis_for_config else None),
             geo_note=info.get("note")))
     return joints
 
@@ -3873,6 +4526,66 @@ def extract_sw2urdf_attribute(doc):
     frame-refresh path can update the marker without going through them.
     """
     return _pick_sw2urdf_attribute(_document_features(doc))
+
+
+def resolve_sw2urdf_pids(doc, payload_xml):
+    """{stored PID name: current component Name2} for the SW2URDF payload.
+
+    The add-in finds a link's components by persistent ID, which survives a
+    rename or a component replaced in place; the name recorded inside the ID
+    does not.  Each ID is resolved here through SolidWorks, as the add-in
+    does, so the build can match the component the ID means now.  An ID
+    SolidWorks cannot resolve is left out (the stored name is used, and the
+    build says when that fails).
+    """
+    if not payload_xml:
+        return {}
+    import pythoncom
+    import win32com.client.dynamic
+    from win32com.client import VARIANT
+
+    from .sw2urdf_import import component_pid_blobs
+
+    # Late-bound on purpose: the typed IModelDocExtension wrapper turns the
+    # out ErrorCode into a return value and rejects the by-reference VARIANT
+    # the late-bound call needs ("Parameter not optional" without it).
+    extension = safe_prop(doc, "Extension")
+    if extension is None:
+        return {}
+    ole = getattr(extension, "_oleobj_", None)
+    if ole is not None:
+        extension = win32com.client.dynamic.Dispatch(ole)
+    out = {}
+    unresolved = 0
+    failure = None
+    for raw, names in component_pid_blobs(payload_xml):
+        if not names:
+            continue
+        err = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+        try:
+            obj = extension.GetObjectByPersistReference3(
+                VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_UI1, raw), err)
+        except Exception as exc:
+            obj = None
+            failure = failure or exc
+        current = safe_prop(obj, "Name2") if obj is not None else None
+        if not current:
+            unresolved += 1
+            continue
+        for name in names:
+            out[name] = str(current)
+    renamed = sorted((k, v) for k, v in out.items()
+                     if k.split("@", 1)[0] != v.split("/", 1)[0])
+    if renamed:
+        print(f"      SW2URDF: {len(renamed)} component(s) renamed or replaced "
+              "since the configuration was saved: "
+              + ", ".join(f"{k.split('@', 1)[0]} -> {v}" for k, v in renamed[:8])
+              + (" ..." if len(renamed) > 8 else ""))
+    if unresolved:
+        print(f"      WARN: SW2URDF: {unresolved} component ID(s) in the "
+              "configuration resolve to no component; their stored names "
+              "are used" + (f" (SolidWorks: {failure!r})" if failure else ""))
+    return out
 
 
 def extract_reference_geometry(doc):
@@ -4616,6 +5329,160 @@ def _sw2urdf_directed_joints(swcfg):
     return out
 
 
+def _sw2urdf_rebind_expanded(comps, directed, adjacency):
+    """Move SW2URDF joints off components this build expanded.
+
+    A SW2URDF link names a top-level component.  When that component is a
+    sub-assembly the build expanded, the name is gone from ``comps`` and the
+    joint would be dropped, leaving every joint fixed.  Bind each such end the
+    way a joints.yaml row naming an expanded sub-assembly binds: to the part
+    whose mate carries the joint to the other end (``resolve_directed``).
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components after expansion.
+    directed : list of dict
+        ``_sw2urdf_directed_joints`` entries.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate edge record``.
+
+    Returns
+    -------
+    directed : list of dict
+        The entries, each end renamed to the part it binds to.  An entry
+        whose end binds to nothing is dropped with the resolver's warning.
+    bound : dict
+        ``{expanded component: part}``, the part that carries the SW2URDF
+        link, preferring the part that receives the link's own joint.
+    """
+    names = {c.name for c in comps}
+    out, as_child, as_parent = [], {}, {}
+    for d in directed:
+        if d["parent"] in names and d["child"] in names:
+            out.append(d)
+            continue
+        hit = resolve_directed(comps, [d], adjacency)
+        if not hit:
+            continue
+        new = dict(d, parent=hit[0]["parent"], child=hit[0]["child"])
+        if d["child"] not in names:
+            as_child.setdefault(d["child"], new["child"])
+        if d["parent"] not in names:
+            as_parent.setdefault(d["parent"], new["parent"])
+        out.append(new)
+    return out, {**as_parent, **as_child}
+
+
+def _sw2urdf_rigid_members(comps, sw2cfg, sw2_directed, bound):
+    """Fixed rows holding each expanded SW2URDF link together.
+
+    A SW2URDF link is rigid: every component listed under it -- a whole
+    sub-assembly included -- moves as one.  Expanded, that sub-assembly's
+    parts would otherwise be placed by their mates one by one, and a part
+    mated across a joint (a motor seated on the next link's bearing, a plate
+    bolted to the motor that turns it) lands on the wrong side of it.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components.
+    sw2cfg : dict
+        The SW2URDF mapping.
+    sw2_directed : list of dict
+        Its directed rows after :func:`_sw2urdf_rebind_expanded`.
+    bound : dict
+        Expanded component -> the part its joint rows were bound to.
+
+    Returns
+    -------
+    list of dict
+        One fixed row per member part, from the part the link's joint
+        enters (the root link: the part its children hang from).
+    """
+    names = {c.name for c in comps}
+    children = {d["child"] for d in sw2_directed}
+    rows = []
+    for comp in sorted(sw2cfg["links"]):
+        if comp in names or comp not in bound:
+            continue
+        anchor = bound[comp]
+        for c in comps:
+            if (not c.name.startswith(comp + "/") or c.name == anchor
+                    or c.name in children):
+                continue
+            rows.append({
+                "name": None, "parent": anchor, "child": c.name,
+                "type": "fixed", "lower": None, "upper": None,
+                "axis_point": None, "axis_dir": None, "mimic": None,
+                "effort": None, "velocity": None, "dynamics": None,
+                "safety": None, "calibration": None})
+    return rows
+
+
+def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows):
+    """Split joints.yaml rows into those restating a SW2URDF joint and the rest.
+
+    Parameters
+    ----------
+    sw2cfg : dict
+        The SW2URDF mapping (its ``links`` carry each link's name).
+    sw2_raw : list of dict
+        The SW2URDF directed rows, ends named by component.
+    sw2_directed : list of dict
+        The same rows after :func:`_sw2urdf_rebind_expanded`.
+    rows : list of dict
+        The config's ``joints:`` rows.
+
+    Returns
+    -------
+    claimed : list of dict
+        Rows naming both ends of a SW2URDF joint -- by component or by the
+        SW2URDF link name -- with the ends that joint was bound to.
+    rest : list of dict
+        Every other row, unchanged.
+    """
+    def aliases(comp):
+        rec = sw2cfg["links"].get(comp) or {}
+        return {str(comp), str(rec.get("link_name") or comp)}
+
+    # named joints only: the unnamed rows tie a link's extra components on
+    by_name = {d["name"]: d for d in sw2_directed if d.get("name")}
+    bound = {(r["parent"], r["child"]): by_name[r["name"]]
+             for r in sw2_raw if r.get("name") in by_name}
+    keys = {}
+    for (parent, child), new in bound.items():
+        for p in aliases(parent):
+            for c in aliases(child):
+                keys.setdefault((p, c), new)
+    claimed, rest = [], []
+    for row in rows:
+        new = keys.get((str(row.get("parent")), str(row.get("child"))))
+        if new is None:
+            rest.append(row)
+        else:
+            claimed.append(dict(row, parent=new["parent"],
+                                child=new["child"]))
+    return claimed, rest
+
+
+def _joint_type_summary(joints):
+    """``"2 revolute, 0 prismatic, 5 fixed"`` for the build log.
+
+    Continuous joints get their own count, shown when there are any: counted
+    with the fixed ones they made a robot of wheels or endless servos read
+    as if nothing moved.
+    """
+    count = {t: sum(1 for j in joints if j.jtype == t)
+             for t in ("revolute", "continuous", "prismatic")}
+    parts = [f"{count['revolute']} revolute"]
+    if count["continuous"]:
+        parts.append(f"{count['continuous']} continuous")
+    parts.append(f"{count['prismatic']} prismatic")
+    parts.append(f"{len(joints) - sum(count.values())} fixed")
+    return ", ".join(parts)
+
+
 def _sw2urdf_merge_directed(sw2_directed, user_directed):
     """Merge user ``joints:`` entries onto the SW2URDF directed tree.
 
@@ -4717,7 +5584,78 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         if n_lim:
             print(f"      limit-mate joints: {n_lim} "
                   f"(SolidWorks sliders/hinges)")
+    _lock_mate_less_children(comps, adjacency, ground)
     return comps, adjacency, ground
+
+
+def _lock_mate_less_children(comps, adjacency, ground):
+    """Fix each mate-less island of expanded sub-assembly children to the
+    child fixed to the frame of the sub-assembly that holds it.
+
+    A child with no mate at all (a component-pattern instance, typically),
+    or a group of children mated only to each other, keeps its saved place in
+    the sub-assembly, so it moves with the unit -- not with the robot's base,
+    where the tree would otherwise weld a mate-less island.  The island hangs
+    from its own frame-fixed child when it has one.  Runs after the limit
+    mates are attached, so a part a limit mate moves is not mate-less.
+    """
+    names = [c.name for c in comps]
+    by_name = {c.name: c for c in comps}
+    nbrs = {n: set() for n in names}
+    for key in adjacency:
+        if len(key) == 2 and all(n in nbrs for n in key):
+            a, b = tuple(key)
+            nbrs[a].add(b)
+            nbrs[b].add(a)
+    anchor_of = {}
+    for n in names:
+        for prefix in by_name[n].frame_anchor_of:
+            anchor_of.setdefault(prefix, []).append(n)
+    islands, island_of = [], {}
+    for n in names:
+        if n in island_of:
+            continue
+        island, todo = set(), [n]
+        while todo:
+            m = todo.pop()
+            if m in island:
+                continue
+            island.add(m)
+            todo.extend(nbrs[m] - island)
+        for m in island:
+            island_of[m] = len(islands)
+        islands.append(island)
+
+    def up(prefix):
+        return prefix.rsplit("/", 1)[0] if "/" in prefix else ""
+
+    def hub_for(island, prefix):
+        # only a frame-fixed child (a unit can fix several): hanging a unit's
+        # fixed part from one of its MOVING parts (a slider) would make the
+        # fixed part ride it
+        return next((a for a in anchor_of.get(prefix, ())
+                     if a not in island), None)
+
+    for island in islands:
+        if any("/" not in m or m in ground for m in island):
+            continue
+        prefix = min((m.rsplit("/", 1)[0] for m in island), key=len)
+        while prefix and not all(m.startswith(prefix + "/") for m in island):
+            prefix = up(prefix)
+        anchor = None
+        while prefix:
+            anchor = hub_for(island, prefix)
+            if anchor is not None:
+                break
+            prefix = up(prefix)
+        if anchor is None:
+            continue
+        member = min(island, key=lambda m: (not by_name[m].sub_anchor,
+                                            m.count("/"), m))
+        adjacency[frozenset((anchor, member))] = {
+            "types": ["LOCK"], "axis": None, "mate_less_lock": True,
+            "mates": [{"type": "LOCK", "etypes": [], "points": [],
+                       "dirs": [], "radii": [], "owners": []}]}
 
 
 # --------------------------------------------------------------------
@@ -4967,6 +5905,9 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             # reach the graph.  Whether this should be the default is still open.
             frame_only=gname in hidden or inst.frame_only,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
+        if children[-1].sub_anchor:
+            children[-1].frame_anchor_of = (inst.name,) + (
+                tuple(inst.frame_anchor_of) if inst.sub_anchor else ())
         name_map[cs.name] = gname
         local_of[cs.name] = local
         world_of[cs.name] = world
@@ -5112,6 +6053,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     force_no_expand = {s.lower() for s in (force_no_expand or [])}
     movable = {}
     turning = observed_turning_pairs(graph, fasteners)
+    hidden = set(getattr(graph, "hidden", None) or [])
+    empty_noted = set()
 
     def want(inst):
         nm = inst.name.lower()
@@ -5121,6 +6064,13 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             return False
         sub = subs.get(inst.part_path)
         if sub is None:
+            return False
+        # every part suppressed, or its file missing: nothing to expand into
+        if all(f"{inst.name}/{cs.name}" in hidden for cs in sub.components):
+            if inst.name not in empty_noted:
+                empty_noted.add(inst.name)
+                print(f"      sub-assembly '{inst.name}' has no loaded parts "
+                      "(suppressed or missing in the CAD); kept whole")
             return False
         if any(s in nm for s in expand):
             return True
@@ -5132,7 +6082,6 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         return movable[inst.part_path]
 
     deep = getattr(graph, "deep_worlds", None) or {}
-    hidden = set(getattr(graph, "hidden", None) or [])
     while True:
         inst = next((c for c in comps if c.is_subassembly and want(c)), None)
         if inst is None:
@@ -5150,7 +6099,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
 
 def apply_link_overrides(comps, config, warn=True):
     """Apply the per-link config overrides -- ``densities:``, ``masses:``,
-    ``mass_only:``, ``frame_only:`` -- to ``comps``.
+    ``mass_only:``, ``frame_only:``, ``collision:`` -- to ``comps``.
 
     Factored out because it runs TWICE: once over the extracted components,
     and again over the links ``mirror_limbs`` generates, which do not exist
@@ -5235,6 +6184,10 @@ def apply_link_overrides(comps, config, warn=True):
             else:
                 warn_(f"      WARN: frame_only: '{k}' matched no link")
 
+    # per-link collision geometry (`collision:`); a malformed entry raises
+    from .collision import apply_collision_config
+    apply_collision_config(comps, config, warn=warn)
+
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
                 exclude=None, meshes_dir=None):
@@ -5287,6 +6240,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     graph.reference_axes,
                     subassemblies=getattr(graph, "subassemblies", None),
                     compat=sw2_compat,
+                    pid_names=getattr(graph, "sw2urdf_pid_names", None),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"
@@ -5461,16 +6415,33 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     root_rpy = None
     ports = []
     root_link_name = "base_link"
+    user_rows = list((config or {}).get("joints") or [])
     if config:
         base_hint = base_hint or config.get("base")
-        directed = resolve_directed(comps, config.get("joints"))
+        if sw2cfg is None:
+            directed = resolve_directed(comps, user_rows, adjacency)
         root_rpy = config.get("root_rpy")
         ports = resolve_ports(comps, config.get("ports"))
         if "root_link_name" in config:
             # falsy -> keep the component's own link name (no rename)
             root_link_name = config.get("root_link_name") or ""
 
+    sw2_bound = {}
     if sw2cfg is not None:
+        # a SW2URDF link names a component this build expanded (a variant,
+        # or a user `expand:`): its joints move to the parts that carry them
+        sw2_raw = _sw2urdf_directed_joints(sw2cfg)
+        sw2_directed, sw2_bound = _sw2urdf_rebind_expanded(
+            comps, sw2_raw, adjacency)
+        # a joints.yaml row restating a SW2URDF joint (the generated template
+        # names its links) takes the parts that joint was bound to; resolved
+        # on its own it could land on another part of an expanded link
+        claimed, user_rows = _sw2urdf_claim_rows(
+            sw2cfg, sw2_raw, sw2_directed, user_rows)
+        sw2_directed = sw2_directed + _sw2urdf_rigid_members(
+            comps, sw2cfg, sw2_directed, sw2_bound)
+        if config:
+            directed = claimed + resolve_directed(comps, user_rows, adjacency)
         # component-less config links become ports (empty dummy links); their
         # pose is the authored frame expressed in the parent link's anchor
         for fl in sw2cfg.get("frame_links") or []:
@@ -5481,6 +6452,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             rel = matrix_relative(parent_anchor,
                                   np.asarray(fl["origin"], float))
             xyz, rpy = matrix_to_xyz_rpy(rel)
+            parent_comp = sw2_bound.get(parent_comp, parent_comp)
             parent_link = next((c.link_name for c in comps
                                 if c.name == parent_comp), None)
             if parent_link is None:
@@ -5491,9 +6463,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                               parent_link=parent_link,
                               xyz=list(xyz), rpy=list(rpy),
                               joint_name=safe_name(fl["joint_name"] or "")))
-        base_hint = sw2cfg["root_link"]
+        base_hint = sw2_bound.get(sw2cfg["root_link"], sw2cfg["root_link"])
         directed, replaced = _sw2urdf_merge_directed(
-            _sw2urdf_directed_joints(sw2cfg), directed or [])
+            sw2_directed, directed or [])
         print("      SW2URDF config: using directed revolute tree "
               f"({len(directed)} joints)")
     base_hint = base_hint or getattr(graph, "base", None)
@@ -5523,7 +6495,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # the frames the SW2URDF config declares
     anchor_frames = None
     if sw2cfg is not None:
-        anchor_frames = {comp: rec["origin"]
+        anchor_frames = {sw2_bound.get(comp, comp): rec["origin"]
                          for comp, rec in sw2cfg["links"].items()
                          if rec.get("origin_name")}
         if anchor_frames:
@@ -5562,11 +6534,24 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                          for p in cad_ports))
         ports = list(ports) + cad_ports
 
-    nrev = sum(1 for j in joints if j.jtype == "revolute")
-    ncon = sum(1 for j in joints if j.jtype == "continuous")
-    npri = sum(1 for j in joints if j.jtype == "prismatic")
-    print(f"      joint types: {nrev} revolute, {ncon} continuous, "
-          f"{npri} prismatic, {len(joints) - nrev - ncon - npri} fixed")
+    # a joint the SW2URDF configuration defines was authored, not inferred
+    # from mates: it stays as the author set it
+    authored = ({safe_name(str(j["name"])) for j in sw2cfg["joints"]
+                 if j.get("name")} if sw2cfg is not None else set())
+    # every movable joint is tagged with how likely a motor turns it, for
+    # the editor to list the likely ones first; nothing changes unless
+    # actuated_joints_only asks for it
+    review_joint_drives(joints, comps, adjacency,
+                        extra=(config or {}).get("actuators"),
+                        keep=(config or {}).get("not_actuator"),
+                        authored=authored)
+    if config and config.get("actuated_joints_only"):
+        keep_actuated_joints(joints, comps, adjacency,
+                             extra=config.get("actuators"),
+                             keep=config.get("not_actuator"),
+                             authored=authored)
+
+    print(f"      joint types: {_joint_type_summary(joints)}")
 
     # mass-only is valid only on a FIXED child (its inertial lumps into the fixed
     # parent on export); a movable or root link must keep its geometry, so clear

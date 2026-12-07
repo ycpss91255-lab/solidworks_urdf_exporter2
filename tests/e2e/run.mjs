@@ -73,7 +73,7 @@ const langs = await page.evaluate(() => ({
 check('lang: one select, an option per language',
       langs.kind === 'select' && langs.options.length > 1
       && new Set(langs.options).size === langs.options.length
-      && langs.options.slice(0, 3).join(',') === 'en,ja,zh-CN',
+      && langs.options.slice(0, 4).join(',') === 'en,ja,zh-TW,zh-CN',
       JSON.stringify(langs));
 check('lang: starts in ja from the URL', langs.value === 'ja', langs.value);
 const switched = await page.evaluate(() => {
@@ -87,8 +87,13 @@ const switched = await page.evaluate(() => {
   const zh = { lang: document.documentElement.lang, title: bar.title,
                value: bar.value, saved: localStorage.getItem('sw2robot.lang'),
                label: labelText(), linked: linked() };
+  pick('zh-TW');
+  const tw = { lang: document.documentElement.lang, title: bar.title,
+               value: bar.value, saved: localStorage.getItem('sw2robot.lang'),
+               label: labelText(), linked: linked(),
+               option: bar.selectedOptions[0]?.textContent };
   pick('ja');
-  return { initialLabel, zh, ja: { lang: document.documentElement.lang, title: bar.title,
+  return { initialLabel, zh, tw, ja: { lang: document.documentElement.lang, title: bar.title,
                      value: bar.value, saved: localStorage.getItem('sw2robot.lang'),
                      label: labelText(), linked: linked() } };
 });
@@ -99,6 +104,11 @@ check('lang: switches to zh-CN', switched.zh.lang === 'zh-CN'
       && switched.zh.title === '显示语言'
       && switched.zh.label === '语言' && switched.zh.linked,
       JSON.stringify(switched.zh));
+check('lang: switches to zh-TW', switched.tw.lang === 'zh-TW'
+      && switched.tw.value === 'zh-TW' && switched.tw.saved === 'zh-TW'
+      && switched.tw.option === '繁體中文' && switched.tw.title === '顯示語言'
+      && switched.tw.label === '語言' && switched.tw.linked,
+      JSON.stringify(switched.tw));
 check('lang: switches back to ja', switched.ja.lang === 'ja'
       && switched.ja.value === 'ja' && switched.ja.saved === 'ja'
       && switched.ja.title === '表示言語'

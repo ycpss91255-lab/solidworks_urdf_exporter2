@@ -69,6 +69,10 @@ SENSORS = [
     {"name": "foot_accel", "type": "imu", "link": FOOT,
      "pose": [0.0, 0.01, 0.0, 0.0, 0.0, 0.0]},
 ]
+# a contact sensor on the root, which the variant folds screws and servo
+# cases into but keeps by name and frame
+BODY_CONTACT = {"name": "body_contact", "type": "contact",
+                "link": "base_link"}
 # where each sensor ends up: (normal package, modules package).  A turned
 # IMU reports in a frame link of its own; one only shifted stays on its link,
 # until a variant link's frame turns it too
@@ -93,7 +97,7 @@ def sensor_packages(tmp_path_factory):
     shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("cad"))
     config = pkg / "jefy.joints.yaml"
     cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
-    cfg["gazebo_sensors"] = SENSORS
+    cfg["gazebo_sensors"] = [*SENSORS, BODY_CONTACT]
     config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     for variant in (None, "modules"):
         build(str(pkg), config_path=str(config), check_geometry=False,
@@ -183,3 +187,230 @@ def test_contact_sensor_keeps_only_the_foot_collisions(sensor_packages):
     leg = next(el for el in modules.findall("link")
                if el.get("name") == "leg_left_krs_1")
     assert len(leg.findall("collision")) > len(folded)
+
+
+def test_contact_sensor_on_the_root_keeps_only_the_body_collision(
+        sensor_packages):
+    """The root keeps its name and frame in the variant; its contact sensor
+    still reports only its own part, not the parts folded into it."""
+    normal, normal_sensors = _package(sensor_packages, "jefy")
+    modules, module_sensors = _package(sensor_packages, "jefy_modules")
+    mine = [c.text for c in normal_sensors["body_contact"][1].iter("collision")]
+    folded = [c.text for c in
+              module_sensors["body_contact"][1].iter("collision")]
+    assert mine == ["${prefix}base_link_collision"]
+    assert len(folded) == 1 and "body_krs_1" in folded[0]
+    root = next(el for el in modules.findall("link")
+                if el.get("name") == "base_link")
+    assert len(root.findall("collision")) > 1
+
+
+def test_modules_variant_keeps_a_mirrored_limb_apart(tmp_path):
+    """A ``mirror_limbs:`` copy keeps the instance name of the part it was
+    copied from; it must not join that part's sub-assembly.  It did: the
+    mirrored leg was folded into the right leg, and the variant either
+    failed (two joints entering one link) or lost the mirrored hip."""
+    pytest.importorskip("skrobot")
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path / "jefy"
+    shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("cad"))
+    config = pkg / "jefy.joints.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + (
+        "mirror_limbs:\n"
+        "- root: body_servo_krs_1__KRS3300_1__small_diameter_hornB_1\n"
+        "  plane: yz\n  prefix: mirrored_\n"), encoding="utf-8")
+    build(str(pkg), config_path=str(config), check_geometry=False)
+    build(str(pkg), config_path=str(config), check_geometry=False,
+          variant="modules")
+    normal = ET.parse(pkg / "urdf" / "jefy.urdf").getroot()
+    modules = ET.parse(pkg / "urdf" / "jefy_modules.urdf").getroot()
+    assert sorted(j.get("name") for j in _moving(modules)) == \
+        sorted(j.get("name") for j in _moving(normal))
+    assert any(j.get("name").startswith("mirrored_") for j in _moving(modules))
+
+
+def test_one_limit_above_the_inherited_other_is_an_error():
+    """``lower: 4`` alone on a hip whose source joint ends at pi gave a
+    plan that resolved and a URDF limit with lower above upper."""
+    import yaml
+
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import (
+        expanded_model,
+        plan_variant,
+        variant_spec,
+    )
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    cfg = yaml.safe_load((EXAMPLE / "jefy.joints.yaml").read_text(
+        encoding="utf-8"))
+    cfg["variants"]["modules"]["links"] = {
+        "leg_left_krs_1": {"joint": {"lower": 4}}}
+    model = expanded_model(graph, cfg)
+    plan = plan_variant(model, graph, variant_spec(cfg, "modules", graph),
+                        cfg)
+    assert [i["code"] for i in plan.errors()] == ["inverted_limits"]
+
+
+@pytest.mark.parametrize("setting", [
+    # joint settings made for the promoted servo hinge, which stops being
+    # the hip's boundary joint once the body module is expanded
+    {"joint": {"type": "revolute", "lower": -1, "upper": 1}},
+    {"joint": {"source": "body_servo_krs_1__KRS3300_4__KRS3300_scale_1__"
+                          "body_servo_krs_1__KRS3300_4__small_diameter_"
+                          "hornB_1"}},
+    # an origin on the promoted horn, no member once the body is expanded
+    {"origin": {"link": "body_servo_krs_1__KRS3300_4__small_diameter_"
+                         "hornB_1"}},
+])
+def test_an_edit_drops_the_settings_it_strands(setting):
+    """Expanding the body changes the left hip's boundary joint and members:
+    settings made for the old ones are dropped instead of failing the
+    variant."""
+    import copy
+
+    import yaml
+
+    from sw2robot.editor import webserver as w
+    from sw2robot.exporter.state import GraphState
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    cfg = yaml.safe_load((EXAMPLE / "jefy.joints.yaml").read_text(
+        encoding="utf-8"))
+    cfg["variants"]["modules"]["links"] = {"leg_left_krs_1": setting}
+    preview = w._variant_preview(graph, yaml.safe_dump(cfg), "modules")
+    assert preview["plan"].ok
+    spec = copy.deepcopy(preview["spec"])
+    w._apply_variant_body("/api/set_subassembly_mode", spec, preview,
+                          {"name": "body_servo_krs-1", "mode": "expand"})
+    w._tidy_spec(spec)
+    assert "leg_left_krs_1" not in spec.links
+    txt = w._save_variant_yaml(yaml.safe_dump(cfg), "modules", spec, graph,
+                               preview["known_links"])
+    assert w._variant_preview(graph, txt, "modules")["plan"].ok
+
+
+def test_an_edit_keeps_the_setting_it_makes():
+    """The driver joint the user picks in the same edit is kept, even
+    though it changes the boundary joint."""
+    import copy
+
+    from sw2robot.editor import webserver as w
+    from sw2robot.exporter.state import GraphState
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    txt = (EXAMPLE / "jefy.joints.yaml").read_text(encoding="utf-8")
+    preview = w._variant_preview(graph, txt, "modules")
+    choice = next(c for c in preview["payload"]["driver_joint_choices"]
+                  if c["edge"] == "leg_left_krs_1")
+    other = next(c["source_joint"] for c in choice["candidates"]
+                 if c["role"] != "stale"
+                 and c["source_joint"] != preview["plan"].boundary[
+                     "leg_left_krs_1"])
+    spec = copy.deepcopy(preview["spec"])
+    w._apply_variant_body("/api/set_subassembly_driver_joint", spec, preview,
+                          {"link": "leg_left_krs_1", "source_joint": other})
+    assert spec.links["leg_left_krs_1"].joint.source == other
+
+
+# per-link settings keyed by FOOT, which the normal build keeps whole (a
+# nested sub-assembly) and the modules variant builds from its six parts
+FOOT_INSTANCE = "leg_left_krs-1/foot_left_krs-1"
+FOOT_PARTS = ["M2x6_lowhead_1", "M2x6_lowhead_2", "M2x6_lowhead_3",
+              "M2x6_lowhead_4", "bracket_outline_krs_1",
+              "small_diameter_hornB_1"]
+
+
+def _jefy_variant(**settings):
+    from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import build_variant
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    config = jointcfg.load(str(EXAMPLE / "jefy.joints.yaml"))
+    config.update(settings)
+    return build_variant(graph, config, "modules")
+
+
+@pytest.mark.parametrize("settings", [
+    {"masses": {FOOT: 0.5}},
+    {"frame_only": [FOOT]},
+    {"colors": {FOOT: "#ff0000"}},
+], ids=["masses", "frame_only", "colors"])
+def test_variant_refuses_a_setting_on_a_link_the_normal_build_folds(settings):
+    pytest.importorskip("skrobot")
+    from sw2robot.exporter.variant import VariantError
+
+    key = next(iter(settings))
+    with pytest.raises(VariantError) as err:
+        _jefy_variant(**settings)
+    message = str(err.value)
+    assert f"{key}: {FOOT!r} names a link the normal build folds" in message
+    assert f"{FOOT}__bracket_outline_krs_1" in message
+
+
+def test_variant_takes_a_folded_link_setting_given_for_each_part():
+    pytest.importorskip("skrobot")
+
+    parts = {f"{FOOT}__{p}": 0.05 for p in FOOT_PARTS}
+    model, plan = _jefy_variant(masses={FOOT: 0.5, **parts})
+    assert plan.ok
+    targets = {c.collision_name or c.link_name: c.mass_target
+               for c in model.components
+               if c.name.startswith(FOOT_INSTANCE + "/")}
+    assert targets == parts
+
+
+HIP_1 = ("body_servo_krs_1__KRS3300_1__KRS3300_scale_1__"
+         "body_servo_krs_1__KRS3300_1__small_diameter_hornB_1")
+HIP_2 = ("body_servo_krs_1__KRS3300_2__KRS3300_scale_1__"
+         "body_servo_krs_1__KRS3300_2__small_diameter_hornB_1")
+
+
+def _hip_mimic_variant(master, freeze_master=False):
+    """The modules variant with the second hip mimicking the first, the
+    first renamed ``hip_master`` and the mimic naming it ``master``."""
+    from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import build_variant
+
+    graph = GraphState.load(str(EXAMPLE / "graph.json"))
+    config = jointcfg.load(str(EXAMPLE / "jefy.joints.yaml"))
+    config["joint_names"] = {HIP_1: "hip_master"}
+    row = next(r for r in config["joints"] if r["child"]
+               == "body_servo_krs_1__KRS3300_2__small_diameter_hornB_1")
+    row["mimic"] = {"joint": master, "multiplier": -1}
+    if freeze_master:
+        config["variants"]["modules"]["links"] = {
+            "leg_right_krs_1": {"joint": {"type": "fixed"}}}
+    model, _plan = build_variant(graph, config, "modules")
+    return {j.name: j for j in model.joints}[HIP_2]
+
+
+@pytest.mark.parametrize("master", ["hip_master", HIP_1],
+                         ids=["renamed", "original"])
+def test_variant_keeps_a_mimic_of_a_renamed_master(master, capsys):
+    pytest.importorskip("skrobot")
+
+    follower = _hip_mimic_variant(master)
+    assert follower.mimic is not None
+    assert follower.mimic["joint"] == master
+    assert "no longer mimics" not in capsys.readouterr().out
+
+
+def test_variant_drops_a_mimic_of_a_master_it_freezes(capsys):
+    pytest.importorskip("skrobot")
+
+    follower = _hip_mimic_variant("hip_master", freeze_master=True)
+    assert follower.mimic is None
+    assert (f"{HIP_2} no longer mimics 'hip_master', which this variant "
+            "freezes") in capsys.readouterr().out
+
+
+def test_variant_leaves_a_setting_on_no_link_at_all_to_a_warning(capsys):
+    pytest.importorskip("skrobot")
+
+    _model, plan = _jefy_variant(masses={"no_such_link": 0.5})
+    assert plan.ok
+    assert "masses: 'no_such_link' matched no link" in capsys.readouterr().out

@@ -305,6 +305,24 @@ def test_saving_a_variant_keeps_the_rest_of_the_file():
     assert cfg["no_expand"] == ["servo"]
 
 
+def test_saving_a_variant_replaces_a_block_with_a_column0_comment():
+    """A commented-out entry at column 0 inside ``variants:`` does not end
+    the block: the whole block is replaced, so the edit is not lost under a
+    duplicate key, and a comment above the next key stays with it."""
+    from sw2robot.editor.webserver import _save_variant_yaml, _yaml_config
+    from sw2robot.exporter.variant import parse_variant
+
+    txt = ("base: plate-1\nvariants:\n  modules:\n    subassemblies:\n"
+           "#      servo-1: auto\n      servo-1: no_expand\n"
+           "# next key\nno_expand: []\n")
+    spec = parse_variant("modules", {"subassemblies": {"servo-1": "expand"}})
+    out = _save_variant_yaml(txt, "modules", spec, make_graph())
+    assert out.count("modules:") == 1
+    assert out.endswith("# next key\nno_expand: []\n")
+    assert _yaml_config(out)["variants"] == {
+        "modules": {"subassemblies": {"servo-1": "expand"}}}
+
+
 def test_saving_converts_the_deprecated_keys():
     from sw2robot.editor.webserver import _save_variant_yaml, _yaml_config
     from sw2robot.exporter.variant import LEGACY_KEYS, VariantSpec
@@ -531,7 +549,8 @@ class _server:
         handler.root_dir = str(self.pkg)
         self.httpd, port = webserver._bind_free_port(handler, _free_port())
         self.httpd.daemon_threads = True
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self.httpd.serve_forever,
+                         kwargs={"poll_interval": 0.01}, daemon=True).start()
         return f"http://127.0.0.1:{port}", self.yml
 
     def __exit__(self, *exc):
@@ -873,3 +892,253 @@ def test_unmated_subassembly_hangs_from_its_fixed_child():
     assert by_child["Hinge_1__HCase_1"].jtype == "fixed"
     assert by_child["Hinge_1__Arm_1"].parent == "Hinge_1__HCase_1"
     assert by_child["Hinge_1__Arm_1"].jtype == "revolute"
+
+
+def test_mode_change_drops_the_settings_of_the_links_it_removes(tmp_path):
+    """Expanding a collapsed module removes its link, and collapsing an
+    expanded one removes its member links: their settings go with them
+    instead of naming no link of the variant."""
+    import yaml
+
+    def variant(yml):
+        return yaml.safe_load(yml.read_text(encoding="utf-8"))["variants"]
+
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices", {
+                "types": [{"link": "servo_1", "type": "revolute",
+                           "lower": -1, "upper": 1}]})
+        assert code == 200, payload
+        assert "servo_1" in variant(yml)["collapsed"]["links"]
+
+        code, payload = _post_json(base, "/api/set_subassembly_mode",
+                                   {"name": "servo-1", "mode": "expand"})
+        assert code == 200, payload
+        assert "unknown_link" not in [
+            i["code"] for i in payload["validation"]["issues"]]
+        assert variant(yml) == {
+            "collapsed": {"subassemblies": {"servo-1": "expand"}}}
+
+        # the panel offers settings only for collapsed links; a member
+        # link's setting comes from the joints.yaml
+        yml.write_text(yaml.safe_dump({"base": "plate-1", "variants": {
+            "collapsed": {"subassemblies": {"servo-1": "expand"},
+                          "links": {"servo_1__horn_1": {"joint": {
+                              "lower": -1, "upper": 1}}}}}}),
+                       encoding="utf-8")
+        code, payload = _post_json(base, "/api/set_subassembly_mode",
+                                   {"name": "servo-1", "mode": "no_expand"})
+        assert code == 200, payload
+        assert "unknown_link" not in [
+            i["code"] for i in payload["validation"]["issues"]]
+        assert variant(yml) == {
+            "collapsed": {"subassemblies": {"servo-1": "no_expand"}}}
+
+
+def test_type_edit_keeps_limits_the_row_leaves_out(tmp_path):
+    """The panel sends only type, lower and upper: effort and velocity
+    written in the joints.yaml survive the edit, and an empty value sent
+    still clears its limit."""
+    import yaml
+
+    txt = yaml.safe_dump({"base": "plate-1", "variants": {"collapsed": {
+        "links": {"servo_1": {"joint": {
+            "type": "revolute", "lower": -0.5, "upper": 0.5,
+            "effort": 5.0, "velocity": 2.0}}}}}})
+    with _server(tmp_path, make_coordinate_frame_graph(), txt) as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices", {
+                "types": [{"link": "servo_1", "type": "revolute",
+                           "lower": "-1", "upper": ""}]})
+        assert code == 200, payload
+        assert yaml.safe_load(yml.read_text(encoding="utf-8"))["variants"][
+            "collapsed"]["links"]["servo_1"]["joint"] == {
+                "type": "revolute", "lower": -1.0,
+                "effort": 5.0, "velocity": 2.0}
+
+
+def test_reference_axis_replaces_a_written_axis(tmp_path):
+    """Picking a reference axis for a link whose joints.yaml gives ``axis:``
+    replaces it, instead of saving both (which no longer parses and broke
+    every later request)."""
+    import yaml
+
+    txt = yaml.safe_dump({"base": "plate-1", "variants": {"collapsed": {
+        "links": {"servo_1": {"joint": {
+            "type": "revolute", "lower": -1, "upper": 1,
+            "axis": [0.0, 0.0, 1.0]}}}}}})
+    with _server(tmp_path, make_coordinate_frame_graph(), txt) as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices", {"axes": [{
+                "link": "servo_1", "source": "top_level_reference_axis",
+                "axis_name": "fl_hip"}]})
+        assert code == 200, payload
+        joint = yaml.safe_load(yml.read_text(encoding="utf-8"))["variants"][
+            "collapsed"]["links"]["servo_1"]["joint"]
+        assert joint["axis_reference"] == "fl_hip" and "axis" not in joint
+        with urllib.request.urlopen(base + "/api/subassemblies") as r:
+            assert r.status == 200
+
+
+def test_an_edit_whose_variant_does_not_parse_is_not_written(tmp_path,
+                                                             monkeypatch):
+    """Should an edit ever produce a variant that does not parse, it is
+    refused before the joints.yaml is written."""
+    from sw2robot.editor import webserver
+
+    def both(spec, preview, row):
+        joint = webserver._edit_link(spec, "servo_1").joint
+        joint.axis, joint.axis_reference = [0.0, 0.0, 1.0], "fl_hip"
+
+    monkeypatch.setitem(webserver._VARIANT_BATCH_EDITS, "axes", both)
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices",
+            {"axes": [{"link": "servo_1"}]})
+        assert code == 400
+        assert "not both" in payload["error"]
+
+
+@pytest.mark.parametrize("value", ["nan", "-inf", "inf"])
+def test_type_edit_refuses_a_limit_that_is_not_finite(tmp_path, value):
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, yml):
+        code, payload = _post_json(
+            base, "/api/set_collapsed_preview_choices", {
+                "types": [{"link": "servo_1", "type": "revolute",
+                           "lower": value, "upper": "1"}]})
+        assert code == 400 and "finite" in payload["error"]
+        assert yml.read_text(encoding="utf-8") == "base: plate-1\n"
+
+
+def test_re_rooting_drops_the_settings_of_a_variant_root(tmp_path):
+    """A link that becomes a variant's root has no parent or boundary joint:
+    its settings, which the panel offers no row to clear, are dropped."""
+    import yaml
+
+    txt = yaml.safe_dump({"base": "plate-1", "variants": {"collapsed": {
+        "links": {"servo_1": {"joint": {"type": "fixed"}}}}}})
+    with _server(tmp_path, make_coordinate_frame_graph(), txt) as (base, yml):
+        code, payload = _post_json(base, "/api/set_base",
+                                   {"link": "servo_1__case_1"})
+        assert code == 200, payload
+        assert payload["variant_root_settings_dropped"] == [
+            "collapsed: servo_1"]
+        cfg = yaml.safe_load(yml.read_text(encoding="utf-8"))
+        assert cfg["base"] == "servo_1__case_1"
+        assert cfg["variants"] == {"collapsed": {}}
+        with urllib.request.urlopen(base + "/api/subassemblies") as r:
+            issues = json.loads(r.read())["validation"]["issues"]
+        assert "root_link_joint" not in [i["code"] for i in issues]
+
+
+def test_mate_less_child_moves_with_its_sub_assembly():
+    # a wheel: the hub is fixed to the sub-assembly's frame, the roller is a
+    # pattern instance with no mate; the wheel turns on the plate
+    sub = SubGraph(
+        components=[_comp("hub-1", "hub_1"),
+                    _comp("roller-1", "roller_1", xyz=(0, 0.02, 0))],
+        edges=[], ground=["hub-1"])
+    inst = _comp("wheel-1", "wheel_1", xyz=(0.1, 0, 0), sub=True,
+                 path="X:/fake/wheel.SLDASM")
+    plate = _comp("plate-1", "plate_1")
+    axle = _edge("plate-1", "wheel-1", dup(conc([0.1, 0, 0], Z)))
+    for g in axle.mates:
+        g.owners = ["plate-1", "wheel-1/hub-1"]
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[plate, inst], edges=[axle],
+                       ground=["plate-1"],
+                       subassemblies={"X:/fake/wheel.SLDASM": sub})
+    model = build_model(graph, config={"expand": ["wheel"]})
+    parent = {j.child: (j.parent, j.jtype) for j in model.joints}
+    assert parent["wheel_1__roller_1"] == ("wheel_1__hub_1", "fixed")
+    axle_joint = [j for j in model.joints
+                  if {j.parent, j.child} == {"plate_1", "wheel_1__hub_1"}]
+    assert [j.jtype for j in axle_joint] in (["revolute"], ["continuous"])
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_a_sub_assembly_with_no_loaded_part_is_kept_whole(hidden, capsys):
+    # every part suppressed, or the referenced file missing: the extract
+    # records no part (or only hidden ones), so there is nothing to expand
+    parts = [_comp("board-1", "board_1")] if hidden else []
+    sub = SubGraph(components=parts, edges=[], ground=[])
+    inst = _comp("kit-1", "kit_1", xyz=(0.1, 0, 0), sub=True,
+                 path="X:/fake/kit.SLDASM")
+    plate = _comp("plate-1", "plate_1")
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[plate, inst], edges=[],
+                       ground=["plate-1"],
+                       hidden=["kit-1/board-1"] if hidden else [],
+                       subassemblies={"X:/fake/kit.SLDASM": sub})
+    model = build_model(graph, config={"expand": ["kit"]})
+    assert {c.link_name for c in model.components} == {"plate_1", "kit_1"}
+    assert "'kit-1' has no loaded parts" in capsys.readouterr().out
+
+
+def test_an_axis_joint_replaces_the_mate_less_lock():
+    from sw2robot.exporter.model import apply_reference_axis_overrides
+    sub = SubGraph(
+        components=[_comp("hub-1", "hub_1"),
+                    _comp("flap-1", "flap_1", xyz=(0, 0.02, 0))],
+        edges=[], ground=["hub-1"])
+    inst = _comp("unit-1", "unit_1", sub=True, path="X:/fake/unit.SLDASM")
+    plate = _comp("plate-1", "plate_1")
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[plate, inst], edges=[], ground=["plate-1"],
+                       subassemblies={"X:/fake/unit.SLDASM": sub})
+    comps, adj, _ = from_graph(graph, expand=["unit"])
+    lock = frozenset(("unit-1/hub-1", "unit-1/flap-1"))
+    assert adj[lock]["mate_less_lock"]
+    axis = ReferenceAxisState(name="hinge", document_point=[0, 0.02, 0],
+                              document_direction=[1, 0, 0])
+    assert apply_reference_axis_overrides(
+        comps, adj, [axis],
+        [{"axis": "hinge", "parent": "plate-1", "child": "unit-1/flap-1"}]) == 1
+    assert lock not in adj
+    assert frozenset(("plate-1", "unit-1/flap-1")) in adj
+
+
+def test_mate_less_child_locks_to_a_nested_frame_fixed_unit():
+    # gripper: a servo with no mate inside, and a frame sub-assembly fixed to
+    # the gripper's own frame; once both expand, the servo keeps its place
+    # against the frame's own frame-fixed part
+    frame = SubGraph(components=[_comp("bar-1", "bar_1")], edges=[],
+                     ground=["bar-1"])
+    gripper = SubGraph(
+        components=[_comp("servo-1", "servo_1", xyz=(0, 0.02, 0)),
+                    _comp("frame-1", "frame_1", sub=True,
+                          path="X:/fake/frame.SLDASM")],
+        edges=[], ground=["frame-1"])
+    inst = _comp("grip-1", "grip_1", xyz=(0.1, 0, 0), sub=True,
+                 path="X:/fake/gripper.SLDASM")
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[_comp("plate-1", "plate_1"), inst],
+                       edges=[], ground=["plate-1"],
+                       subassemblies={"X:/fake/gripper.SLDASM": gripper,
+                                      "X:/fake/frame.SLDASM": frame})
+    _, adj, _ = from_graph(graph, expand=["grip", "frame"])
+    lock = adj[frozenset(("grip-1/frame-1/bar-1", "grip-1/servo-1"))]
+    assert lock["types"] == ["LOCK"]
+
+
+def test_mate_less_island_uses_another_frame_fixed_child():
+    # two parts both fixed to the unit's frame: the one with no mate at all
+    # keeps its place against the other, not against the robot's base
+    # (SolidWorks' Fix on each, not the sub-assembly's ground list)
+    arm, cap = _comp("arm-1", "arm_1"), _comp("cap-1", "cap_1", xyz=(0, 0.02, 0))
+    arm.fixed = cap.fixed = True
+    sub = SubGraph(components=[arm, cap], edges=[], ground=[])
+    inst = _comp("unit-1", "unit_1", sub=True, path="X:/fake/unit.SLDASM")
+    mount = _edge("plate-1", "unit-1", dup(conc([0, 0.02, 0], Z)))
+    for g in mount.mates:
+        g.owners = ["plate-1", "unit-1/cap-1"]
+    graph = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                       components=[_comp("plate-1", "plate_1"), inst],
+                       edges=[mount], ground=["plate-1"],
+                       subassemblies={"X:/fake/unit.SLDASM": sub})
+    _, adj, _ = from_graph(graph, expand=["unit"])
+    assert adj[frozenset(("unit-1/arm-1", "unit-1/cap-1"))]["types"] \
+        == ["LOCK"]
