@@ -4,7 +4,11 @@ The fitted primitives are ordinary ``collision:`` primitives
 (:class:`sw2robot.exporter.collision.Primitive`, in the link frame), so they
 land in the joint config like hand-made ones and can be tuned by hand after.
 
-Two fits:
+Available fits:
+
+:func:`fit_single_primitive`
+    One box, cylinder or sphere fitted by scikit-robot, with automatic shape
+    selection when requested.
 
 :func:`fit_spheres`
     A sphere set covering the mesh's SOLID, every sphere reaching at most
@@ -21,7 +25,7 @@ Two fits:
     nearest to it.
 
 :func:`crop_to_box` cuts a closed region out of a watertight mesh first, so
-either fit can work on part of a link (the arc of a hook, not its shank).
+each fit can work on part of a link (the arc of a hook, not its shank).
 
 :func:`fit_report` measures a fit: how far the mesh surface sits outside the
 primitives (``uncovered``) and how far the primitives reach outside the mesh
@@ -32,7 +36,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .collision import CAPSULE, SPHERE, Primitive
+from .collision import BOX, CAPSULE, CYLINDER, SPHERE, Primitive
 
 # sphere fit: the tolerance search for a target count
 SPHERE_SEARCH_STEPS = 14
@@ -198,6 +202,40 @@ def _spheres(mesh, tol):
     from skrobot.planner.swept_sphere import compute_fitted_spheres
 
     return compute_fitted_spheres(mesh, tol=tol, solid="mesh")
+
+
+SINGLE_PRIMITIVE_METHODS = (BOX, CYLINDER, SPHERE, "auto")
+
+
+def fit_single_primitive(mesh, method, taken=()):
+    """Fit one named config primitive to a mesh in the link frame (metres)."""
+    from .ros_export import skrobot_primitive_available
+
+    dependency_error = (
+        "single-primitive collision fitting needs scikit-robot with the "
+        "per-mesh primitive API (install or upgrade with pip install -U scikit-robot)")
+    if not skrobot_primitive_available():
+        raise FitError(dependency_error)
+    try:
+        from skrobot.utils import fit_primitive_to_mesh, primitive_params_to_origin
+    except ImportError as exc:
+        raise FitError(dependency_error) from exc
+
+    params = fit_primitive_to_mesh(
+        mesh, primitive_type=None if method == "auto" else method, oriented=None)
+    xyz, rpy = primitive_params_to_origin(params)
+    kind = params["type"]
+    if kind == BOX:
+        size = {"size": tuple(params["extents"])}
+    elif kind == SPHERE:
+        size = {"radius": params["radius"]}
+    elif kind in (CYLINDER, CAPSULE):
+        size = {"radius": params["radius"], "length": params["height"]}
+    else:
+        raise FitError(f"unsupported fitted primitive type: {kind!r}")
+
+    name, = _unique_names(f"fit_{kind}", 1, taken)
+    return Primitive(name, kind, tuple(xyz), tuple(rpy), **size)
 
 
 def fit_spheres(mesh, max_error=None, count=None, prefix=DEFAULT_SPHERE_PREFIX,
