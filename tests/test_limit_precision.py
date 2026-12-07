@@ -79,6 +79,22 @@ def test_editor_overlay_keeps_limit_precision(tmp_path):
     assert j.find("dynamics").get("damping") == "0.12345678"
 
 
+def test_joint_config_template_round_trips_limits(tmp_path):
+    import types
+
+    import yaml
+
+    from sw2robot.exporter import jointcfg
+    j = _joint(lower=-0.001234567, mate_types=[], geo_note=None)
+    model = types.SimpleNamespace(base_link="rack", joints=[j],
+                                  detected_edges=[])
+    p = tmp_path / "r.joints.yaml"
+    jointcfg.write_template(model, str(p))
+    entry = yaml.safe_load(p.read_text(encoding="utf-8"))["joints"][0]
+    assert entry["lower"] == -0.001234567
+    assert entry["upper"] == 2.217008376
+
+
 def test_physics_attributes_keep_precision():
     frag = _xml(_joint(dynamics={"damping": 0.12345678},
                        safety={"soft_upper_limit": 2.217008376},
