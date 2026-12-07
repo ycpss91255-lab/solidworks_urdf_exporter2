@@ -123,6 +123,21 @@ _VIEW_JS = r"""
 """
 
 
+# where a page that never filled its language bar stopped
+_PAGE_STATE_JS = r"""
+JSON.stringify({
+  href: location.href, readyState: document.readyState,
+  leftPage: !!window.__sw2LeftPage, lang: window.__lang ?? null,
+  options: document.getElementById('langbar')?.options.length ?? null,
+  i18n: typeof window.t,
+  // [file, HTTP status, body bytes] of each classic script the page fetched
+  scripts: performance.getEntriesByType('resource')
+    .filter(e => /\/(i18n[^/]*|boot)\.js$/.test(e.name))
+    .map(e => [e.name.split('/').pop(), e.responseStatus, e.decodedBodySize]),
+})
+"""
+
+
 class _NoBrowser(Exception):
     """The browser binary exists but never opened its DevTools endpoint."""
 
@@ -163,13 +178,26 @@ async def _session(base, browser):
             await cdp.call("Page.enable")
 
             async def load(url):
+                # Mark the page being left, so a poll that still reaches it
+                # (the navigation has not committed yet) is not taken for the
+                # new page.  On a loaded runner the editor's ~100 scripts can
+                # take a while, hence the deadline rather than a poll count.
+                await cdp.eval("window.__sw2LeftPage = true")
                 await cdp.call("Page.navigate", url=url)
-                for _ in range(100):
-                    if await cdp.eval("!!document.getElementById('langbar')"
-                                      "?.options.length && !!window.__lang"):
-                        return
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    try:
+                        if await cdp.eval(
+                                "!window.__sw2LeftPage"
+                                " && !!document.getElementById('langbar')"
+                                "?.options.length && !!window.__lang"):
+                            return
+                    except RuntimeError:
+                        pass            # context replaced mid-navigation
                     await asyncio.sleep(0.1)
-                raise AssertionError(f"{url}: the language bar never filled")
+                state = await cdp.eval(_PAGE_STATE_JS)
+                raise AssertionError(
+                    f"{url}: the language bar never filled; page: {state}")
 
             await load(base + "/?lang=zh-TW")
             out["catalog"] = await cdp.eval(_CATALOG_JS)
