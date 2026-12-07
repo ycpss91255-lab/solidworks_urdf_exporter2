@@ -110,6 +110,37 @@ def test_limits_in_the_config_still_win():
     assert j.upper == pytest.approx(1.0)
 
 
+def test_two_carts_on_locked_slots_each_reach_the_rack():
+    # a cart module: two carts, each sliding in its own slot; the slots are
+    # locked to each other and only slot-1 is mated to the rack.  Before its
+    # limit is attached a cart <-> slot edge reads as fixed, so the host walk
+    # must not hand slot-2 to cart-1 (or slot-1 to cart-2).
+    rack = _comp("rack")
+    rack.fixed = True
+    comps = [rack, _comp("slot-1", (0, 0.2, 0)), _comp("slot-2", (0, 0.4, 0)),
+             _comp("cart-1", (0, 0.2, 0.1)), _comp("cart-2", (0, 0.4, 0.1))]
+    edges = [MateEdge(a="rack", b="slot-1", types=["LOCK"]),
+             MateEdge(a="slot-1", b="slot-2", types=["LOCK"]),
+             MateEdge(a="cart-1", b="slot-1", types=["LOCK"]),
+             MateEdge(a="cart-2", b="slot-2", types=["LOCK"])]
+    lims = [LimitJoint(a=f"cart-{i}", b=f"slot-{i}", type="prismatic",
+                       axis_point=[0, 0.2 * i, 0.1], axis_dir=[1, 0, 0],
+                       lower=0.0, upper=TRAVEL) for i in (2, 1)]
+    g = GraphState(robot_name="t", source_assembly="t.SLDASM",
+                   components=comps, edges=edges, ground=["rack"],
+                   limit_joints=lims)
+    cfg = {"base": "rack", "exclude": ["slot"],
+           "joints": [{"parent": "rack", "child": f"cart-{i}",
+                       "type": "prismatic", "axis_dir": [1, 0, 0]}
+                      for i in (1, 2)]}
+    model = build_model(g, config=cfg)
+    for i in (1, 2):
+        j = next(j for j in model.joints if j.child == f"cart_{i}"
+                 or j.child == f"cart-{i}")
+        assert j.lower == pytest.approx(0.0, abs=1e-12)
+        assert j.upper == pytest.approx(TRAVEL, abs=1e-12)
+
+
 def test_carried_limit_source_is_logged(capsys):
     _cart_joint(_config())
     out = capsys.readouterr().out
