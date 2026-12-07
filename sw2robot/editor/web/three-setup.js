@@ -9,7 +9,8 @@ let ColladaLoader;
 
 export function loadLinkFrameDae(url, manager, onLoad, onError) {
   new ColladaLoader(manager).load(url, ({ scene }) => {
-    // URDF meshes are already in link coordinates. Keep COLLADA unit scaling.
+    // URDF meshes are already in link coordinates. Undo the up_axis rotation
+    // applied by ColladaLoader while keeping the scene's COLLADA unit scale.
     scene.quaternion.identity();
     onLoad(scene);
   }, null, onError);
