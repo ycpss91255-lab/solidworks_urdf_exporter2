@@ -4770,11 +4770,9 @@ def _document_features(doc):
     return out
 
 
-def _sw2urdf_attribute_payload_xml(feature):
-    """Best-effort extraction of the SW2URDF attribute payload XML."""
-    specific = safe_call(feature, "GetSpecificFeature2")
-    attribute = as_iface(specific, "IAttribute")
-    parameter_obj = safe_call(attribute, "GetParameter", "data")
+def _sw2urdf_attribute_string(attribute, parameter_name):
+    """String value of one attribute parameter, or None."""
+    parameter_obj = safe_call(attribute, "GetParameter", parameter_name)
     parameter = as_iface(parameter_obj, "IParameter")
     value = safe_call(parameter, "GetStringValue")
     if isinstance(value, (tuple, list)):
@@ -4787,68 +4785,98 @@ def _sw2urdf_attribute_payload_xml(feature):
         return None
 
 
-_SW2URDF_ATTRIBUTE_PREFIX = "URDF Export Configuration"
-_SW2URDF_VERSIONED_ATTRIBUTE = re.compile(
-    r"URDF Export Configuration \(v(\d+(?:\.\d+)*)\)$")
+def _sw2urdf_attribute_payload_xml(attribute):
+    """Best-effort extraction of the SW2URDF attribute payload XML."""
+    return _sw2urdf_attribute_string(attribute, "data")
 
 
-def _sw2urdf_attribute_rank(name):
-    """Preference of a SW2URDF attribute by name; higher is read first.
+def _version_key(text):
+    """Sort key for a dotted version string; unreadable versions sort first."""
+    try:
+        return tuple(int(part) for part in str(text).strip().split("."))
+    except ValueError:
+        return ()
 
-    The add-in reads the newest versioned entry ``URDF Export Configuration
-    (vX.Y)`` first.  Unversioned entries (``URDF Export Configuration``, or
-    ``URDF Export Configuration (legacy)`` once the add-in has moved it aside)
-    hold the oldest format and come last.
+
+# The SW2URDF attribute names, in the order the add-in looks them up
+# (ConfigurationSerialization.cs).
+_SW2URDF_ATTRIBUTE_NAMES = (
+    "URDF Export Configuration (v1.4)",
+    "URDF Export Configuration (v1.3)",
+    "URDF Export Configuration",
+)
+
+
+def _find_sw2urdf_attribute(features):
+    """Return ``(marker, payload_xml)`` for the attribute the add-in reads.
+
+    Like the add-in, only ``Attribute`` features are looked at and they are
+    matched by the attribute's own name, not the feature's: the add-in's
+    feature-tree folder carries the attribute name, and the attribute feature
+    itself need not.  An assembly can keep several of these attributes (the
+    add-in leaves the old entry when it saves in a newer format); the first
+    name found in ``_SW2URDF_ATTRIBUTE_NAMES`` order wins.
     """
-    match = _SW2URDF_VERSIONED_ATTRIBUTE.match(name)
-    if match:
-        return (1, tuple(int(part) for part in match.group(1).split(".")))
-    return (0, ())
+    found = {}
+    unnamed = []
+    for fi in features:
+        if safe_call(fi, "GetTypeName2") != "Attribute":
+            continue
+        attribute = as_iface(
+            safe_call(fi, "GetSpecificFeature2"), "IAttribute")
+        name = str(safe_call(attribute, "GetName") or "")
+        if name in _SW2URDF_ATTRIBUTE_NAMES:
+            found.setdefault(name, attribute)
+        else:
+            unnamed.append(attribute)
+    for name in _SW2URDF_ATTRIBUTE_NAMES:
+        if name in found:
+            payload = _sw2urdf_attribute_payload_xml(found[name])
+            if payload is None:
+                print("      WARN: SW2URDF marker found but attribute payload "
+                      "could not be read")
+            return name, payload
+    return _find_sw2urdf_attribute_by_parameters(unnamed)
 
 
-def _pick_sw2urdf_attribute(features):
-    """Return ``(marker, payload_xml)`` for the SW2URDF configuration.
+def _find_sw2urdf_attribute_by_parameters(attributes):
+    """Fallback for an add-in attribute whose own name is generic.
 
-    An assembly can carry several features named ``URDF Export
-    Configuration*``: the add-in keeps the old entry when it stores the
-    settings in a newer format, and it groups its entries in a feature-tree
-    folder of that name.  Folders are skipped, and among the attributes with
-    a payload the one the add-in itself would read wins (see
-    :func:`_sw2urdf_attribute_rank`).  When none has a payload the first
-    matching name is still returned as the marker, with no payload.
+    An assembly saved by the add-in can keep the configuration in an
+    attribute named ``Default``; only its feature-tree folder carries the
+    configuration name.  Such an attribute is recognised by the parameters
+    the add-in writes: ``data`` and ``exporterVersion``.  The highest
+    ``exporterVersion`` wins, and the marker is the name the add-in would
+    have given that version.
     """
     best = None
-    first_name = None
-    for fi in features:
-        name = str(safe_prop(fi, "Name") or "")
-        if not name.startswith(_SW2URDF_ATTRIBUTE_PREFIX):
+    for attribute in attributes:
+        version = _sw2urdf_attribute_string(attribute, "exporterVersion")
+        if version is None:
             continue
-        if first_name is None:
-            first_name = name
-        if safe_call(fi, "GetTypeName2") == "FtrFolder":
-            continue
-        payload = _sw2urdf_attribute_payload_xml(fi)
+        payload = _sw2urdf_attribute_payload_xml(attribute)
         if not payload:
             continue
-        rank = _sw2urdf_attribute_rank(name)
-        if best is None or rank > best[0]:
-            best = (rank, name, payload)
-    if best is not None:
-        return best[1], best[2]
-    if first_name is not None:
-        print("      WARN: SW2URDF marker found but attribute payload "
-              "could not be read")
-    return first_name, None
+        key = _version_key(version)
+        if best is None or key > best[0]:
+            best = (key, version.strip(), payload)
+    if best is None:
+        return None, None
+    _key, version, payload = best
+    marker = f"URDF Export Configuration (v{version})"
+    if marker not in _SW2URDF_ATTRIBUTE_NAMES:
+        marker = _SW2URDF_ATTRIBUTE_NAMES[-1]
+    return marker, payload
 
 
 def extract_sw2urdf_attribute(doc):
     """Return ``(marker, payload_xml)`` for the SW2URDF attribute feature.
 
     ``(None, None)`` when the document carries no ``URDF Export
-    Configuration`` feature.  Kept separate from the frame readers so the
+    Configuration`` attribute.  Kept separate from the frame readers so the
     frame-refresh path can update the marker without going through them.
     """
-    return _pick_sw2urdf_attribute(_document_features(doc))
+    return _find_sw2urdf_attribute(_document_features(doc))
 
 
 def resolve_sw2urdf_pids(doc, payload_xml):
@@ -4922,15 +4950,13 @@ def extract_reference_geometry(doc):
     """
     coordinate_systems = []
     reference_axes = []
-    sw2urdf_features = []
+    features = _document_features(doc)
+    sw2urdf_marker, sw2urdf_config_xml = _find_sw2urdf_attribute(features)
 
     extension = as_iface(
         safe_prop(doc, "Extension"), "IModelDocExtension")
-    for fi in _document_features(doc):
+    for fi in features:
         name = str(safe_prop(fi, "Name") or "")
-        if name.startswith(_SW2URDF_ATTRIBUTE_PREFIX):
-            sw2urdf_features.append(fi)
-
         kind = safe_call(fi, "GetTypeName2")
         if kind == "CoordSys":
             data = None
@@ -4993,8 +5019,6 @@ def extract_reference_geometry(doc):
     if reference_axes:
         print("      reference axes: " +
               ", ".join(repr(axis.name) for axis in reference_axes))
-    sw2urdf_marker, sw2urdf_config_xml = _pick_sw2urdf_attribute(
-        sw2urdf_features)
     if sw2urdf_marker is not None:
         print(f"      SW2URDF marker: {sw2urdf_marker!r}")
     return (coordinate_systems, reference_axes,
