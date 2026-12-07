@@ -6380,6 +6380,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     compat=sw2_compat,
                     pid_names=getattr(graph, "sw2urdf_pid_names", None),
                     deep_worlds=getattr(graph, "deep_worlds", None),
+                    part_coordinate_systems=getattr(
+                        graph, "part_coordinate_systems", None),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"

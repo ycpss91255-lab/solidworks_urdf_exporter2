@@ -188,7 +188,8 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                                             subassemblies=None,
                                             compat=False,
                                             pid_names=None,
-                                            deep_worlds=None):
+                                            deep_worlds=None,
+                                            part_coordinate_systems=None):
     """Reconstruct SW2URDF mapping from parsed SW2URDF payload data.
 
     Parameters
@@ -222,6 +223,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         configuration was saved is matched through it.
     deep_worlds : mapping, optional
         ``GraphState.deep_worlds``: as-posed worlds of nested instances.
+    part_coordinate_systems : mapping, optional
+        ``GraphState.part_coordinate_systems``: coordinate systems drawn in
+        each part document, by part path.
 
     A link naming a component inside a sub-assembly is keyed by its instance
     path (``"module-1/stopper-1"``); the caller expands the sub-assemblies on
@@ -299,9 +303,11 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         """Document-frame 4x4 for a payload CoordSys reference, or None.
 
         Tries, in order: exact top-level name; a scoped
-        ``"<name> <component-N>"`` reference resolved through that
-        component's sub-assembly coordinate systems (composed with the
-        component's world transform); the bare name at top level.
+        ``"<name> <component-N>"`` reference -- the component at any depth
+        (``"<name> <module-1/stopper-1>"``) -- resolved through the
+        coordinate systems of that component's sub-assembly or part document
+        (composed with the component's world transform); the bare name at
+        top level.
         """
         coord = coord_by_name.get(coordsys_name)
         if coord is not None:
@@ -313,7 +319,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             if component is not None:
                 part_path = _field(component, "part_path")
                 sub = (subassemblies or {}).get(part_path)
-                for cs in _field(sub, "coordinate_systems", None) or []:
+                frames = (_field(sub, "coordinate_systems", None)
+                          or (part_coordinate_systems or {}).get(part_path))
+                for cs in frames or []:
                     if str(_field(cs, "name")) == base:
                         world = np.asarray(
                             _field(component, "world"), float).reshape(4, 4)
