@@ -66,8 +66,9 @@ def test_excluded_slot_travel_reaches_rack_to_cart_joint():
 
 
 def test_excluded_slot_travel_in_written_urdf(tmp_path):
-    from sw2robot.exporter import urdf_writer as uw
     import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter import urdf_writer as uw
     frag = ET.fromstring("<robot>" + uw._joint_xml(_cart_joint(_config()))
                          + "</robot>")[0]
     lim = frag.find("limit")
