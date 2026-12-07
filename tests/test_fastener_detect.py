@@ -59,6 +59,36 @@ CASES = [
     ("Electronics", "40ピンヘッダ", False),
     ("Hardware", "dowel_pin_3x10", True),
     ("Hardware", "スプリングピン", True),
+    # MISUMI catalogue numbers: cap screws (CB, stainless SCB) and nuts
+    ("dynarm", "CB4-10", True),
+    ("dynarm", "CB4-10-1", True),         # the component instance
+    ("dynarm", "SCB2_5_6", True),         # SCB2.5-6 as a file name
+    ("dynarm", "SLBNR3", True),
+    ("dynarm", "LBNR4-2", True),
+    ("tnasu", "CBSS2_4", True),           # extra-low-head cap screw
+    ("tnasu", "CBSTS4-5-1", True),        # its stainless version
+    ("Circuit", "CB1-2_board", False),    # only the whole name is a code
+    ("Parts", "CB3_8_pla", True),         # a 3D-printed copy
+    ("Parts", "SLBNR3_pla-12", True),
+    ("Parts", "CB3_10_PETG", True),
+    ("Parts", "CB3_8_plate", False),      # a word, not a print material
+    ("Parts", "MSSF2_3-1", True),          # set screw
+    ("Parts", "MSSF2.6-3", True),
+    ("Parts", "MSSFS3-8", True),           # its stainless version
+    ("Parts", "MSSF_bracket", False),
+    ("Parts", "SLBNR2_5-3", True),         # SLBNR2.5 as a file name
+    ("Parts", "CBR-10", False),
+    # MISUMI shim rings and frame brackets: free in their mates, fixed in use
+    ("saqiel", "CIMRS4-9-0.2", True),
+    ("saqiel", "CIMRS4-9-0.2-3", True),
+    ("saqiel", "ﾐﾗｰCIMRS4-9-0.2", True),   # a mirrored copy
+    ("ramiel2", "CIMRS8_10_0_3", True),
+    ("tricycle", "HBLFSN6_SEP_3", True),
+    ("tricycle", "HBLFSSW6-SET.stp", True),
+    ("tricycle", "HBLFSSW6_.stp", True),
+    ("saqiel", "HBLFSDK6_b", False),       # another bracket family, unverified
+    ("Parts", "CIMRSX", False),
+    ("Parts", "my_CIMRS4_holder", False),
 ]
 
 
@@ -100,6 +130,17 @@ def test_thread_callout_as_catalogue_field():
     assert is_fastener_part("SSFJW8-31-M4-N4", None) is True
     assert is_fastener_part("BRACKET_M3_SPACER", None) is True
     assert is_fastener_part("part-M2.5", None) is True
+
+
+def test_thread_callout_after_the_instance_path():
+    # a part of an expanded sub-assembly is named "<instance>/<part>": the
+    # thread field starting its own name counts as it does on its own
+    assert is_fastener_part("unit-1/M3-10-female-male-2", None) is True
+    assert is_fastener_part("unit-1/sub-2/M3_10_spacer-1", None) is True
+    assert is_fastener_part("unit-1/MAGNET-1", None) is False
+    # a motor's model code is no thread call-out
+    assert is_fastener_part("frame-1/steer-1/m2006-1", None) is False
+    assert is_fastener_part("M2006", None) is False
 
 
 def test_thread_callout_does_not_overreach():

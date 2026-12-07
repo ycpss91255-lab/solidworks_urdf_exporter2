@@ -4,13 +4,14 @@ import io
 import json
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
 import pytest
 import yaml
-from test_expand import _server, make_coordinate_frame_graph
+from test_expand import _post_json, _server, make_coordinate_frame_graph
 
 from sw2robot.editor import cli, webserver
 
@@ -49,6 +50,31 @@ def test_export_a_variant_ros2_package(tmp_path):
         assert _zip(base, "ros=2&ack=1").namelist() == normal.namelist()
 
 
+def test_variant_export_and_preview_keep_the_world_root(tmp_path):
+    """`world_link: true` roots the variant at `world`, as `build --variant`
+    does, in the exported package and in the preview the editor loads."""
+    config = yaml.safe_dump({"base": "plate-1", "world_link": True,
+                             "variants": VARIANTS})
+    with _server(tmp_path, make_coordinate_frame_graph(), config) as (base,
+                                                                      _):
+        z = _zip(base, "ros=2&ack=1&variant=servo")
+        robot = ET.fromstring(z.read(
+            "t_servo_description/urdf/t_servo_description.urdf"))
+        children = {j.find("child").get("link") for j in robot.findall("joint")}
+        roots = [ln.get("name") for ln in robot.findall("link")
+                 if ln.get("name") not in children]
+        assert roots == ["world"]
+    # the URDF that **preview robot** loads
+    pkg = tmp_path / "pkg"
+    preview = webserver._variant_preview(
+        make_coordinate_frame_graph(), config, "servo", pkg_dir=str(pkg),
+        urdf_rel="urdf/t.urdf")
+    robot = ET.fromstring(preview["urdf"])
+    assert robot.find("link").get("name") == "world"
+    assert any(j.find("parent").get("link") == "world"
+               for j in robot.findall("joint"))
+
+
 def test_unresolvable_variant_export_lists_the_issues(tmp_path):
     with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base, _):
         for path in ("/api/export/zip", "/api/export/zip/start"):
@@ -63,10 +89,56 @@ def test_unresolvable_variant_export_lists_the_issues(tmp_path):
             not webserver._prog_snapshot()["running"]
 
 
+def test_export_offers_and_accepts_only_defined_variants(tmp_path):
+    """With no variant defined, the panel's working name (``collapsed``) is
+    no export choice, and exporting it, or any other name, is refused."""
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, _):
+        with urllib.request.urlopen(base + "/api/subassemblies") as r:
+            payload = json.loads(r.read())
+        assert payload["variants"] == ["collapsed"]
+        assert payload["defined_variants"] == []
+        for name in ("collapsed", "zzz"):
+            for path in ("/api/export/zip", "/api/export/zip/start"):
+                code, err = _error(
+                    f"{base}{path}?ros=2&ack=1&variant={name}")
+                assert code == 400
+                assert f"no variant {name!r}" in err["error"]
+    with _server(tmp_path / "defined", make_coordinate_frame_graph(),
+                 CONFIG) as (base, _):
+        with urllib.request.urlopen(base + "/api/subassemblies") as r:
+            assert sorted(json.loads(r.read())["defined_variants"]) == [
+                "broken", "servo"]
+
+
 def test_export_mujoco_variant(tmp_path):
     with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base, _):
         z = _zip(base, "target=mujoco&ack=1&variant=servo")
         assert any(n.startswith("t_servo_mjcf/") for n in z.namelist())
+
+
+def test_variant_named_without_ascii_is_refused(tmp_path):
+    """Its packages would be ``t_description`` / ``t_mjcf``, the normal
+    robot's (#377): the panel refuses it as a new variant, and a joints.yaml
+    that defines it cannot export it."""
+    ja = urllib.parse.quote("モジュール")
+    with _server(tmp_path, make_coordinate_frame_graph(),
+                 "base: plate-1\n") as (base, yml):
+        code, err = _error(f"{base}/api/subassemblies?variant={ja}")
+        assert code == 400 and "no ASCII letter or digit" in err["error"]
+        code, err = _post_json(base, "/api/set_subassembly_mode", {
+            "name": "servo-1", "mode": "expand", "variant": "モジュール"})
+        assert code == 400 and "no ASCII letter or digit" in err["error"]
+        assert yml.read_text(encoding="utf-8") == "base: plate-1\n"
+    cfg = yaml.safe_dump({"base": "plate-1",
+                          "variants": {"モジュール": VARIANTS["servo"]}},
+                         allow_unicode=True)
+    with _server(tmp_path / "ja", make_coordinate_frame_graph(),
+                 cfg) as (base, _):
+        for query in ("ros=2&ack=1", "target=mujoco&ack=1"):
+            code, err = _error(
+                f"{base}/api/export/zip?{query}&variant={ja}")
+            assert code == 400 and "no ASCII letter or digit" in err["error"]
 
 
 def test_editor_opens_with_a_variant(tmp_path):
@@ -157,3 +229,30 @@ def test_variant_export_gives_a_rotated_sensor_its_frame(tmp_path):
             shown = ET.fromstring(r.read())
         assert "horn_imu_frame" in {l.get("name") for l in
                                     shown.findall("link")}
+
+
+class _Started(Exception):
+    """Stops ``serve`` once the package is resolved (nothing is bound)."""
+
+
+def test_editor_opens_a_variant_when_only_the_variant_was_built(
+        pkg, monkeypatch):
+    """Issue #375: with only ``urdf/t_servo.urdf`` built, the editor is still
+    the robot of graph.json and reads ``t.joints.yaml``, not a joint config
+    named after the variant's URDF."""
+    from sw2robot.exporter.export import build
+
+    build(str(pkg), config_path=str(pkg / "t.joints.yaml"),
+          check_geometry=False, variant="servo")
+    assert sorted(p.name for p in (pkg / "urdf").iterdir()) == ["t_servo.urdf"]
+    assert webserver._resolve_package(str(pkg)) == (str(pkg), "urdf/t.urdf")
+    monkeypatch.setattr(webserver, "_reap_orphaned_sw",
+                        lambda: (_ for _ in ()).throw(_Started()))
+    with pytest.raises(_Started):
+        webserver.serve(str(pkg), variant="servo", open_browser=False)
+    # the robot itself was built for the editor to show; the variant is kept
+    assert sorted(p.name for p in (pkg / "urdf").iterdir()) == [
+        "t.urdf", "t_servo.urdf"]
+    # with both built, the robot is still the one opened
+    assert webserver._resolve_package(str(pkg)) == (str(pkg), "urdf/t.urdf")
+    assert not webserver._build_missing_base_urdf(str(pkg), "urdf/t.urdf")

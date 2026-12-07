@@ -146,6 +146,18 @@ def write_template(model, path):
         "#   optional pose: [x, y, z, roll, pitch, yaw] in the link's frame",
         "#   (a turned IMU gets its own frame link <name>_frame to report in);",
         "#   a contact sensor's collisions: [<URDF collision name>, ...]",
+        "# Per-link <collision> geometry (default: the CAD mesh, as the visual;",
+        "# inertia never depends on it).  mode: mesh | hull | coacd | file | none",
+        "# plus primitives (link frame, m/rad) that replace or add to it:",
+        "#   collision:",
+        "#     <link>: {mode: coacd, coacd: {quality: fine, threshold: 0.05}}",
+        "#     <link>: {mode: file, file: meshes/<part>_collision.stl}",
+        "#     <link>:",
+        "#       combine: replace            # or add",
+        "#       primitives:",
+        "#         - {name: arc_0, type: cylinder, xyz: [0, 0, 0], rpy: [0, 0, 0],",
+        "#            radius: 0.01, length: 0.03}   # box: size [x, y, z];",
+        "#           # sphere: radius; capsule: radius + length (along local Z)",
         "# Model only half a symmetric robot and generate the rest -- links,",
         "# joints, inertials and meshes reflected through a base_link plane",
         "# (same q on both sides = mirror pose; limits carry over unchanged):",
@@ -180,6 +192,15 @@ def write_template(model, path):
                 and j.lower is not None and j.upper is not None:
             lines.append(f"    lower: {float(j.lower):.5f}")
             lines.append(f"    upper: {float(j.upper):.5f}")
+        # round-trip an axis the pair's mates do not give back (a slide found
+        # by the closed-loop analysis, say): without it the joint reads back
+        # with no axis and silently becomes fixed.  Assembly frame, metres.
+        if getattr(j, "axis_for_config", False) and j.sw_axis_dir is not None:
+            if j.config_axis_point is not None:
+                pt = ", ".join(f"{float(x):.9g}" for x in j.config_axis_point)
+                lines.append(f"    axis_point: [{pt}]")
+            d = ", ".join(f"{float(x):.9g}" for x in j.sw_axis_dir)
+            lines.append(f"    axis_dir: [{d}]")
         # round-trip the mimic coupling: a config rebuild (the editor's path)
         # takes the directed branch, which does NOT re-run the auto four-bar /
         # gear detection -- so without this the auto-detected <mimic> (and its
