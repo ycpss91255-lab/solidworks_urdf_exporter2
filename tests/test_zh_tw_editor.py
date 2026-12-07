@@ -13,8 +13,9 @@ Chromium.  The tests check what a user sees, not the source text:
 
 The page needs no model and no network: the i18n scripts are classic scripts
 that run before any module import.  The test needs a Chromium build
-(CHROME_PATH, or Chrome/Edge/Chromium found on the machine) and the
-``websockets`` package; it is skipped when either is missing.
+(CHROME_PATH, or Chrome/Edge/Chromium found on the machine) that starts
+headless, and the ``websockets`` package; it is skipped when either is
+missing, with the browser's own error in the skip reason.
 """
 
 import asyncio
@@ -122,6 +123,10 @@ _VIEW_JS = r"""
 """
 
 
+class _NoBrowser(Exception):
+    """The browser binary exists but never opened its DevTools endpoint."""
+
+
 async def _session(base, browser):
     import websockets
 
@@ -133,18 +138,24 @@ async def _session(base, browser):
             "about:blank"]
     if os.name != "nt":
         args[1:1] = ["--no-sandbox", "--disable-setuid-sandbox"]
-    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+    log = tempfile.TemporaryFile()
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=log)
     try:
         page = None
-        for _ in range(100):
+        for _ in range(150):
+            if proc.poll() is not None:
+                break
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/json") as r:
                     page = next(t for t in json.load(r) if t["type"] == "page")
                 break
             except Exception:
                 time.sleep(0.2)
-        assert page, "browser did not start"
+        if not page:
+            log.seek(0)
+            tail = log.read().decode("utf-8", "replace").strip()[-400:]
+            raise _NoBrowser(f"{browser} did not open DevTools"
+                             f" (exit code {proc.poll()}): {tail}")
         out = {"locale": {}}
         async with websockets.connect(page["webSocketDebuggerUrl"],
                                       max_size=2**26) as ws:
@@ -185,6 +196,7 @@ async def _session(base, browser):
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+        log.close()
         shutil.rmtree(profile, ignore_errors=True)
 
 
@@ -202,6 +214,9 @@ def seen():
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         return asyncio.run(_session(f"http://127.0.0.1:{port}", browser))
+    except _NoBrowser as e:
+        # same rule as a missing browser: an environment gap, not a failure
+        pytest.skip(str(e))
     finally:
         httpd.shutdown()
         httpd.server_close()
