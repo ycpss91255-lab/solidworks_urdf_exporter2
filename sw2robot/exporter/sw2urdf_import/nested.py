@@ -167,7 +167,7 @@ def compose_nested_payloads(payload, components, subassemblies=None,
         return path
 
     def records():
-        return [out["root"]] + list(out["links"])
+        return [out["root"], *out["links"]]
 
     def held(rec):
         return [resolve(p) for p in rec.get("components") or []]
