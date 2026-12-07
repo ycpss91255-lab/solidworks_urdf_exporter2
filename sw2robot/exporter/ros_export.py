@@ -1380,7 +1380,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     os.makedirs(preview_dir, exist_ok=True)
     own_pkgs = _own_pkg_names(pkg_dir)
     urdf_path = urdf_path or os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
-    root = ET.parse(urdf_path).getroot()
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root = ET.parse(urdf_path, parser=parser).getroot()
     links = root.findall("link")
     total = len(links)
     if max_workers is None:
