@@ -2,7 +2,7 @@ import { viewer } from './dom.js';
 import { applyPersistedColors } from './link-look.js';
 import { openMassList, updateMassChip } from './mass-editor.js';
 import { refreshMassHeat } from './mass-heatmap.js';
-import { packageState } from './state.js';
+import { packageState, treeState } from './state.js';
 import {
   ColladaLoader, GLTFLoader, OBJLoader, STLLoader, THREE, mergeGeometries,
 } from './three-setup.js';
@@ -83,6 +83,7 @@ export async function refreshCompMeta() {
       // keep an open mass-editor popup in sync with mass-only / material edits
       // made from the main panel (both read the same /api/components data)
       if (document.getElementById('masslist')) { openMassList(); }
+      treeState.onCompMeta?.();
     }
   } catch { /* no package yet */ }
 }
