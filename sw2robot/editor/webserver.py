@@ -164,11 +164,15 @@ def _convert_3dxml_to_glb(src):
         return cache
     print(f"[sw2robot.web] converting {os.path.basename(src)} -> glb ...")
     import trimesh
+
+    from sw2robot.exporter.pbr import mesh_to_glb
+
     mesh = _to_single_mesh(trimesh.load(src))
     mesh.apply_scale(0.001)
     mesh.units = "meter"
     tmp = cache + ".part.glb"
-    mesh.export(tmp, file_type="glb")
+    with open(tmp, "wb") as stream:
+        stream.write(mesh_to_glb(mesh))
     os.replace(tmp, cache)
     return cache
 

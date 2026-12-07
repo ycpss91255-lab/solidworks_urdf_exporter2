@@ -927,6 +927,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
 
     from .geometry import transform_to_matrix
     from .model import component_appearance_color, safe_name
+    from .pbr import mesh_to_glb
 
     opened = None
     if md is None:
@@ -953,7 +954,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             dst = mesh_out_path(meshes_dir, f"{stem}_{i}", ".glb")
         try:
             tmp = dst + ".part.glb"
-            m_local.export(tmp, file_type="glb")
+            with open(tmp, "wb") as stream:
+                stream.write(mesh_to_glb(m_local))
             if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
                 os.replace(tmp, dst)
                 _persisted[dst] = key
@@ -1055,7 +1057,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     merged.units = "meter"
     os.makedirs(os.path.dirname(out_glb), exist_ok=True)
     tmp = out_glb + ".part.glb"
-    merged.export(tmp, file_type="glb")
+    with open(tmp, "wb") as stream:
+        stream.write(mesh_to_glb(merged))
     if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
         os.replace(tmp, out_glb)
         return True
