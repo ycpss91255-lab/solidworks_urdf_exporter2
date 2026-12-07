@@ -703,6 +703,51 @@ def _part_appearance(md):
     return None
 
 
+_SW_THIS_CONFIGURATION = 1      # swInConfigurationOpts_e.swThisConfiguration
+
+
+def component_appearance_color(ct):
+    """RGBA (0..1) of an appearance set ON the component ``ct`` in its parent
+    assembly, or None when the component shows its part's own appearance.
+
+    A component-level appearance lives in the parent assembly's display state,
+    not in the part document, so neither the part's ``GetRenderMaterials2``
+    nor the per-part mesh sees it (fork issue #66).  It is read from the
+    component itself: ``HasMaterialPropertyValues`` says whether there is one,
+    and ``GetMaterialPropertyValues2(swThisConfiguration)`` (falling back to
+    the ``MaterialPropertyValues`` property) gives ``[R, G, B, ambient,
+    diffuse, specular, shininess, transparency, emission]``, colours 0..1 and
+    -1 for "not set".  Best-effort: any COM failure leaves it None."""
+    if ct is None:
+        return None
+    if safe_call(ct, "HasMaterialPropertyValues") is False:
+        return None
+    vals = safe_call(ct, "GetMaterialPropertyValues2",
+                     _SW_THIS_CONFIGURATION, None)
+    if not _material_values_set(vals):
+        vals = safe_prop(ct, "MaterialPropertyValues")
+    if not _material_values_set(vals):
+        return None
+    rgb = [float(v) for v in list(vals)[:3]]
+    alpha = 1.0
+    try:
+        transparency = float(list(vals)[7])
+        if 0.0 <= transparency <= 1.0:
+            alpha = 1.0 - transparency
+    except (IndexError, TypeError, ValueError):
+        pass
+    return [*rgb, alpha]
+
+
+def _material_values_set(vals):
+    """Do ``vals`` (a MaterialPropertyValues array) carry a real colour?"""
+    try:
+        rgb = [float(v) for v in list(vals)[:3]]
+    except (TypeError, ValueError):
+        return False
+    return len(rgb) == 3 and all(0.0 <= v <= 1.0 for v in rgb)
+
+
 def _part_material(md):
     """``(material name, density)`` of a PART, or ``(None, None)``.
 
@@ -784,8 +829,10 @@ class Component:
     # the SolidWorks appearance (.p2m under the materials library, e.g.
     # 'metal/aluminum/satin finish aluminum'); what the PBR export keys on
     appearance: str | None = None
-    # one RGBA (0..1) for the part when its mesh has no colour (graph.json
-    # ``color``); written as the URDF <visual> <material>
+    # one RGBA (0..1) for the part when its mesh has no colour, or the
+    # appearance set on this component in its parent assembly (which the
+    # per-part mesh does not carry) -- graph.json ``color``; written as the
+    # URDF <visual> <material>
     color: list | None = None
     # the SolidWorks configuration this INSTANCE references.  Two instances of
     # one part file can reference different configurations with different
@@ -1596,7 +1643,8 @@ def extract_components(doc, exclude=None, progress=None,
                                sw_mass=sw.get("mass"), sw_com=sw.get("com"),
                                sw_inertia=sw.get("inertia"),
                                sw_mass_overridden=sw.get("overridden", False),
-                               configuration=cfg))
+                               configuration=cfg,
+                               color=component_appearance_color(ct)))
     if n_skipped or n_excluded:
         print(f"      (skipped {n_skipped} suppressed/unnamed, "
               f"excluded {n_excluded} components)")
@@ -5411,12 +5459,17 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
 
     out = {}
     out_cfg = {}
+    out_color = {}
     opened_docs = []
+    # each item carries the appearance override of the sub-assembly instance
+    # (its own or one inherited from further out): an appearance set on an
+    # assembly component covers everything inside it, so it wins over the
+    # children's own overrides
     work = [(c.part_path, live.get(c.name),
-             getattr(c, "configuration", None))
+             getattr(c, "configuration", None), getattr(c, "color", None))
             for c in comps if c.is_subassembly and c.part_path]
     while work:
-        path, ct, cfg = work.pop(0)
+        path, ct, cfg, color = work.pop(0)
         if not path:
             continue
         if path in out:
@@ -5424,7 +5477,12 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                 print(f"      WARN: {os.path.basename(path)} is used with "
                       f"configurations {out_cfg[path]!r} AND {cfg!r}; its "
                       f"internals were extracted as {out_cfg[path]!r}")
+            if out_color.get(path) != color:
+                print(f"      WARN: {os.path.basename(path)} is used with "
+                      f"different appearance overrides; its children keep "
+                      f"the first one's colours")
             continue
+        out_color[path] = color
         md = safe_call(ct, "GetModelDoc2") if ct is not None else None
         if md is None and sw is not None:
             try:
@@ -5455,6 +5513,9 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
             md, progress=progress,
             part_coordinate_systems_out=part_coordinate_systems_out,
             part_frames_scanned=part_frames_scanned)
+        if color is not None:
+            for sc in subcomps:
+                sc.color = list(color)
         subadj, subground = build_mate_graph(md, subcomps)
         out[path] = (subcomps, subadj, subground)
         if coordinate_systems_out is not None:
@@ -5471,7 +5532,8 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         for sc in subcomps:
             if sc.is_subassembly and sc.part_path:
                 work.append((sc.part_path, live2.get(sc.name),
-                             getattr(sc, "configuration", None)))
+                             getattr(sc, "configuration", None),
+                             getattr(sc, "color", None)))
     if sw is not None:
         for md in opened_docs:
             sw.close_doc(md)
@@ -5884,10 +5946,12 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
-               fasteners=(None, None), base_held_out=None):
+               fasteners=(None, None), force_expand=None,
+               base_held_out=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
-    :func:`_expand_subassemblies`).  ``use_limit_joints`` turns the
+    :func:`_expand_subassemblies`; ``force_expand`` names instances, by
+    exact instance path, that are expanded whatever they contain).  ``use_limit_joints`` turns the
     LimitDistance/LimitAngle mates -- top-level and inside expanded
     sub-assemblies -- into the slider/hinge on their edge.  ``fasteners``
     is passed to :func:`observed_turning_pairs`.  ``base_held_out``
@@ -5937,7 +6001,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
         force_no_expand=force_no_expand, min_radius=strict_min_radius_cfg,
         use_limit_joints=use_limit_joints, limit_specs=limit_specs,
-        fasteners=fasteners)
+        fasteners=fasteners, force_expand=force_expand)
     if exclude:
         # Apply `exclude` AGAIN after expansion: the filter at the top of this
         # function only sees top-level graph.components, so a part excluded from
@@ -6419,13 +6483,16 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                           expand=None, no_expand=None,
                           force_no_expand=None, min_radius=None,
                           use_limit_joints=True, limit_specs=None,
-                          fasteners=(None, None)):
+                          fasteners=(None, None), force_expand=None):
     """Expand instances whose internals move.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
 
     ``expand``/``no_expand`` are case-insensitive substring overrides from the
     joint config. ``force_no_expand`` is an exact-name hold list used by
     auto-applied SW2URDF link components; explicit ``expand`` still wins.
+    ``force_expand`` is an exact-name list of instances that must open
+    because a SW2URDF link names a component inside them; it wins over
+    everything else.
     """
     subs = getattr(graph, "subassemblies", None) or {}
     if not subs:
@@ -6433,6 +6500,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     expand = [s.lower() for s in (expand or [])]
     no_expand = [s.lower() for s in (no_expand or [])]
     force_no_expand = {s.lower() for s in (force_no_expand or [])}
+    force_expand = {s.lower() for s in (force_expand or [])}
     movable = {}
     turning = observed_turning_pairs(graph, fasteners)
     hidden = set(getattr(graph, "hidden", None) or [])
@@ -6440,6 +6508,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
 
     def want(inst):
         nm = inst.name.lower()
+        if nm in force_expand and subs.get(inst.part_path) is not None:
+            return True
         if any(s in nm for s in no_expand):
             return False
         if nm in force_no_expand and not any(s in nm for s in expand):
@@ -6605,6 +6675,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     sw2cfg = None
     sw2_link_names = None
     sw2_force_no_expand = None
+    sw2_force_expand = None
     sw2_route = None
     if sw2_compat and not sw2_payload_xml:
         raise RuntimeError(
@@ -6623,6 +6694,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     subassemblies=getattr(graph, "subassemblies", None),
                     compat=sw2_compat,
                     pid_names=getattr(graph, "sw2urdf_pid_names", None),
+                    deep_worlds=getattr(graph, "deep_worlds", None),
+                    part_coordinate_systems=getattr(
+                        graph, "part_coordinate_systems", None),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"
@@ -6692,6 +6766,17 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 for rec in sw2cfg["links"].values():
                     sw2_force_no_expand.update(
                         rec.get("extra_components") or [])
+                # a link naming a component inside a sub-assembly: open
+                # every sub-assembly on its instance path (#69)
+                sw2_force_expand = {
+                    name.rsplit("/", i)[0]
+                    for name in sw2_force_no_expand
+                    for i in range(1, name.count("/") + 1)}
+                if sw2_force_expand:
+                    print("      SW2URDF config: expanding "
+                          f"{len(sw2_force_expand)} sub-assembly instance(s) "
+                          "that hold configured links: "
+                          + ", ".join(sorted(sw2_force_expand)))
                 exp = [s.lower() for s in
                        ((config.get("expand") if config else None) or [])]
                 if exp:
@@ -6724,6 +6809,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         strict_min_radius_cfg=(config.get("strict_min_radius")
                                if config else None),
         force_no_expand=sw2_force_no_expand,
+        force_expand=sw2_force_expand,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
         base_held_out=base_held)
 
