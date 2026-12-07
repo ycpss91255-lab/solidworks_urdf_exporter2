@@ -769,6 +769,14 @@
           },
           "title": "Limit Joints",
           "type": "array"
+        },
+        "reference_axes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReferenceAxisState"
+          },
+          "title": "Reference Axes",
+          "type": "array"
         }
       },
       "title": "SubGraph",
@@ -899,6 +907,17 @@
       },
       "default": {},
       "title": "Part Coordinate Systems",
+      "type": "object"
+    },
+    "part_reference_axes": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/ReferenceAxisState"
+        },
+        "type": "array"
+      },
+      "default": {},
+      "title": "Part Reference Axes",
       "type": "object"
     },
     "reference_axes": {
