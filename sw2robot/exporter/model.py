@@ -1672,7 +1672,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
 def extract_components(doc, exclude=None, progress=None,
                        part_coordinate_systems_out=None,
                        part_frames_scanned=None,
-                       part_reference_axes_out=None):
+                       part_reference_axes_out=None, part_sw2urdf_out=None):
     """``progress(link_name)`` -- if given -- is called as each component is
     about to be read (its material/mass-property lookup is the per-part cost),
     so a UI can show WHICH part the (multi-minute) load is on, not just a stage.
@@ -1743,7 +1743,8 @@ def extract_components(doc, exclude=None, progress=None,
                 if part_frames_scanned is not None:
                     part_frames_scanned[scan_key] = path
                 try:
-                    frames, axes = extract_part_reference_geometry(md)
+                    frames, axes = extract_part_reference_geometry(
+                        md, sw2urdf_out=part_sw2urdf_out, part_path=path)
                 except Exception as e:
                     print(f"      WARN: coordinate systems of "
                           f"{os.path.basename(path)} could not be read: {e!r}")
@@ -4939,7 +4940,7 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
 def extract_graph(doc, robot_name, source_assembly, progress=None,
                   part_coordinate_systems_out=None,
                   part_frames_scanned=None,
-                  part_reference_axes_out=None):
+                  part_reference_axes_out=None, part_sw2urdf_out=None):
     """SolidWorks -> internal (comps, adjacency, ground).
 
     Extracts ALL (non-suppressed) components and their mate graph.  Exclusion
@@ -4952,7 +4953,8 @@ def extract_graph(doc, robot_name, source_assembly, progress=None,
         doc, progress=progress,
         part_coordinate_systems_out=part_coordinate_systems_out,
         part_frames_scanned=part_frames_scanned,
-        part_reference_axes_out=part_reference_axes_out)
+        part_reference_axes_out=part_reference_axes_out,
+        part_sw2urdf_out=part_sw2urdf_out)
     # DOF-folder mode: if the top assembly marks its real joints in a 'dof' mate
     # folder, switch on the whitelist for this whole extraction (top + subgraphs).
     global _DOF_ACTIVE
@@ -5035,7 +5037,7 @@ _SW2URDF_ATTRIBUTE_NAMES = (
 )
 
 
-def _find_sw2urdf_attribute(features):
+def _find_sw2urdf_attribute(features, *, attributes_only=False):
     """Return ``(marker, payload_xml)`` for the attribute the add-in reads.
 
     Like the add-in, only ``Attribute`` features are looked at and they are
@@ -5048,7 +5050,7 @@ def _find_sw2urdf_attribute(features):
     found = {}
     unnamed = []
     for fi in features:
-        if safe_call(fi, "GetTypeName2") != "Attribute":
+        if not attributes_only and safe_call(fi, "GetTypeName2") != "Attribute":
             continue
         attribute = as_iface(
             safe_call(fi, "GetSpecificFeature2"), "IAttribute")
@@ -5398,19 +5400,23 @@ def _reference_axis_state(fi):
         return None
 
 
-def extract_part_reference_geometry(doc):
+def extract_part_reference_geometry(doc, *, sw2urdf_out=None, part_path=None):
     """``(coordinate_systems, reference_axes)`` of a PART document.
 
     Both come from ONE feature walk: walking a part's feature tree is the
     most expensive step of an extraction (see :func:`extract_components`),
-    so reading the axes must not add a second walk.  Same conventions as
+    so axes and optional SW2URDF data share the scan. When given,
+    ``sw2urdf_out`` is updated at ``part_path``. Same conventions as
     :func:`extract_coordinate_systems` and :func:`extract_reference_axes`.
     """
     frames, axes = [], []
     extension = as_iface(
         safe_prop(doc, "Extension"), "IModelDocExtension")
+    attributes = []
     for fi in _document_features(doc):
         kind = safe_call(fi, "GetTypeName2")
+        if kind == "Attribute" and sw2urdf_out is not None:
+            attributes.append(fi)
         if kind == "CoordSys":
             frame = _coordinate_system_state(fi, doc, extension)
             if frame is not None:
@@ -5419,6 +5425,12 @@ def extract_part_reference_geometry(doc):
             axis = _reference_axis_state(fi)
             if axis is not None:
                 axes.append(axis)
+    if sw2urdf_out is not None:
+        _, xml = _find_sw2urdf_attribute(attributes, attributes_only=True)
+        if xml:
+            sw2urdf_out[part_path] = xml
+        else:
+            sw2urdf_out.pop(part_path, None)
     if frames:
         print("      coordinate systems: " +
               ", ".join(repr(c.name) for c in frames))
@@ -5601,12 +5613,16 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    sw2urdf_marker=None, sw2urdf_config_xml=None,
                    part_coordinate_systems=None, configuration=None,
                    configurations=None, subassembly_limit_joints=None,
-                   subassembly_reference_axes=None, part_reference_axes=None):
+                   subassembly_reference_axes=None, part_reference_axes=None,
+                   subassembly_sw2urdf=None, part_sw2urdf_config_xml=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
+        annotation = (subassembly_sw2urdf or {}).get(path, {})
         subs[path] = SubGraph(components=_component_states(scomps),
                               edges=_mate_edges(sadj),
                               ground=sorted(sground),
+                              sw2urdf_config_xml=annotation.get("config_xml"),
+                              sw2urdf_pid_names=annotation.get("pid_names", {}),
                               coordinate_systems=list(
                                   (subassembly_coordinate_systems or {})
                                   .get(path, [])),
@@ -5631,6 +5647,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                           (part_reference_axes or {}).items() if v},
                       sw2urdf_marker=sw2urdf_marker,
                       sw2urdf_config_xml=sw2urdf_config_xml,
+                      part_sw2urdf_config_xml=part_sw2urdf_config_xml or {},
                       subassemblies=subs,
                       deep_worlds=deep_worlds or {}, hidden=hidden or [],
                       limit_joints=[LimitJoint(**j) for j in
@@ -5679,7 +5696,8 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                       part_frames_scanned=None,
                       limit_joints_out=None,
                       reference_axes_out=None,
-                      part_reference_axes_out=None):
+                      part_reference_axes_out=None, part_sw2urdf_out=None,
+                      sw2urdf_out=None):
     """{part_path: (comps, adjacency, ground)} for every unique sub-assembly
     appearing in ``comps``, RECURSIVELY (each sub-assembly's own internals in
     its own local frame).  Prefers the in-memory doc the parent resolved;
@@ -5755,7 +5773,8 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
             md, progress=progress,
             part_coordinate_systems_out=part_coordinate_systems_out,
             part_frames_scanned=part_frames_scanned,
-            part_reference_axes_out=part_reference_axes_out)
+            part_reference_axes_out=part_reference_axes_out,
+            part_sw2urdf_out=part_sw2urdf_out)
         if color is not None:
             for sc in subcomps:
                 sc.color = list(color)
@@ -5766,6 +5785,13 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                 md, owners=True)
         if reference_axes_out is not None:
             reference_axes_out[path] = extract_reference_axes(md)
+        if sw2urdf_out is not None:
+            marker, xml = extract_sw2urdf_attribute(md)
+            if xml:
+                sw2urdf_out[path] = {
+                    "marker": marker, "config_xml": xml,
+                    "pid_names": resolve_sw2urdf_pids(md, xml),
+                }
         if limit_joints_out is not None:
             limit_joints_out[path] = extract_limit_joints(md, subcomps)
         print(f"      sub-assembly {os.path.basename(path)}: "
