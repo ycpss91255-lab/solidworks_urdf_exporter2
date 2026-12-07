@@ -48,7 +48,7 @@ from .sw2urdf_import import (
     reconstruct_sw2urdf_config_from_payload,
     reconstruct_sw2urdf_config_geometric,
 )
-from .sw2urdf_import._common import _axis_line
+from .sw2urdf_import._common import _axis_line, frame_link_key
 from .swcom import as_iface, safe_call, safe_prop
 
 MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
@@ -1398,6 +1398,112 @@ def _instances(graph):
     return out, parts
 
 
+_SCOPED_FRAME_REF = re.compile(r"^(.*\S) <([^<>]+)>$")
+
+
+def resolve_cad_frame(graph, ref):
+    """Assembly-frame 4x4 of the coordinate system ``ref`` names, or None.
+
+    ``ref`` is a coordinate system of the top-level assembly (``"rack_frame"``)
+    or, the way the SW2URDF add-in scopes one, a coordinate system inside a
+    component instance at any depth (``"mount <rack-1/upright-2>"``): one
+    drawn in that sub-assembly's document or in that part's document.
+    """
+    ref = str(ref or "").strip()
+    match = _SCOPED_FRAME_REF.match(ref)
+    if match is None:
+        for cs in getattr(graph, "coordinate_systems", None) or []:
+            if cs.name == ref:
+                return cs.document_from_frame_matrix()
+        return None
+    name, owner = match.group(1), match.group(2).strip()
+
+    def find(frames, world):
+        for cs in frames or []:
+            if cs.name == name:
+                return np.asarray(world, float) @ cs.document_from_frame_matrix()
+        return None
+
+    sub_instances, nested_parts = _instances(graph)
+    subs = getattr(graph, "subassemblies", None) or {}
+    part_frames = getattr(graph, "part_coordinate_systems", None) or {}
+    for path, instances in sub_instances.items():
+        for inst_name, world in instances:
+            if inst_name == owner:
+                hit = find(getattr(subs.get(path), "coordinate_systems", None),
+                           world)
+                if hit is not None:
+                    return hit
+    for cs in getattr(graph, "components", None) or []:
+        if cs.name == owner and cs.part_path:
+            hit = find(part_frames.get(cs.part_path), cs.world_matrix())
+            if hit is not None:
+                return hit
+    for path, instances in nested_parts.items():
+        for inst_name, world in instances:
+            if inst_name == owner:
+                hit = find(part_frames.get(path), world)
+                if hit is not None:
+                    return hit
+    return None
+
+
+def config_frame_links(graph, comps, frames_cfg):
+    """Config ``frames:`` -> frame-only links of the tree.
+
+    Each entry: ``name`` (the link), ``frame`` (the coordinate system it sits
+    at, see :func:`resolve_cad_frame`), optional ``parent`` (a link or
+    component; without one the frame is the root), ``type`` (default
+    ``fixed``) and ``joint_name``.  ``joints:`` rows can name a frame link as
+    their ``parent``.
+
+    Returns
+    -------
+    (list of Component, list of dict, str | None)
+        The frame components, the joint rows joining each frame to its
+        parent (in ``joints:`` form), and the component name of the root
+        frame (None when every frame has a parent).
+
+    Raises
+    ------
+    ValueError
+        An entry without ``name``/``frame``, a coordinate system the graph
+        does not have, a name another link already uses, or more than one
+        frame without a parent.
+    """
+    taken = {c.link_name for c in comps}
+    out, rows, roots = [], [], []
+    for i, entry in enumerate(frames_cfg or []):
+        if not isinstance(entry, dict) or not entry.get("name") \
+                or not entry.get("frame"):
+            raise ValueError(f"frames[{i}]: needs 'name' and 'frame'")
+        name = str(entry["name"])
+        link_name = safe_name(name)
+        if link_name in taken:
+            raise ValueError(f"frames[{i}]: link name {link_name!r} is "
+                             "already used by another link")
+        world = resolve_cad_frame(graph, entry["frame"])
+        if world is None:
+            raise ValueError(f"frames[{i}] {name!r}: coordinate system "
+                             f"{entry['frame']!r} is not in the graph")
+        taken.add(link_name)
+        key = frame_link_key(name)
+        out.append(frame_link_component(key, link_name, world))
+        if entry.get("parent"):
+            rows.append({"name": entry.get("joint_name"),
+                         "parent": entry["parent"], "child": key,
+                         "type": entry.get("type", "fixed")})
+        else:
+            roots.append(key)
+    if len(roots) > 1:
+        raise ValueError("frames: more than one frame has no parent: "
+                         + ", ".join(repr(r) for r in roots))
+    if out:
+        print(f"      frames: {len(out)} frame-only link(s) -- "
+              + ", ".join(c.link_name for c in out))
+    return out, rows, (roots[0] if roots else None)
+
+
 def _frame_link_name(cad_name):
     """A URDF link name for a coordinate system named in CAD.
 
@@ -2162,6 +2268,21 @@ def _merge_width_travel(specs, widths):
     return out
 
 
+# A limit bound closer to zero than this (metres or radians) is floating-point
+# noise from subtracting face positions, not a real travel (#86).
+_LIMIT_ZERO_TOL = 1e-12
+
+
+def _snap_limit_noise(spec):
+    """Set a limit spec's ``lower``/``upper`` within ``_LIMIT_ZERO_TOL`` of zero
+    to exactly 0, so identical slides store identical limits."""
+    for key in ("lower", "upper"):
+        v = spec.get(key)
+        if v is not None and abs(v) < _LIMIT_ZERO_TOL:
+            spec[key] = 0.0
+    return spec
+
+
 def extract_limit_joints(doc, comps):
     """Walk the assembly's mate features -> explicit limit-mate joints.
 
@@ -2196,6 +2317,7 @@ def extract_limit_joints(doc, comps):
         feat = safe_call(fi, "GetNextFeature")
     out = _merge_width_travel(out, widths)
     for spec in out:
+        _snap_limit_noise(spec)
         print("      limit joint: {} {} <-> {} [{:.3f}, {:.3f}]"
               .format(spec["type"], ascii(spec["a"]),
                       ascii(spec["b"]), spec["lower"], spec["upper"]))
@@ -6931,13 +7053,20 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
 
     apply_link_overrides(comps, config)
 
+    # frame-only links the config declares by coordinate system (`frames:`)
+    frame_rows, frame_root = [], None
+    if config and config.get("frames"):
+        frame_comps, frame_rows, frame_root = config_frame_links(
+            graph, comps, config["frames"])
+        comps = comps + frame_comps
+
     directed = None
     root_rpy = None
     ports = []
     root_link_name = "base_link"
-    user_rows = list((config or {}).get("joints") or [])
+    user_rows = frame_rows + list((config or {}).get("joints") or [])
     if config:
-        base_hint = base_hint or config.get("base")
+        base_hint = base_hint or config.get("base") or frame_root
         if sw2cfg is None:
             directed = resolve_directed(comps, user_rows, adjacency)
         root_rpy = config.get("root_rpy")

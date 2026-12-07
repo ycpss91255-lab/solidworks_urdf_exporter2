@@ -1,0 +1,141 @@
+"""Joint config ``frames:``: frame-only links that can be the root or parents.
+
+A frame link is a coordinate system with no component.  Declared under
+``frames:`` with its ``name``, the coordinate system it sits at (``frame``)
+and an optional ``parent``, it is a link of the tree: a frame without a
+parent is the root, and ``joints:`` rows can name it as a parent.
+"""
+import numpy as np
+import pytest
+
+from sw2robot.exporter.model import build_model
+from sw2robot.exporter.state import (
+    ComponentState,
+    CoordinateSystemState,
+    GraphState,
+)
+
+
+def _m4(xyz):
+    mat = np.eye(4)
+    mat[:3, 3] = np.asarray(xyz, float)
+    return [float(x) for x in mat.flatten()]
+
+
+def _comp(name, xyz, part_path=None):
+    return ComponentState(name=name, link_name=name.replace("-", "_"),
+                          part_path=part_path, world=_m4(xyz))
+
+
+def _coord(name, xyz):
+    return CoordinateSystemState(name=name, document_from_frame=_m4(xyz))
+
+
+def _graph():
+    return GraphState(
+        robot_name="shelf", source_assembly="shelf.SLDASM",
+        components=[_comp("upright-1", [1.0, 0.0, 0.0], "upright.SLDPRT"),
+                    _comp("beam-1", [1.0, 0.0, 0.5], "beam.SLDPRT")],
+        edges=[],
+        ground=["upright-1"],
+        coordinate_systems=[_coord("Origin_global", [0.0, 0.0, 0.0]),
+                            _coord("rack_frame", [1.0, 0.0, 0.0])],
+        part_coordinate_systems={
+            "upright.SLDPRT": [_coord("mount", [0.0, 0.0, 0.2])]},
+    )
+
+
+def _rack_config(**extra):
+    return {
+        "frames": [
+            {"name": "base_link", "frame": "Origin_global"},
+            {"name": "rack_01", "parent": "base_link", "frame": "rack_frame",
+             "joint_name": "rack_01_joint"},
+        ],
+        "joints": [
+            {"name": "upright_joint", "parent": "rack_01",
+             "child": "upright-1", "type": "fixed"},
+            {"name": "beam_joint", "parent": "rack_01", "child": "beam-1",
+             "type": "fixed"},
+        ],
+        **extra,
+    }
+
+
+def test_a_frame_without_parent_is_the_root_and_frames_have_children():
+    model = build_model(_graph(), config=_rack_config())
+    assert model.base_link == "base_link"
+    tree = {j.name: (j.parent, j.child, j.jtype) for j in model.joints}
+    assert tree == {
+        "rack_01_joint": ("base_link", "rack_01", "fixed"),
+        "upright_joint": ("rack_01", "upright_1", "fixed"),
+        "beam_joint": ("rack_01", "beam_1", "fixed"),
+    }
+    assert not {"base_link", "rack_01"} & {p.name for p in model.ports}
+
+
+def test_frame_links_sit_at_their_coordinate_systems():
+    model = build_model(_graph(), config=_rack_config(up_axis="y"))
+    by_name = {j.name: j for j in model.joints}
+    np.testing.assert_allclose(by_name["rack_01_joint"].xyz, [1.0, 0.0, 0.0],
+                               atol=1e-9)
+    np.testing.assert_allclose(by_name["upright_joint"].xyz, [0.0, 0.0, 0.0],
+                               atol=1e-9)
+    np.testing.assert_allclose(by_name["beam_joint"].xyz, [0.0, 0.0, 0.5],
+                               atol=1e-9)
+
+
+def test_frame_links_carry_no_geometry():
+    model = build_model(_graph(), config=_rack_config())
+    frames = [c for c in model.components
+              if c.link_name in ("base_link", "rack_01")]
+    assert len(frames) == 2
+    assert all(c.frame_only and c.mesh_file is None for c in frames)
+
+
+def test_a_frame_can_sit_at_a_coordinate_system_inside_a_component():
+    config = _rack_config(up_axis="y")
+    config["frames"].append({"name": "tool", "parent": "upright-1",
+                             "frame": "mount <upright-1>"})
+    model = build_model(_graph(), config=config)
+    joint = next(j for j in model.joints if j.child == "tool")
+    assert joint.parent == "upright_1"
+    np.testing.assert_allclose(joint.xyz, [0.0, 0.0, 0.2], atol=1e-9)
+
+
+def test_an_unknown_coordinate_system_is_refused():
+    config = _rack_config()
+    config["frames"][1]["frame"] = "no_such_frame"
+    with pytest.raises(ValueError, match="no_such_frame"):
+        build_model(_graph(), config=config)
+
+
+def test_frames_on_the_official_original_3_dof_arm():
+    # official ros/solidworks_urdf_exporter example: "Joint Origin" is drawn
+    # in the Arm_link sub-assembly, so each Arm_link instance carries one
+    import os
+
+    path = os.path.join(os.path.dirname(__file__), "fixtures", "ros_examples",
+                        "ORIGINAL_3_DOF_ARM", "graph.json")
+    graph = GraphState.load(path)
+    config = {
+        "sw2urdf_config": "off",
+        "frames": [
+            {"name": "base_link", "frame": "Origin_global"},
+            {"name": "elbow_frame", "parent": "Arm_link-2",
+             "frame": "Joint Origin <Arm_link-2>"},
+        ],
+        "joints": [{"parent": "base_link", "child": "Arm_base-1",
+                    "type": "fixed"}],
+    }
+    model = build_model(graph, config=config)
+    assert model.base_link == "base_link"
+    arm_link = next(c for c in graph.components if c.name == "Arm_link-2")
+    sub = next(iter(graph.subassemblies.values()))
+    local = next(cs for cs in sub.coordinate_systems
+                 if cs.name == "Joint Origin")
+    expected = arm_link.world_matrix() @ local.document_from_frame_matrix()
+    elbow = next(c for c in model.components if c.link_name == "elbow_frame")
+    assert elbow.frame_only
+    np.testing.assert_allclose(elbow.world, expected, atol=1e-9)
+    assert any(j.child == "elbow_frame" for j in model.joints)
