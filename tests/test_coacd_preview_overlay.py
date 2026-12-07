@@ -40,12 +40,12 @@ def _block_from(src, start):
             depth -= 1
             if depth == 0:
                 return src[i:j + 1]
-    raise AssertionError("unbalanced braces after offset %d" % start)
+    raise AssertionError(f"unbalanced braces after offset {start}")
 
 
 def _function_body(src, name):
     """Body (including braces) of `function name(...) {...}`, exported or not."""
-    m = re.search(r"(?:export\s+)?(?:async\s+)?function\s+%s\s*\(" % re.escape(name),
+    m = re.search(r"(?:export\s+)?(?:async\s+)?function\s+" + re.escape(name) + r"\s*\(",
                   src)
     assert m, f"function {name} not found"
     # skip the parameter list so a default-object param cannot fool the match
