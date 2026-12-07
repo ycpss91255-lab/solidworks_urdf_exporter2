@@ -26,9 +26,17 @@ Format::
         #                              # editor's `f`; lower/upper and mimic
         #                              # here are then in the flipped sense)
 
+The root pose composes the ``up_axis`` rotation first, then ``root_rpy``
+(radians), then ``root_xyz`` and ``root_z_offset`` (metres in the rotated
+frame). The default ``z`` turns SolidWorks Y-up to URDF Z-up. Use ``y``
+to keep the CAD frame for an assembly already drawn Z-up. With an SW2URDF
+config the default is ``y`` to reproduce the add-in frames as authored.
+
 Rename links / joints in the emitted URDF (the web editor writes these when you
 rename in the viewer).  Keyed by the COMPONENT link name / the ``parent__child``
-joint name; the value is the display name (sanitised on write)::
+joint name. Non-ASCII names are transliterated (擋板模組 -> DangBanMoZu),
+clashes get _2, _3, and mesh filenames follow the final link name. Legacy
+c_... keys still work and print a note. The value is the display name::
 
     link_names:
       fingertip_back_1: distal          # <link name="distal"> + refs follow
@@ -83,6 +91,21 @@ from __future__ import annotations
 
 import yaml
 
+from .geometry import fmt_urdf_num
+
+
+def yaml_num(v):
+    """A float as YAML text that reads back as the same float.
+
+    ``fmt_urdf_num`` (``%.10g``) keeps the value; a dot is added to an
+    exponent form (``1e-05`` -> ``1.0e-05``) because YAML 1.1, as PyYAML
+    reads it, takes a float without one for a string."""
+    s = fmt_urdf_num(v)
+    if "e" in s and "." not in s:
+        mant, exp = s.split("e")
+        s = f"{mant}.0e{exp}"
+    return s
+
 
 def _inline_map(d, keys):
     """A YAML flow-mapping ``{k: v, ...}`` for present float keys, or ''."""
@@ -131,6 +154,11 @@ def write_template(model, path):
         "# A CAD-only part (a dummy axis) can stay in the tree but export as a",
         "# bare frame -- no visual, no collision, no inertial:",
         "#   frame_only: [<part or link name>, ...]   (editor: the row checkbox)",
+        "# A link that is only a coordinate system -- the root, or a grouping",
+        "# frame other links hang from (rows below can name it as a parent):",
+        "#   frames:",
+        "#     - {name: base_link, frame: Origin_global}",
+        "#     - {name: rack_01, parent: base_link, frame: 'mount <rack-1>'}",
         "# Named SolidWorks coordinate systems become frame-only links (an",
         "# empty dummy_link on a fixed joint -- no visual/collision/inertial),",
         "# on the part/sub-assembly they were drawn in.  Turn off or pick:",
@@ -144,6 +172,18 @@ def write_template(model, path):
         "#   optional pose: [x, y, z, roll, pitch, yaw] in the link's frame",
         "#   (a turned IMU gets its own frame link <name>_frame to report in);",
         "#   a contact sensor's collisions: [<URDF collision name>, ...]",
+        "# Per-link <collision> geometry (default: the CAD mesh, as the visual;",
+        "# inertia never depends on it).  mode: mesh | hull | coacd | file | none",
+        "# plus primitives (link frame, m/rad) that replace or add to it:",
+        "#   collision:",
+        "#     <link>: {mode: coacd, coacd: {quality: fine, threshold: 0.05}}",
+        "#     <link>: {mode: file, file: meshes/<part>_collision.stl}",
+        "#     <link>:",
+        "#       combine: replace            # or add",
+        "#       primitives:",
+        "#         - {name: arc_0, type: cylinder, xyz: [0, 0, 0], rpy: [0, 0, 0],",
+        "#            radius: 0.01, length: 0.03}   # box: size [x, y, z];",
+        "#           # sphere: radius; capsule: radius + length (along local Z)",
         "# Model only half a symmetric robot and generate the rest -- links,",
         "# joints, inertials and meshes reflected through a base_link plane",
         "# (same q on both sides = mirror pose; limits carry over unchanged):",
@@ -176,8 +216,17 @@ def write_template(model, path):
         # the default on the next build.  continuous joints have no endpoints.
         if j.jtype in ("revolute", "prismatic") \
                 and j.lower is not None and j.upper is not None:
-            lines.append(f"    lower: {float(j.lower):.5f}")
-            lines.append(f"    upper: {float(j.upper):.5f}")
+            lines.append(f"    lower: {yaml_num(j.lower)}")
+            lines.append(f"    upper: {yaml_num(j.upper)}")
+        # round-trip an axis the pair's mates do not give back (a slide found
+        # by the closed-loop analysis, say): without it the joint reads back
+        # with no axis and silently becomes fixed.  Assembly frame, metres.
+        if getattr(j, "axis_for_config", False) and j.sw_axis_dir is not None:
+            if j.config_axis_point is not None:
+                pt = ", ".join(f"{float(x):.9g}" for x in j.config_axis_point)
+                lines.append(f"    axis_point: [{pt}]")
+            d = ", ".join(f"{float(x):.9g}" for x in j.sw_axis_dir)
+            lines.append(f"    axis_dir: [{d}]")
         # round-trip the mimic coupling: a config rebuild (the editor's path)
         # takes the directed branch, which does NOT re-run the auto four-bar /
         # gear detection -- so without this the auto-detected <mimic> (and its
@@ -199,6 +248,8 @@ def write_template(model, path):
     # robot-compiler module interface (root is emitted as base_link by default)
     lines.append("")
     lines.append("# --- robot-compiler module interface (optional) ---")
+    lines.append("# up_axis: z   # URDF up axis: z turns SolidWorks Y-up to Z-up; "
+                 "y keeps the CAD frame")
     lines.append("# root_link_name: base_link   # input port; '' keeps the part name")
     lines.append("# ports:                       # output connectors (-> dummy_link)")
     lines.append("#   - parent: <tip link>       # xyz/rpy in that link's frame,")

@@ -304,13 +304,47 @@ def _declared_counts(path):
             for ch in e:
                 if tag(ch) == "IsAggregatedBy":
                     with_geometry.add(ch.text)
-    instances = 0
+    # An Instance3D element is written once under its parent reference, but a
+    # sub-assembly instanced k times repeats every placement inside it k
+    # times -- and the loader yields one node per EXPANDED placement.  So walk
+    # the instance tree down from the root and count leaves, not elements.
+    children = {}
+    instanced = set()
+    root_id = None
     for e in root.iter():
-        if tag(e) == "Instance3D":
+        t = tag(e)
+        if t == "ProductStructure":
+            root_id = e.get("root") or root_id
+        elif t == "Instance3D":
+            parent = child = None
             for ch in e:
-                if tag(ch) == "IsInstanceOf" and ch.text in with_geometry:
-                    instances += 1
-    return len(with_geometry), instances
+                if tag(ch) == "IsAggregatedBy":
+                    parent = ch.text
+                elif tag(ch) == "IsInstanceOf":
+                    child = ch.text
+            if child is not None:
+                children.setdefault(parent, []).append(child)
+                instanced.add(child)
+    if root_id is not None:
+        # an Instance3D with no parent recorded hangs off the root
+        children.setdefault(root_id, []).extend(children.pop(None, []))
+        roots = [root_id]
+    else:
+        roots = [r for r in children if r not in instanced]
+
+    placements = {}
+
+    def leaves(ref, seen=()):
+        if ref in placements:
+            return placements[ref]
+        if ref in seen:                 # a malformed, cyclic tree
+            return 0
+        n = sum((c in with_geometry) + leaves(c, (*seen, ref))
+                for c in children.get(ref, ()))
+        placements[ref] = n
+        return n
+
+    return len(with_geometry), sum(leaves(r) for r in roots)
 
 
 def verify_mesh(path):
@@ -797,10 +831,9 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
     """Meshes for every sub-assembly-internal component, so a build-time
     expansion has per-child visuals.  ``subgraphs`` is
     ``{part_path: (comps, adjacency, ground)}``; fills each child's
-    ``mesh_file``.  Unique part files shared with the top level (via
+    ``mesh_file``.  Mesh names are unique per (sub-assembly file, child).
+    Unique part files shared with the top level (via
     ``by_path``) are not exported twice."""
-    from .model import safe_name
-
     os.makedirs(meshes_dir, exist_ok=True)
     if by_path is None:
         by_path = {}
@@ -812,9 +845,17 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
                 cfgs_of.setdefault(sc.part_path, set()).add(
                     getattr(sc, "configuration", None))
     divergent = {pth for pth, cc in cfgs_of.items() if len(cc) > 1}
+    from .model import safe_name, unique_name
+
     n = 0
-    for path, (scomps, _adj, _ground) in (subgraphs or {}).items():
-        prefix = safe_name(os.path.splitext(os.path.basename(path))[0])
+    used = set()
+    manifest = _manifest_load(meshes_dir)
+    paths = sorted(subgraphs or {},
+                   key=lambda path: (os.path.normcase(os.path.abspath(path)), path))
+    for path in paths:
+        scomps, _adj, _ground = subgraphs[path]
+        stem = os.path.splitext(os.path.basename(path))[0]
+        prefix = unique_name(safe_name(stem), used)
         for sc in scomps:
             p = sc.part_path
             cfg = getattr(sc, "configuration", None)
@@ -833,6 +874,12 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
             reused = False
             # only a mesh the manifest records as THIS config may be reused
             for cand in (out, mesh_out_path(meshes_dir, base, ".glb")):
+                record = manifest.get(os.path.basename(cand))
+                if not isinstance(record, dict) or not record.get("source"):
+                    continue
+                # Collision suffixes can shift when the set of sub-assemblies changes.
+                if _texture_key(record["source"]) != _texture_key(p):
+                    continue
                 if _cache_is_fresh(cand, p) \
                         and _cache_holds_config(meshes_dir, cand, cfg) \
                         and _cache_textures_unchanged(meshes_dir, cand):
@@ -879,7 +926,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     import trimesh
 
     from .geometry import transform_to_matrix
-    from .model import safe_name
+    from .model import component_appearance_color, safe_name
 
     opened = None
     if md is None:
@@ -916,7 +963,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             print(f"    compose: could not persist part mesh "
                   f"{os.path.basename(cpath)}: {e!r}")
 
-    def walk(doc_md, T_parent):
+    def walk(doc_md, T_parent, outer_color=None):
         for c in list(safe_call(doc_md, "GetComponents", True) or []):
             ct = as_iface(c, "IComponent2")
             if safe_call(ct, "GetSuppression") == 0:
@@ -924,6 +971,9 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             cpath = safe_prop(ct, "GetPathName")
             if not cpath:
                 continue
+            # an appearance set on a component (in the assembly it sits in)
+            # is not in the part's own mesh; one set further out wins
+            color = outer_color or component_appearance_color(ct)
             T = T_parent
             try:
                 T = T_parent @ transform_to_matrix(
@@ -933,7 +983,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             cmd = safe_call(ct, "GetModelDoc2")
             if cpath.lower().endswith(".sldasm"):
                 if cmd is not None:
-                    walk(cmd, T)
+                    walk(cmd, T, color)
                 else:
                     # nested sub-assembly not in memory: open it ourselves,
                     # otherwise its whole branch (motors etc.) silently
@@ -941,7 +991,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     sub = _open_doc(app, cpath)
                     if sub is not None:
                         try:
-                            walk(sub, T)
+                            walk(sub, T, color)
                         finally:
                             try:
                                 app.CloseDoc(safe_prop(sub, "GetTitle"))
@@ -982,6 +1032,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                 # expanded child's own visual, THEN place it for the merge
                 _persist_part(cpath, ccfg, m)
                 m = m.copy()
+                if color is not None:
+                    _paint(m, color)
                 m.apply_transform(T)
                 meshes.append(m)
             except Exception as e:
@@ -1012,6 +1064,17 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     except OSError:
         pass
     return False
+
+
+def _paint(mesh, color):
+    """Give every face of ``mesh`` the RGBA ``color`` (0..1 floats)."""
+    import numpy as np
+    import trimesh
+
+    rgba = np.clip(np.round(np.asarray(color, float) * 255), 0, 255)
+    mesh.visual = trimesh.visual.ColorVisuals(
+        mesh=mesh, face_colors=np.tile(rgba.astype(np.uint8),
+                                       (len(mesh.faces), 1)))
 
 
 def _mkey(path, cfg):
@@ -1064,8 +1127,9 @@ def _export_by_opening(app, path, out, config=None):
         from .swcom import SW_DOC_ASSEMBLY, resolve_lightweight_components
         if doc_type_for(path) == SW_DOC_ASSEMBLY:
             try:
+                # WarnUser=True opens a modal confirmation that blocks unattended runs.
                 as_iface(md, "IAssemblyDoc") \
-                    .ResolveAllLightWeightComponents(True)
+                    .ResolveAllLightWeightComponents(False)
             except Exception:
                 pass
             n_lw = resolve_lightweight_components(md, deep=True)

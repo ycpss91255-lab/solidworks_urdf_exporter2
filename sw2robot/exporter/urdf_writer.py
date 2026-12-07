@@ -17,6 +17,10 @@ locally with no ROS environment.  ROS users can switch these to
 from __future__ import annotations
 
 import os
+import shutil
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from xml.sax.saxutils import quoteattr
 
 import numpy as np
 from skrobot.utils.inertia import (
@@ -26,10 +30,19 @@ from skrobot.utils.inertia import (
     validate_inertia,
 )
 
-from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy
+from .collision import collision_xml_lines
+from .geometry import fmt_urdf_num, fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
-from .model import safe_name
+from .model import (
+    _up_axis_matrix,
+    canonical_link_overrides,
+    safe_name,
+    unique_name,
+)
 from .state import package_path
+from .variant import _pose_matrix
+
+SOURCE_MESH_VISUAL_PREFIX = "source_mesh:"
 
 # Fallback inertial when no mesh is available / its volume is unusable.
 _PLACEHOLDER_INERTIAL = {
@@ -195,38 +208,55 @@ def _report_inertia_problems(bad):
             print(f"        - {link}: {p}")
 
 
-def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
+def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None,
+              mesh_file=None):
     lines = [f'  <link name="{rn(comp.link_name)}">']
     # a frame-only link is a bare coordinate frame: a CAD-only part (dummy axis)
     # has no real shape AND no real weight, so emit neither
+    shapeless = (getattr(comp, "frame_only", False)
+                 or getattr(comp, "mass_only", False))
+    if shapeless and getattr(comp, "collision", None) is not None:
+        which = "frame_only" if comp.frame_only else "mass_only"
+        raise ValueError(
+            f"collision: link {comp.link_name!r} is {which}, which drops its "
+            f"geometry; remove its collision: entry or its {which} setting")
     if getattr(comp, "frame_only", False):
         lines.append("  </link>")
         return "\n".join(lines), None, []
     # a mass-only link keeps its <inertial> but drops all geometry (its weight is
     # lumped into the fixed parent on export); skip the visual/collision block
-    if comp.mesh_file and not getattr(comp, "mass_only", False):
-        mesh_ref = ("package://{}/{}".format(ros_pkg, comp.mesh_file.replace("\\", "/"))
-                    if ros_pkg else "../" + comp.mesh_file.replace("\\", "/"))
+    if not getattr(comp, "mass_only", False):
+        def mesh_ref(rel):
+            rel = rel.replace("\\", "/")
+            return f"package://{ros_pkg}/{rel}" if ros_pkg else "../" + rel
         vorigin = (f'      <origin xyz="{fmt_urdf_vec(comp.visual_xyz)}" '
                    f'rpy="{fmt_urdf_vec(comp.visual_rpy)}"/>')
-        color = getattr(comp, "color", None)
-        collision_name = getattr(comp, "collision_name", None)
-        for tag in ("visual", "collision"):
-            if tag == "collision" and collision_name:
-                lines.append(f'    <collision name="{collision_name}">')
+        mesh_file = mesh_file or comp.mesh_file
+        if mesh_file:
+            color = getattr(comp, "color", None)
+            if mesh_file != comp.mesh_file:
+                # a copy named after the final link: the visual keeps the CAD
+                # mesh name so colours/materials keyed by it still apply
+                original = os.path.basename(comp.mesh_file.replace(chr(92), "/"))
+                name = quoteattr(SOURCE_MESH_VISUAL_PREFIX + original)
+                lines.append(f"    <visual name={name}>")
             else:
-                lines.append(f"    <{tag}>")
+                lines.append("    <visual>")
             lines.append(vorigin)
             lines.append("      <geometry>")
-            lines.append(f'        <mesh filename="{mesh_ref}"/>')
+            lines.append(f'        <mesh filename="{mesh_ref(mesh_file)}"/>')
             lines.append("      </geometry>")
-            if tag == "visual" and color is not None:
+            if color is not None:
                 # the part's colour from graph.json: the ROS/MuJoCo exports
                 # read the built URDF, so this is how it reaches them
                 lines.append(f'      <material name="{rn(comp.link_name)}_color">')
                 lines.append(f'        <color rgba="{fmt_urdf_vec(color)}"/>')
                 lines.append("      </material>")
-            lines.append(f"    </{tag}>")
+            lines.append("    </visual>")
+        # the collision is independent of the visual: the CAD mesh by
+        # default, else the joint config's `collision:` (see exporter.collision)
+        lines.extend(collision_xml_lines(comp, mesh_ref, vorigin, mesh_dir,
+                                         mesh_file=mesh_file))
     inertial_lines, method, problems = _inertial_xml(comp, mesh_dir, density)
     comment = _provenance_comment(comp, method)
     if comment is not None:
@@ -238,7 +268,14 @@ def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None):
 
 def _world_link_xml(model, rn, name="world", frame=None):
     """A massless root link ``name`` and the fixed joint placing the base link
-    at its assembly pose (``Component.world``, metres).
+    at its assembly pose (metres), in a Z-up world when ``up_axis`` is z.
+
+    The base LINK frame is not always the base part's own frame
+    (``Component.world``): ``root_rpy`` / ``root_xyz`` / ``root_z_offset``,
+    an authored CoordSys, or a build variant's root ``origin:`` move it, and
+    the part's mesh then sits at the visual origin in that frame.  The link
+    frame in the assembly is therefore ``world @ inv(visual origin)``, so the
+    part, and with it the whole robot, stays where the CAD puts it.
 
     ``frame`` (4x4, assembly-from-frame, metres) puts the root at an assembly
     coordinate system instead of the assembly origin, e.g. a
@@ -247,10 +284,12 @@ def _world_link_xml(model, rn, name="world", frame=None):
                 None)
     if base is None:
         raise ValueError(f"base link {model.base_link!r} is not a component")
-    pose = np.asarray(base.world, dtype=float)
-    if frame is not None:
-        frame = np.asarray(frame, dtype=float).reshape(4, 4)
-        pose = np.linalg.inv(frame) @ pose
+    visual_pose = _pose_matrix(base.visual_xyz, base.visual_rpy)
+    base_link_frame = np.asarray(base.world, dtype=float) @ np.linalg.inv(visual_pose)
+    world_frame = (np.asarray(frame, dtype=float).reshape(4, 4)
+                   if frame is not None
+                   else _up_axis_matrix(getattr(model, "up_axis", "y")))
+    pose = np.linalg.inv(world_frame) @ base_link_frame
     xyz, rpy = matrix_to_xyz_rpy(pose)
     root = rn(base.link_name)
     return [
@@ -272,7 +311,7 @@ def _attrs(spec, source):
     for key in spec:
         v = source.get(key)
         if v is not None:
-            parts.append(f'{key}="{float(v):.6g}"')
+            parts.append(f'{key}="{fmt_urdf_num(v)}"')
     return " ".join(parts)
 
 
@@ -308,14 +347,17 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
     if joint.jtype in ("revolute", "prismatic"):
         lo = joint.lower if joint.lower is not None else -3.14159
         up = joint.upper if joint.upper is not None else 3.14159
-        lines.append(f'    <limit lower="{lo:.6g}" upper="{up:.6g}" '
-                     f'effort="{eff:.6g}" velocity="{vel:.6g}"/>')
+        lines.append(f'    <limit lower="{fmt_urdf_num(lo)}" '
+                     f'upper="{fmt_urdf_num(up)}" '
+                     f'effort="{fmt_urdf_num(eff)}" '
+                     f'velocity="{fmt_urdf_num(vel)}"/>')
     elif joint.jtype == "continuous" and (
             getattr(joint, "effort", None) is not None
             or getattr(joint, "velocity", None) is not None):
         # continuous joints carry no lower/upper, but a <limit> may still pin
         # effort/velocity when the user set them
-        lines.append(f'    <limit effort="{eff:.6g}" velocity="{vel:.6g}"/>')
+        lines.append(f'    <limit effort="{fmt_urdf_num(eff)}" '
+                     f'velocity="{fmt_urdf_num(vel)}"/>')
     lines.extend(_physics_lines(joint))
     if joint.mimic:
         mj = jn(joint.mimic.get("joint"))
@@ -334,6 +376,12 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
         # `--` cannot appear inside an XML comment
         note = str(joint.geo_note).replace("--", "- -")
         lines.append(f'    <!-- sw2robot-note: {note} -->')
+    # how likely a motor turns this joint (model.review_joint_drives); the
+    # editor lists movable joints by it.  Same reason as the note above for
+    # living in the URDF.
+    if joint.jtype != "fixed" and getattr(joint, "drive", None):
+        why = str(joint.drive_note or "").replace("--", "- -")
+        lines.append(f'    <!-- sw2robot-drive: {joint.drive}; {why} -->')
     lines.append("  </joint>")
     return "\n".join(lines)
 
@@ -366,17 +414,12 @@ def _name_maps(model, ports, link_overrides, joint_overrides):
     ``("joint", joint name)`` and ``("port", index)``."""
     root_name = getattr(model, "root_link_name", "") or model.base_link
 
-    def _unique_safe(items):
-        mapping, used = {}, set()
-        for key, raw in items:
-            base = safe_name(raw)
-            cand, i = base, 1
-            while cand in used:
-                i += 1
-                cand = f"{base}_{i}"
-            mapping[key] = cand
-            used.add(cand)
-        return mapping
+    def _unique_safe(items, *, case_sensitive=False):
+        used = set()
+        return {key: unique_name(safe_name(raw), used, case_sensitive=case_sensitive)
+                for key, raw in items}
+
+    link_overrides = canonical_link_overrides(model.components, link_overrides)
 
     comp_name_items = [
         (("comp", c.link_name),
@@ -392,7 +435,7 @@ def _name_maps(model, ports, link_overrides, joint_overrides):
          for j in model.joints]
         + [(("port", i), p.joint_name or ("dummy_joint" + (
             p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
-            else "_" + p.name))) for i, p in enumerate(ports)])
+            else "_" + p.name))) for i, p in enumerate(ports)], case_sensitive=True)
     return link_names, joint_names
 
 
@@ -407,11 +450,68 @@ def emitted_link_names(model, link_overrides=None):
     return out
 
 
+def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshes):
+    """Copy renamed meshes beside their sources, leaving graph paths intact."""
+    from .mesh import _manifest_load
+
+    overrides = canonical_link_overrides(model.components, link_overrides)
+    if not overrides:
+        return {}
+    sources = {c.link_name: Path(package_path(mesh_dir, c.mesh_file)).resolve()
+               for c in model.components if c.mesh_file}
+    protected = {str(path).casefold() for path in sources.values()}
+    protected.update(str(Path(package_path(mesh_dir, mesh)).resolve()).casefold()
+                     for mesh in extracted_meshes)
+    extracted_dir = Path(mesh_dir, "meshes")
+    protected.update(str((extracted_dir / name).resolve()).casefold()
+                     for name in _manifest_load(extracted_dir))
+    renamed = {}
+    for comp in model.components:
+        link = comp.link_name
+        final = link_names[("comp", link)]
+        if (link == model.base_link or link not in sources
+                or (link not in overrides and final == link)
+                or comp.mass_only or comp.frame_only):
+            continue
+        src = sources[link]
+        dst = src.with_name(final + src.suffix)
+        if src == dst:
+            # Windows can resolve a case-only rename to the existing source.
+            renamed[link] = os.path.relpath(dst, mesh_dir).replace(os.sep, "/")
+            continue
+        # 3DXML and GLB embed textures. DAE and OBJ retain their relative
+        # texture/material references because the copies share a directory.
+        if src.suffix.lower() not in {".3dxml", ".glb", ".dae", ".obj", ".stl", ".ply"}:
+            continue
+        key = str(dst).casefold()
+        if key in protected:
+            print(f"      WARN: mesh '{dst.name}' already belongs to an extracted "
+                  f"mesh or another link; keeping '{src.name}'")
+            continue
+        tmp = None
+        try:
+            source_mtime = src.stat().st_mtime_ns
+            if not dst.exists() or source_mtime > dst.stat().st_mtime_ns:
+                with NamedTemporaryFile(dir=dst.parent, delete=False) as f:
+                    tmp = Path(f.name)
+                shutil.copy2(src, tmp)
+                tmp.replace(dst)
+        except OSError as exc:
+            print(f"      WARN: cannot copy '{src.name}' to '{dst.name}': {exc}")
+            continue
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+        protected.add(key)
+        renamed[link] = os.path.relpath(dst, mesh_dir).replace(os.sep, "/")
+    return renamed
+
+
 def write_urdf(model, urdf_path, **kwargs):
     """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
     emitted mass-only link names (see :func:`render_urdf`)."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
-    text, mass_only_links = render_urdf(model, urdf_path, **kwargs)
+    text, mass_only_links = render_urdf(model, urdf_path, copy_renamed_meshes=True, **kwargs)
     with open(urdf_path, "w", encoding="utf-8") as f:
         f.write(text)
     return mass_only_links
@@ -420,10 +520,10 @@ def write_urdf(model, urdf_path, **kwargs):
 def render_urdf(model, urdf_path, ros_pkg=None, density=None,
                 link_overrides=None, joint_overrides=None, world_link=False,
                 world_link_name="world", world_frame=None,
-                emitted_names=None):
+                emitted_names=None, copy_renamed_meshes=False, extracted_meshes=()):
     """The URDF text of ``model`` as it would be written to ``urdf_path``
-    (which locates the package's meshes for the inertials; nothing is
-    written).  Returns ``(text, mass_only_links)``.
+    (which locates the package's meshes for the inertials).
+    Returns ``(text, mass_only_links)``.
 
     ``link_overrides`` / ``joint_overrides`` map a COMPONENT
     link name / joint name to a user-chosen display name (from the editor's
@@ -485,11 +585,16 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     # urdf lives at <pkg>/urdf/<name>.urdf -> the package root is two levels up.
     mesh_dir = os.path.dirname(os.path.dirname(os.path.abspath(urdf_path)))
 
-    parts = ['<?xml version="1.0"?>', f'<robot name="{model.name}">']
+    # the robot name is free text (a build variant's is `<robot>_<variant>`,
+    # which may hold `&`, `<` or a quote), unlike the safe_name'd links/joints
+    parts = ['<?xml version="1.0"?>',
+             f'<robot name={quoteattr(str(model.name))}>']
     if world_link and world_link_name in set(link_names.values()):
         raise ValueError(
             f"root link name {world_link_name!r} is already a link of the "
             f"model; pick another world_link name")
+    renamed = (_renamed_meshes(model, mesh_dir, link_names, link_overrides,
+                               extracted_meshes) if copy_renamed_meshes else {})
     if world_link:
         parts.extend(_world_link_xml(model, rn, name=world_link_name,
                                      frame=world_frame))
@@ -498,7 +603,8 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     mass_only_links = set()
     for comp in model.components:
         xml, method, problems = _link_xml(comp, ros_pkg, rn, mesh_dir=mesh_dir,
-                                          density=density)
+                                          density=density,
+                                          mesh_file=renamed.get(comp.link_name))
         parts.append(xml)
         if method is not None:      # a frame-only link has no <inertial> to report
             methods[method] = methods.get(method, 0) + 1
@@ -517,26 +623,52 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     text = "\n".join(parts)
     lumped = [rn(n) for n in getattr(model, "lumped_links", None) or []]
     if lumped:
-        text = _fold_lumped_links(text, lumped)
+        # a variant link built on one of its parts is named after the
+        # sub-assembly; that part keeps its own name (its normal-build one)
+        part_names = {
+            rn(c.link_name): safe_name(link_overrides.get(c.collision_name)
+                                       or c.collision_name)
+            for c in model.components
+            if getattr(c, "collision_name", None)
+            and c.collision_name != c.link_name}
+        text = _fold_lumped_links(text, lumped, part_names)
         mass_only_links -= set(lumped)
     return text, mass_only_links
 
 
-def _fold_lumped_links(text, lumped):
+def _fold_lumped_links(text, lumped, part_names=None):
     """Fold the ``lumped`` links into their fixed parents.
 
     A model lists links in ``lumped_links`` when several of its components
     form one link (an SW2URDF config's member components, a build variant's
     collapsed sub-assembly).  skrobot's ``merge_fixed_links`` moves their
-    visuals and collisions into the parent and combines the inertials.
+    visuals and collisions into the parent and combines the inertials.  Each
+    folded part's name, material and appearance go with its blocks (see
+    :func:`sw2robot.exporter.pbr.stamp_parts`), so the package exports give
+    it its own finish and ``colors:`` / ``materials:`` entries.
+
+    Parameters
+    ----------
+    text : str
+        The URDF.
+    lumped : list of str
+        The links to fold.
+    part_names : dict or None
+        ``{link name: part name}`` for a link built on a part of another
+        name, passed to :func:`sw2robot.exporter.pbr.stamp_parts`.
+
+    Returns
+    -------
+    str
+        The folded URDF.
     """
     import xml.etree.ElementTree as ET
 
-    from skrobot.urdf import merge_fixed_links
+    from .pbr import fold_keeping_parts
 
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
     root = ET.fromstring(text, parser=parser)
-    merge_fixed_links(root, keep_frames=False, only=lumped)
+    fold_keeping_parts(root, part_names, keep_frames=False, only=lumped)
     ET.indent(root, space="  ")
     return ('<?xml version="1.0"?>\n'
             + ET.tostring(root, encoding="unicode") + "\n")

@@ -40,6 +40,7 @@ from skrobot.utils.convex_decomposition import (
 )
 
 from . import pbr as _pbr
+from .collision import is_configured_collision
 from .geometry import (
     fmt_urdf_num,
     fmt_urdf_vec,
@@ -190,19 +191,28 @@ def place_sensor_frames(model, entries, link_overrides=None,
     import numpy as np
 
     from .geometry import matrix_to_xyz_rpy
-    from .model import Port
+    from .model import Port, canonical_link_key, legacy_link_aliases
     from .urdf_writer import _name_maps
 
+    aliases = legacy_link_aliases(model.components) if entries else {}
     out = []
     for entry in entries or []:
         pose = entry.get("pose")
-        if (entry.get("type") not in _FRAMED_SENSOR_TYPES or not pose
-                or _rotation_angle(pose[3:]) <= SENSOR_FRAME_ROTATION_TOLERANCE):
+        needs_frame = (entry.get("type") in _FRAMED_SENSOR_TYPES and pose
+                       and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
+        ref = entry.get("link")
+        if not needs_frame and ref not in aliases:
             out.append(entry)
             continue
         ports = list(model.ports)
         links, joints = _name_maps(model, ports, link_overrides or {},
                                    joint_overrides or {})
+        if ref in aliases and ref not in links.values():
+            current = canonical_link_key(ref, aliases)
+            entry = dict(entry, link=links[("comp", current)])
+        if not needs_frame:
+            out.append(entry)
+            continue
         carrier = None
         offset = np.eye(4)
         for key, emitted in links.items():
@@ -351,11 +361,57 @@ def _gz_sensor_elements(urdf_text, sensors, placements=None):
     return elements
 
 
+_GZ_LUMP = "_fixed_joint_lump__"
+_XACRO_PREFIX = "${prefix}"
+
+
+def _gz_collision_name(target, name):
+    """The name Gazebo gives a collision of the ``${prefix}``-ed link
+    ``target``, from skrobot's ``gz_collision_names`` ``name`` for it.
+
+    SDFormat's URDF parser (``CreateCollisions`` / ``CreateCollision`` in
+    ``parser_urdf.cc``) names the n-th collision of a merged link
+    ``<base>_collision`` (``_<n>`` added for n above 0), ``<base>`` being the
+    URDF collision's name or the link it came from, and puts
+    ``<link>_fixed_joint_lump__`` in front only when that name does not
+    already start with the link's name.  ``gz_collision_names`` always puts
+    it there, so a folded part whose name starts with the link's (what a
+    build variant gives) is reported under a name Gazebo never creates.
+
+    The link's name is only known once the macro's ``prefix`` is, so a name
+    that starts with the unprefixed link name becomes a xacro expression
+    making the same test.
+
+    Parameters
+    ----------
+    target : str
+        The merged link, ``${prefix}<link>``.
+    name : str
+        ``gz_collision_names``' name of one of its collisions.
+
+    Returns
+    -------
+    str
+        The collision's Gazebo name, possibly a ``${...}`` xacro expression.
+    """
+    lump = target + _GZ_LUMP
+    if not name.startswith(lump):
+        return name
+    base = name[len(lump):]
+    bare = target[len(_XACRO_PREFIX):] if target.startswith(_XACRO_PREFIX) \
+        else target
+    if not base.startswith(bare):
+        return name
+    lumped = bare + _GZ_LUMP + base
+    return (f"${{{base!r} if {base!r}.startswith(prefix + {bare!r}) "
+            f"else prefix + {lumped!r}}}")
+
+
 def _place_gz_sensor(element, sensor, robot, link, placement):
     """Add ``placement``'s pose to the ``<sensor>`` element and narrow its
     contact collisions to the listed ones; ValueError naming the sensor when
     none of them is on ``link``."""
-    from skrobot.urdf.ros_config import gz_collision_names
+    from skrobot.urdf.ros_config import gz_collision_names, gz_lumped_link
 
     if not placement:
         return
@@ -368,7 +424,9 @@ def _place_gz_sensor(element, sensor, robot, link, placement):
         return
     link_el = next(el for el in robot.findall("link") if el.get("name") == link)
     named = [c.get("name") for c in link_el.findall("collision")]
-    gz_names = gz_collision_names(robot, link)
+    target = gz_lumped_link(robot, link)
+    gz_names = [_gz_collision_name(target, name)
+                for name in gz_collision_names(robot, link)]
     chosen = [gz for gz, given in zip(gz_names, named) if given in wanted]
     if not chosen:
         raise ValueError(
@@ -603,6 +661,27 @@ def _hex_to_rgba(hex_color):
                         dtype=np.uint8)
     except ValueError:
         return None
+
+
+def _first_entry(entries, keys):
+    """The first set value of ``entries`` (a ``colors:`` / ``materials:``
+    mapping) under ``keys``, or None.
+
+    Parameters
+    ----------
+    entries : dict
+    keys : list of str
+        Most specific first.
+
+    Returns
+    -------
+    object or None
+    """
+    for key in keys:
+        value = entries.get(key)
+        if value:
+            return value
+    return None
 
 
 def _material_hex(block):
@@ -921,18 +1000,25 @@ def _coacd_key_lock(key):
         return lk
 
 
-def _coacd_part_stls(src, quality, cache_dir):
+def _coacd_part_stls(src, quality, cache_dir, overrides=None):
     """``[stl_bytes, ...]`` -- the source mesh ``src`` decomposed into convex
     collision parts (each a watertight STL in metres) per the ``quality`` preset.
+
+    ``overrides`` are explicit CoACD parameters (``threshold``,
+    ``max_convex_hull``) on top of the preset -- a link's own settings from
+    the joint config's ``collision:``.
 
     Cached under ``cache_dir/<key>/`` keyed by the source file content + params,
     so repeated exports of an unchanged mesh skip the slow CoACD run."""
     params = COACD_PRESETS[quality]
+    overrides = dict(overrides or {})
     with open(src, "rb") as f:
         src_bytes = f.read()
     h = hashlib.sha1(src_bytes)
-    h.update(json.dumps([quality, params, _COACD_CACHE_VERSION],
-                        sort_keys=True).encode())
+    keyed = [quality, params, _COACD_CACHE_VERSION]
+    if overrides:
+        keyed.append(overrides)
+    h.update(json.dumps(keyed, sort_keys=True).encode())
     key = h.hexdigest()[:16]
     part_dir = os.path.join(cache_dir, key)
     manifest = os.path.join(part_dir, "parts.json")
@@ -955,7 +1041,8 @@ def _coacd_part_stls(src, quality, cache_dir):
         cached = _read_cache()          # another thread may have built it first
         if cached is not None:
             return cached
-        parts = convex_decomposition(_load_mesh_metres(src), quality)
+        parts = convex_decomposition(_load_mesh_metres(src), quality,
+                                     **overrides)
         os.makedirs(part_dir, exist_ok=True)
         out, names = [], []
         for i, part in enumerate(parts):
@@ -1212,6 +1299,11 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
             for block in link.findall(ctx):
                 vb = urdf_origin_matrix(block.find("origin"))
                 mb = t_neg @ vb                # bake into the mesh
+                if next(block.iter("mesh"), None) is None:
+                    # a primitive has no vertices to bake: its <origin> IS
+                    # its pose, so it only follows the re-centred frame
+                    set_urdf_origin(block, mb)
+                    continue
                 # only bake when it actually moves vertices; an identity (or pure
                 # FP-noise) origin just gets zeroed -- no lossy mesh round-trip,
                 # so a verbatim .dae copy (+ its sidecar textures) is preserved
@@ -1302,8 +1394,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
         blocks = []
         for block in link.findall("collision"):
             ms = list(block.iter("mesh"))
-            if len(ms) != 1:
-                continue
+            if len(ms) != 1 or is_configured_collision(block):
+                continue                   # `collision:` set it -- not ours
             _b, src, _e = _resolve_mesh(pkg_dir, ms[0].get("filename"),
                                         own_pkgs=own_pkgs)
             if src:
@@ -1617,14 +1709,18 @@ def ros_mesh_dir(mesh_dir=None):
     return "/".join(parts)
 
 
-def _iter_sources(root, pkg_dir, own_pkgs, contexts):
+def _iter_sources(root, pkg_dir, own_pkgs, contexts, skip_configured=False):
     """Yield the resolved source-mesh path for every convertible ``<mesh>`` under
     the given URDF ``contexts`` (``'visual'`` / ``'collision'``) -- used to warm
     the mesh cache (load + measure + convert) in parallel before the serial
-    passes.  External/missing refs are skipped (they have no local source)."""
+    passes.  External/missing refs are skipped (they have no local source), and
+    with ``skip_configured`` so are the collisions the joint config's
+    ``collision:`` set (a global collision mode leaves those alone)."""
     for link in root.findall("link"):
         for ctx in contexts:
             for block in link.findall(ctx):
+                if skip_configured and is_configured_collision(block):
+                    continue
                 for mesh in block.iter("mesh"):
                     _b, src, _e = _resolve_mesh(pkg_dir, mesh.get("filename"),
                                                 own_pkgs=own_pkgs)
@@ -1827,8 +1923,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     from skrobot.urdf import merge_fixed_links
     if merge_fixed:
         # lump ALL fixed-joint children with geometry into their parents (and the
-        # mass-only ones too) BEFORE the mesh conversion / collision loop runs
-        merge_fixed_links(root, force_merge=mass_only)
+        # mass-only ones too) BEFORE the mesh conversion / collision loop runs;
+        # each folded part's blocks keep its name and finish for the loop below
+        _pbr.fold_keeping_parts(root, force_merge=mass_only)
     elif mass_only:
         # fold ONLY the mass-only links, leaving the rest of the fixed tree intact
         merge_fixed_links(root, only=mass_only)
@@ -1911,8 +2008,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # the convex collision part(s) (one block per part -- a single hull, or N
         # CoACD parts), preserving its <origin>.  Blocks we can't convert
         # (primitive geometry, external/missing mesh, multi-mesh) are left to the
-        # normal per-mesh path below.
+        # normal per-mesh path below, and so are the ones the joint config's
+        # `collision:` set (they are already what the user asked for).
         for block in list(link.findall("collision")):
+            if is_configured_collision(block):
+                continue
             meshes = list(block.iter("mesh"))
             if len(meshes) != 1:
                 continue                   # primitive or multi-mesh -- leave it
@@ -1955,9 +2055,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # (<box>/<cylinder>/<sphere>), no mesh file: swap the <geometry> element
         # and set the block <origin> to the primitive pose in the link frame.
         # Blocks we can't fit (multi-mesh, external/missing, primitive already)
-        # are left untouched.
+        # and the ones the joint config's `collision:` set are left untouched.
         import numpy as np
         for block in list(link.findall("collision")):
+            if is_configured_collision(block):
+                continue
             meshes = list(block.iter("mesh"))
             if len(meshes) != 1:
                 continue                   # primitive or multi-mesh -- leave it
@@ -2003,7 +2105,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # expansion below is all cache hits.  'hull' is fast and not disk-cached,
         # so it needs no warming -- _emit_collision builds it inline.
         _coacd_srcs = list(set(
-            _iter_sources(root, pkg_dir, own_pkgs, ("collision",))))
+            _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
+                          skip_configured=True)))
         _report("collision", 0, len(_coacd_srcs))
 
         def _warm_coacd(src):
@@ -2020,7 +2123,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # candidates by IoU) -- a few hundred ms per unique source; warm them in
         # parallel so the serial expansion below is all cache hits
         _prim_srcs = list(set(
-            _iter_sources(root, pkg_dir, own_pkgs, ("collision",))))
+            _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
+                          skip_configured=True)))
         _report("collision", 0, len(_prim_srcs))
 
         def _warm_prim(src):
@@ -2044,6 +2148,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 and not job.get("pbr"))
 
     # ---- phase 1: plan conversions, allocating names in tree order -----------
+    from .urdf_writer import SOURCE_MESH_VISUAL_PREFIX
+
     # one job per unique (src, fmt, colour, bake) key; mesh elements sharing a key
     # share its single conversion + output name (so a source reused by N links is
     # loaded + converted once).  Names are allocated here in deterministic tree
@@ -2053,23 +2159,21 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     _ckcancel()                        # cancel requested during collision warm?
     for link in root.findall("link"):
         _ckcancel()
-        # colour overrides are keyed by LINK name in URDF-input mode and by the
-        # component/mesh basename in the CAD path -- accept either
-        link_color = colors.get(link.get("name"))
-        # PBR finish for a glb <visual>: an explicit override by link name,
-        # else from the appearance / material the extract recorded on the link
-        prov = _pbr.provenance(link)
-        link_pbr = _pbr.resolve(appearance=prov.get("appearance"),
-                                material=prov.get("material"),
-                                override=materials.get(link.get("name")))
+        # colour / finish overrides are keyed by LINK name in URDF-input mode
+        # and by the component/mesh basename in the CAD path -- accept either.
+        # A folded link's blocks answer to the part they came from, and take
+        # that part's appearance / material (see pbr.stamp_parts)
+        link_prov = _pbr.provenance(link)
+        folded = {_pbr.part_identity(b).get("part") for b in link} - {None}
         if collision in ("coacd", "hull"):
             _expand_collision(link)
         elif collision in _PRIMITIVE_MODES:
             _expand_collision_primitive(link)
         for ctx, fmt in ctx_fmt:
-            if ctx == "collision" and collision != "copy":
-                continue                   # handled by the collision expanders
             for block in link.findall(ctx):
+                if (ctx == "collision" and collision != "copy"
+                        and not is_configured_collision(block)):
+                    continue               # handled by the collision expanders
                 for mesh in block.iter("mesh"):
                     base, src, _ext = _resolve_mesh(pkg_dir, mesh.get("filename"),
                                                     own_pkgs=own_pkgs)
@@ -2078,7 +2182,14 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     if src is None:
                         errors.append(f"no source mesh for '{base}'")
                         continue
-                    override = link_color or colors.get(base)
+                    keys = _pbr.part_keys(block, link.get("name"), folded)
+                    visual_name = block.get("name", "")
+                    source_base = base
+                    if ctx == "visual" and visual_name.startswith(SOURCE_MESH_VISUAL_PREFIX):
+                        source_base = os.path.splitext(
+                            visual_name.removeprefix(SOURCE_MESH_VISUAL_PREFIX))[0]
+                    lookup = [*keys, base, source_base]
+                    override = _first_entry(colors, lookup)
                     # without an override, a <visual> takes the colour the
                     # build wrote from graph.json (a part whose mesh has none)
                     color = override or (_material_hex(block)
@@ -2092,13 +2203,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     # one file per part: a collision loader ignores materials)
                     pbr = None
                     if fmt == "glb":
-                        pbr = link_pbr
-                        if link.get("name") not in materials \
-                                and base in materials:
-                            pbr = _pbr.resolve(
-                                appearance=prov.get("appearance"),
-                                material=prov.get("material"),
-                                override=materials.get(base))
+                        prov = _pbr.part_identity(block) or link_prov
+                        pbr = _pbr.resolve(
+                            appearance=prov.get("appearance"),
+                            material=prov.get("material"),
+                            override=_first_entry(materials, lookup))
                     pkey = None if pbr is None else (
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
                     key = (os.path.abspath(src), fmt, color, tkey, pkey)

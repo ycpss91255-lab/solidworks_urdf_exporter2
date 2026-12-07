@@ -46,6 +46,7 @@ from .model import (
     extract_reference_geometry,
     extract_subgraphs,
     extract_sw2urdf_attribute,
+    resolve_sw2urdf_pids,
     safe_name,
     to_graph_state,
 )
@@ -149,6 +150,7 @@ def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
         reference_axes=reference_axes,
         sw2urdf_marker=sw2urdf_marker,
         sw2urdf_config_xml=sw2urdf_config_xml)
+    graph.sw2urdf_pid_names = resolve_sw2urdf_pids(doc, sw2urdf_config_xml)
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     sw.close_doc(doc)
     return pkg_dir
@@ -286,6 +288,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
      reference_axes,
      sw2urdf_marker,
      sw2urdf_config_xml) = extract_reference_geometry(doc)
+    sw2urdf_pid_names = resolve_sw2urdf_pids(doc, sw2urdf_config_xml)
     _say(f"found {len(comps)} components, {len(adjacency)} mate pairs")
     if not comps:
         sw.close_doc(doc)
@@ -389,6 +392,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                            subassembly_limit_joints=subassembly_limit_joints,
                            part_coordinate_systems=part_coordinate_systems,
                            configuration=used_cfg, configurations=cfgs)
+    graph.sw2urdf_pid_names = sw2urdf_pid_names
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     _part_frames_cache_save(pkg_dir, part_coordinate_systems,
                             part_frames_scanned)
@@ -563,6 +567,8 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
             graph.reference_axes = extract_reference_axes(doc)
             (graph.sw2urdf_marker,
              graph.sw2urdf_config_xml) = extract_sw2urdf_attribute(doc)
+            graph.sw2urdf_pid_names = resolve_sw2urdf_pids(
+                doc, graph.sw2urdf_config_xml)
             if graph.subassemblies:
                 live = _live_subassembly_docs(doc)
                 for path, sub in graph.subassemblies.items():
@@ -665,17 +671,75 @@ def _loop_closures_cfg(model, joint_overrides):
 
 
 # ---------------------------------------------------------------- build
-def dropped_geometry_exempt(model):
+def dropped_geometry_exempt(model, graph=None, exclude=()):
     """Component names whose geometry is missing from the URDF ON PURPOSE.
 
-    A ``frame_only:`` / ``mass_only:`` link has no shape by request, so the
-    dropped-geometry check must not report it as an accidentally lost part.
+    A ``frame_only:`` / ``mass_only:`` link has no shape by request, and a
+    component removed with ``exclude:`` (the joint config's list plus any
+    passed to the build, given here as ``exclude``) is not in the model at
+    all, so the dropped-geometry check must not report either as an
+    accidentally lost part.  Excluded components are matched the way the
+    model matches them, by name or link name, against every instance path in
+    ``graph``'s ``deep_worlds`` (a dict or a GraphState).
     Shared with the editor's export path: the two callers have to agree on this
     or one of them starts warning about links the user deliberately stripped.
     """
-    return {c.name for c in model.components
-            if getattr(c, "frame_only", False)
-            or getattr(c, "mass_only", False)}
+    exempt = {c.name for c in model.components
+              if getattr(c, "frame_only", False)
+              or getattr(c, "mass_only", False)}
+    patterns = [str(e) for e in (exclude or ())]
+    if patterns and graph is not None:
+        from .model import _excluded, safe_name
+        worlds = (graph.get("deep_worlds") if isinstance(graph, dict)
+                  else getattr(graph, "deep_worlds", None)) or {}
+        for key in worlds:
+            link = "__".join(safe_name(p) for p in key.split("/"))
+            if _excluded(key, link, patterns):
+                exempt.add(key)
+    return exempt
+
+
+def config_exclude(config, exclude=None):
+    """The components a build leaves out: ``exclude`` plus the joint
+    config's ``exclude:`` list, as :func:`build_model` combines them."""
+    out = list(exclude or [])
+    if isinstance(config, dict):
+        out += list(config.get("exclude") or [])
+    return out
+
+
+def world_link_kwargs(graph, config, world_link=None):
+    """The ``write_urdf`` / ``render_urdf`` keywords for the URDF's root.
+
+    A `world` root at the CAD assembly origin: ``world_link`` if given, else
+    the joint config's ``world_link:``, else off.  Whether the model is
+    welded to the CAD origin is a property of the model (a fixture: yes; a
+    mobile robot: no), not of the output format, so --isaac does not imply
+    it.  A NAME instead of true roots the URDF at a link of that name,
+    placed at the assembly coordinate system of that name (a mobile robot's
+    base_footprint).  The build and the editor's variant preview both take
+    their root from here, so the two agree.
+
+    Raises
+    ------
+    ValueError
+        When the name is no coordinate system of the top assembly.
+    """
+    if world_link is None:
+        world_link = (config.get("world_link") if isinstance(config, dict)
+                      and config.get("world_link") is not None else False)
+    out = {"world_link": bool(world_link)}
+    if isinstance(world_link, str):
+        frame = next((cs for cs in graph.coordinate_systems or []
+                      if cs.name == world_link), None)
+        if frame is None:
+            known = sorted(cs.name for cs in graph.coordinate_systems or [])
+            raise ValueError(
+                f"world_link: {world_link!r} names no coordinate system of "
+                f"the top assembly; it has {known}")
+        out["world_link_name"] = world_link
+        out["world_frame"] = frame.document_from_frame
+    return out
 
 
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
@@ -710,28 +774,17 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if isinstance(config, dict):
         urdf_kwargs["link_overrides"] = config.get("link_names") or {}
         urdf_kwargs["joint_overrides"] = config.get("joint_names") or {}
-    # a `world` root at the CAD assembly origin: explicit arg, else the joint
-    # config's `world_link:`, else off.  Whether the model is welded to the
-    # CAD origin is a property of the model (a fixture: yes; a mobile robot:
-    # no), not of the output format, so --isaac does not imply it.
-    if world_link is None:
-        world_link = (config.get("world_link") if isinstance(config, dict)
-                      and config.get("world_link") is not None else False)
-    # A NAME instead of true: root link of that name, placed at the assembly
-    # coordinate system of that name (a mobile robot's base_footprint).
-    if isinstance(world_link, str):
-        frame = next((cs for cs in graph.coordinate_systems or []
-                      if cs.name == world_link), None)
-        if frame is None:
-            known = sorted(cs.name for cs in graph.coordinate_systems or [])
-            raise ValueError(
-                f"world_link: {world_link!r} names no coordinate system of "
-                f"the top assembly; it has {known}")
-        urdf_kwargs["world_link_name"] = world_link
-        urdf_kwargs["world_frame"] = frame.document_from_frame
-        print(f"[build] root link {world_link!r} at the assembly coordinate "
-              f"system of that name")
-    urdf_kwargs["world_link"] = bool(world_link)
+        if urdf_kwargs["link_overrides"]:
+            # Excluded and collapsed components still own their extracted meshes.
+            groups = [graph.components, *(sub.components for sub in
+                      (graph.subassemblies or {}).values())]
+            urdf_kwargs["extracted_meshes"] = {
+                comp.mesh_file for group in groups for comp in group
+                if comp.mesh_file}
+    urdf_kwargs.update(world_link_kwargs(graph, config, world_link))
+    if urdf_kwargs.get("world_link_name"):
+        print(f"[build] root link {urdf_kwargs['world_link_name']!r} at the "
+              "assembly coordinate system of that name")
     package_opts = {
         "ros_pkg": ros_pkg,
         "ros_version": ros_version,
@@ -808,7 +861,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                 _graph = _json.load(_f)
             _dropped = warn_dropped_geometry(
                 pkg_dir, urdf_path, _graph,
-                skip_components=dropped_geometry_exempt(model))
+                skip_components=dropped_geometry_exempt(
+                    model, _graph, config_exclude(config, exclude)))
             if _dropped:
                 print("      -> add the parent sub-assembly to the joint "
                       "config's `expand:` list to bring these parts into the "
@@ -959,29 +1013,43 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
                    base_hint=None, exclude=None):
     """Write variant ``name`` as ``urdf/<robot>_<name>.urdf`` (+ packages)."""
     from .ros_export import gz_sensors_from_config, place_sensor_frames
-    from .variant import build_variant, expanded_model, variant_gz_sensors
+    from .variant import (
+        build_variant,
+        expanded_model,
+        quiet_normal_model,
+        variant_gz_sensors,
+        variant_robot_name,
+    )
 
+    stem = variant_robot_name(graph.robot_name, name, config)
     print(f"[build] variant {name!r} from the expanded model ...")
     expanded = expanded_model(graph, config, base_hint=base_hint,
                               exclude=exclude,
                               meshes_dir=os.path.join(pkg_dir, "meshes"))
-    model, plan = build_variant(graph, config, name, model=expanded)
+    built = []
+
+    def normal_model():
+        # the normal build, made once and only when something needs it
+        if not built:
+            built.append(quiet_normal_model(
+                graph, config, base_hint=base_hint, exclude=exclude,
+                meshes_dir=os.path.join(pkg_dir, "meshes")))
+        return built[0]
+
+    model, plan = build_variant(graph, config, name, model=expanded,
+                                normal_model=normal_model)
     for issue in plan.issues:
         print(f"      {issue['severity']}: {issue['message']}")
     print(f"      {len(model.components) - len(model.lumped_links)} links, "
           f"{len(model.joints) - len(model.lumped_links)} joints "
           f"(expanded: {len(expanded.components)} links)")
-    stem = f"{graph.robot_name}_{name}"
     urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
     cfg = config if isinstance(config, dict) else {}
     sensors = cfg.get("gazebo_sensors") or []
     gz_sensors_from_config(sensors)
     if sensors:
-        normal = build_model(graph, base_hint=base_hint, config=config,
-                             exclude=exclude,
-                             meshes_dir=os.path.join(pkg_dir, "meshes"))
-        sensors = variant_gz_sensors(sensors, normal, expanded, plan, model,
-                                     cfg.get("link_names"))
+        sensors = variant_gz_sensors(sensors, normal_model(), expanded, plan,
+                                     model, cfg.get("link_names"))
         sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                       cfg.get("joint_names"))
     mass_only = write_urdf(model, urdf_path, **urdf_kwargs)

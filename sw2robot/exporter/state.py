@@ -36,7 +36,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 # Bump when a change would make an older sw2robot misread a new graph.json.
 # Files written before the field existed load as version 1.
-SCHEMA_VERSION = 2
+# 3: a component's sw_inertia holds URDF's products of inertia (-int xy dm);
+#    before, SolidWorks' (+int xy dm), which load() turns around.
+SCHEMA_VERSION = 3
+# the products of inertia in an (ixx, ixy, ixz, iyy, iyz, izz) tensor
+_PRODUCTS = (1, 2, 4)
 
 # Who asserted a declared joint.  Kept so a consumer can decide how far to trust
 # it: a joint an AI agent proposed deserves a check a CAD joint feature may not.
@@ -93,8 +97,10 @@ class ComponentState(BaseModel):
     # (e.g. "metal/aluminum/satin finish aluminum"); None on older extracts
     appearance: str | None = None
     # One RGBA colour (0..1) for the whole part, for sources whose meshes carry
-    # none (STL from code, an agent).  None keeps the mesh's own colours; a
-    # joint config `colors:` entry still wins over it.
+    # none (STL from code, an agent) or whose colour is a component-level
+    # appearance in the CAD assembly rather than the part's own (a SolidWorks
+    # component override).  None keeps the mesh's own colours; a joint config
+    # `colors:` entry still wins over it.
     color: Rgba | None = None
     # SolidWorks-native mass properties of the PART, in its own (part-local)
     # frame and SI units -- the same frame the mesh is exported in.  Preferred
@@ -102,7 +108,8 @@ class ComponentState(BaseModel):
     # material/override, not a tessellation).  None on older extracts.
     sw_mass: float | None = None              # kg
     sw_com: list[float] | None = None         # centre of mass [x,y,z] (m)
-    sw_inertia: list[float] | None = None     # (ixx,ixy,ixz,iyy,iyz,izz) about COM
+    # (ixx,ixy,ixz,iyy,iyz,izz) about COM, products as URDF's (-int xy dm)
+    sw_inertia: list[float] | None = None
     # True when the user manually overrode mass properties in SolidWorks (the
     # "Override Mass Properties" dialog): sw_mass is then a deliberate value, not
     # the material/geometry default. False on older extracts.
@@ -354,6 +361,12 @@ class GraphState(BaseModel):
     # Raw SW2URDF DataContract XML payload from the marker attribute's
     # "data" parameter. None when unreadable or absent.
     sw2urdf_config_xml: str | None = None
+    # The payload names its components by persistent ID; the name stored in
+    # one is the component's name when the configuration was saved.  This
+    # maps each stored name to the component SolidWorks resolves the PID to
+    # now (full nested Name2), so a renamed or replaced component still
+    # matches.  Empty on older extracts and when nothing could be resolved.
+    sw2urdf_pid_names: dict[str, str] = {}
     # part_path -> internals (newer extracts; empty on graphs from older ones)
     subassemblies: dict[str, SubGraph] = {}
     # full nested Name2 ("inst-1/child-2/...") -> row-major 4x4 in the ROOT
@@ -397,7 +410,26 @@ class GraphState(BaseModel):
             raise ValueError(
                 f"{path}: graph.json schema_version {version!r} is newer than "
                 f"this sw2robot understands ({SCHEMA_VERSION}); upgrade sw2robot")
+        if version < 3:
+            _urdf_products(data)
+            data["schema_version"] = SCHEMA_VERSION
         return cls.model_validate(data)
+
+
+def _urdf_products(data):
+    """Turn the products of inertia of a graph.json written before version 3
+    around, in place: those are SolidWorks' (+int xy dm, as the 9-value
+    ``MomentOfInertia`` gives them), where URDF's are -int xy dm (the
+    classic add-in negates them too).  The extractor read every tensor that
+    way before version 3, so every file of that age needs it."""
+    comps = list(data.get("components") or [])
+    for sub in (data.get("subassemblies") or {}).values():
+        comps += (sub or {}).get("components") or []
+    for c in comps:
+        t = c.get("sw_inertia")
+        if t and len(t) == 6:
+            c["sw_inertia"] = [-v if k in _PRODUCTS else v
+                               for k, v in enumerate(t)]
 
 
 def graph_json_schema():

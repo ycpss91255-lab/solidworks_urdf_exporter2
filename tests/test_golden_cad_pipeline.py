@@ -10,7 +10,7 @@ verified by "the bytes are identical".
 
 Coverage (all on the committed ``examples/fingertip`` package, headless -- no
 SolidWorks):
-  * base build                      -> fingertip_base.urdf
+  * base config build (up_axis: y)  -> fingertip_base.urdf
   * config build (rename/type/      -> fingertip_edited.urdf
     limits/mimic)
   * _flip_axis_in_urdf (axis flip)  -> fingertip_flip.urdf
@@ -55,6 +55,7 @@ def _normalize(urdf_text):
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = REPO_ROOT / "tests" / "golden"
+BASE_CONFIG = GOLDEN / "fingertip_base.joints.yaml"
 FINGERTIP = REPO_ROOT / "examples" / "fingertip"
 URDF_REL = "urdf/fingertip.urdf"
 
@@ -99,12 +100,12 @@ def _assert_golden(name, actual):
 
 
 def test_golden_base_build(tmp_path):
-    """build() with no config -> the baseline URDF."""
+    """build() with the base config (up_axis: y) produces the baseline URDF."""
     _require_fixture()
     from sw2robot.exporter.export import build
 
     work = _fresh_pkg(tmp_path)
-    urdf = build(str(work))
+    urdf = build(str(work), config_path=str(BASE_CONFIG))
     _assert_golden("fingertip_base.urdf", Path(urdf).read_text(encoding="utf-8"))
 
 
@@ -121,14 +122,14 @@ def test_golden_edited_build(tmp_path):
 
 
 def test_golden_flip_axis_direct(tmp_path):
-    """_flip_axis_in_urdf negates the revolute joint's axis directly in the
-    served URDF (no rebuild) -- the existing URDF-direct edit path."""
+    """After build() with the base config (up_axis: y), negate the revolute
+    joint's axis directly in the served URDF."""
     _require_fixture()
     from sw2robot.editor.webserver import _flip_axis_in_urdf
     from sw2robot.exporter.export import build
 
     work = _fresh_pkg(tmp_path)
-    build(str(work))
+    build(str(work), config_path=str(BASE_CONFIG))
     flipped = _flip_axis_in_urdf(str(work), URDF_REL, REV_JOINT)
     assert flipped == 1, "expected exactly one axis flipped"
     _assert_golden("fingertip_flip.urdf",
@@ -136,14 +137,14 @@ def test_golden_flip_axis_direct(tmp_path):
 
 
 def test_golden_rename_direct(tmp_path):
-    """_rename_in_urdf renames a link and a joint (and their references) directly
-    in the served URDF -- the existing URDF-direct edit path."""
+    """After build() with the base config (up_axis: y), rename a link and a
+    joint and their references directly in the served URDF."""
     _require_fixture()
     from sw2robot.editor.webserver import _rename_in_urdf
     from sw2robot.exporter.export import build
 
     work = _fresh_pkg(tmp_path)
-    build(str(work))
+    build(str(work), config_path=str(BASE_CONFIG))
     n_link = _rename_in_urdf(str(work), URDF_REL, "link", TIP_LINK, "tip")
     n_joint = _rename_in_urdf(str(work), URDF_REL, "joint", REV_JOINT, "bend")
     assert (n_link, n_joint) == (2, 1), "rename touched an unexpected ref count"

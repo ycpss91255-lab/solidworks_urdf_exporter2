@@ -84,6 +84,9 @@
       <button id="collview" class="toggle" data-i18n="ui.collview"
               data-i18n-title="t.collview"
               title="show/hide the CoACD collision meshes (generate them first with the export panel's ⚙ Generate collision)">▦ coll</button>
+      <button id="collprims" class="toggle" data-i18n="ui.collprims"
+              data-i18n-title="t.collprims"
+              title="show/hide every link's collision primitives (joints.yaml collision:); the selected link's always show">⬭ prims</button>
       <button id="mergeview" class="toggle" data-i18n="ui.mergeview"
               data-i18n-title="t.mergeview"
               title="display the robot with fixed-joint child links lumped into their parents (one rigid link per moving body); mesh-less coordinate frames are kept">🔗 merge fixed</button>
@@ -372,6 +375,7 @@
       <div style="color:#8a93a3;font-size:11px;margin-bottom:4px"
            data-i18n="ui.rootframe">
         root frame (rotate about current axes / set numbers)</div>
+      <div id="root-up-axis" style="color:#8a93a3;font-size:11px;margin-bottom:4px"></div>
       <div style="display:flex;gap:3px;flex-wrap:wrap">
         <button class="rot" data-ax="0" data-s="1"
                 style="color:#ff9d9d">X+90</button>
@@ -415,6 +419,13 @@
                        border:1px solid #7a4141;border-radius:3px;
                        padding:1px 6px;font-size:10px;white-space:nowrap;
                        cursor:pointer">?</button>
+        <button id="jdriveview" data-i18n="ui.driveView"
+                data-i18n-title="t.driveView"
+                title="List movable joints by how likely a motor turns them"
+                style="display:none;background:#26384f;color:#b9d6ff;
+                       border:1px solid #3d5a80;border-radius:3px;
+                       padding:1px 6px;font-size:10px;white-space:nowrap;
+                       cursor:pointer">⚙ by motor</button>
         <span id="jfiltercount" style="color:#8a93a3;font-size:10px;
               white-space:nowrap"></span>
         <select id="treemode" data-i18n-title="t.treeMode"
@@ -422,8 +433,23 @@
                 style="background:#15171a;color:#cfe3ff;border:1px solid #444;
                        border-radius:3px;padding:2px 4px;font-size:11px">
           <option value="expanded">expanded</option>
+          <option value="cad">CAD assembly</option>
           <option value="subassembly">subassembly</option>
         </select>
+      </div>
+      <div id="cadtools" style="display:none;gap:4px;align-items:center;
+           width:100%;flex-wrap:wrap">
+        <button id="treecollapseall" data-i18n="tree.collapseAll"
+                data-i18n-title="t.treeCollapseAll"
+                title="Fold every CAD sub-assembly group">⊟ collapse</button>
+        <button id="treeexpandall" data-i18n="tree.expandAll"
+                data-i18n-title="t.treeExpandAll"
+                title="Unfold every CAD sub-assembly group">⊞ expand</button>
+        <select id="treedepth" data-i18n-title="t.treeDepth"
+                title="Unfold the groups down to this many levels"></select>
+        <button id="treehideframes" data-i18n="tree.hideFrames"
+                data-i18n-title="t.treeHideFrames"
+                title="Hide links that export only a coordinate frame">◇ frames</button>
       </div>
       <input type="checkbox" id="selall" data-i18n-title="t.selall"
              title="select all">
@@ -646,6 +672,7 @@ the config and does NOT re-detect). Needs graph.json (CAD mode).">🔗 re-detect
 <!-- plain (non-module) script: runs even if ES-module loading breaks, so
      errors during CDN imports are always visible on the page -->
 <script src="i18n.zh-CN.js"></script>
+<script src="i18n.zh-TW.js"></script>
 <script src="i18n.js"></script>
 <script src="boot.js"></script>
 

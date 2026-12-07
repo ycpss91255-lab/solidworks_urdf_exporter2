@@ -149,16 +149,30 @@ function variantPickerHtml(r) {
     `</button></div>`;
 }
 
+// the tree panel's sub-assembly view shows the variant the card edits, so a
+// switch re-renders both
+async function switchVariant(name, ov) {
+  const prev = treeState.variant;
+  treeState.variant = name;
+  if (!await openSubassemblyList(ov)) {
+    // refused (e.g. a name whose packages would take another's): stay on
+    // the variant the panel was editing
+    treeState.variant = prev;
+    return;
+  }
+  if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
+    buildJointRows(viewer.robot);
+  }
+}
+
 function bindVariantPicker(card, ov) {
   card.querySelector('.subasm-variant')?.addEventListener('change', e => {
-    treeState.variant = e.target.value;
-    openSubassemblyList(ov);
+    switchVariant(e.target.value, ov);
   });
   card.querySelector('.subasm-variant-new')?.addEventListener('click', () => {
     const name = (prompt(t('subasm.variantNewPrompt')) || '').trim();
     if (!name) { return; }
-    treeState.variant = name;
-    openSubassemblyList(ov);
+    switchVariant(name, ov);
   });
 }
 
@@ -195,8 +209,9 @@ async function setSubassemblyMode(name, mode, ov) {
   }
 }
 
+// resolves true when the card was drawn, false when the server refused
 export async function openSubassemblyList(ov) {
-  if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
+  if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return false; }
   document.getElementById('masslist')?.remove();
   if (!ov) { document.getElementById('renamelist')?.remove(); }
   const owned = ov || document.createElement('div');
@@ -209,6 +224,7 @@ export async function openSubassemblyList(ov) {
     if (r.variant) { treeState.variant = r.variant; }
     const card = document.createElement('div');
     card.className = 'card subasm-card';
+    card.dataset.subasmView = 'list';
     let html =
       '<div style="font-size:14px;margin-bottom:2px;color:#9fe0a8">' +
       t('subasm.title') + '</div>' +
@@ -275,10 +291,22 @@ export async function openSubassemblyList(ov) {
       (document.getElementById('viewer').parentElement || document.body)
         .appendChild(owned);
     }
+    return true;
   } catch (e) {
     log(t('subasm.fail', { e: e.message ?? e }), 'err');
+    return false;
   }
 }
+
+// undo / redo can change what the open card shows (a mode, parent, frame or
+// variant edit), so re-fetch the card that is open; none open, nothing to do
+function refreshOpenSubassemblyCard() {
+  const owned = document.getElementById('renamelist');
+  const view = owned?.querySelector('.subasm-card')?.dataset.subasmView;
+  if (view === 'list') { openSubassemblyList(owned); }
+  if (view === 'preview') { openSubassemblyPreview(owned); }
+}
+treeState.refreshSubasmCard = refreshOpenSubassemblyCard;
 
 export async function openSubassemblyPreview(ov, preparedPayload = null) {
   if (!viewer.robot && !packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); return; }
@@ -297,6 +325,7 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
     if (r.variant) { treeState.variant = r.variant; }
     const card = document.createElement('div');
     card.className = 'card subasm-card';
+    card.dataset.subasmView = 'preview';
     const nm = cardNames(r);
     const cc = r.canonical_counts || {};
     const pc = r.preview_counts || {};

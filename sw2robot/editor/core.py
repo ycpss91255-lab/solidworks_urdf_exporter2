@@ -25,6 +25,8 @@ import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from sw2robot.exporter.geometry import fmt_urdf_num
+
 from .state import RobotCompilerState
 
 __all__ = [
@@ -761,7 +763,7 @@ def _apply_joint_physics(je, edit) -> None:
         else:
             el.attrib.clear()
         for attr, val in attrs.items():
-            el.set(attr, f"{float(val):.6g}")
+            el.set(attr, fmt_urdf_num(val))
 
 
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
@@ -827,13 +829,13 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
             # continuous joints carry no lower/upper, only effort/velocity
             if je.get("type") != "continuous":
                 if e.lower is not None:
-                    lim.set("lower", f"{e.lower:.6g}")
+                    lim.set("lower", fmt_urdf_num(e.lower))
                 if e.upper is not None:
-                    lim.set("upper", f"{e.upper:.6g}")
+                    lim.set("upper", fmt_urdf_num(e.upper))
             if e.effort is not None:
-                lim.set("effort", f"{e.effort:.6g}")
+                lim.set("effort", fmt_urdf_num(e.effort))
             if e.velocity is not None:
-                lim.set("velocity", f"{e.velocity:.6g}")
+                lim.set("velocity", fmt_urdf_num(e.velocity))
         if e.mimic_joint and je.get("type") != "fixed":
             mim = je.find("mimic")
             if mim is None:

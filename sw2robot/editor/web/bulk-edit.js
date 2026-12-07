@@ -1,4 +1,5 @@
 import { axisGlyphs, axisMarkers, dirsOn } from './axis-markers.js';
+import { setTreeViewMode } from './cad-tree.js';
 import { viewer } from './dom.js';
 import { rows } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
@@ -165,12 +166,25 @@ const _jfilterEl = document.getElementById('jfilter');
 _jfilterEl.addEventListener('input', () => {
   treeState.jointFilter = _jfilterEl.value;
   treeState.jointCheckOnly = false;         // typing a name means "search", not "review"
+  treeState.jointDriveView = false;
   document.getElementById('selall').checked = false;
   if (viewer.robot) { buildJointRows(viewer.robot); }
 });
 document.getElementById('jcheckonly').addEventListener('click', () => {
   treeState.jointCheckOnly = !treeState.jointCheckOnly;
-  if (treeState.jointCheckOnly) { treeState.jointFilter = ''; _jfilterEl.value = ''; }
+  if (treeState.jointCheckOnly) {
+    treeState.jointFilter = ''; _jfilterEl.value = '';
+    treeState.jointDriveView = false;
+  }
+  if (viewer.robot) { buildJointRows(viewer.robot); }
+});
+document.getElementById('jdriveview').addEventListener('click', () => {
+  treeState.jointDriveView = !treeState.jointDriveView;
+  if (treeState.jointDriveView) {
+    treeState.jointFilter = ''; _jfilterEl.value = '';
+    treeState.jointCheckOnly = false;
+  }
+  document.getElementById('selall').checked = false;
   if (viewer.robot) { buildJointRows(viewer.robot); }
 });
 // Esc clears the filter (without bubbling to the global Escape handler)
@@ -186,8 +200,8 @@ _jfilterEl.addEventListener('keydown', e => {
 });
 const _treeModeEl = document.getElementById('treemode');
 _treeModeEl?.addEventListener('change', () => {
-  treeState.treeViewMode = _treeModeEl.value === 'subassembly'
-    ? 'subassembly' : 'expanded';
+  const v = _treeModeEl.value;
+  setTreeViewMode(['subassembly', 'cad'].includes(v) ? v : 'expanded');
   document.getElementById('selall').checked = false;
   if (viewer.robot) { buildJointRows(viewer.robot); }
 });
