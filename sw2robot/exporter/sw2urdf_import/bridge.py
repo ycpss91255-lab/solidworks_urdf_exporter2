@@ -609,8 +609,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                       f"{axis_name!r} is missing; falling back to payload axis "
                       "(joint-frame values)")
 
+        nested_instance = joint.get("nested_instance")
+        axis_xyz = joint.get("axis_xyz")
         if axis_direction is None:
-            axis_xyz = joint.get("axis_xyz")
             if axis_xyz is not None:
                 try:
                     axis_direction = _unit(axis_xyz)
@@ -622,7 +623,13 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                           f"{joint_name!r} has no usable axis data")
                     return None
 
-        if (child_component in frame_components and not coordsys_name
+        mount_instance = joint.get("mount_instance")
+        origin_from_instance = bool(mount_instance and not coordsys_name)
+        if origin_from_instance:
+            instance = component_by_name[mount_instance]
+            origin = np.asarray(_field(instance, "world"), float).reshape(4, 4)
+            origin_name = None
+        elif (child_component in frame_components and not coordsys_name
                 and axis_point is None and parent_component in links):
             # a frame link with nothing to place it sits on its parent
             origin = np.array(links[parent_component]["origin"], float)
@@ -657,7 +664,11 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                 "inertial": rec.get("inertial") if compat else None,
             }
 
-        if axis_direction is not None and axis_point is None:
+        if origin_from_instance:
+            links[child_component]["origin_from_instance"] = True
+
+        axis_from_payload = axis_point is None
+        if axis_direction is not None and axis_from_payload:
             axis_point = np.asarray(origin[:3, 3], float)
 
         joint_rec = {
@@ -667,9 +678,17 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             "child": child_component,
         }
         if axis_direction is not None and axis_point is not None:
-            if compat:
+            if nested_instance and axis_from_payload:
+                axis_direction = origin[:3, :3] @ axis_direction
+                flipped = False
+            elif nested_instance and axis_xyz is None:
+                instance = component_by_name[nested_instance]
+                rotation = np.asarray(_field(instance, "world"), float).reshape(4, 4)[:3, :3]
+                local, flipped = _normalize_axis_direction(rotation.T @ axis_direction)
+                axis_direction = rotation @ local
+            elif compat or nested_instance:
                 axis_direction, flipped = _orient_axis_to_payload(
-                    axis_direction, joint.get("axis_xyz"), origin, joint_name)
+                    axis_direction, axis_xyz, origin, joint_name)
             else:
                 axis_direction, flipped = _normalize_axis_direction(axis_direction)
             child_origin = np.asarray(origin[:3, 3], float)
