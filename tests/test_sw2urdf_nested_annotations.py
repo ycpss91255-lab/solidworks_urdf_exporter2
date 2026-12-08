@@ -128,9 +128,9 @@ def _parent_payload(*children):
     return _link("base_link", ["base-1@line"], children=list(children))
 
 
-def _build(graph):
+def _build(graph, **options):
     return build_model(graph, config={"sw2urdf_config": "require",
-                                      "up_axis": "y"})
+                                      "up_axis": "y", **options})
 
 
 def _joints(model):
@@ -275,13 +275,13 @@ _XACRO_NS = {"x": "http://ros.org/wiki/xacro"}
 _ROS_URDF_DIR = "line_description/urdf/"
 
 
-def _ros2_package(tmp_path, graph):
+def _ros2_package(tmp_path, graph, **options):
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.urdf_writer import write_urdf
 
     graph.save(tmp_path / "graph.json")
     urdf = tmp_path / "urdf" / "line.urdf"
-    write_urdf(_build(graph), str(urdf))
+    write_urdf(_build(graph, **options), str(urdf))
     return dict(build_ros_description(tmp_path, "line", ros_version=2))
 
 
@@ -347,7 +347,7 @@ def test_ros2_module_can_attach_to_a_parent_link_with_the_module_prefix(tmp_path
     from xml.etree import ElementTree as ET
 
     payload = _link("carts_1__host", ["base-1@line"])
-    files = _ros2_package(tmp_path, _graph(payload))
+    files = _ros2_package(tmp_path, _graph(payload), root_link_name="")
     module = ET.fromstring(files[_ROS_URDF_DIR + "cart_module.urdf.xacro"])
     mount = module.find("x:macro/joint[@name='${prefix}mount_joint']", _XACRO_NS)
     assert mount.find("parent").get("link") == "${parent}"
