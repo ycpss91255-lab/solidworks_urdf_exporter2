@@ -14,21 +14,26 @@ def _component(name, link_name, *, fixed=False):
     )
 
 
-def test_link_names_inverse_resolves_legacy_link_keys(tmp_path):
+@pytest.mark.parametrize(("cad_name", "link_name", "legacy_key"), [
+    ("座標系A-3", "ZuoBiaoXiA_3", "A_3"),
+    ("測試零件2-3", "CeShiLingJian2_3", "c_2_3"),
+])
+def test_link_names_inverse_resolves_legacy_link_keys(
+        tmp_path, cad_name, link_name, legacy_key):
     base = _component("Base-1", "base_link", fixed=True)
-    arm = _component("座標系1-3", "ZuoBiaoXi1_3")
+    arm = _component(cad_name, link_name)
     graph = to_graph_state([base, arm], {}, [base.name], "demo", "demo.SLDASM")
     graph.save(str(tmp_path / "graph.json"))
     txt = (
-        "link_names: {A_3: distal}\n"
+        f"link_names: {{{legacy_key}: distal}}\n"
         "joints:\n"
         "  - parent: base_link\n"
-        "    child: A_3\n"
+        f"    child: {legacy_key}\n"
         "    type: fixed\n"
     )
 
     inverse = _link_names_inverse(txt, tmp_path)
-    assert inverse["distal"] == "ZuoBiaoXiA_3"
-    assert inverse["A_3"] == "ZuoBiaoXiA_3"
-    assert _link_names_inverse(txt, tmp_path, joint_entries=True)["distal"] == "A_3"
-    assert _link_names_inverse(txt)["distal"] == "A_3"
+    assert inverse["distal"] == link_name
+    assert inverse[legacy_key] == link_name
+    assert _link_names_inverse(txt, tmp_path, joint_entries=True)["distal"] == legacy_key
+    assert _link_names_inverse(txt)["distal"] == legacy_key

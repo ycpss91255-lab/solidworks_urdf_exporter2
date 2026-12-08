@@ -186,7 +186,7 @@ than like a robot:
     slider in the tree on the right; drag one to see it move.
 
     - **= rename** gives links and joints readable names. Non-ASCII names
-      are transliterated (`擋板模組` → `DangBanMoZu`) and clashes get
+      are transliterated (`測試零件` → `CeShiLingJian`) and clashes get
       `_2`, `_3`, etc. Mesh filenames follow the final link name on rebuild.
       Old `c_...` keys still work and print a note.
     - Select a right knee and press **`f`** to flip its axis.

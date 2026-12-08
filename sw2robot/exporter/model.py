@@ -1512,7 +1512,8 @@ def _frame_link_name(cad_name):
     """A URDF link name for a coordinate system named in CAD.
 
     Preserve the coordinate-system convention for labels without ASCII
-    letters. For example, the Japanese label '座標系1' becomes 'coord1'."""
+    letters. A label with ASCII letters, such as '座標系A', is
+    transliterated to 'ZuoBiaoXiA'."""
     raw = str(cad_name or "")
     if not re.search(r"[A-Za-z]", raw):
         digits = re.sub(r"[^0-9]", "", raw)
