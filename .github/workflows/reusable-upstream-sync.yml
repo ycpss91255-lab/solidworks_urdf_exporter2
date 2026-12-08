@@ -44,6 +44,8 @@ jobs:
         with:
           app-id: ${{ secrets.app_id }}
           private-key: ${{ secrets.app_private_key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.repository }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write

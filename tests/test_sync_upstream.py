@@ -132,7 +132,7 @@ def test_reusable_workflow_wires_caller_credentials_and_checkouts():
     steps = reusable["jobs"]["sync"]["steps"]
     token = next(step for step in steps if step.get("id") == "sync-token")
     assert token["with"]["owner"] == "${{ github.repository_owner }}"
-    assert token["with"]["repositories"] == "${{ github.event.repository.name }}"
+    assert token["with"]["repositories"] == "${{ github.repository }}"
     assert {key: value for key, value in token["with"].items() if key.startswith("permission-")} == {
         "permission-contents": "write",
         "permission-pull-requests": "write",
