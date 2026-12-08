@@ -53,6 +53,15 @@ _INERTIAL = re.compile(r"<inertial>.*?</inertial>", re.DOTALL)
 def _normalize(urdf_text):
     return _INERTIAL.sub("<inertial/>", urdf_text)
 
+
+def test_normalize_inertia_method_for_cad_edit_comparison():
+    hull = '    <!-- sw2robot inertia="hull" -->\n'
+    mesh = '    <!-- sw2robot inertia="mesh" -->\n'
+    joint_comment = '    <!-- sw2robot-drive: free; no motor on its axis -->\n'
+    assert _normalize(hull + joint_comment) == _normalize(mesh + joint_comment)
+    assert _normalize(hull + joint_comment).endswith(joint_comment)
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = REPO_ROOT / "tests" / "golden"
 BASE_CONFIG = GOLDEN / "fingertip_base.joints.yaml"
