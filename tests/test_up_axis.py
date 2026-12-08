@@ -358,3 +358,27 @@ def test_export_reports_a_misplaced_link(tmp_path, monkeypatch, capsys,
     output = capsys.readouterr().out
     assert "WARN: link pose 'lid'" in output
     assert diagnostic in output
+
+
+
+
+@pytest.mark.parametrize("name", ["Origin_global", "base_origin"])
+def test_mate_route_preserves_named_authored_base_and_reports_mapping(name, capsys):
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import CoordinateSystemState
+
+    graph = _graph()
+    frame = _pose([0.1, 0.2, 0.3], [-np.pi / 2, 0, 0])
+    graph.coordinate_systems = [CoordinateSystemState(
+        name=name, document_from_frame=frame.flatten().tolist())]
+    model = build_model(graph, config={"sw2urdf_config": "off", "base": "base",
+                                       "up_axis": "z", "root_rpy": [0, 0, 0.4],
+                                       "root_xyz": [1, 2, 3], "root_z_offset": 0.5})
+    base = next(c for c in model.components if c.name == "base")
+    np.testing.assert_allclose(_pose(base.visual_xyz, base.visual_rpy),
+                               np.linalg.inv(frame), atol=1e-9)
+    log = capsys.readouterr().out
+    assert f"WARN: up_axis: z ignored for authored base frame {name!r}" in log
+    assert f"WARN: root pose offsets ignored for authored base frame {name!r}" in log
+    assert (f"root frame: authored base frame {name!r} (no extra rotation); "
+            "URDF X = CAD +X, Y = CAD -Z, Z = CAD +Y") in log
