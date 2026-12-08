@@ -64,10 +64,12 @@ def test_batch_api_is_repeatable(package):
     from sw2robot.exporter.collision_fit import fit_package_collisions
 
     config = package / "demo.joints.yaml"
+    config.write_bytes(config.read_text(encoding="utf-8").replace("\n", "\r\n").encode())
     report = fit_package_collisions(package, method="box")
     assert report.fitted == ("first", "second")
     assert set(report.skipped) == {"frame"}
     assert set(report.failed) == {"missing"}
     first_write = config.read_bytes()
+    assert b"\n" not in first_write.replace(b"\r\n", b"")
     assert fit_package_collisions(package, method="box") == report
     assert config.read_bytes() == first_write
