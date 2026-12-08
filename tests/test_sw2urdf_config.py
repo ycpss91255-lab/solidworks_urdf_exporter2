@@ -288,6 +288,44 @@ def _two_segment_arm(dist_origin=(0.0, 0.0, 0.3)):
         root="base-1")
 
 
+@pytest.mark.parametrize("up_axis", [None, "y", "z"])
+def test_up_axis_on_authored_z_up_base(up_axis, capsys):
+    graph = _two_segment_arm()
+    # The authored base's +Z already points along the assembly's +Y.
+    graph.coordinate_systems[0].document_from_frame = [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, -1.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    config = {"sw2urdf_config": "require"}
+    if up_axis is not None:
+        config["up_axis"] = up_axis
+    model = build_model(graph, config=config)
+
+    # The existing transforms and omitted-key default are part of the contract.
+    joint = next(j for j in model.joints if j.name == "prox_joint")
+    np.testing.assert_allclose(joint.xyz,
+                               [0, 0, -0.1] if up_axis == "z" else [0, -0.1, 0],
+                               atol=1e-12)
+    output = capsys.readouterr().out
+    warning = "WARN: up_axis: z rotates an already Z-up authored base frame"
+    if up_axis == "z":
+        assert "up_axis: z (applied Rx(-90 deg) to the authored base frame" in output
+        assert warning in output
+        assert "Use up_axis: y to keep" in output
+    else:
+        assert "up_axis: y (kept the authored base frame" in output
+        assert warning not in output
+
+
+def test_up_axis_z_on_authored_y_up_base_does_not_warn(capsys):
+    build_model(_two_segment_arm(), config={"sw2urdf_config": "require", "up_axis": "z"})
+    output = capsys.readouterr().out
+    assert "up_axis: z (applied Rx(-90 deg) to the authored base frame" in output
+    assert "WARN: up_axis:" not in output
+
+
 @pytest.mark.parametrize("mate_offset", [0.0, 0.05])
 def test_addin_names_tell_collinear_wheel_axes_apart_by_the_joint_origin(mate_offset):
     """Mirrored wheels share ONE axis line, and here both Axis_ features are
