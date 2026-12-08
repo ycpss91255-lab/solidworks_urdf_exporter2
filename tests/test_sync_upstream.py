@@ -5,6 +5,7 @@ import pytest
 
 from scripts import sync_upstream
 
+
 @pytest.fixture
 def repos(tmp_path, monkeypatch):
     def git(*args):
@@ -33,24 +34,29 @@ def repos(tmp_path, monkeypatch):
     monkeypatch.setattr(sync_upstream, "UPSTREAM_URL", str(upstream))
     return git
 
+
 TAG = "v0.5.13"
 BRANCH = f"sync/upstream-{TAG}"
+
 
 def test_already_up_to_date(repos, capsys):
     repos("pull", "--ff-only", sync_upstream.UPSTREAM_URL, "main")
     sync_upstream.sync(TAG, dry_run=True)
     assert "already contains" in capsys.readouterr().out
 
+
 def test_existing_branch(repos, capsys):
     repos("push", "origin", f"HEAD:refs/heads/{BRANCH}")
     sync_upstream.sync(TAG, dry_run=True)
     assert "already exists" in capsys.readouterr().out
+
 
 def test_open_pr(repos, monkeypatch, capsys):
     monkeypatch.setattr(sync_upstream, "github", lambda *args: "[{\"number\":1}]")
     sync_upstream.sync(TAG)
     assert "PR already open" in capsys.readouterr().out
     assert not repos("ls-remote", "origin", f"refs/heads/{BRANCH}")
+
 
 def test_clean_merge_dry_run(repos, capsys):
     base = repos("rev-parse", "HEAD")
@@ -59,6 +65,7 @@ def test_clean_merge_dry_run(repos, capsys):
     parents = repos("show", "-s", "--format=%P", "HEAD").split()
     assert parents == [base, repos("rev-parse", "FETCH_HEAD")]
     assert not repos("ls-remote", "origin", f"refs/heads/{BRANCH}")
+
 
 def test_conflict_pr(repos, monkeypatch):
     Path("shared").write_text("fork\n")
