@@ -1,0 +1,78 @@
+name: Sync a published upstream release
+
+on:
+  workflow_call:
+    inputs:
+      upstream_repo:
+        description: Upstream GitHub repository (owner/name)
+        required: true
+        type: string
+      base_branch:
+        description: Branch in the caller repository to receive the sync PR
+        required: true
+        type: string
+    secrets:
+      app_id:
+        required: true
+      app_private_key:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-release-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check sync credentials
+        env:
+          APP_ID: ${{ secrets.app_id }}
+          APP_PRIVATE_KEY: ${{ secrets.app_private_key }}
+        run: |
+          if [ -z "$APP_ID" ] || [ -z "$APP_PRIVATE_KEY" ]; then
+            echo "::error::Pass SYNC_APP_ID and SYNC_APP_PRIVATE_KEY from the dedicated upstream-sync GitHub App. Grant this repository access to both organization Actions secrets."
+            exit 1
+          fi
+
+      - name: Create caller repository token
+        id: sync-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.app_id }}
+          private-key: ${{ secrets.app_private_key }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: Check out the workflow's script
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: sync-tools
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Check out the caller's base branch
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/${{ inputs.base_branch }}
+          path: sync-target
+          fetch-depth: 0
+          token: ${{ steps.sync-token.outputs.token }}
+
+      - name: Sync latest upstream release
+        working-directory: sync-target
+        env:
+          GH_TOKEN: ${{ steps.sync-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          UPSTREAM_REPO: ${{ inputs.upstream_repo }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 ../sync-tools/scripts/sync_upstream.py --upstream-repo="$UPSTREAM_REPO" --base-branch="$BASE_BRANCH"

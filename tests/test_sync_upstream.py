@@ -1,9 +1,16 @@
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts import sync_upstream
+
+
+UPSTREAM = "example/project"
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
 
 @pytest.fixture
@@ -25,13 +32,14 @@ def repos(tmp_path, monkeypatch):
     Path("shared").write_text("upstream\n")
     git("commit", "-am", "upstream")
     git("tag", "v0.5.13")
+    git("tag", "release/2026.12")
     remote = tmp_path / "remote"
     git("clone", "--bare", str(fork), str(remote))
     monkeypatch.chdir(fork)
     git("remote", "set-url", "origin", str(remote))
     git("config", "user.name", "Test")
     git("config", "user.email", "test@example.com")
-    monkeypatch.setattr(sync_upstream, "UPSTREAM_URL", str(upstream))
+    git("config", f"url.{upstream}.insteadOf", f"https://github.com/{UPSTREAM}.git")
     return git
 
 
@@ -40,27 +48,27 @@ BRANCH = f"sync/upstream-{TAG}"
 
 
 def test_already_up_to_date(repos, capsys):
-    repos("pull", "--ff-only", sync_upstream.UPSTREAM_URL, "main")
-    sync_upstream.sync(TAG, dry_run=True)
+    repos("pull", "--ff-only", f"https://github.com/{UPSTREAM}.git", "main")
+    sync_upstream.sync(TAG, upstream_repo=UPSTREAM, base_branch="main", dry_run=True)
     assert "already contains" in capsys.readouterr().out
 
 
 def test_existing_branch(repos, capsys):
     repos("push", "origin", f"HEAD:refs/heads/{BRANCH}")
-    sync_upstream.sync(TAG, dry_run=True)
+    sync_upstream.sync(TAG, upstream_repo=UPSTREAM, base_branch="main", dry_run=True)
     assert "already exists" in capsys.readouterr().out
 
 
 def test_open_pr(repos, monkeypatch, capsys):
     monkeypatch.setattr(sync_upstream, "github", lambda *args: "[{\"number\":1}]")
-    sync_upstream.sync(TAG)
+    sync_upstream.sync(TAG, upstream_repo=UPSTREAM, base_branch="main")
     assert "PR already open" in capsys.readouterr().out
     assert not repos("ls-remote", "origin", f"refs/heads/{BRANCH}")
 
 
 def test_clean_merge_dry_run(repos, capsys):
     base = repos("rev-parse", "HEAD")
-    sync_upstream.sync(TAG, dry_run=True)
+    sync_upstream.sync(TAG, upstream_repo=UPSTREAM, base_branch="main", dry_run=True)
     assert "clean merge" in capsys.readouterr().out
     parents = repos("show", "-s", "--format=%P", "HEAD").split()
     assert parents == [base, repos("rev-parse", "FETCH_HEAD")]
@@ -77,7 +85,7 @@ def test_conflict_pr(repos, monkeypatch):
         return "[]" if args[1] == "list" else "https://example.com/pull/1"
 
     monkeypatch.setattr(sync_upstream, "github", github)
-    sync_upstream.sync(TAG)
+    sync_upstream.sync(TAG, upstream_repo=UPSTREAM, base_branch="main")
     assert calls[-1][:2] == ("pr", "create")
     assert "shared" in calls[-1][-1]
     assert "merge commit" in calls[-1][-1]
@@ -90,13 +98,11 @@ def test_conflict_pr(repos, monkeypatch):
 
 def test_cli_syncs_configured_upstream_to_configured_base(repos, monkeypatch):
     repos("branch", "-m", "develop")
-    repos("config", "url." + sync_upstream.UPSTREAM_URL + ".insteadOf",
-          "https://github.com/example/project.git")
     calls = []
 
     def github(*args):
         calls.append(args)
-        return {"api": TAG, "list": "[]", "create": "https://example.com/pull/1"}[
+        return {"api": "release/2026.12", "list": "[]", "create": "https://example.com/pull/1"}[
             args[0] if args[0] == "api" else args[1]
         ]
 
@@ -109,4 +115,49 @@ def test_cli_syncs_configured_upstream_to_configured_base(repos, monkeypatch):
     assert calls[0] == ("api", "repos/example/project/releases/latest", "--jq", ".tag_name")
     for call in calls[1:]:
         assert call[call.index("--base") + 1] == "develop"
-    assert f"https://github.com/example/project/releases/tag/{TAG}" in calls[-1][-1]
+    assert "https://github.com/example/project/releases/tag/release%2F2026.12" in calls[-1][-1]
+
+
+def test_reusable_workflow_wires_caller_credentials_and_checkouts():
+    caller = yaml.load((WORKFLOWS / "sync-upstream.yml").read_text(), Loader=yaml.BaseLoader)
+    job = caller["jobs"]["sync"]
+    assert job["secrets"] == {
+        "app_id": "${{ secrets.SYNC_APP_ID }}",
+        "app_private_key": "${{ secrets.SYNC_APP_PRIVATE_KEY }}",
+    }
+    reusable_path = WORKFLOWS / Path(job["uses"]).name
+    reusable = yaml.load(reusable_path.read_text(), Loader=yaml.BaseLoader)
+    interface = reusable["on"]["workflow_call"]
+    assert interface["inputs"].keys() == job["with"].keys()
+    assert interface["secrets"].keys() == job["secrets"].keys()
+    steps = reusable["jobs"]["sync"]["steps"]
+    token = next(step for step in steps if step.get("id") == "sync-token")
+    assert token["with"]["permission-workflows"] == "write"
+    assert "owner" not in token["with"]
+    assert "repositories" not in token["with"]
+    source, target = [step["with"] for step in steps if "actions/checkout@" in step.get("uses", "")]
+    assert source["repository"] == "${{ job.workflow_repository }}"
+    assert source["ref"] == "${{ job.workflow_sha }}"
+    assert source["path"] != target["path"]
+    assert target["ref"] == "refs/heads/${{ inputs.base_branch }}"
+    assert target["token"] == steps[-1]["env"]["GH_TOKEN"] == "${{ steps.sync-token.outputs.token }}"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Credential check runs on Ubuntu")
+@pytest.mark.parametrize(("app_id", "private_key"), [("", "key"), ("id", ""), ("id", "key")])
+def test_sync_credential_check(app_id, private_key):
+    workflow = yaml.load(
+        (WORKFLOWS / "reusable-upstream-sync.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    check = workflow["jobs"]["sync"]["steps"][0]["run"]
+    result = subprocess.run(
+        ["bash", "-e", "-c", check],
+        env={**os.environ, "APP_ID": app_id, "APP_PRIVATE_KEY": private_key},
+        capture_output=True,
+        text=True,
+    )
+    if app_id and private_key:
+        assert result.returncode == 0
+    else:
+        assert result.returncode == 1
+        assert "SYNC_APP_ID and SYNC_APP_PRIVATE_KEY" in result.stdout

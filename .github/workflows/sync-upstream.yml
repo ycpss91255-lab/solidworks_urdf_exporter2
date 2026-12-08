@@ -6,37 +6,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
-
-concurrency:
-  group: upstream-release-sync
-  cancel-in-progress: false
+  contents: read
 
 jobs:
   sync:
     if: github.repository == 'ycpss91255-lab/solidworks_urdf_exporter2'
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.AUTO_MERGE_PAT }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      # A PAT lets the pushes and PRs trigger the normal CI workflows.
-      - name: Check sync credentials
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::AUTO_MERGE_PAT is required for upstream sync PRs to trigger CI."
-            exit 1
-          fi
-
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-          token: ${{ secrets.AUTO_MERGE_PAT }}
-
-      - name: Sync latest upstream release
-        run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python3 scripts/sync_upstream.py
+    uses: ./.github/workflows/reusable-upstream-sync.yml
+    with:
+      upstream_repo: jsk-ros-pkg/solidworks_urdf_exporter2
+      base_branch: main
+    secrets:
+      app_id: ${{ secrets.SYNC_APP_ID }}
+      app_private_key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
