@@ -1847,7 +1847,7 @@ def extract_components(doc, exclude=None, progress=None,
             dof = ct.GetRemainingDOFs()[0]
         except Exception:
             dof = None
-        ln = unique_name(safe_name(name), used)
+        ln = unique_name(safe_name(name), used, case_sensitive=False)
         if progress:
             progress(ln)
         cfg = safe_prop(ct, "ReferencedConfiguration") or None
