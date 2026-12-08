@@ -59,7 +59,7 @@ try {
     };
   });
 
-  if (screenshot) await page.screenshot({ path: screenshot });
+  const png = await page.screenshot({ path: screenshot });
   assert.ok(embedded[0].length, 'embedded visual has rendered meshes');
   assert.deepEqual(...embedded, 'visual without a URDF colour preserves the embedded material');
   assert.equal(overridden.length, embedded[0].length, 'override preserves the mesh count');
@@ -68,6 +68,21 @@ try {
       { rgb: [0, 0, 1], opacity: 0.75, transparent: true, vertexColors: false },
       '3DXML visual must use the named URDF RGBA colour');
   }
+  const bluePixels = await page.evaluate(async bytes => {
+    const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    // The fixed fixture view places the overridden wheel in the lower left,
+    // outside the origin axes and the controls.
+    const { data } = context.getImageData(200, 470, 270, 280);
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 2] > Math.max(data[i], data[i + 1]) + 90) count++;
+    }
+    return count;
+  }, Array.from(png));
+  assert.ok(bluePixels > 1000, 'the overridden wheel renders blue in the viewport');
   console.log('PASS: embedded 3DXML appearance preserved and named URDF RGBA applied');
 } finally {
   await browser.close();
