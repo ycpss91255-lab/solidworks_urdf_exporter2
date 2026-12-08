@@ -11,7 +11,7 @@ import { jointsEl, viewer } from './dom.js';
 import { highlightLink } from './frames.js';
 import {
   attachInlineRename, collapsed, jointLinkOf, previewJoint,
-  previewJointForPlanRow, rows,
+  previewJointForPlanRow, rows, wireJointSliderKeys,
 } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
 import { selectLink } from './link-info.js';
@@ -149,10 +149,11 @@ function collapsedPreviewSlidersHtml(plan) {
       `${htmlEsc('preview: ' + previewName)}` +
       `${source ? htmlEsc(' / source: ' + source) : ''}</div>` +
       `<div class="jslider" style="margin-left:17px">` +
-      `<input type="range" min="${lo}" max="${hi}" step="${nativeStep}" ` +
+      `<input type="range" min="${lo}" max="${hi}" step="any" ` +
       `value="${Number(joint.angle) || 0}"></div>`;
     const slider = item.querySelector('input[type=range]');
     const val = item.querySelector('.jval');
+    wireJointSliderKeys(slider, nativeStep, v => previewJoint(joint.name, v));
     slider.addEventListener('input', () => {
       previewJoint(joint.name, parseFloat(slider.value));
     });
@@ -412,7 +413,7 @@ function renderJointRows(robot) {
       `</div>` +
       (isMov && !isMimic
         ? `<div class="jslider">` +
-          `<input type="range" min="${lo}" max="${hi}" step="0.01" ` +
+          `<input type="range" min="${lo}" max="${hi}" step="any" ` +
           `value="${Number(j.angle)}">` + tickBar + `</div>` : '');
     const slider = row.querySelector('input[type=range]');
     if (slider) {
@@ -420,16 +421,18 @@ function renderJointRows(robot) {
       // mark (0, ±45, ±90 …) stick to that exact round value.  For a finer value
       // inside the snap zone, use the in-viewer panel's number field.
       const snapTol = um.pris ? 2 : 8;            // display units (mm / °)
+      wireJointSliderKeys(slider, 0.01, v => previewJoint(j.name, v));
       slider.addEventListener('input', () => {
-        let v = parseFloat(slider.value);
+        const v = slider.valueAsNumber;
+        if (v === lo || v === hi) { previewJoint(j.name, v); return; }
         const d = um.toDisp(v);
         let best = null, bd = snapTol;
         for (const td of ticks) {
           const dist = Math.abs(td - d);
           if (dist <= bd) { bd = dist; best = td; }
         }
-        if (best !== null) { v = um.toNat(best); slider.value = v; }
-        previewJoint(j.name, v);
+        const snapped = best === null ? v : um.toNat(best);
+        previewJoint(j.name, Math.min(hi, Math.max(lo, snapped)));
       });
     }
     const rec = { joint: j, row, parent, child,
