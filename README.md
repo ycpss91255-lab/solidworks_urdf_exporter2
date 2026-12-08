@@ -566,6 +566,54 @@ convert the package with scikit-robot's `urdf_to_usd` instead (it binds a
 as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
+**Per-joint actuator profiles.** Put `<robot>.actuators.yaml` at the
+source package root beside `urdf/`, using the filename stem of the source
+URDF. The MuJoCo, ROS 2/Gazebo and Isaac exports read the same file. For a
+variant, use the variant URDF stem and its exported joint names.
+
+```yaml
+schema_version: "1.0"
+actuators:
+  elbow:
+    mode: position
+    kp_Nm_rad: 37
+    kd_Nms_rad: 2
+    armature_kgm2: 0.015
+    effort_limit: 2
+  slide:
+    mode: velocity
+    kv_Ns_m: 4
+    velocity_limit: 1.5
+  wrist: {mode: effort}
+  caster: {mode: passive}
+```
+
+Angular joints take `kp_Nm_rad`, `kd_Nms_rad`, `kv_Nms_rad` and
+`armature_kgm2`. Prismatic joints take `kp_N_m`, `kd_Ns_m`, `kv_Ns_m`
+and `armature_kg`. Position requires positive kp and nonnegative kd.
+Velocity requires positive kv. Effort and passive take no gains. Armature
+is optional and nonnegative. The optional `effort_limit` and
+`velocity_limit` are positive caps in URDF units and can only tighten the
+corresponding hard limits. Use `extras` for application-specific metadata.
+Joint names must be unique and refer to movable, non-mimic joints. With a
+profile, unlisted movable joints are passive. With no profile, the export
+uses its existing defaults.
+
+MuJoCo writes per-joint armature and URDF passive dynamics, with effort
+caps on actuators and velocity caps on velocity targets. ROS 2 uses an
+effort-interface trajectory controller for position PD, a velocity PID
+controller with proportional feedback, and a forward effort controller.
+The generated URDF carries the effective hard limits. The ROS 2/Gazebo
+controller configuration has no reflected-inertia setting.
+
+Configured Isaac export requires `usd-core` and writes an additional
+`.usda` articulation with its drive values. Angular gains are written
+per degree and angular speed caps in degrees per second. The stage is
+Z-up in metres and retains the exported link and joint transforms. Use
+the USDA for the configured drives and armature. The accompanying
+URDF retains the source passive damping and friction for consumers that
+read them.
+
 **Build variants: sub-assemblies as single links.** A robot assembled from
 CAD modules (a servo with its bracket, a leg) is often wanted twice: once with
 every part, and once with each module as one rigid link. A *variant* is that

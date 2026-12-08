@@ -256,7 +256,8 @@ def test_per_joint_actuator_readback(tmp_path):
         encoding="utf-8",
     )
     out = Path(write_mjcf_package(source, "rb", tmp_path / "out"))
-    root = ET.parse(out / "mjcf" / "rb.xml").getroot()
+    mjcf = out / "mjcf" / "rb.xml"
+    root = ET.parse(mjcf).getroot()
     left = root.find("./actuator/position[@joint='l_hip']")
     right = root.find("./actuator/velocity[@joint='r_hip']")
     assert left is not None and float(left.attrib["kp"]) == 37
@@ -264,3 +265,124 @@ def test_per_joint_actuator_readback(tmp_path):
     assert [float(value) for value in left.attrib["forcerange"].split()] == [-2, 2]
     assert right is not None and float(right.attrib["kv"]) == 4
     assert float(root.find(".//body/joint[@name='l_hip']").attrib["armature"]) == 0.015
+    repeat = Path(write_mjcf_package(source, "rb", tmp_path / "repeat"))
+    assert mjcf.read_bytes() == (repeat / "mjcf" / "rb.xml").read_bytes()
+
+
+def _actuator_fixture(tmp_path):
+    from pathlib import Path
+
+    source = Path(_make_legged_pkg(tmp_path / "src", tip_frames=True))
+    urdf_path = source / "urdf" / "rb.urdf"
+    tree = ET.parse(urdf_path)
+    right = tree.getroot().find("joint[@name='r_hip']")
+    right.set("type", "prismatic")
+    ET.SubElement(right, "dynamics", damping="0.4", friction="0.1")
+    tree.write(urdf_path, encoding="utf-8")
+    profile = source / "rb.actuators.yaml"
+    profile.write_text(
+        'schema_version: "1.0"\n'
+        'actuators:\n'
+        '  l_hip: {mode: position, kp_Nm_rad: 37, kd_Nms_rad: 2, effort_limit: 2}\n'
+        '  r_hip: {mode: velocity, kv_Ns_m: 4, armature_kg: 0.015, velocity_limit: 1.5}\n',
+        encoding="utf-8",
+    )
+    return source, tree.getroot(), profile
+
+
+def test_ros2_actuator_readback(tmp_path):
+    from pathlib import Path
+
+    import yaml
+
+    from sw2robot.exporter.ros_export import write_ros_description_package
+
+    source, _root, _profile = _actuator_fixture(tmp_path)
+    out = Path(write_ros_description_package(source, "rb", tmp_path / "out", ros_version=2))
+    control = ET.parse(next((out / "urdf").glob("*.ros2_control.xacro")))
+    left = control.find(".//joint[@name='${prefix}l_hip']/command_interface")
+    assert left.attrib["name"] == "effort"
+    assert float(left.find("param[@name='max']").text) == 2
+    assert control.find(".//joint[@name='${prefix}l_tip_joint']") is None
+    config = yaml.safe_load((out / "config" / "ros2_controllers.yaml").read_text())
+    position = config["joint_trajectory_controller"]["ros__parameters"]
+    assert position["joints"] == ["l_hip"]
+    assert position["gains"] == {"l_hip": {"p": 37, "i": 0, "d": 2}}
+    velocity = config["joint_velocity_controller"]["ros__parameters"]
+    assert velocity["dof_names"] == ["r_hip"]
+    assert velocity["reference_and_state_interfaces"] == ["velocity"]
+    assert velocity["gains"] == {"r_hip": {"p": 4, "i": 0, "d": 0}}
+    urdf = ET.parse(next((out / "urdf").glob("*.urdf")))
+    assert float(urdf.find("joint[@name='r_hip']/limit").attrib["velocity"]) == 1.5
+    assert float(urdf.find("joint[@name='r_hip']/dynamics").attrib["damping"]) == 0.4
+    repeat = Path(write_ros_description_package(source, "rb", tmp_path / "repeat", ros_version=2))
+    assert (out / "config" / "ros2_controllers.yaml").read_bytes() == (
+        repeat / "config" / "ros2_controllers.yaml").read_bytes()
+
+
+def test_isaac_actuator_readback(tmp_path):
+    from pathlib import Path
+
+    usd = pytest.importorskip("pxr.Usd")
+    from pxr import UsdGeom, UsdPhysics
+
+    from sw2robot.exporter.ros_export import write_isaac_package
+
+    source, _root, _profile = _actuator_fixture(tmp_path)
+    out = Path(write_isaac_package(source, "rb", tmp_path / "out"))
+    usd_path = next(out.glob("*.usda"))
+    stage = usd.Stage.Open(str(usd_path))
+    assert UsdGeom.GetStageUpAxis(stage) == "Z"
+    assert UsdGeom.GetStageMetersPerUnit(stage) == 1
+    left = UsdPhysics.DriveAPI.Get(stage.GetPrimAtPath("/robot/joints/l_hip"), "angular")
+    assert left.GetStiffnessAttr().Get() == pytest.approx(37 * math.pi / 180)
+    assert left.GetDampingAttr().Get() == pytest.approx(2 * math.pi / 180)
+    assert left.GetMaxForceAttr().Get() == 2
+    right = stage.GetPrimAtPath("/robot/joints/r_hip")
+    drive = UsdPhysics.DriveAPI.Get(right, "linear")
+    assert drive.GetStiffnessAttr().Get() == 0
+    assert drive.GetDampingAttr().Get() == 4
+    assert right.GetAttribute("physxJoint:armature").Get() == pytest.approx(0.015)
+    assert right.GetAttribute("physxJoint:maxJointVelocity").Get() == 1.5
+    repeat = Path(write_isaac_package(source, "rb", tmp_path / "repeat"))
+    assert usd_path.read_bytes() == (repeat / usd_path.name).read_bytes()
+
+
+@pytest.mark.parametrize(("entries", "field"), [
+    ("l_hip: {mode: velocity, kv_Nms_rad: .nan}", "kv_Nms_rad"),
+    ("l_hip: {mode: position, kp_Nm_rad: 2}", "kd_Nms_rad"),
+    ("r_hip: {mode: effort, effort_limit: 4}", "effort_limit"),
+    ("r_hip: {mode: passive, kp_N_m: 1}", "kp_N_m"),
+    ("l_tip_joint: {mode: effort}", "l_tip_joint"),
+    ("missing: {mode: effort}", "missing"),
+    ("l_hip: {mode: effort}\n  l_hip: {mode: passive}", "duplicate.*l_hip"),
+])
+def test_actuator_profile_validation(tmp_path, entries, field):
+    from sw2robot.exporter.actuators import read_actuators
+
+    source, root, profile = _actuator_fixture(tmp_path)
+    profile.write_text(f'schema_version: "1.0"\nactuators:\n  {entries}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=field):
+        read_actuators(source, "rb", root)
+
+
+def test_actuator_profile_effort_and_default_passive(tmp_path):
+    from pathlib import Path
+
+    from sw2robot.exporter.mjcf_export import write_mjcf_package
+
+    source, _root, profile = _actuator_fixture(tmp_path)
+    profile.write_text(
+        'schema_version: "1.0"\nactuators:\n'
+        '  l_hip: {mode: effort, extras: {application_data: retained}}\n',
+        encoding="utf-8",
+    )
+    out = Path(write_mjcf_package(source, "rb", tmp_path / "out"))
+    root = ET.parse(out / "mjcf" / "rb.xml").getroot()
+    actuator, = root.findall("./actuator/*")
+    assert actuator.tag == "motor"
+    assert actuator.attrib["joint"] == "l_hip"
+    assert [float(value) for value in actuator.attrib["ctrlrange"].split()] == [-3, 3]
+    right = root.find(".//body/joint[@name='r_hip']")
+    assert float(right.attrib["damping"]) == 0.4
+    assert float(right.attrib["frictionloss"]) == 0.1
