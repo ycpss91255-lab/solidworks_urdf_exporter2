@@ -170,12 +170,15 @@ try {
   await shot('02_fit_spheres');
 
   // --- add to a hull instead of replacing the mesh -------------------------
-  await page.select('#li_coll .cl-combine', 'add');
-  assert.ok(await waitFor(async () =>
-    (await entry())?.combine === 'add'
-    && await page.$eval('#li_coll .cl-mode', el => !el.disabled)),
-  'Add must be saved and enable the collision source selector');
-  await page.select('#li_coll .cl-mode', 'hull');
+  // A save refresh can redraw the panel between Puppeteer's lookup and
+  // dispatch. Look up and change each selector in the same browser task.
+  await setValue('#li_coll .cl-combine', 'add');
+  assert.ok(
+    await waitFor(async () => (await entry())?.combine === 'add'
+      && await page.$eval('#li_coll .cl-mode', el => !el.disabled)),
+    'Add must be saved and enable the collision source selector',
+  );
+  await setValue('#li_coll .cl-mode', 'hull');
   check('combine add + hull source saved', await waitFor(async () => {
     const e = await entry();
     return e?.mode === 'hull' && e?.combine === 'add';
