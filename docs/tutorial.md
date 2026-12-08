@@ -326,8 +326,16 @@ A parent link whose main component is the whole instance becomes the
 module's root and keeps its own name and joint. In other cases the module
 attaches with a fixed joint. The joint uses the module root's coordinate system,
 the first `mount_link*` coordinate system if the root has none, or the instance
-origin if neither datum exists. A parent with only nested annotations gets a
-`base_link` root.
+origin if neither datum exists.
+
+With the default `sw2urdf_config: auto`, a parent with no annotation of its
+own can now use the payload reconstruction route if its children carry
+annotations. The exporter composes those annotations under a generated
+`base_link` before trying reconstruction from reference geometry.
+
+`sw2urdf_config: sw2urdf_compat` reproduces the add-in's output for the parent
+assembly and requires an embedded annotation on that assembly. A graph with
+only nested annotations raises an error in this mode. Use `auto` for that graph.
 
 Include `--part-frames` in the initial extraction to collect part annotations.
 Use `sw2urdf-extract <pkg_dir> --refresh frames` to reread annotations from

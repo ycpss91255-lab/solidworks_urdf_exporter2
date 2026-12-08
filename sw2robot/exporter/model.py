@@ -6953,9 +6953,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     sw2_route = None
     if sw2_compat and not sw2_payload_xml:
         raise RuntimeError(
-            "sw2urdf_config=sw2urdf_compat needs the add-in's embedded configuration "
-            "payload, and this graph.json carries none -- re-extract the "
-            "assembly, or use 'auto' to reconstruct from the reference geometry")
+            "sw2urdf_config=sw2urdf_compat needs the add-in's embedded "
+            "configuration payload in the parent assembly. Re-extract an "
+            "annotated parent, or use 'auto' to reuse nested annotations "
+            "or reconstruct from reference geometry.")
     if sw2_mode != "off":
         payload = parse_sw2urdf_payload(sw2_payload_xml) if sw2_payload_xml else None
         payload = compose_nested_payloads(
