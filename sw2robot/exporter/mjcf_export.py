@@ -36,6 +36,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from .actuators import read_actuators
 from .ros_export import write_ros_description_package
 
 # MuJoCo geom groups the converter emits: 2 = visual (no contact), 3 =
@@ -667,6 +668,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         if not urdfs:
             raise RuntimeError(f"no URDF was written under {urdf_dir}")
         urdf_path = os.path.join(urdf_dir, urdfs[0])
+        profile = read_actuators(pkg_dir, robot_name, ET.parse(urdf_path).getroot())
 
         # 2. URDF -> MJCF, with the two things the converter can derive from
         #    that URDF on its own: each joint's back-EMF damping, and the base
@@ -678,14 +680,16 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         urdf_to_mjcf(
             urdf_path, mjcf_path, mesh_dir=asset_dir,
             floating_base=floating_base,
-            add_position_actuators=True, actuator_type=actuator,
+            add_position_actuators=profile is None, actuator_type=actuator,
             actuator_kp=actuator_kp, actuator_kv=actuator_kv,
             add_actuator_forcerange=True,
-            joint_armature=armature,
-            joint_damping="backemf" if backemf_damping else 0.0,
+            joint_armature=armature if profile is None else 0.0,
+            joint_damping="backemf" if profile is None and backemf_damping else 0.0,
             add_ground=add_ground, self_collision=self_collision,
             home=dict(home or {}), home_base_height="auto",
             convex_decompose_collision=False)
+        if profile is not None:
+            _write_actuators(mjcf_path, profile)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -703,14 +707,54 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
 
     with open(os.path.join(out_root, "README.md"), "w", encoding="utf-8") as f:
         f.write(_README.format(pkg=pkg, robot=robot_name, stem=stem,
-                               notes=_readme_notes(report)))
+                               notes=_readme_notes(report, configured=profile is not None)))
     return report
 
 
-def _readme_notes(report):
+def _write_actuators(path, profile):
+    tree = ET.parse(path)
+    root = tree.getroot()
+    if any(spec.kd for spec in profile.values()):
+        root.find("option").set("integrator", "implicitfast")
+    joints = {j.get("name"): j for body in root.iter("body") for j in body.findall("joint")}
+    actuators = root.find("actuator")
+    if actuators is None:
+        actuators = ET.SubElement(root, "actuator")
+    for name, spec in profile.items():
+        if name not in joints:
+            raise ValueError(f"actuator {name!r}: joint missing from MJCF")
+        joint = joints[name]
+        for key, value in (("armature", spec.armature), ("damping", spec.damping),
+                           ("frictionloss", spec.friction)):
+            if value is not None:
+                joint.set(key, str(value))
+        if spec.mode == "passive":
+            continue
+        tag = "motor" if spec.mode == "effort" else spec.mode
+        element = ET.SubElement(actuators, tag, name=f"{name}_act", joint=name)
+        if spec.mode == "position":
+            element.set("kp", str(spec.kp))
+            if spec.lower is not None and spec.upper is not None and spec.lower < spec.upper:
+                element.set("ctrlrange", f"{spec.lower} {spec.upper}")
+        if spec.mode in ("velocity", "position"):
+            element.set("kv", str(spec.kd))
+        if spec.mode == "velocity" and spec.velocity:
+            element.set("ctrlrange", f"{-spec.velocity} {spec.velocity}")
+        if spec.effort:
+            element.set("forcerange", f"{-spec.effort} {spec.effort}")
+            if spec.mode == "effort":
+                element.set("ctrlrange", f"{-spec.effort} {spec.effort}")
+    ET.indent(tree, space="  ")
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+
+def _readme_notes(report, *, configured=False):
     lines = []
     damping = report.get("damping") or {}
-    if damping:
+    if configured:
+        lines.append("* joint actuator modes, gains and armature from the actuator profile "
+                     "with passive damping and friction from URDF")
+    elif damping:
         # a robot built from identical servos gets one value on every joint, so
         # grouping keeps this to a line instead of a wall of joint names
         by_value = {}
