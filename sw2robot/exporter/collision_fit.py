@@ -10,6 +10,10 @@ Available fits:
     One box, cylinder or sphere fitted by scikit-robot, with automatic shape
     selection when requested.
 
+:func:`fit_multi_box`
+    One oriented box per volumetric component, expanded to cover nearby
+    lower-dimensional fragments.
+
 :func:`fit_spheres`
     A sphere set covering the mesh's SOLID, every sphere reaching at most
     about ``max_error`` past it (scikit-robot's
@@ -236,6 +240,73 @@ def fit_single_primitive(mesh, method, taken=()):
 
     name, = _unique_names(f"fit_{kind}", 1, taken)
     return Primitive(name, kind, tuple(xyz), tuple(rpy), **size)
+
+
+def fit_multi_box(mesh, taken=()):
+    """Enclose each face-connected volumetric component in an oriented box.
+
+    Assign each lower-dimensional fragment to the closest original box
+    using its nearest vertex, then expand that box along its existing axes.
+    If the entire mesh is lower-dimensional, enclose it in one thin box.
+    """
+    from scipy.spatial import QhullError
+    from trimesh.bounds import oriented_bounds
+
+    from .geometry import matrix_to_xyz_rpy
+
+    vertices = np.asarray(mesh.vertices)
+    if not len(vertices) or not np.isfinite(vertices).all():
+        raise FitError("multi-box fitting needs finite mesh vertices")
+
+    groups = []
+    leftovers = []
+    for component in mesh.split(only_watertight=False, repair=False):
+        points = np.asarray(component.vertices)
+        if np.linalg.matrix_rank(points - points[0]) < 3:
+            leftovers.append(points)
+            continue
+        try:
+            to_box, _ = oriented_bounds(component)
+            axes = to_box[:3, :3].T
+        except QhullError:
+            # Retain a box for a volumetric component even if the hull fails.
+            axes = np.eye(3)
+        groups.append((axes, [points]))
+    leftovers.extend(vertices[~mesh.referenced_vertices, None, :])
+
+    if not groups:
+        _, _, axes = np.linalg.svd(vertices - vertices.mean(axis=0), full_matrices=False)
+        # Complete the basis for inputs with fewer than three vertices.
+        axes, _ = np.linalg.qr(axes.T, mode="complete")
+        if np.linalg.det(axes) < 0:
+            axes[:, -1] *= -1
+        groups.append((axes, [vertices]))
+        leftovers.clear()
+
+    original_bounds = []
+    for axes, (points,) in groups:
+        local = points @ axes
+        original_bounds.append((local.min(axis=0), local.max(axis=0)))
+    for fragment in leftovers:
+        distances = []
+        for (axes, _), (lo, hi) in zip(groups, original_bounds):
+            local = fragment @ axes
+            outside = np.maximum(np.maximum(lo - local, local - hi), 0)
+            distances.append(np.linalg.norm(outside, axis=1).min())
+        groups[int(np.argmin(distances))][1].append(fragment)
+
+    boxes = []
+    for name, (axes, point_sets) in zip(_unique_names("fit_box", len(groups), taken), groups):
+        local = np.concatenate(point_sets) @ axes
+        lo, hi = local.min(axis=0), local.max(axis=0)
+        pose = np.eye(4)
+        pose[:3, :3] = axes
+        pose[:3, 3] = axes @ ((lo + hi) / 2)
+        xyz, rpy = matrix_to_xyz_rpy(pose)
+        # Config boxes need positive dimensions even for planar input.
+        size = tuple(float(v) for v in np.maximum(hi - lo, 1e-9))
+        boxes.append(Primitive(name, BOX, tuple(xyz), tuple(rpy), size=size))
+    return boxes
 
 
 def fit_spheres(mesh, max_error=None, count=None, prefix=DEFAULT_SPHERE_PREFIX,

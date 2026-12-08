@@ -1182,6 +1182,7 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'coll.fitCylinder': { en: "cylinder", ja: "円柱" },
     'coll.fitSphere': { en: "sphere", ja: "球体" },
     'coll.fitAuto': { en: "auto", ja: "自動" },
+    'coll.fitMultiBox': { en: "multi-box", ja: "複数のボックス" },
     'coll.fitBySegments': { en: "segments",
       ja: "セグメント数" },
     'coll.fitByError': { en: "max error",
