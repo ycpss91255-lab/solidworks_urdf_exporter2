@@ -104,6 +104,7 @@ _ROWS_JS = r"""
 
 _WAIT_LOADED = ("[...document.querySelectorAll('#log div')]"
                 ".some(d => d.textContent.includes('camera fitted'))")
+_CAD_OPTION_ENABLED = """!!document.querySelector('#treemode option[value="cad"]:enabled')"""
 
 
 async def _load(cdp, base):
@@ -111,9 +112,10 @@ async def _load(cdp, base):
     await asyncio.sleep(0.5)
     assert await cdp.until(_WAIT_LOADED, tries=240, delay=0.5), \
         "the viewer never finished loading the package"
-    # the components metadata (CAD paths) arrives on its own request
-    await cdp.until("document.querySelectorAll('#joints .joint').length > 0")
-    await asyncio.sleep(1.0)
+    # Camera fit and joint rows can precede the independent components request.
+    # Wait for CAD mode to become available so the caller can check which mode
+    # was restored without accepting the provisional expanded tree.
+    assert await cdp.until(_CAD_OPTION_ENABLED), "CAD groups never became available"
 
 
 def test_load_waits_for_cad_metadata_after_camera_fit(monkeypatch):
