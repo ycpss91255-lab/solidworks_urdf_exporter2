@@ -303,8 +303,6 @@ def test_frame_link_has_no_visual_collision_or_inertial(tmp_path):
 
 
 def test_a_frame_with_a_cjk_label_gets_a_usable_link_name():
-    """SolidWorks in Japanese calls its coordinate systems '座標系A', which
-    plain ASCII sanitizing would reduce to 'c_1'."""
     from sw2robot.exporter.model import _frame_link_name
     assert _frame_link_name("座標系A") == "ZuoBiaoXiA"
     assert _frame_link_name("座標系2") == "coord2"

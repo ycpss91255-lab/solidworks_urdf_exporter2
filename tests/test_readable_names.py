@@ -21,6 +21,7 @@ from sw2robot.exporter.urdf_writer import write_urdf
 @pytest.mark.parametrize(("raw", "expected"), [
     ("測試零件", "CeShiLingJian"),
     ("座標系A", "ZuoBiaoXiA"),
+    ("座標系2", "ZuoBiaoXi2"),
     ("立柱", "LiZhu"),
     ("leg-left", "leg_left"),
     ("1-leg", "c_1_leg"),
