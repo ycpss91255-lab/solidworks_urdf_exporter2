@@ -983,6 +983,7 @@ class RobotModel:
     lumped_links: list = field(default_factory=list)
     up_axis: str = "y"
     root_frame: str = ""
+    authored_root: bool = False
     # Graph instance paths bound to configured SW2URDF visuals.
     configured_components: set[str] = field(default_factory=set)
 
@@ -7349,6 +7350,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
                        lumped_links=lumped, up_axis=up_axis, root_frame=root_frame,
+                       authored_root=authored_name is not None,
                        configured_components=configured_components)
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --

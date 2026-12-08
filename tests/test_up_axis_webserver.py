@@ -54,12 +54,16 @@ def _post(base, path, body):
         return e.code, json.loads(e.read().decode("utf-8"))
 
 
-def _start(pkg, cfg_text):
+def _start(pkg, cfg_text, authored, named_world):
     from sw2robot.editor import webserver
     from sw2robot.exporter.export import build
-    from sw2robot.exporter.state import ComponentState, GraphState
+    from sw2robot.exporter.state import (
+        ComponentState,
+        CoordinateSystemState,
+        GraphState,
+    )
 
-    GraphState(
+    graph = GraphState(
         robot_name="demo", source_assembly="x.SLDASM",
         components=[
             ComponentState(name="base", link_name="base", world=_xlate(),
@@ -68,7 +72,16 @@ def _start(pkg, cfg_text):
             ComponentState(name="lid", link_name="lid", world=_xlate(*LID_SW),
                            sw_mass=0.2, sw_com=[0, 0, 0],
                            sw_inertia=[1, 0, 0, 1, 0, 1]),
-        ]).save(str(pkg / "graph.json"))
+        ])
+    if authored:
+        graph.coordinate_systems = [CoordinateSystemState(
+            name="Origin_global",
+            document_from_frame=_pose([0, 0, 0], [-np.pi / 2, 0, 0]).flatten().tolist())]
+    if named_world:
+        graph.coordinate_systems.append(CoordinateSystemState(
+            name="mount_world",
+            document_from_frame=_pose([0, 0.1, 0], [0, 0, np.pi / 2]).flatten().tolist()))
+    graph.save(str(pkg / "graph.json"))
     cfg = pkg / "demo.joints.yaml"
     cfg.write_text(cfg_text, encoding="utf-8")
     build(str(pkg), config_path=str(cfg), check_geometry=False)
@@ -86,10 +99,10 @@ def editor(tmp_path):
     from sw2robot.editor import webserver
     started = []
 
-    def start(cfg_text):
+    def start(cfg_text, *, authored=False, named_world=False):
         pkg = tmp_path / "pkg"
         pkg.mkdir()
-        httpd, base = _start(pkg, cfg_text)
+        httpd, base = _start(pkg, cfg_text, authored, named_world)
         started.append(httpd)
         return base, pkg
 
@@ -142,7 +155,9 @@ def test_root_pose_reports_the_default_up_axis(editor):
                         "  - parent: base\n"
                         "    child: lid\n"
                         "    type: fixed\n")
-    assert _get_json(base, "/api/root_pose")["up_axis"] == "y"
+    result = _get_json(base, "/api/root_pose")
+    assert result["up_axis"] == "y"
+    assert result["mapping"] == "URDF X = CAD +X, Y = CAD +Y, Z = CAD +Z (assembly axes)"
 
 
 def test_set_root_pose_keeps_up_axis(editor):
@@ -156,6 +171,8 @@ def test_set_root_pose_keeps_up_axis(editor):
     # Z-up first (lid at (0.3, -0.2, 0.5)), then yaw +90 about that +Z
     xyz, _rpy = _served_joint(base, "lid")
     np.testing.assert_allclose(xyz, [-0.2, -0.3, 0.5], atol=1e-5)
+    mapping = _get_json(base, "/api/root_pose")["mapping"]
+    assert mapping == "URDF X = CAD -Z, Y = CAD -X, Z = CAD +Y (up_axis: z)"
 
 
 def test_set_root_pose_absolute_keeps_up_axis_y(editor):
@@ -184,3 +201,33 @@ def test_set_base_keeps_up_axis_and_the_new_root_comes_out_z_up(editor):
     xyz, rpy = _served_joint(base, "base")
     np.testing.assert_allclose(_pose(xyz, rpy)[:3, 3], [-0.3, 0.2, -0.5],
                                atol=1e-5)
+
+
+def test_root_panel_reports_the_authored_frame_over_configured_up_axis(editor):
+    base, pkg = editor(CFG.format(up="z"), authored=True)
+    result = _get_json(base, "/api/root_pose")
+    assert result["up_axis"] == "y"
+    assert "authored base frame 'Origin_global'" in result["mapping"]
+    assert "URDF X = CAD +X, Y = CAD -Z, Z = CAD +Y" in result["mapping"]
+    assert not result["editable"]
+    code, _ = _post(base, "/api/set_root_pose", {"rpy": [0, 0, 1]})
+    assert code == 400
+    assert "root_rpy" not in _cfg(pkg)
+
+
+@pytest.mark.parametrize("world, named_world, expected_up, mapping", [
+    ("true", False, "z", "world link; URDF X = CAD +X, Y = CAD -Z, Z = CAD +Y"),
+    ("mount_world", True, "y", "authored world frame 'mount_world'; "
+                               "URDF X = CAD +Y, Y = CAD -X, Z = CAD +Z"),
+])
+def test_root_panel_reports_and_locks_the_exported_world_frame(
+        editor, world, named_world, expected_up, mapping):
+    base, pkg = editor(CFG.format(up="z") + f"world_link: {world}\n",
+                       named_world=named_world)
+    result = _get_json(base, "/api/root_pose")
+    assert result["mapping"] == mapping
+    assert result["up_axis"] == expected_up
+    assert result["editable"] is False
+    code, _ = _post(base, "/api/set_root_pose", {"rpy": [0, 0, 1]})
+    assert code == 400
+    assert "root_rpy" not in _cfg(pkg)
