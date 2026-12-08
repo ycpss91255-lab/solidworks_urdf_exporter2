@@ -60,6 +60,9 @@ MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
               17: "SLOT", 18: "PATH", 19: "HINGE", 20: "LOCK"}
 CONCENTRIC = 1
 LOCK = 20
+# Two parts whose distances to 'Origin_global' differ by no more than this are a
+# tie, so neither is taken as the base from the SW2URDF marker.
+SW2URDF_BASE_TIE_TOLERANCE = 1e-5
 
 
 def safe_name(raw):
@@ -79,8 +82,27 @@ def _ascii_name(raw):
     return s
 
 
-def unique_name(base, used, *, case_sensitive=False):
-    """Allocate and reserve a name in traversal order."""
+def unique_name(base, used, *, case_sensitive=True):
+    """Allocate and reserve a name in traversal order.
+
+    Parameters
+    ----------
+    base : str
+        The name to use when it is still free.
+    used : set of str
+        Names (or case-folded names) already taken; the allocated name is
+        added to it.
+    case_sensitive : bool, optional
+        Compare names as written (the default, so ``Arm_1`` and ``arm_1``
+        are distinct link names).  ``False`` compares them case-folded; use
+        it only for names that become file names, which collide on a
+        case-insensitive file system such as Windows'.
+
+    Returns
+    -------
+    str
+        ``base``, or ``base_2``, ``base_3`` ... for the first free one.
+    """
     def key(name):
         return name if case_sensitive else name.casefold()
 
@@ -989,14 +1011,52 @@ class RobotModel:
     configured_components: set[str] = field(default_factory=set)
 
 
+_NOTED_SHADOWED_LEGACY_KEYS = set()
+
+
 def legacy_link_aliases(comps):
-    """Map unambiguous old link keys to their components."""
-    current = {name for c in comps for name in (c.name, c.link_name)}
+    """Map old ASCII-only link keys of non-ASCII parts to their components.
+
+    Before non-ASCII names were transliterated, ``座標系1-3`` became
+    ``c_1_3``.  Such old keys keep resolving to their part.  Parts named in
+    ASCII have no alias: their link name never changed.
+
+    An old key that is also the current name of another part cannot be an
+    alias -- the current name wins -- and a note says so once, so a config
+    written before the change does not silently land on the other part.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The components, in extraction order (the order old suffixes were
+        allocated in).
+
+    Returns
+    -------
+    dict
+        ``{old key: Component}`` for the unambiguous old keys.
+    """
+    current = {}
+    for c in comps:
+        for name in (c.name, c.link_name):
+            current.setdefault(name, c)
     used, aliases = set(), {}
     for comp in comps:
         old = unique_name(legacy_safe_name(comp.name), used, case_sensitive=True)
-        if old not in current:
+        if old == comp.link_name or str(comp.name).isascii():
+            continue
+        owner = current.get(old)
+        if owner is None:
             aliases[old] = comp
+        elif owner is not comp:
+            key = (old, comp.name, owner.name)
+            if key not in _NOTED_SHADOWED_LEGACY_KEYS:
+                _NOTED_SHADOWED_LEGACY_KEYS.add(key)
+                print(f"note: '{old}' was the old link name of part "
+                      f"'{comp.name}' (now '{comp.link_name}'), but it is "
+                      f"now the link name of part '{owner.name}'; a config "
+                      f"key '{old}' refers to '{owner.name}'.  Use "
+                      f"'{comp.link_name}' for '{comp.name}'.")
     return aliases
 
 
@@ -1223,12 +1283,12 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
     return hits[0]
 
 
-def _resolve_row_end(comps, ref):
+def _resolve_row_end(comps, ref, aliases):
     """``(Name2 candidates, expanded)`` for one end of a joint row."""
     members = _expanded_members(comps, ref)
     if members:
         return members, True
-    name = _match_component(comps, ref) or _collapsed_anchor_for(comps, ref)
+    name = _match_component(comps, ref, aliases) or _collapsed_anchor_for(comps, ref)
     return ([name] if name else []), False
 
 
@@ -1299,8 +1359,8 @@ def resolve_directed(comps, joints_cfg, adjacency=None):
             # with an axis
             movable = (j.get("type", "fixed") in _MOVABLE_TYPES
                        and j.get("axis_dir") is None)
-            p_cands, p_exp = _resolve_row_end(comps, pa)
-            c_cands, c_exp = _resolve_row_end(comps, ca)
+            p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
+            c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
             if p_exp:
                 np_ = _bind_expanded(p_cands, c_cands, adjacency, movable,
                                      pa, ca) or np_
@@ -1787,7 +1847,7 @@ def extract_components(doc, exclude=None, progress=None,
             dof = ct.GetRemainingDOFs()[0]
         except Exception:
             dof = None
-        ln = unique_name(safe_name(name), used)
+        ln = unique_name(safe_name(name), used, case_sensitive=False)
         if progress:
             progress(ln)
         cfg = safe_prop(ct, "ReferencedConfiguration") or None
@@ -2368,6 +2428,11 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
         for c in comps:        # exact match wins (UI sends full link names)
             if h == c.name.lower() or h == c.link_name.lower():
                 return c
+        # an old ASCII-only key of a non-ASCII part, before any substring match
+        aliases = legacy_link_aliases(comps)
+        if base_hint in aliases:
+            _note_legacy_link(aliases[base_hint], base_hint)
+            return aliases[base_hint]
         # a sub-assembly the normal build keeps whole, expanded here (a build
         # variant's source model): root at the part it is fixed by, so the
         # root frame is the normal build's -- not its first part by name
@@ -5669,10 +5734,11 @@ def capture_deep_worlds(doc, colors_out=None):
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
     the AS-POSED state, so flexible sub-assembly instances keep their own
-    internal poses; hidden parts (stowed mechanism states, reference
-    bodies) keep their links and mates at build but lose their visual,
-    collision and inertial (frame-only links, #47). If provided, colors_out
-    receives each nested occurrence's component-level RGBA or None."""
+    internal poses. If provided, colors_out receives each nested occurrence's
+    component-level RGBA or None. Hidden components are omitted by default, like
+    SolidWorks omits them from rendering, except a hidden part a visible
+    part's only joint hangs on: that one is kept as a frame-only link (see
+    :func:`_hidden_anchors`)."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
@@ -5690,8 +5756,7 @@ def capture_deep_worlds(doc, colors_out=None):
             continue
         out[name] = [float(x) for x in world.flatten()]
     if hidden:
-        print(f"      {len(hidden)} HIDDEN components recorded "
-              f"(kept as frame-only links at build)")
+        print(f"      {len(hidden)} HIDDEN components recorded")
     return out, hidden
 
 
@@ -6205,28 +6270,181 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
     return ordered + extra, replaced
 
 
+def _hidden_support_path(start, moving_side, hidden, neighbors, held):
+    """Hidden parts linking ``start`` to the part that holds it, or None.
+
+    Walks breadth-first from ``start`` through hidden parts only, never
+    through ``moving_side``, until it reaches a fixed or grounded part or a
+    visible part other than ``moving_side``.
+
+    Parameters
+    ----------
+    start : str
+        The hidden part the joint hangs from.
+    moving_side : str
+        The visible part that moves on ``start``.
+    hidden : set of str
+        Hidden part names.
+    neighbors : dict
+        Part name -> set of part names it shares a mate with.
+    held : set of str
+        Fixed or grounded part names.
+
+    Returns
+    -------
+    list of str or None
+        The hidden parts on the shortest such chain, ``start`` included, or
+        None when nothing holds ``start``.
+    """
+    previous = {start: None}
+    queue = [start]
+    for node in queue:
+        if node in held or (node != start and node not in hidden):
+            chain = []
+            while node is not None:
+                if node in hidden:
+                    chain.append(node)
+                node = previous[node]
+            return chain
+        for other in sorted(neighbors.get(node, ())):
+            if other == moving_side or other in previous:
+                continue
+            previous[other] = node
+            queue.append(other)
+    return None
+
+
+def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
+                    min_radius=None, hardware=None, fasteners=None,
+                    turning=(), weld_fasteners=False):
+    """Hidden parts to keep as frame-only links because a joint hangs on them.
+
+    A hidden part H is kept when all of these hold:
+
+    - H has a moving mate to a visible part V: a limit mate, or a mate edge
+      that classifies as movable the way the build classifies it (strict
+      mode inside sub-assemblies, and fastener welding / bearing evidence);
+    - V is not fixed or grounded, and V has no moving mate (limit mate or
+      movable edge) to another visible part, so without H it would lose its
+      joint;
+    - H is held by the rest: it is fixed or grounded, or a chain of hidden
+      parts (not through V) reaches a fixed or grounded part or another
+      visible part.  The hidden parts on that chain are kept too.
+
+    Parameters
+    ----------
+    graph : GraphState or SubGraph
+        Components, mate edges, ground and limit joints of one assembly level.
+    names : set of str
+        Component names taking part in the build at this level.
+    hidden : set of str
+        Hidden component names at this level.
+    use_limit_joints : bool
+        Whether limit mates count as moving mates.
+    strict : bool
+        Classify edges in strict mode (sub-assembly internals).
+    min_radius : float or None
+        Fastener radius cut-off for strict mode.
+    hardware : set of str or None
+        Fastener children of a sub-assembly, for the bearing evidence.
+    fasteners : tuple or None
+        ``(extra, keep)`` fastener rule for :func:`is_fastener_part`.
+    turning : collection of frozenset
+        Pairs a placed instance shows turning (strict mode only).
+    weld_fasteners : bool
+        Whether the build welds edges touching a fastener part fixed.
+
+    Returns
+    -------
+    set of str
+        Hidden part names to keep as frame-only links.
+    """
+    hidden = hidden & names
+    if not hidden:
+        return set()
+
+    visible = names - hidden
+    held = (set(graph.ground)
+            | {cs.name for cs in graph.components if cs.fixed}) & names
+    welded = set()
+    if weld_fasteners and fasteners is not None:
+        welded = _hardware_names(graph, fasteners) & names
+
+    def movable(edge):
+        rec = _edge_rec(edge)
+        if strict:
+            rec["strict"] = True
+            rec["strict_min_radius"] = min_radius
+            _bearing_evidence(rec, frozenset((edge.a, edge.b)), hardware,
+                              fasteners, turning)
+        if welded & {edge.a, edge.b}:
+            rec["fastener"] = True
+        return classify_edge_auto(rec)[0] in _MOVABLE_TYPES
+
+    neighbors = {}
+    moving = set()
+    if use_limit_joints:
+        for limit in getattr(graph, "limit_joints", None) or []:
+            if limit.a in names and limit.b in names and limit.a != limit.b:
+                moving.add((limit.a, limit.b))
+                moving.add((limit.b, limit.a))
+    for edge in graph.edges:
+        if edge.a not in names or edge.b not in names or edge.a == edge.b:
+            continue
+        neighbors.setdefault(edge.a, set()).add(edge.b)
+        neighbors.setdefault(edge.b, set()).add(edge.a)
+        if (edge.a, edge.b) in moving:
+            continue
+        if edge.a in hidden and edge.b in hidden:
+            continue
+        if movable(edge):
+            moving.add((edge.a, edge.b))
+            moving.add((edge.b, edge.a))
+
+    moves_visibly = {a for a, b in moving if a in visible and b in visible}
+    anchors = set()
+    for h, v in sorted(moving):
+        if h not in hidden or v not in visible:
+            continue
+        if v in held or v in moves_visibly:
+            continue
+        chain = _hidden_support_path(h, v, hidden, neighbors, held)
+        if chain:
+            anchors.update(chain)
+    return anchors
+
+
 def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
-               fasteners=(None, None), force_expand=None,
-               base_held_out=None):
+               fasteners=(None, None), force_expand=None, base_held_out=None,
+               *, weld_fasteners=True, keep_hidden=False):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`; ``force_expand`` names instances, by
     exact instance path, that are expanded whatever they contain).  ``use_limit_joints`` turns the
     LimitDistance/LimitAngle mates -- top-level and inside expanded
     sub-assemblies -- into the slider/hinge on their edge.  ``fasteners``
-    is passed to :func:`observed_turning_pairs`.  ``base_held_out``
-    collects limit mates whose excluded side no mate holds (see
-    :func:`_attach_limit_joints`)."""
+    is passed to :func:`observed_turning_pairs`.  ``weld_fasteners`` says
+    whether the build welds fastener mates fixed, which decides whether a
+    hidden fastener can anchor a joint (see :func:`_hidden_anchors`).
+    ``keep_hidden`` retains all hidden components as frame-only links.
+    ``base_held_out`` collects limit mates whose excluded side no mate holds
+    (see :func:`_attach_limit_joints`)."""
     exclude = [e.lower() for e in (exclude or [])]
-    hidden = set(getattr(graph, "hidden", None) or [])
+    included = [cs for cs in graph.components
+                if not _excluded(cs.name, cs.link_name, exclude)]
+    names = {cs.name for cs in included}
+    hidden = names.intersection(getattr(graph, "hidden", None) or [])
+    anchors = hidden if keep_hidden else _hidden_anchors(
+        graph, names, hidden, use_limit_joints, fasteners=fasteners,
+        weld_fasteners=weld_fasteners)
     if hidden:
-        print(f"      excluding meshes of {len(hidden)} hidden components "
-              "(kept as frame-only links)")
+        print(f"      excluding {len(hidden - anchors)} hidden top-level components, "
+              f"keeping {len(anchors)} as frame-only links")
     comps = []
-    for cs in graph.components:
-        if _excluded(cs.name, cs.link_name, exclude):
+    for cs in included:
+        if cs.name in hidden and cs.name not in anchors:
             continue
         comps.append(Component(
             name=cs.name, link_name=cs.link_name, part_path=cs.part_path,
@@ -6240,10 +6458,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
             mass_only=getattr(cs, "mass_only", False),
-            # hidden (not suppressed) parts stay as geometry-free frame-only links so
-            # the joints through their mates are built (#47); suppressed parts never
-            # reach the graph.  Whether this should be the default is still open.
-            frame_only=cs.name in hidden,
+            frame_only=cs.name in anchors,
             configuration=getattr(cs, "configuration", None)))
     names = {c.name for c in comps}
     adjacency = {}
@@ -6263,7 +6478,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
         force_no_expand=force_no_expand, min_radius=strict_min_radius_cfg,
         use_limit_joints=use_limit_joints, limit_specs=limit_specs,
-        fasteners=fasteners, force_expand=force_expand)
+        fasteners=fasteners, force_expand=force_expand,
+        weld_fasteners=weld_fasteners, keep_hidden=keep_hidden)
     if exclude:
         # Apply `exclude` AGAIN after expansion: the filter at the top of this
         # function only sees top-level graph.components, so a part excluded from
@@ -6567,13 +6783,20 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
 
 def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 min_radius=None, use_limit_joints=True, limit_specs=None,
-                turning=None, fasteners=None, deep_colors=None):
+                turning=None, fasteners=None, deep_colors=None,
+                *, weld_fasteners=True, keep_hidden=False):
     T = inst.world
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
     deep = deep or {}
     deep_colors = deep_colors or {}
     hidden = hidden or set()
+    names = {cs.name for cs in sub.components}
+    local_hidden = {name for name in names if f"{inst.name}/{name}" in hidden}
+    anchors = local_hidden if keep_hidden else _hidden_anchors(
+        sub, names, local_hidden, use_limit_joints, strict=True,
+        min_radius=min_radius, hardware=hardware, fasteners=fasteners,
+        turning=turning, weld_fasteners=weld_fasteners)
     print(f"      expanding sub-assembly '{inst.name}' "
           f"({len(sub.components)} children)")
     used_links = {c.link_name for c in comps}
@@ -6581,6 +6804,8 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     flexible = 0
     for cs in sub.components:
         gname = f"{inst.name}/{cs.name}"
+        if gname in hidden and cs.name not in anchors:
+            continue
         ln = safe_name(f"{inst.link_name}__{cs.link_name}")
         base, i = ln, 1
         while ln in used_links:
@@ -6614,10 +6839,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             sw_mass_overridden=getattr(cs, "sw_mass_overridden", False),
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
-            # hidden (not suppressed) parts stay as geometry-free frame-only links so
-            # the joints through their mates are built (#47); suppressed parts never
-            # reach the graph.  Whether this should be the default is still open.
-            frame_only=gname in hidden or inst.frame_only,
+            frame_only=cs.name in anchors or inst.frame_only,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
         if children[-1].sub_anchor:
             children[-1].frame_anchor_of = (inst.name,) + (
@@ -6751,7 +6973,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                           expand=None, no_expand=None,
                           force_no_expand=None, min_radius=None,
                           use_limit_joints=True, limit_specs=None,
-                          fasteners=(None, None), force_expand=None):
+                          fasteners=(None, None), force_expand=None,
+                          *, weld_fasteners=True, keep_hidden=False):
     """Expand instances whose internals move.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
 
@@ -6775,6 +6998,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     empty_noted = set()
 
     def want(inst):
+        if inst.frame_only and not keep_hidden:
+            return False
         nm = inst.name.lower()
         if nm in force_expand and subs.get(inst.part_path) is not None:
             return True
@@ -6812,7 +7037,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             deep=deep, hidden=hidden, min_radius=min_radius,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
-            deep_colors=deep_colors)
+            deep_colors=deep_colors, weld_fasteners=weld_fasteners,
+            keep_hidden=keep_hidden)
 
 
 # ====================================================================
@@ -7090,9 +7316,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         strict_min_radius_cfg=(config.get("strict_min_radius")
                                if config else None),
         force_no_expand=sw2_force_no_expand,
-        force_expand=sw2_force_expand,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
-        base_held_out=base_held)
+        force_expand=sw2_force_expand, base_held_out=base_held,
+        weld_fasteners=weld, keep_hidden=bool((config or {}).get("keep_hidden", False)))
 
     if sw2cfg is not None and sw2_link_names is not None:
         # links the configuration defines by a coordinate system alone
@@ -7229,7 +7455,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         print("      SW2URDF config: using directed revolute tree "
               f"({len(directed)} joints)")
     base_hint = base_hint or getattr(graph, "base", None)
-    if not base_hint and sw2_marker and sw2cfg is None:
+    if not base_hint and sw2_mode != "off" and sw2_marker and sw2cfg is None:
         fixed_components = [c for c in comps if c.fixed]
         if len(fixed_components) == 1:
             base_hint = fixed_components[0].name
@@ -7241,7 +7467,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 distances = sorted((np.linalg.norm(c.world[:3, 3] - point), c.name)
                                    for c in comps)
                 if distances and (len(distances) == 1
-                                  or distances[1][0] - distances[0][0] > 1e-5):
+                                  or distances[1][0] - distances[0][0]
+                                      > SW2URDF_BASE_TIE_TOLERANCE):
                     base_hint = distances[0][1]
         if base_hint:
             print(f"      base from SW2URDF marker: {base_hint} (authored tree not used)")

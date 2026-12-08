@@ -33,7 +33,9 @@ base component's origin. The default is ``up_axis: y``. Opt in with
 For an assembly-aligned root, ``root_rpy`` (radians) applies after this
 conversion, followed by ``root_xyz`` and ``root_z_offset`` (metres in the rotated
 frame). The exporter warns when these settings would modify an authored frame.
-URDF and ROS 2 xacro use the same root pose.
+URDF and ROS 2 xacro use the same root pose. Set ``keep_hidden: true``
+to export all hidden components as frame-only links. By default, only hidden
+components needed to support joints on visible parts are retained.
 
 Rename links / joints in the emitted URDF (the web editor writes these when you
 rename in the viewer).  Keyed by the COMPONENT link name / the ``parent__child``

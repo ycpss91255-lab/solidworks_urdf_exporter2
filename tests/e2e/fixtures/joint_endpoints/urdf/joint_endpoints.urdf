@@ -24,4 +24,3 @@
     <limit lower="-1.003" upper="0.4" effort="1" velocity="1"/>
   </joint>
 </robot>
-
