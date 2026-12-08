@@ -310,7 +310,7 @@ recentre the orbit on it, or **`c`** for a full view reset.
 | `0` / `Home` | reset **pose** (all joints to 0) |
 | `c` | reset the **view** (pose, iso camera, orbit back on the model) |
 | `v` | **recentre** the orbit on the focused link (or model), keeping your angle/zoom |
-| `Space` | open the view orientation menu at the pointer when it is over the viewer |
+| `Space` or right-click | open the view orientation menu at the pointer when it is over the viewer |
 | `Esc` | close the view orientation menu, clear selection, or cancel the current mode |
 | `click` · `dbl-click` · `Shift+drag` | select · **focus** (orbit around it + jump to its tree row) · box-select a range |
 | mouse | left-drag orbit · right-drag pan · wheel zoom (dollies right inside the model) |
@@ -512,6 +512,13 @@ python -m sw2robot.exporter.export path/to/assembly.sldasm -o output --isaac --w
 # the ROS package can carry the same glb visuals
 python -m sw2robot.exporter.export path/to/assembly.sldasm -o output --ros-pkg --visual-format glb
 ```
+
+For a ROS package with OBJ meshes and companion MTL colour files, use
+`--visual-format obj` and/or `--collision-format obj` with either
+`sw2robot.exporter.export` or `sw2robot.exporter.build` and `--ros-pkg` or
+`--ros2`. The defaults are DAE for visuals and STL for collisions. Choose
+OBJ for consumers such as MuJoCo or Drake that read OBJ, DAE for the usual
+ROS visual workflow, or GLB when the consumer supports glTF PBR materials.
 
 The `.glb` vertices are in the link frame, Z up, which trimesh-based loaders
 (scikit-robot, and Isaac Sim through its URDF-to-USD conversion) take as they
