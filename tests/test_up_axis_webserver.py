@@ -163,6 +163,8 @@ def test_set_root_pose_keeps_up_axis(editor):
     # Z-up first (lid at (0.3, -0.2, 0.5)), then yaw +90 about that +Z
     xyz, _rpy = _served_joint(base, "lid")
     np.testing.assert_allclose(xyz, [-0.2, -0.3, 0.5], atol=1e-5)
+    mapping = _get_json(base, "/api/root_pose")["mapping"]
+    assert mapping == "URDF X = CAD -Z, Y = CAD -X, Z = CAD +Y (up_axis: z)"
 
 
 def test_set_root_pose_absolute_keeps_up_axis_y(editor):

@@ -836,6 +836,16 @@ def _um_rename(state, kind, old, new):
 # 📋 paste-a-full-path.  Both hand the server a real path; no indexing, no walk.
 
 
+def _root_frame_metadata(pkg_dir, urdf_rel):
+    """Read the mapping recorded by the build that produced this URDF."""
+    try:
+        with open(os.path.join(pkg_dir, urdf_rel) + ".root-frame.json", encoding="utf-8") as f:
+            metadata = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
 def _read_root_pose(txt):
     """Current root_rpy / root_xyz / root_z_offset from joints.yaml text."""
     import re
@@ -4913,13 +4923,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
                 txt = open(yml, encoding="utf-8").read() \
                     if os.path.exists(yml) else ""
-                rpy, xyz, z0 = _read_root_pose(txt)
+                meta = _root_frame_metadata(cls.pkg_dir, cls.urdf_rel)
+                editable = meta.get("editable", True)
+                rpy, xyz, z0 = _read_root_pose(txt) if editable else ([0] * 3, [0] * 3, 0)
                 xyz = [xyz[0], xyz[1], xyz[2] + z0]
                 m = re.search(r"(?m)^base:\s*(\S+)", txt)
                 up = re.search(r"(?m)^up_axis:[ \t]*(\S+)", txt)
                 return self._send_json({"rpy": rpy, "xyz": xyz,
                                         "base": m.group(1) if m else None,
-                                        "up_axis": up.group(1).lower() if up else "z"})
+                                        "mapping": meta.get("mapping"),
+                                        "editable": editable,
+                                        "up_axis": meta.get("up_axis", up.group(1).lower() if up else "y")})
             if path == "/api/mirror_attach_suggest":
                 # Where the mirrored limb's mount ALREADY is, so the panel can
                 # offer it rather than making the user find the far side's
@@ -6088,6 +6102,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(n) or b"{}")
                 if not cls.pkg_dir:
                     return self._send_json({"error": "no package open"}, 400)
+                if not _root_frame_metadata(cls.pkg_dir, cls.urdf_rel).get("editable", True):
+                    return self._send_json(
+                        {"error": "The exported root frame is fixed by the model."}, 400)
                 name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
                 yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
                 if not os.path.exists(yml):
