@@ -116,6 +116,30 @@ async def _load(cdp, base):
     await asyncio.sleep(1.0)
 
 
+def test_load_waits_for_cad_metadata_after_camera_fit(monkeypatch):
+    elapsed = 0.0
+    metadata_arrives_at = 3.0
+
+    async def advance_clock(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    class Reload(_Cdp):
+        async def call(self, method, **params):
+            assert method == "Page.navigate"
+
+        async def eval(self, expr):
+            if expr == _WAIT_LOADED or expr == "document.querySelectorAll('#joints .joint').length > 0":
+                return True
+            if "option" in expr and "cad" in expr:
+                return elapsed >= metadata_arrives_at
+            raise AssertionError(f"unexpected browser query: {expr}")
+
+    monkeypatch.setattr(asyncio, "sleep", advance_clock)
+    asyncio.run(_load(Reload(None), "http://127.0.0.1"))
+    assert elapsed >= metadata_arrives_at, "load returned with the temporary expanded tree"
+
+
 async def _set_mode(cdp, mode):
     ok = await cdp.eval(
         "(() => { const s = document.getElementById('treemode');"
