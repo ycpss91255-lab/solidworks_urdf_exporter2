@@ -248,6 +248,7 @@ def test_editor_does_not_flag_a_link_whose_mass_came_from_its_mirror_source():
     import json
     import os
     import tempfile
+    from pathlib import Path
 
     from sw2robot.editor.webserver import _default_mass_links
     from sw2robot.exporter.model import Component, _component_states
@@ -267,6 +268,15 @@ def test_editor_does_not_flag_a_link_whose_mass_came_from_its_mirror_source():
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "graph.json"), "w", encoding="utf-8") as f:
             json.dump(json.loads(graph.model_dump_json()), f)
+        urdf = Path(d) / "urdf" / "r.urdf"
+        urdf.parent.mkdir()
+        urdf.write_text(
+            '<robot name="r">'
+            '<link name="mirrored"><inertial><mass value="1"/></inertial></link>'
+            '<link name="plain"><inertial><mass value="1"/></inertial></link>'
+            '</robot>',
+            encoding="utf-8",
+        )
         flagged = _default_mass_links(d, "urdf/r.urdf")
     assert flagged == {"plain"}
 

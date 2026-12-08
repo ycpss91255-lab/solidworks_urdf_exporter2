@@ -1538,8 +1538,9 @@ def _default_mass_links(pkg_dir, urdf_rel):
 
     A part with no material assigned still gets a mass from SolidWorks' default
     density (~1000 kg/m^3), which then flows into the URDF labelled as an exact
-    value -- a silent error.  A link is flagged when its material is unset OR its
-    density is the SW default, UNLESS the user has resolved it: a per-link mass
+    value -- a silent error. A link with an inertial in the built URDF is flagged
+    when its material is unset OR its density is the SW default, UNLESS the user
+    has resolved it: a per-link mass
     (`masses:`) or density (`densities:`) override, a manual SolidWorks mass
     override (``sw_mass_overridden``), or an explicit acknowledgement
     (`mass_reviewed:`).  A mirror copy that already took its source part's mass
@@ -1561,13 +1562,26 @@ def _default_mass_links(pkg_dir, urdf_rel):
         return set()
     name = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, name + ".joints.yaml")
+    yml_txt = ""
     cfg = {}
     if os.path.exists(yml):
         import yaml as _yaml
         try:
-            cfg = _yaml.safe_load(open(yml, encoding="utf-8").read()) or {}
+            with open(yml, encoding="utf-8") as f:
+                yml_txt = f.read()
+            cfg = _yaml.safe_load(yml_txt) or {}
         except Exception:
+            yml_txt = ""
             cfg = {}
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.parse(os.path.join(pkg_dir, urdf_rel)).getroot()
+    except (OSError, ET.ParseError):
+        return set()
+    inverse = _link_names_inverse(yml_txt, pkg_dir)
+    inertial_links = {inverse.get(link.get("name"), link.get("name"))
+                      for link in root.findall("link")
+                      if link.find("inertial") is not None}
     densities = cfg.get("densities") if isinstance(cfg.get("densities"), dict) else {}
     masses = cfg.get("masses") if isinstance(cfg.get("masses"), dict) else {}
     reviewed = set(cfg.get("mass_reviewed") or [])
@@ -1606,7 +1620,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
 
     flagged = set()
     for c in gs.components:
-        if _resolved(c):
+        if c.link_name not in inertial_links or _resolved(c):
             continue
         if _default_mass(c):
             flagged.add(c.link_name)
