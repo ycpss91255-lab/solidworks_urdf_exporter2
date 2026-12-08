@@ -1,6 +1,7 @@
 """Regression coverage for package-local build settings."""
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from sw2robot.exporter import export
@@ -14,7 +15,8 @@ def test_external_config_is_packaged(tmp_path, monkeypatch, entry_point):
     GraphState(
         robot_name="demo",
         source_assembly="demo.SLDASM",
-        components=[ComponentState(name="base", link_name="base", fixed=True)],
+        components=[ComponentState(name="base", link_name="base", fixed=True,
+                                   world=np.eye(4).ravel().tolist())],
     ).save(str(package / "graph.json"))
     config = tmp_path / "custom.yaml"
     contents = b"# Keep this comment\nbase: base\ncoordinate_system_links: off\n"
