@@ -190,14 +190,23 @@ def test_sw_mass_overridden_reads_override_flags():
 
 # -------------------------------------------- default-mass detection (Part B)
 
-def _write_pkg(tmp_path, comp_states, cfg):
+def _write_pkg(tmp_path, comp_states, cfg, *, subassemblies=None):
     from sw2robot.exporter.state import GraphState
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     GraphState(robot_name="demo", source_assembly="x.SLDASM",
-               components=comp_states).save(str(pkg / "graph.json"))
-    if cfg is not None:
-        (pkg / "demo.joints.yaml").write_text(yaml.safe_dump(cfg))
+               components=comp_states,
+               subassemblies=subassemblies or {}).save(str(pkg / "graph.json"))
+    (pkg / "demo.joints.yaml").write_text(yaml.safe_dump(cfg))
+    (pkg / "urdf").mkdir()
+    robot = ET.Element("robot", name="demo")
+    for comp in comp_states:
+        name = cfg.get("link_names", {}).get(comp.link_name, comp.link_name)
+        if comp.link_name == cfg.get("base"):
+            name = cfg.get("root_link_name", "base_link")
+        link = ET.SubElement(robot, "link", name=name)
+        ET.SubElement(ET.SubElement(link, "inertial"), "mass", value="1")
+    ET.ElementTree(robot).write(pkg / "urdf" / "demo.urdf")
     return pkg
 
 
@@ -218,7 +227,11 @@ def test_default_mass_links_flags_unset_and_default_density(tmp_path):
         ComponentState(name="Water", link_name="water", world=_eye(),
                        material="Water", density=1000.0),
     ]
-    pkg = _write_pkg(tmp_path, comps, {"base": "base"})
+    pkg = _write_pkg(tmp_path, comps, {
+        "base": "nomat",
+        "root_link_name": "robot_root",
+        "link_names": {"defdens": "renamed_link"},
+    })
     flagged = _default_mass_links(str(pkg), "urdf/demo.urdf")
     assert flagged == {"nomat", "defdens", "water"}
 
@@ -251,7 +264,7 @@ def test_default_mass_links_judges_subassembly_links_by_their_parts(tmp_path):
     """A collapsed sub-assembly link has no material of its own; its SolidWorks
     mass is the sum of its parts', so only a material-less part inside flags it."""
     from sw2robot.editor.webserver import _default_mass_links
-    from sw2robot.exporter.state import ComponentState, GraphState, SubGraph
+    from sw2robot.exporter.state import ComponentState, SubGraph
 
     def part(name, **kw):
         return ComponentState(name=name, link_name=name.lower(), world=_eye(), **kw)
@@ -283,10 +296,7 @@ def test_default_mass_links_judges_subassembly_links_by_their_parts(tmp_path):
              sub("Opaque", "opaque.SLDASM"), sub("Loop", "loop.SLDASM"),
              # internals not extracted: nothing to judge by, stays flagged
              sub("Unknown", "unknown.SLDASM")]
-    pkg = tmp_path / "pkg"
-    pkg.mkdir()
-    GraphState(robot_name="demo", source_assembly="x.SLDASM", components=comps,
-               subassemblies=subs).save(str(pkg / "graph.json"))
+    pkg = _write_pkg(tmp_path, comps, {}, subassemblies=subs)
     flagged = _default_mass_links(str(pkg), "urdf/demo.urdf")
     assert flagged == {"bad", "outer", "opaque", "loop", "unknown"}
 

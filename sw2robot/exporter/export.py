@@ -838,7 +838,8 @@ def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
         print(f"      exported root frame: {mapping}")
     with open(os.path.join(pkg_dir, ROOT_FRAME_FILE), "w", encoding="utf-8") as stream:
         json.dump({"urdf": os.path.basename(urdf_path), "mapping": mapping,
-                   "editable": editable, "up_axis": up_axis}, stream)
+                   "editable": editable, "up_axis": up_axis,
+                   "base_component": model.base_link}, stream)
 
 
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
