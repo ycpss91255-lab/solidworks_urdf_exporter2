@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import trimesh
 
-from sw2robot.exporter.collision import CAPSULE, SPHERE, parse_link_collision
+from sw2robot.exporter.collision import CAPSULE, SPHERE, Primitive, parse_link_collision
 from sw2robot.exporter.collision_fit import (
     FitError,
     crop_to_box,
@@ -24,6 +24,33 @@ HOOK_CENTRE = np.zeros((1, 3))
 # a surface point may sit this far outside the fitted primitives (the fits
 # enclose: only sampling noise)
 MAX_UNCOVERED = 1e-6
+
+
+@pytest.mark.parametrize(("kind", "dimensions", "volume"), [
+    ("box", {"size": (2, 3, 4)}, 24),
+    ("sphere", {"radius": 1}, 4 * np.pi / 3),
+    ("cylinder", {"radius": 1, "length": 2}, 2 * np.pi),
+    ("capsule", {"radius": 1, "length": 2}, 10 * np.pi / 3),
+])
+def test_fit_report_volume_ratio(kind, dimensions, volume):
+    mesh = trimesh.creation.box(extents=(1, 1, 2))
+    prim = Primitive("fit", kind, **dimensions)
+    assert fit_report(mesh, [prim])["volume_ratio"] == pytest.approx(volume / 2)
+
+
+@pytest.mark.parametrize("invalidity", ["open", "winding", "inverted", "multiple"])
+def test_fit_report_omits_unavailable_volume_ratio(invalidity):
+    mesh = trimesh.creation.box()
+    prims = [Primitive("fit", "box", size=(1, 1, 1))]
+    if invalidity == "open":
+        mesh.update_faces(np.arange(len(mesh.faces) - 1))
+    elif invalidity == "winding":
+        mesh.faces[0] = mesh.faces[0][::-1]
+    elif invalidity == "inverted":
+        mesh.invert()
+    else:
+        prims.append(Primitive("overlap", "sphere", radius=1))
+    assert "volume_ratio" not in fit_report(mesh, prims)
 
 
 def make_hook(n_major=72, n_minor=24):
