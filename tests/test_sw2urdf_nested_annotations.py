@@ -284,7 +284,7 @@ def test_ros2_package_reuses_annotated_subassembly_macro(tmp_path):
     write_urdf(_build(graph), str(urdf))
     files = dict(build_ros_description(tmp_path, "line", ros_version=2))
     directory = "line_description/urdf/"
-    ns = {"x": "http://www.ros.org/wiki/xacro"}
+    ns = {"x": "http://ros.org/wiki/xacro"}
     module = ET.fromstring(files[directory + "cart_module.urdf.xacro"])
     macro = module.find("x:macro", ns)
     assert macro.attrib == {"name": "cart_module", "params": "parent prefix *origin"}
