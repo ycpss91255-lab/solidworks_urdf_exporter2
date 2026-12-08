@@ -285,14 +285,14 @@ def test_collisions_turn_with_the_base_link_frame(tmp_path):
     assert _hook_robot_urdf(tmp_path, "cad", up_axis="y") != default
 
 
-@pytest.mark.parametrize("options", [{}, {"up_axis": "y"}])
-def test_default_follows_assembly_axes_with_rotated_component(options, capsys):
+@pytest.mark.parametrize("options, rotation, xyz", [
+    ({}, np.eye(3), LID_SW),
+    ({"up_axis": "z"}, [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [0.3, -0.2, 0.5]),
+])
+def test_root_uses_assembly_axes_with_rotated_component(options, rotation, xyz):
     from sw2robot.exporter.model import build_model
 
     world = _pose([0, 0, 0], [0, 0, np.pi / 2])
     model = build_model(_graph(world.flatten().tolist()), config=_config(**options))
-    np.testing.assert_allclose(_lid_mesh_in_root(model)[:3, 3],
-                               [0.3, -0.2, 0.5], atol=1e-9)
-    np.testing.assert_allclose(_lid_mesh_in_root(model)[:3, :3],
-                               [[1, 0, 0], [0, 0, -1], [0, 1, 0]], atol=1e-9)
-    assert "root frame: URDF X = CAD +X, Y = CAD -Z, Z = CAD +Y" in capsys.readouterr().out
+    np.testing.assert_allclose(_lid_mesh_in_root(model)[:3, 3], xyz, atol=1e-9)
+    np.testing.assert_allclose(_lid_mesh_in_root(model)[:3, :3], rotation, atol=1e-9)

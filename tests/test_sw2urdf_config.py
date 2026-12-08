@@ -986,3 +986,18 @@ def test_actuated_joints_only_leaves_an_sw2urdf_joint_alone():
                                 "actuated_joints_only": True})
     by_name = {j.name: j for j in model.joints}
     assert by_name["hip_y"].jtype == "revolute"
+
+
+def test_authored_z_up_base_takes_precedence_over_up_axis(capsys):
+    graph = _two_segment_arm()
+    root = next(cs for cs in graph.coordinate_systems if cs.name == "Origin_global")
+    root.document_from_frame = [1, 0, 0, 0, 0, 0, 1, 0.05, 0, -1, 0, 0, 0, 0, 0, 1]
+    config = {"sw2urdf_config": "require"}
+    plain = build_model(graph, config=config)
+    opted_in = build_model(graph, config={**config, "up_axis": "z"})
+    first = next(j for j in plain.joints if j.name == "prox_joint")
+    second = next(j for j in opted_in.joints if j.name == "prox_joint")
+    np.testing.assert_allclose(first.xyz, [0, -0.1, -0.05], atol=1e-9)
+    np.testing.assert_allclose(second.xyz, first.xyz, atol=1e-9)
+    np.testing.assert_allclose(second.rpy, first.rpy, atol=1e-9)
+    assert "WARN: up_axis: z ignored" in capsys.readouterr().out
