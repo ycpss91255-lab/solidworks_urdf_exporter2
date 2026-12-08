@@ -8,7 +8,6 @@ import yaml
 
 from scripts import sync_upstream
 
-
 UPSTREAM = "example/project"
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
