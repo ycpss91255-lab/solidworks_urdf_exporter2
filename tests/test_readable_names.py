@@ -19,8 +19,9 @@ from sw2robot.exporter.urdf_writer import write_urdf
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
-    ("擋板模組", "DangBanMoZu"),
-    ("座標系1", "ZuoBiaoXi1"),
+    ("測試零件", "CeShiLingJian"),
+    ("座標系A", "ZuoBiaoXiA"),
+    ("座標系2", "ZuoBiaoXi2"),
     ("立柱", "LiZhu"),
     ("leg-left", "leg_left"),
     ("1-leg", "c_1_leg"),
@@ -113,7 +114,7 @@ def test_legacy_joints_yaml_key_applies_and_is_reported_once(
     base = _component("Base-1", "base_link", fixed=True)
     # Supply the post-transliteration name so this tests legacy resolution
     # independently of safe_name's implementation.
-    arm = _component("座標系1-3", "ZuoBiaoXi1_3")
+    arm = _component("座標系A-3", "ZuoBiaoXiA_3")
     old = _legacy_safe_name(arm.name)
     parent, child = ((old, base.link_name) if legacy_endpoint == "parent"
                      else (base.link_name, old))
