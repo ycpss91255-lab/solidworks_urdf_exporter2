@@ -49,9 +49,13 @@ def warn_link_pose_mismatches(urdf_path, model, emitted_names, *,
     if generated:
         planned = link_frames(model)
         cad.update({name: planned[name] for name in generated})
-    expected = {emitted_names["links"][name]: pose for name, pose in cad.items()}
+    link_names = emitted_names["links"]
+    expected = {name: cad[component] for component, name in link_names.items()
+                if component in cad}
     for name, port in emitted_names["ports"].items():
-        expected[name] = cad[port.parent_link] @ _pose_matrix(port.xyz, port.rpy)
+        parent = cad.get(port.parent_link)
+        if parent is not None:
+            expected[name] = parent @ _pose_matrix(port.xyz, port.rpy)
     cad_from_root = cad[model.base_link]
     if world_link:
         cad_from_root = (_up_axis_matrix(model.up_axis) if world_frame is None
@@ -59,7 +63,7 @@ def warn_link_pose_mismatches(urdf_path, model, emitted_names, *,
         expected[world_link_name] = cad_from_root
 
     root_from_cad = np.linalg.inv(cad_from_root)
-    optional = {emitted_names["links"][name] for name in model.lumped_links}
+    optional = {link_names[name] for name in link_names.keys() & set(model.lumped_links)}
     for name in sorted(expected.keys() | actual.keys()):
         if name not in actual:
             if name not in optional:

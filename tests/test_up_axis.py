@@ -322,6 +322,8 @@ def test_ros2_xacro_preserves_urdf_root_rule(tmp_path, up_axis, authored, expect
     xyz = [float(value) for value in joint.find("origin").get("xyz").split()]
     np.testing.assert_allclose(xyz, expected, atol=1e-6)
     np.testing.assert_allclose(xyz, _urdf_lid_xyz(urdf), atol=1e-9)
+    urdf_joint = ET.parse(urdf).find("joint[child]")
+    assert joint.find("origin").get("rpy") == urdf_joint.find("origin").get("rpy")
 
 
 @pytest.mark.parametrize("attribute, value, diagnostic", [

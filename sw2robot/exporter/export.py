@@ -782,7 +782,6 @@ def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
     return mass_only
 
 
-
 def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
     """Record the applied root rule alongside the URDF for the editor."""
     import numpy as np
