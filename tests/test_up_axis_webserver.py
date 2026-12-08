@@ -54,7 +54,7 @@ def _post(base, path, body):
         return e.code, json.loads(e.read().decode("utf-8"))
 
 
-def _start(pkg, cfg_text, authored):
+def _start(pkg, cfg_text, authored, named_world):
     from sw2robot.editor import webserver
     from sw2robot.exporter.export import build
     from sw2robot.exporter.state import (
@@ -77,6 +77,10 @@ def _start(pkg, cfg_text, authored):
         graph.coordinate_systems = [CoordinateSystemState(
             name="Origin_global",
             document_from_frame=_pose([0, 0, 0], [-np.pi / 2, 0, 0]).flatten().tolist())]
+    if named_world:
+        graph.coordinate_systems.append(CoordinateSystemState(
+            name="mount_world",
+            document_from_frame=_pose([0, 0.1, 0], [0, 0, np.pi / 2]).flatten().tolist()))
     graph.save(str(pkg / "graph.json"))
     cfg = pkg / "demo.joints.yaml"
     cfg.write_text(cfg_text, encoding="utf-8")
@@ -95,10 +99,10 @@ def editor(tmp_path):
     from sw2robot.editor import webserver
     started = []
 
-    def start(cfg_text, *, authored=False):
+    def start(cfg_text, *, authored=False, named_world=False):
         pkg = tmp_path / "pkg"
         pkg.mkdir()
-        httpd, base = _start(pkg, cfg_text, authored)
+        httpd, base = _start(pkg, cfg_text, authored, named_world)
         started.append(httpd)
         return base, pkg
 
@@ -206,6 +210,24 @@ def test_root_panel_reports_the_authored_frame_over_configured_up_axis(editor):
     assert "authored base frame 'Origin_global'" in result["mapping"]
     assert "URDF X = CAD +X, Y = CAD -Z, Z = CAD +Y" in result["mapping"]
     assert not result["editable"]
+    code, _ = _post(base, "/api/set_root_pose", {"rpy": [0, 0, 1]})
+    assert code == 400
+    assert "root_rpy" not in _cfg(pkg)
+
+
+@pytest.mark.parametrize("world, named_world, expected_up, mapping", [
+    ("true", False, "z", "world link; URDF X = CAD +X, Y = CAD -Z, Z = CAD +Y"),
+    ("mount_world", True, "y", "authored world frame 'mount_world'; "
+                               "URDF X = CAD +Y, Y = CAD -X, Z = CAD +Z"),
+])
+def test_root_panel_reports_and_locks_the_exported_world_frame(
+        editor, world, named_world, expected_up, mapping):
+    base, pkg = editor(CFG.format(up="z") + f"world_link: {world}\n",
+                       named_world=named_world)
+    result = _get_json(base, "/api/root_pose")
+    assert result["mapping"] == mapping
+    assert result["up_axis"] == expected_up
+    assert result["editable"] is False
     code, _ = _post(base, "/api/set_root_pose", {"rpy": [0, 0, 1]})
     assert code == 400
     assert "root_rpy" not in _cfg(pkg)
