@@ -51,6 +51,21 @@ check('actionLogText: renders "+<sec>s  <label>" lines',
 check('actionLogText: includes the select action with its label',
       txt.includes('Select: ' + link), `link=${link}`);
 
+const shouldDelayJson = process.env.E2E_DELAY_JSON_DOWNLOAD === '1';
+if (shouldDelayJson) {
+  await page.evaluate(() => {
+    const button = document.querySelector('#savelog');
+    // Simulate a JSON export that starts after the old snapshot deadline.
+    button.addEventListener('click', function delayJson(event) {
+      if (!event.shiftKey) return;
+      event.stopImmediatePropagation();
+      button.removeEventListener('click', delayJson, true);
+      const deferred = new MouseEvent('click', event);
+      setTimeout(() => button.dispatchEvent(deferred), 1000);
+    }, true);
+  });
+}
+
 // ⤓ click -> .txt, shift+click -> .json
 await page.click('#savelog');
 await sleep(400);
