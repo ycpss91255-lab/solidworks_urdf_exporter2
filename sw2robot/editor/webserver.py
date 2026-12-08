@@ -4920,7 +4920,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 up = re.search(r"(?m)^up_axis:[ \t]*(\S+)", txt)
                 return self._send_json({"rpy": rpy, "xyz": xyz,
                                         "base": m.group(1) if m else None,
-                                        "up_axis": up.group(1).lower() if up else "z"})
+                                        "up_axis": up.group(1).lower() if up else "y"})
             if path == "/api/mirror_attach_suggest":
                 # Where the mirrored limb's mount ALREADY is, so the panel can
                 # offer it rather than making the user find the far side's

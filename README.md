@@ -253,9 +253,14 @@ Everything below edits the package server-side and rebuilds the URDF in place
 - **Root frame** — rotate the root about its current axes or type exact numbers;
   or click a face to **align the root** to it (origin = face center). Written as
   `root_rpy` / `root_xyz` in `joints.yaml`.
-  Set `up_axis: y` to keep the CAD frame before these offsets, or use the default
-  `up_axis: z` to turn SolidWorks Y-up into URDF Z-up (SW2URDF configs default
-  to `y` to preserve their authored frames).
+  An authored base coordinate system supplies the root position and orientation.
+  The exporter recognizes the imported SW2URDF base frame and the assembly
+  conventions `Origin_global` and `base_origin`.
+  Otherwise the root uses the CAD assembly axes with Y up. Opt in with
+  `up_axis: z` to map CAD +X to URDF +X, CAD +Y to URDF +Z, and CAD +Z to
+  URDF -Y. With an authored base frame the exporter warns and keeps the
+  authored frame when `up_axis: z` or root pose offsets are present.
+  The ROS 2 xacro uses the same robot poses as the URDF.
 - **⊕ Port (end-coords)** — click a face to drop a named, coordinate-only link
   there with **+Z = the face normal**, then nudge it with the gizmo
   (`g` move / `r` rotate) and **Place**. Handy for end-effector, sensor, or
