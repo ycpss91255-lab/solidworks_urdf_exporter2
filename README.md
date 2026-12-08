@@ -223,7 +223,7 @@ python -m sw2robot.editor.webserver path/to/robot.urdf
 ```
 
 On Windows, use the [PowerShell source commands](#install-from-source-developers)
-below, substituting your URDF path for `examples/fingertip`.
+below. Skip the build step and pass your URDF path to the editor.
 
 The editor opens in URDF-input mode when you point it at a `.urdf` file: re-root,
 retype joints, set mimic/limits/materials, add end-coord ports, and re-export a
@@ -351,6 +351,7 @@ Use `py -0p` to list installed interpreters and their paths. Check that
 
 ```powershell
 py -3 -m pip install -e ".[ui]"
+py -3 -m sw2robot.exporter.build examples/fingertip
 py -3 -m sw2robot.editor.webserver examples/fingertip
 ```
 
@@ -448,6 +449,7 @@ files once cleaned; two files that would get one name are refused.
 needed — a sample is included):
 
 ```bash
+python -m sw2robot.exporter.build examples/fingertip
 python -m sw2robot.editor.webserver examples/fingertip
 # then open http://localhost:8090
 ```
