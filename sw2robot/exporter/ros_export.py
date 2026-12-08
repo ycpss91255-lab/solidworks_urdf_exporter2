@@ -447,7 +447,7 @@ def _place_gz_sensor(element, sensor, robot, link, placement):
 
 
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
-                        gz_sensors=(), gz_placements=None):
+                        gz_sensors=(), gz_placements=None, subassembly_instances=()):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -491,6 +491,12 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             tmp, find_root_link(tmp), no_prefix=False, macro_name=macro)
     finally:
         os.remove(tmp)
+    module_files = []
+    if subassembly_instances:
+        from .subassembly_xacro import split_subassembly_macros
+
+        module_files = split_subassembly_macros(
+            xacro_root, subassembly_instances, macro, urdf_stem)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
@@ -529,6 +535,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         rviz_config=f"rviz/{urdf_stem}.rviz")
     return [
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
+        *((f"{pkg}/urdf/{name}", data) for name, data in module_files),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
              macro=macro,
@@ -1335,7 +1342,7 @@ def _rviz_view(root, pkg_dir, own_pkgs, cache):
             "fz": fmt_urdf_num(round(float(focal[2]), 4))}
 
 
-def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
+def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=()):
     """Normalise link origins for the portable package (MuJoCo-friendly):
 
     * bake every ``<visual>``/``<collision>`` ``<origin>`` into its mesh and set
@@ -1366,7 +1373,7 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
     for link in root.findall("link"):
         name = link.get("name")
         pj = child_joint.get(name)
-        fixed = pj is not None and pj.get("type") == "fixed"
+        recenter = pj is not None and pj.get("type") == "fixed" and name not in keep_frames
         vis = link.find("visual")
         v_mat = urdf_origin_matrix(vis.find("origin")) if vis is not None \
             else np.eye(4)
@@ -1381,7 +1388,7 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None):
                     if res is not None:
                         size, centroid = res
                         sizes.append(size)
-                        if fixed:              # centroid in link frame
+                        if recenter:           # centroid in link frame
                             d = (v_mat @ np.append(centroid, 1.0))[:3]
         moved = float(np.linalg.norm(d)) > 1e-9
         t_neg = np.eye(4)
@@ -2054,10 +2061,19 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # framed before the baking below moves any link frame (world poses do not
     # change, but the visual origins it reads are zeroed)
     rviz_view = _rviz_view(root, pkg_dir, own_pkgs, cache)
+    subassembly_instances = ()
+    if ros_version == 2:
+        from .subassembly_xacro import annotated_instances
+
+        subassembly_instances = annotated_instances(pkg_dir)
     if zero_origins:
         shifts = {}
+        # Keep the authored attachment frame when baking a module's geometry.
+        mounts = {prefix + "mount_joint" for _, prefix, _ in subassembly_instances}
+        keep_frames = {joint.find("child").get("link") for joint in root.findall("joint")
+                       if joint.get("name") in mounts and joint.find("child") is not None}
         bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache,
-                                       shifts=shifts)
+                                       shifts=shifts, keep_frames=keep_frames)
         gz_placements = _shift_gz_placements(gz_placements, gazebo_sensors,
                                              shifts)
     else:
@@ -2453,7 +2469,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         spawn_z = _gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
                                          spawn_z=spawn_z, gz_sensors=gz_sensors,
-                                         gz_placements=gz_placements))
+                                         gz_placements=gz_placements,
+                                         subassembly_instances=subassembly_instances))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))

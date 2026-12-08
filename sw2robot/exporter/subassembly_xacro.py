@@ -1,0 +1,190 @@
+"""Compose ROS 2 xacro modules from the exported poses and geometry."""
+
+from __future__ import annotations
+
+import copy
+import ntpath
+import os
+import re
+from collections import Counter
+
+from lxml import etree
+
+from .model import _subassembly_instances, safe_name
+from .state import GraphState
+from .sw2urdf_import.nested import instance_prefix
+from .sw2urdf_import.payload import parse_sw2urdf_payload
+
+_XACRO = "{http://ros.org/wiki/xacro}"
+_PREFIX = "${prefix}"
+_RESERVED = {"arg", "attribute", "call", "element", "if", "include",
+             "insert_block", "macro", "property", "unless"}
+
+
+def _include(root, name):
+    root.insert(0, etree.Element(_XACRO + "include",
+                                filename=f"{name}.urdf.xacro"))
+
+
+def annotated_instances(pkg_dir):
+    try:
+        graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    except (OSError, ValueError):
+        # ROS packaging also accepts a standalone URDF with no CAD graph.
+        return []
+    if not graph.subassemblies:
+        return []
+    instances = []
+    for path, occurrences in _subassembly_instances(graph).items():
+        sub = graph.subassemblies.get(path)
+        if sub is None or not sub.sw2urdf_config_xml:
+            continue
+        payload = parse_sw2urdf_payload(sub.sw2urdf_config_xml)
+        if payload is None:
+            continue
+        for instance, _ in occurrences:
+            raw_prefix = instance_prefix(instance) + "__"
+            prefix = safe_name(raw_prefix + "mount_joint").removesuffix("mount_joint")
+            links = {safe_name(raw_prefix + link["link_name"]) for link in payload["links"]}
+            instances.append((path, prefix, links))
+    return sorted(instances, key=lambda item: -len(item[1]))
+
+
+def _module_name(path, used):
+    stem = ntpath.splitext(ntpath.basename(path))[0]
+    stem = re.sub(r"[^A-Za-z0-9_]", "_", stem)
+    if not stem or not re.match(r"[A-Za-z_]", stem):
+        stem = "_" + stem
+    name = stem
+    number = 2
+    while name.casefold() in used or name in _RESERVED:
+        name = f"{stem}_{number}"
+        number += 1
+    used.add(name.casefold())
+    return name
+
+
+def _joint_link(joint, tag):
+    element = joint.find(tag)
+    return element.get("link") if element is not None else None
+
+
+def _module_elements(robot, prefix, calls, annotated_links):
+    """Find the emitted instance, using its #18 mount or a parent-owned root."""
+    names = {element.get("name") for element in robot.findall("link")
+             if element.get("name", "").startswith(prefix)}
+    joints = [joint for joint in robot.findall("joint")
+              if _joint_link(joint, "child") in names]
+    boundary = [joint for joint in joints if _joint_link(joint, "parent") not in names]
+    if not boundary or any(not joint.get("name", "").startswith(prefix)
+                           for joint in joints):
+        return None
+    parent = _joint_link(boundary[0], "parent")
+    if not parent or any(_joint_link(joint, "parent") != parent for joint in boundary):
+        return None
+
+    # A mimic can refer to a joint outside the module. Keep this occurrence
+    # in scope of the parent macro so its external reference remains valid.
+    if any(not mimic.get("joint", "").startswith(prefix)
+           for joint in joints for mimic in joint.findall("mimic")):
+        return None
+
+    mount = next((joint for joint in boundary
+                  if joint.get("name") == prefix + "mount_joint"), None)
+    if mount is not None and len(boundary) != 1:
+        return None
+    if mount is None and not any(joint.find("child").get("link") in annotated_links
+                                 for joint in boundary):
+        return None
+    # When the parent names the whole instance as its own link, it owns the
+    # root and its joint. Export the remaining annotated contents separately.
+    elements = [el for el in robot if el in joints
+                or (el.tag == "link" and el.get("name") in names)
+                or (el.tag == "gazebo" and el.get("reference") in names)
+                or (el in calls and el.get("prefix", "").startswith(prefix)
+                     and el.get("parent") in names)]
+    block_joint = boundary[0] if len(boundary) == 1 else None
+    return elements, parent, block_joint, mount is None
+
+
+def _module_body(elements, instance_prefix, parent, block_joint):
+    body = []
+    for element in elements:
+        node = copy.deepcopy(element)
+        for part in node.iter():
+            for attr in ("name", "link", "joint", "reference", "parent", "prefix"):
+                value = part.get(attr, "")
+                if value.startswith(instance_prefix):
+                    part.set(attr, _PREFIX + value[len(instance_prefix):])
+                elif value == parent and (part.tag == "parent" or attr == "parent"):
+                    part.set(attr, "${parent}")
+            if part.text is not None and not part.text.strip():
+                part.text = None
+            if part.tail is not None and not part.tail.strip():
+                part.tail = None
+        if element is block_joint:
+            origin = node.find("origin")
+            insert = etree.Element(_XACRO + "insert_block", name="origin")
+            if origin is None:
+                node.insert(0, insert)
+            else:
+                node.replace(origin, insert)
+        body.append(node)
+    return body
+
+
+def split_subassembly_macros(xacro_root, instances, robot_macro, urdf_stem):
+    """Replace equivalent emitted instances with calls to one document macro.
+
+    The already-exported URDF owns every pose and mesh reference, including
+    occurrence-specific changes. Distinct bodies from the same document get
+    distinct definitions so a flexible or overridden instance keeps its data.
+    """
+    if not instances:
+        return []
+    robot = xacro_root.find(_XACRO + "macro")
+    used = {name.casefold() for name in (
+        robot_macro, f"{robot_macro}_ros2_control", urdf_stem, f"{urdf_stem}_control",
+    )}
+    counts = Counter(prefix for _, prefix, _ in instances)
+    definitions = {}
+    calls = {}
+    files = []
+    for path, prefix, links in instances:
+        if counts[prefix] != 1:
+            continue
+        prefix = _PREFIX + prefix
+        module = _module_elements(
+            robot, prefix, calls, {_PREFIX + link for link in links})
+        if module is None:
+            continue
+        elements, parent, block_joint, parent_owns_root = module
+        body = _module_body(elements, prefix, parent, block_joint)
+        key = path, parent_owns_root, tuple(
+            etree.tostring(el, method="c14n", with_comments=False) for el in body)
+        if key not in definitions:
+            stem = path
+            if parent_owns_root:
+                base, ext = ntpath.splitext(path)
+                stem = f"{base}_contents{ext}"
+            name = definitions[key] = _module_name(stem, used)
+            root = etree.Element("robot", nsmap=xacro_root.nsmap)
+            for dependency in dict.fromkeys(calls[el] for el in elements if el in calls):
+                _include(root, dependency)
+            macro = etree.SubElement(root, _XACRO + "macro", name=name,
+                                     params="parent prefix *origin")
+            macro.extend(body)
+            files.append((f"{name}.urdf.xacro", etree.tostring(
+                root, pretty_print=True, xml_declaration=True, encoding="utf-8")))
+        name = definitions[key]
+        call = etree.Element(_XACRO + name, parent=parent, prefix=prefix)
+        origin = block_joint.find("origin") if block_joint is not None else None
+        call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
+        robot.insert(robot.index(elements[0]), call)
+        for element in elements:
+            robot.remove(element)
+            calls.pop(element, None)
+        calls[call] = name
+    for name in dict.fromkeys(calls.values()):
+        _include(xacro_root, name)
+    return files
