@@ -31,6 +31,7 @@ import re
 import tempfile
 import threading
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import numpy as np
 from skrobot.utils.convex_decomposition import (
@@ -40,6 +41,7 @@ from skrobot.utils.convex_decomposition import (
 )
 
 from . import pbr as _pbr
+from .actuators import read_actuators
 from .collision import is_configured_collision
 from .geometry import (
     fmt_urdf_num,
@@ -447,7 +449,7 @@ def _place_gz_sensor(element, sensor, robot, link, placement):
 
 
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
-                        gz_sensors=(), gz_placements=None):
+                        gz_sensors=(), gz_placements=None, actuator_profile=None):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -496,7 +498,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
 
     driven = [j for j in parse_urdf_content(urdf_text)["joints"]
               if j["type"] in ("revolute", "continuous", "prismatic")
-              and not j["is_mimic"]]
+              and not j["is_mimic"]
+              and (actuator_profile is None or j["name"] in actuator_profile)]
     joints = [j["name"] for j in driven]
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
     # macro can be instantiated twice and pointed at real hardware
@@ -508,7 +511,6 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                                                 j["upper_limit"])
                       for j in driven if j["type"] != "continuous"
                       and j["lower_limit"] < j["upper_limit"]})
-    ET.indent(ros2_control, space="  ", level=2)
     gazebo = gz_ros2_control_xacro_conditional(gazebo)
     # sensors only exist in Gazebo, so they sit in the same conditional
     gazebo.extend(_gz_sensor_elements(urdf_text, gz_sensors, gz_placements)
@@ -516,15 +518,19 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     ET.indent(gazebo, space="  ", level=2)
     controllers = generate_controllers_yaml(
         [{"name": "joint_trajectory_controller", "joints": joints}]
-        if joints else [])
-    spawn = ', "joint_trajectory_controller"' if joints else ""
+        if joints and actuator_profile is None else [])
+    controller_names = ["joint_trajectory_controller"] if joints else []
+    if actuator_profile is not None:
+        controllers, controller_names = _actuator_controllers(
+            ros2_control, controllers, actuator_profile)
+    ET.indent(ros2_control, space="  ", level=2)
+    spawn = "".join(f', "{name}"' for name in controller_names)
     gz_launch = generate_gz_sim_launch(
         package_name=pkg, robot_name=urdf_stem,
         description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
         xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
         spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
-        controllers=["joint_state_broadcaster"]
-        + (["joint_trajectory_controller"] if joints else []),
+        controllers=["joint_state_broadcaster", *controller_names],
         bridge_config=_GZ_BRIDGE_YAML,
         rviz_config=f"rviz/{urdf_stem}.rviz")
     return [
@@ -547,6 +553,56 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
          generate_ros_gz_bridge_yaml(gz_sensor_bridge_topics(gz_sensors))
          .encode("utf-8")),
     ]
+
+
+def _actuator_controllers(control, base_yaml, profile):
+    import yaml
+
+    config = yaml.safe_load(base_yaml)
+    manager = config["controller_manager"]["ros__parameters"]
+    modes = {"position": [], "velocity": [], "effort": []}
+    for joint in control.findall("joint"):
+        name = joint.attrib["name"].removeprefix("${prefix}")
+        spec = profile[name]
+        for interface in joint.findall("command_interface"):
+            joint.remove(interface)
+        if spec.mode == "passive":
+            continue
+        modes[spec.mode].append(name)
+        command = ET.SubElement(joint, "command_interface", name="effort")
+        if spec.effort is not None:
+            ET.SubElement(command, "param", name="min").text = str(-spec.effort)
+            ET.SubElement(command, "param", name="max").text = str(spec.effort)
+
+    names = []
+
+    def add(name, plugin, parameters):
+        manager[name] = {"type": plugin}
+        config[name] = {"ros__parameters": parameters}
+        names.append(name)
+
+    if modes["position"]:
+        add("joint_trajectory_controller", "joint_trajectory_controller/JointTrajectoryController", {
+            "joints": modes["position"],
+            "command_interfaces": ["effort"],
+            "state_interfaces": ["position", "velocity"],
+            "gains": {name: {"p": profile[name].kp, "i": 0.0, "d": profile[name].kd}
+                      for name in modes["position"]},
+        })
+    if modes["velocity"]:
+        add("joint_velocity_controller", "pid_controller/PidController", {
+            "dof_names": modes["velocity"],
+            "command_interface": "effort",
+            "reference_and_state_interfaces": ["velocity"],
+            "gains": {name: {"p": profile[name].kd, "i": 0.0, "d": 0.0}
+                      for name in modes["velocity"]},
+        })
+    if modes["effort"]:
+        add("joint_effort_controller", "forward_command_controller/ForwardCommandController", {
+            "joints": modes["effort"],
+            "interface_name": "effort",
+        })
+    return yaml.safe_dump(config, sort_keys=False), names
 
 
 def _gz_spawn_z(files, urdf_arc, pkg):
@@ -2024,6 +2080,16 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root = ET.fromstring(urdf_text, parser=_parser)
     else:
         root = ET.parse(urdf_path, parser=_parser).getroot()
+    actuator_profile = read_actuators(pkg_dir, robot_name, root) if ros_version == 2 else None
+    if actuator_profile is not None:
+        for joint in root.findall("joint"):
+            spec = actuator_profile.get(joint.get("name"))
+            limit = joint.find("limit")
+            if spec is not None and limit is not None:
+                for key in ("effort", "velocity"):
+                    value = getattr(spec, key)
+                    if value is not None:
+                        limit.set(key, str(value))
     # the parsed <robot name> is the CAD assembly name; the export renames it so
     # the package, the .urdf file and the robot inside agree
     root.set("name", robot_tag_name)
@@ -2438,9 +2504,16 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         cmake = CMAKELISTS_ROS2_COUPLED if coupled else CMAKELISTS_ROS2
         launch = DISPLAY_LAUNCH_ROS2_COUPLED if coupled else DISPLAY_LAUNCH_ROS2
         from skrobot.urdf.ros_config import GZ_SIM_EXEC_DEPENDS
+        control_depends = list(GZ_SIM_EXEC_DEPENDS)
+        if actuator_profile is not None:
+            modes = {spec.mode for spec in actuator_profile.values()}
+            if "velocity" in modes:
+                control_depends.append("pid_controller")
+            if "effort" in modes:
+                control_depends.append("forward_command_controller")
         files.append((f"{pkg}/package.xml",
                       _with_exec_depends(pkg_xml.format(name=pkg, email=email),
-                                         GZ_SIM_EXEC_DEPENDS)
+                                         control_depends)
                       .encode("utf-8")))
         files.append((f"{pkg}/CMakeLists.txt",
                       cmake.format(name=pkg).encode("utf-8")))
@@ -2453,7 +2526,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         spawn_z = _gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
                                          spawn_z=spawn_z, gz_sensors=gz_sensors,
-                                         gz_placements=gz_placements))
+                                         gz_placements=gz_placements,
+                                         actuator_profile=actuator_profile))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))
@@ -2576,7 +2650,24 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
                                   url_style="relative", mass_only=mass_only)
     files = [(arc, data) for arc, data in files
              if not arc.endswith(("/package.xml", "/CMakeLists.txt"))]
-    files.append((f"{pkg}/README.md",
-                  ISAAC_README.format(pkg=pkg, urdf=urdf_stem).encode("utf-8")))
+    urdf_arc = f"{pkg}/urdf/{urdf_stem}.urdf"
+    urdf = ET.fromstring(dict(files)[urdf_arc])
+    profile = read_actuators(pkg_dir, robot_name, urdf)
+    readme = ISAAC_README.format(pkg=pkg, urdf=urdf_stem)
+    if profile is not None:
+        from .isaac_actuators import write_actuated_usd
+
+        with tempfile.TemporaryDirectory(prefix="sw2robot-isaac-") as staging:
+            _write_files(staging, files)
+            root = Path(staging) / pkg
+            usd_name = f"{urdf_stem}.usda"
+            write_actuated_usd(Path(staging) / urdf_arc, root / usd_name, profile)
+            input_files = {arc for arc, _ in files}
+            for path in sorted(root.rglob("*")):
+                arc = f"{pkg}/{path.relative_to(root).as_posix()}"
+                if path.is_file() and arc not in input_files:
+                    files.append((arc, path.read_bytes()))
+        readme += f"\nOpen `{usd_name}` to use the configured joint drives.\n"
+    files.append((f"{pkg}/README.md", readme.encode("utf-8")))
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
