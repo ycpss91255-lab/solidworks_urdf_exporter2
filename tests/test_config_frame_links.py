@@ -139,3 +139,47 @@ def test_frames_on_the_official_original_3_dof_arm():
     assert elbow.frame_only
     np.testing.assert_allclose(elbow.world, expected, atol=1e-9)
     assert any(j.child == "elbow_frame" for j in model.joints)
+
+@pytest.mark.parametrize("root_option", ["world_link", "frames"])
+def test_rotated_coordinate_system_sets_exported_root_pose(tmp_path, root_option):
+    import xml.etree.ElementTree as ET
+
+    import yaml
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+
+    frame = np.array([[0, -1, 0, 0.25],
+                      [1, 0, 0, 0],
+                      [0, 0, 1, 0],
+                      [0, 0, 0, 1]], dtype=float)
+    graph = GraphState(
+        robot_name="root_pose", source_assembly="root_pose.SLDASM",
+        components=[_comp("body", [0.75, 0.0, 0.0])],
+        edges=[], ground=["body"],
+        coordinate_systems=[CoordinateSystemState(
+            name="base_link", document_from_frame=frame.flatten().tolist())],
+    )
+    graph.save(tmp_path / "graph.json")
+    config = {"sw2urdf_config": "off", "up_axis": "y"}
+    if root_option == "world_link":
+        config.update(world_link="base_link", root_link_name="body")
+    else:
+        config.update(
+            frames=[{"name": "base_link", "frame": "base_link"}],
+            joints=[{"parent": "base_link", "child": "body", "type": "fixed"}],
+        )
+    config_path = tmp_path / "root_pose.joints.yaml"
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    urdf = ET.parse(build(str(tmp_path), config_path=str(config_path),
+                          check_geometry=False))
+    root = urdf.find("link[@name='base_link']")
+    assert root is not None
+    assert len(root) == 0
+    joint = next(j for j in urdf.findall("joint")
+                 if j.find("child").get("link") == "body")
+    assert joint.find("parent").get("link") == "base_link"
+    expected = np.linalg.inv(frame) @ graph.components[0].world_matrix()
+    np.testing.assert_allclose(urdf_origin_matrix(joint.find("origin")),
+                               expected, atol=1e-8)
