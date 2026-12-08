@@ -322,6 +322,37 @@ function _unmetal(gltf) {
   return gltf.scene;
 }
 
+// urdf-loader assigns the visual material only when the mesh callback returns
+// a single Mesh. Apply explicit URDF colours to the 3DXML group's child meshes
+// after loading, leaving the cached glTF and its embedded materials intact.
+export function apply3dxmlVisualColors(robot) {
+  robot?.traverse(visual => {
+    if (!visual.isURDFVisual) return;
+    const node = visual.urdfNode;
+    const file = node?.querySelector(':scope > geometry > mesh')?.getAttribute('filename');
+    if (!/\.3dxml(?:[?#]|$)/i.test(file ?? '')) return;
+    const local = node.querySelector(':scope > material');
+    if (!local) return;
+    const name = local.getAttribute('name');
+    const named = name && Array.from(node.closest('robot').children)
+      .findLast(child => child.localName === 'material' && child.getAttribute('name') === name);
+    const value = (named || local).querySelector(':scope > color')?.getAttribute('rgba');
+    const rgba = value?.trim().split(/\s+/).map(Number);
+    if (rgba?.length !== 4 || !rgba.every(Number.isFinite)) return;
+
+    const [r, g, b, opacity] = rgba;
+    const material = new THREE.MeshPhongMaterial({
+      color: new THREE.Color().setRGB(r, g, b),
+      opacity,
+      transparent: opacity < 1,
+      depthWrite: opacity >= 1,
+    });
+    visual.traverse(child => {
+      if (child.isMesh) child.material = material;
+    });
+  });
+}
+
 // NOTE: the element property is loadMeshFunc (NOT the loader's loadMeshCb)
 // meshCache: a rebuild after a joint edit only changes the URDF, never the
 // meshes -- serve repeat loads from memory (clone) so the reload is instant
