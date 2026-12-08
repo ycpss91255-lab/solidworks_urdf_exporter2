@@ -235,6 +235,37 @@ def test_named_world_link_keeps_the_robot_where_the_cad_puts_it(tmp_path):
     np.testing.assert_allclose(placed["z"][:3, 3], [0, 0, 0.1], atol=1e-6)
 
 
+@pytest.mark.parametrize("up", ["y", "z"])
+def test_component_world_link_uses_the_full_authored_pose(tmp_path, up):
+    from sw2robot.exporter.export import world_link_kwargs
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import CoordinateSystemState
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    cad_from_base = _pose([0.2, 0.3, 0.4], [0.0, 0.0, 0.4])
+    base_from_mount = _pose([0.1, -0.2, 0.3], [0.3, -0.2, 0.1])
+    graph = _graph(cad_from_base.flatten().tolist())
+    graph.part_coordinate_systems = {"base.SLDPRT": [CoordinateSystemState(
+        name="mount", document_from_frame=base_from_mount.flatten().tolist())]}
+    config = _config(up_axis=up, world_link="mount <base>",
+                     world_link_name="module_root", root_link_name="body",
+                     root_xyz=[0.3, 0.2, 0.1], root_rpy=[0.1, 0.2, 0.3],
+                     root_z_offset=0.2)
+    model = build_model(graph, config=config)
+    out = tmp_path / "r.urdf"
+    write_urdf(model, str(out), **world_link_kwargs(graph, config))
+
+    root = ET.parse(out).getroot()
+    assert root.find("link").get("name") == "module_root"
+    joint = root.find("joint[@name='module_root_to_body']")
+    origin = joint.find("origin")
+    root_from_body = _pose([float(v) for v in origin.get("xyz").split()],
+                           [float(v) for v in origin.get("rpy").split()])
+    base = next(c for c in model.components if c.link_name == "base")
+    root_from_mesh = root_from_body @ _pose(base.visual_xyz, base.visual_rpy)
+    np.testing.assert_allclose(root_from_mesh, np.linalg.inv(base_from_mount), atol=1e-6)
+
+
 # ---------------------------------------------------------------- collision
 
 def _hook_robot_urdf(tmp_path, name, **extra):
