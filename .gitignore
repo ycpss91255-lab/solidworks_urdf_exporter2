@@ -4,6 +4,8 @@ __pycache__/
 *.pyc
 *.egg-info/
 build/
+# Three.js ships its vendored browser module under build/.
+!/sw2robot/editor/web/vendor/three-*/build/
 dist/
 # uv lockfile: CI / release resolve deps with pip, not uv, so the lock is only
 # a local `uv run` convenience -- untracked to avoid version churn / drift
