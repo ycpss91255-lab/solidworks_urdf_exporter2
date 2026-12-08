@@ -37,6 +37,20 @@ URDF and ROS 2 xacro use the same root pose. Set ``keep_hidden: true``
 to export all hidden components as frame-only links. By default, only hidden
 components needed to support joints on visible parts are retained.
 
+Prefer ``world_link`` for an extra root fixed to the selected base at a
+coordinate system inside a component::
+
+    world_link: "mount <plate-1>"
+    world_link_name: module_root
+
+The frame reference uses the same syntax as ``frames:``, including nested
+instance paths such as ``mount <module-1/plate-1>``. The coordinate system
+supplies the entire root pose. The default link name is ``world`` for a
+component frame and the frame's name for an assembly frame.
+``root_link_name`` still names the base link under the fixed joint.
+Use ``frames:`` when the frame itself needs to be a node referenced by
+explicit ``joints:`` entries.
+
 Rename links / joints in the emitted URDF (the web editor writes these when you
 rename in the viewer).  Keyed by the COMPONENT link name / the ``parent__child``
 joint name. Non-ASCII names are transliterated (測試零件 -> CeShiLingJian),

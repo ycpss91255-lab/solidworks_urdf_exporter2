@@ -527,7 +527,8 @@ def write_urdf(model, urdf_path, **kwargs):
 def render_urdf(model, urdf_path, ros_pkg=None, density=None,
                 link_overrides=None, joint_overrides=None, world_link=False,
                 world_link_name="world", world_frame=None,
-                emitted_names=None, copy_renamed_meshes=False, extracted_meshes=()):
+                emitted_names=None, copy_renamed_meshes=False, extracted_meshes=(),
+                world_frame_ref=None):
     """The URDF text of ``model`` as it would be written to ``urdf_path``
     (which locates the package's meshes for the inertials).
     Returns ``(text, mass_only_links)``.
@@ -548,8 +549,9 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     fixed-base rig whose base part sits above the CAD floor loads that far
     into the ground in Isaac Sim / MuJoCo (74 mm on the dielectric rig).
     ``world_link_name`` names that root link, and ``world_frame`` (4x4,
-    assembly-from-frame) places it at an assembly coordinate system instead
-    of the assembly origin.
+    assembly-from-frame) places it at a CAD coordinate system. When
+    ``world_frame_ref`` is supplied, a same-named output port is replaced
+    only if the root takes that coordinate system's name.
 
     ``mass_only_links`` is the set of FINAL (emitted) link names that are
     mass-only -- the export step folds these into their fixed parent.  The
@@ -566,7 +568,8 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     # module loads cleanly in robot-compiler.  Done here (not in the model) so
     # the joint-config template / viewer keep referring to component names.
     ports = list(getattr(model, "ports", []))
-    if world_link and world_frame is not None:
+    if (world_link and world_frame is not None
+            and world_frame_ref in (None, world_link_name)):
         # the root IS that coordinate system: its output port would be a
         # second link of the same name hanging off the base (a cycle)
         ports = [p for p in ports if p.name != world_link_name]
@@ -601,7 +604,7 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     if world_link and world_link_name in set(link_names.values()):
         raise ValueError(
             f"root link name {world_link_name!r} is already a link of the "
-            f"model; pick another world_link name")
+            f"model; pick another world_link_name")
     renamed = (_renamed_meshes(model, mesh_dir, link_names, link_overrides,
                                extracted_meshes) if copy_renamed_meshes else {})
     if world_link:

@@ -237,10 +237,13 @@ def test_named_world_link_keeps_the_robot_where_the_cad_puts_it(tmp_path):
 
 @pytest.mark.parametrize("up", ["y", "z"])
 def test_component_world_link_uses_the_full_authored_pose(tmp_path, up):
-    from sw2robot.exporter.export import world_link_kwargs
+    import json
+
+    import yaml
+
+    from sw2robot.exporter.export import build
     from sw2robot.exporter.model import build_model
     from sw2robot.exporter.state import CoordinateSystemState
-    from sw2robot.exporter.urdf_writer import write_urdf
 
     cad_from_base = _pose([0.2, 0.3, 0.4], [0.0, 0.0, 0.4])
     base_from_mount = _pose([0.1, -0.2, 0.3], [0.3, -0.2, 0.1])
@@ -252,8 +255,10 @@ def test_component_world_link_uses_the_full_authored_pose(tmp_path, up):
                      root_xyz=[0.3, 0.2, 0.1], root_rpy=[0.1, 0.2, 0.3],
                      root_z_offset=0.2)
     model = build_model(graph, config=config)
-    out = tmp_path / "r.urdf"
-    write_urdf(model, str(out), **world_link_kwargs(graph, config))
+    graph.save(str(tmp_path / "graph.json"))
+    cfg = tmp_path / "r.joints.yaml"
+    cfg.write_text(yaml.safe_dump(config), encoding="utf-8")
+    out = build(str(tmp_path), config_path=str(cfg), check_geometry=False)
 
     root = ET.parse(out).getroot()
     assert root.find("link").get("name") == "module_root"
@@ -264,6 +269,10 @@ def test_component_world_link_uses_the_full_authored_pose(tmp_path, up):
     base = next(c for c in model.components if c.link_name == "base")
     root_from_mesh = root_from_body @ _pose(base.visual_xyz, base.visual_rpy)
     np.testing.assert_allclose(root_from_mesh, np.linalg.inv(base_from_mount), atol=1e-6)
+    metadata = json.loads((tmp_path / "root_frame.json").read_text(encoding="utf-8"))
+    assert metadata["mapping"].startswith("authored world frame 'mount <base>'; URDF ")
+    assert metadata["editable"] is False
+    assert metadata["up_axis"] == "y"
 
 
 # ---------------------------------------------------------------- collision
