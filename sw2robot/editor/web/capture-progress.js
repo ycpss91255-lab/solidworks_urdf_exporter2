@@ -341,14 +341,19 @@ export function apply3dxmlVisualColors(robot) {
     if (rgba?.length !== 4 || !rgba.every(Number.isFinite)) return;
 
     const [r, g, b, opacity] = rgba;
-    const material = new THREE.MeshPhongMaterial({
-      color: new THREE.Color().setRGB(r, g, b),
-      opacity,
-      transparent: opacity < 1,
-      depthWrite: opacity >= 1,
-    });
+    const color = new THREE.Color().setRGB(r, g, b);
     visual.traverse(child => {
-      if (child.isMesh) child.material = material;
+      if (!child.isMesh) return;
+      const override = source => new THREE.MeshLambertMaterial({
+        color,
+        opacity,
+        transparent: opacity < 1,
+        depthWrite: opacity >= 1,
+        side: source.side,
+        flatShading: source.flatShading,
+      });
+      child.material = Array.isArray(child.material)
+        ? child.material.map(override) : override(child.material);
     });
   });
 }
