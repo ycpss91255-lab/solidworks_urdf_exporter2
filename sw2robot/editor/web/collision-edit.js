@@ -440,6 +440,7 @@ function fitHtml() {
     sel('cl-fmethod', [['spheres', t('coll.fitSpheres')],
                        ['capsules', t('coll.fitCapsules')],
                        ['box', t('coll.fitBox')],
+                       ['multi-box', t('coll.fitMultiBox')],
                        ['cylinder', t('coll.fitCylinder')],
                        ['sphere', t('coll.fitSphere')],
                        ['auto', t('coll.fitAuto')]], f.method) +

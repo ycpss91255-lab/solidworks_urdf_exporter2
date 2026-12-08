@@ -6538,7 +6538,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
                 from sw2robot.exporter import collision_fit as F
                 method = body.get("method")
-                methods = ("spheres", "capsules", *F.SINGLE_PRIMITIVE_METHODS)
+                methods = ("spheres", "capsules", "multi-box", *F.SINGLE_PRIMITIVE_METHODS)
                 if method not in methods:
                     allowed = ", ".join(repr(m) for m in methods)
                     return self._send_json(
@@ -6560,6 +6560,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         prims = F.fit_capsule_chain(
                             mesh, segments=body.get("segments"),
                             max_error=body.get("max_error"), taken=taken)
+                    elif method == "multi-box":
+                        prims = F.fit_multi_box(mesh, taken=taken)
                     else:
                         prims = [F.fit_single_primitive(mesh, method, taken=taken)]
                     report = F.fit_report(mesh, prims)

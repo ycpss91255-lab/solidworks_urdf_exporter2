@@ -269,3 +269,40 @@ def test_panel_single_primitive_method_is_localized(method):
     for locale in ("zh-CN", "zh-TW"):
         translations = (web / f"i18n.{locale}.js").read_text(encoding="utf-8")
         assert f"'{key}':" in translations
+
+
+def test_fit_multi_box_keeps_frame_open_and_merges_leftover(server):
+    from sw2robot.exporter.collision_fit import union_signed_distance
+
+    base, pkg = server
+    bars = [
+        trimesh.creation.box(extents=(0.10, 0.01, 0.004)).apply_translation((0, y, 0))
+        for y in (-0.025, 0.025)
+    ] + [
+        trimesh.creation.box(extents=(0.01, 0.039, 0.004)).apply_translation((x, 0, 0))
+        for x in (-0.045, 0.045)
+    ]
+    # An isolated flat fragment just above one bar should expand that box.
+    fragment = trimesh.Trimesh(
+        vertices=[[-0.002, 0.024, 0.003], [0.002, 0.024, 0.003], [0, 0.026, 0.003]],
+        faces=[[0, 1, 2]],
+    )
+    frame = trimesh.util.concatenate([*bars, fragment])
+    frame.apply_transform(trimesh.transformations.rotation_matrix(0.4, (0, 0, 1)))
+    _set_fit_mesh(pkg, frame)
+
+    status, result = _post(base, FIT_PATH, {
+        "link": BACK, "method": "multi-box", "taken": ["fit_box_0"],
+    })
+    assert status == 200, result
+    boxes = collision.parse_link_collision(
+        {"primitives": result["primitives"]}, "collision.frame").primitives
+    assert [p.name for p in boxes] == [f"fit_box_{i}" for i in range(1, 5)]
+    assert all(p.type == collision.BOX for p in boxes)
+    assert result["report"]["count"] == 4
+    assert union_signed_distance(boxes, [FIT_CENTER])[0] > 0.019
+    assert union_signed_distance(boxes, frame.vertices + FIT_CENTER).max() < 1e-6
+    thicknesses = sorted(min(box.size) for box in boxes)
+    assert thicknesses == pytest.approx([0.004, 0.004, 0.004, 0.005], abs=1e-6)
+    assert sorted(max(box.size) for box in boxes) == pytest.approx(
+        [0.039, 0.039, 0.10, 0.10], abs=1e-6)
