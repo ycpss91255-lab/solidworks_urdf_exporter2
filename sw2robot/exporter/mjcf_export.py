@@ -707,13 +707,15 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
 
     with open(os.path.join(out_root, "README.md"), "w", encoding="utf-8") as f:
         f.write(_README.format(pkg=pkg, robot=robot_name, stem=stem,
-                               notes=_readme_notes(report)))
+                               notes=_readme_notes(report, configured=profile is not None)))
     return report
 
 
 def _write_actuators(path, profile):
     tree = ET.parse(path)
     root = tree.getroot()
+    if any(spec.kd for spec in profile.values()):
+        root.find("option").set("integrator", "implicitfast")
     joints = {j.get("name"): j for body in root.iter("body") for j in body.findall("joint")}
     actuators = root.find("actuator")
     if actuators is None:
@@ -746,10 +748,13 @@ def _write_actuators(path, profile):
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
 
-def _readme_notes(report):
+def _readme_notes(report, *, configured=False):
     lines = []
     damping = report.get("damping") or {}
-    if damping:
+    if configured:
+        lines.append("* joint actuator modes, gains and armature from the actuator profile "
+                     "with passive damping and friction from URDF")
+    elif damping:
         # a robot built from identical servos gets one value on every joint, so
         # grouping keeps this to a line instead of a wall of joint names
         by_value = {}

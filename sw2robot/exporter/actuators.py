@@ -54,10 +54,17 @@ def _number(entry, joint, key, *, positive=False):
     return value
 
 
-def _urdf_number(element, key):
-    if element is not None and key in element.attrib:
-        return float(element.attrib[key])
-    return None
+def _urdf_number(element, joint, key):
+    if element is None or key not in element.attrib:
+        return None
+    error = f"actuator {joint!r}: URDF {element.tag}.{key} must be finite"
+    try:
+        value = float(element.attrib[key])
+    except ValueError as exc:
+        raise ValueError(error) from exc
+    if not isfinite(value):
+        raise ValueError(error)
+    return value
 
 
 def _limit(entry, joint, key, hard):
@@ -130,9 +137,9 @@ def _resolve(name, joint, entry):
         _number(entry, name, kv, positive=True) if mode == "velocity" else
         _number(entry, name, kd) if mode == "position" else 0.0,
         _number(entry, name, armature) if armature in entry else None,
-        _limit(entry, name, "effort_limit", _urdf_number(limit, "effort")),
-        _limit(entry, name, "velocity_limit", _urdf_number(limit, "velocity")),
-        _urdf_number(limit, "lower") if joint.get("type") != "continuous" else None,
-        _urdf_number(limit, "upper") if joint.get("type") != "continuous" else None,
-        _urdf_number(dynamics, "damping"), _urdf_number(dynamics, "friction"), extras,
+        _limit(entry, name, "effort_limit", _urdf_number(limit, name, "effort")),
+        _limit(entry, name, "velocity_limit", _urdf_number(limit, name, "velocity")),
+        _urdf_number(limit, name, "lower") if joint.get("type") != "continuous" else None,
+        _urdf_number(limit, name, "upper") if joint.get("type") != "continuous" else None,
+        _urdf_number(dynamics, name, "damping"), _urdf_number(dynamics, name, "friction"), extras,
     )

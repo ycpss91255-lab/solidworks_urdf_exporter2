@@ -320,6 +320,24 @@ def test_ros2_actuator_readback(tmp_path):
         repeat / "config" / "ros2_controllers.yaml").read_bytes()
 
 
+def test_ros2_actuator_does_not_command_mimic_joint(tmp_path):
+    from pathlib import Path
+
+    from sw2robot.exporter.ros_export import write_ros_description_package
+
+    source, root, profile = _actuator_fixture(tmp_path)
+    right = root.find("joint[@name='r_hip']")
+    right.set("type", "revolute")
+    ET.SubElement(right, "mimic", joint="l_hip")
+    ET.ElementTree(root).write(source / "urdf" / "rb.urdf", encoding="utf-8")
+    profile.write_text(
+        'schema_version: "1.0"\nactuators: {l_hip: {mode: effort}}\n', encoding="utf-8")
+    out = Path(write_ros_description_package(source, "rb", tmp_path / "out", ros_version=2))
+    control = ET.parse(next((out / "urdf").glob("*.ros2_control.xacro")))
+    assert control.find(".//joint[@name='${prefix}l_hip']/command_interface") is not None
+    assert control.find(".//joint[@name='${prefix}r_hip']") is None
+
+
 def test_isaac_actuator_readback(tmp_path):
     from pathlib import Path
 

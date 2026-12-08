@@ -498,7 +498,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
 
     driven = [j for j in parse_urdf_content(urdf_text)["joints"]
               if j["type"] in ("revolute", "continuous", "prismatic")
-              and not j["is_mimic"]]
+              and not j["is_mimic"]
+              and (actuator_profile is None or j["name"] in actuator_profile)]
     joints = [j["name"] for j in driven]
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
     # macro can be instantiated twice and pointed at real hardware
@@ -562,10 +563,9 @@ def _actuator_controllers(control, base_yaml, profile):
     modes = {"position": [], "velocity": [], "effort": []}
     for joint in control.findall("joint"):
         name = joint.attrib["name"].removeprefix("${prefix}")
-        spec = profile.get(name)
-        if spec is None:
-            raise ValueError(f"actuator {name!r}: exported command joint missing from the profile")
-        joint.remove(joint.find("command_interface"))
+        spec = profile[name]
+        for interface in joint.findall("command_interface"):
+            joint.remove(interface)
         if spec.mode == "passive":
             continue
         modes[spec.mode].append(name)
