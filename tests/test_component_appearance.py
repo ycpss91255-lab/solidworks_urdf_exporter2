@@ -208,6 +208,39 @@ class _SubAssembly(_Component):
         return r"C:\cad\rack.SLDASM"
 
 
+def test_multiconfig_warning_names_each_instance_reusing_mate_structure(
+        assembly, monkeypatch, capsys):
+    sub_doc = _AssemblyDoc([_Component("child-1", _PartDoc(), (0, 0, 0))])
+    switches = []
+
+    def show_configuration(configuration):
+        switches.append(configuration)
+        return True
+
+    monkeypatch.setattr(sub_doc, "ShowConfiguration2", show_configuration,
+                        raising=False)
+    monkeypatch.setattr(_SubAssembly, "GetPathName", lambda _: "module.SLDASM")
+    instances = [_SubAssembly(f"module-{i}", sub_doc) for i in range(1, 5)]
+    for instance, config in zip(instances, ("A", "A", "B", "B")):
+        instance.ReferencedConfiguration = config
+    top = _AssemblyDoc(instances)
+    components = model.extract_components(top)
+    switches.clear()
+    capsys.readouterr()
+    subgraphs = model.extract_subgraphs(top, components)
+
+    assert len(subgraphs) == 1
+    assert switches == ["A"]
+    warnings = [line.strip() for line in capsys.readouterr().out.splitlines()
+                if "WARN:" in line and "module.SLDASM" in line]
+    assert warnings == [
+        f"WARN: sub-assembly instance 'module-{i}' (module.SLDASM) "
+        "references configuration 'B'; it shares the mate/joint structure "
+        "extracted from configuration 'A'"
+        for i in (3, 4)
+    ]
+
+
 def test_repeated_subassemblies_keep_their_own_overrides(assembly):
     green, blue = (48, 165, 84), (44, 97, 185)
     sub_doc = _AssemblyDoc([_Component("cart-1", _PartDoc(), (0, 0, 0))])

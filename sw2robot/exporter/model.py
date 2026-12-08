@@ -5793,18 +5793,19 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     out = {}
     out_cfg = {}
     opened_docs = []
-    work = [(c.part_path, live.get(c.name),
+    work = [(c.part_path, c.name, live.get(c.name),
              getattr(c, "configuration", None))
             for c in comps if c.is_subassembly and c.part_path]
     while work:
-        path, ct, cfg = work.pop(0)
+        path, instance_name, ct, cfg = work.pop(0)
         if not path:
             continue
         if path in out:
             if cfg and out_cfg.get(path) and out_cfg[path] != cfg:
-                print(f"      WARN: {os.path.basename(path)} is used with "
-                      f"configurations {out_cfg[path]!r} AND {cfg!r}; its "
-                      f"internals were extracted as {out_cfg[path]!r}")
+                print(f"      WARN: sub-assembly instance {instance_name!r} "
+                      f"({os.path.basename(path)}) references configuration "
+                      f"{cfg!r}; it shares the mate/joint structure extracted "
+                      f"from configuration {out_cfg[path]!r}")
             continue
         md = safe_call(ct, "GetModelDoc2") if ct is not None else None
         if md is None and sw is not None:
@@ -5862,7 +5863,8 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
             live2[safe_prop(ct2, "Name2")] = ct2
         for sc in subcomps:
             if sc.is_subassembly and sc.part_path:
-                work.append((sc.part_path, live2.get(sc.name),
+                work.append((sc.part_path, f"{instance_name}/{sc.name}",
+                             live2.get(sc.name),
                              getattr(sc, "configuration", None)))
     if sw is not None:
         for md in opened_docs:
