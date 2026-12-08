@@ -1062,6 +1062,58 @@ def test_coacd_preview_endpoints(server, monkeypatch):
     assert code == 200 and body.startswith(b"glTF-fake-")
 
 
+def test_collision_preview_parts_survive_urdf_refetch(server, monkeypatch):
+    """A robot reload (joint-edit rebuild, "merge fixed" view) refetches the
+    URDF; the finished preview job's parts must stay reported and served, since
+    the editor re-attaches / reloads the overlay from them (issue #9)."""
+    import os
+    import time
+
+    from sw2robot.exporter import ros_export
+
+    links = [TIP_LINK, SCREW_LINK]
+
+    def fake_preview(pkg_dir, robot_name, quality="balanced", progress=None,
+                     urdf_path=None, should_cancel=None, on_start=None,
+                     max_workers=None, mode="coacd"):
+        pdir = os.path.join(pkg_dir, "meshes", ".coacd_cache", "preview")
+        os.makedirs(pdir, exist_ok=True)
+        out = {}
+        for i, link in enumerate(links, 1):
+            with open(os.path.join(pdir, link + ".glb"), "wb") as f:
+                f.write(b"glTF-fake-" + link.encode())
+            rel = f"meshes/.coacd_cache/preview/{link}.glb"
+            out[link] = rel
+            if progress:
+                progress(i, len(links), link, rel)
+        return out
+
+    monkeypatch.setattr(ros_export, "collision_preview_glbs", fake_preview)
+
+    _get_json(server, "/api/collision/preview/init?quality=balanced")
+    deadline, s = time.time() + 10, {}
+    while time.time() < deadline:
+        s = _get_json(server, "/api/collision/preview/status")
+        if not s.get("running"):
+            break
+        time.sleep(0.05)
+    assert s.get("running") is False and s.get("error") is None
+    parts = s.get("parts", {})
+    assert set(parts) == set(links)
+
+    # the same requests a rebuild reload and the merged view make
+    info = _get_json(server, "/api/info")
+    for q in ("?v=1", "?v=2&merged=1"):
+        code, body = _get_status(server, info["urdf"] + q)
+        assert code == 200 and b"<robot" in body
+
+    again = _get_json(server, "/api/collision/preview/status")
+    assert again.get("parts", {}) == parts
+    for url in parts.values():
+        code, body = _get_status(server, url)
+        assert code == 200 and body.startswith(b"glTF-fake-")
+
+
 def test_collision_preview_hull_mode(server, monkeypatch):
     """/init?mode=hull starts the same observable job but threads mode='hull'
     through to the preview generator (no quality needed); a bad mode is 400."""
