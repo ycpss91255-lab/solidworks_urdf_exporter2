@@ -645,6 +645,10 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
         config_path = generic_path
     original = config_path.read_bytes() if config_path.exists() else None
     before = original.decode("utf-8-sig") if original is not None else ""
+    lf_text = before.replace("\r\n", "\n")
+    crlf = before != lf_text and before.count("\r\n") == before.count("\n")
+    if crlf:
+        before = lf_text
     config = _yaml_config(before)
     collisions = config.get(COLLISION_KEY)
     if collisions is None:
@@ -681,6 +685,8 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
         current = config_path.read_bytes() if config_path.exists() else None
         if current != original:
             raise FitError(f"{config_path} changed during fitting; retry the batch")
+        if crlf:
+            after = after.replace("\n", "\r\n")
         encoding = "utf-8-sig" if original and original.startswith(b"\xef\xbb\xbf") else "utf-8"
         _atomic_write(config_path, after.encode(encoding))
     return BatchFitReport(tuple(fitted), skipped, failed)
