@@ -142,7 +142,7 @@ def test_root_pose_reports_the_default_up_axis(editor):
                         "  - parent: base\n"
                         "    child: lid\n"
                         "    type: fixed\n")
-    assert _get_json(base, "/api/root_pose")["up_axis"] == "z"
+    assert _get_json(base, "/api/root_pose")["up_axis"] == "y"
 
 
 def test_set_root_pose_keeps_up_axis(editor):

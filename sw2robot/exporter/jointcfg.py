@@ -26,11 +26,14 @@ Format::
         #                              # editor's `f`; lower/upper and mimic
         #                              # here are then in the flipped sense)
 
-The root pose composes the ``up_axis`` rotation first, then ``root_rpy``
-(radians), then ``root_xyz`` and ``root_z_offset`` (metres in the rotated
-frame). The default ``z`` turns SolidWorks Y-up to URDF Z-up. Use ``y``
-to keep the CAD frame for an assembly already drawn Z-up. With an SW2URDF
-config the default is ``y`` to reproduce the add-in frames as authored.
+An authored base coordinate system supplies the root position and rotation
+as drawn. With no authored base frame, the root uses the assembly axes at the
+base component's origin. The default is ``up_axis: y``. Opt in with
+``up_axis: z`` to map CAD +X/+Y/+Z to URDF +X/+Z/-Y.
+For an assembly-aligned root, ``root_rpy`` (radians) applies after this
+conversion, followed by ``root_xyz`` and ``root_z_offset`` (metres in the rotated
+frame). The exporter warns when these settings would modify an authored frame.
+URDF and ROS 2 xacro use the same root pose.
 
 Rename links / joints in the emitted URDF (the web editor writes these when you
 rename in the viewer).  Keyed by the COMPONENT link name / the ``parent__child``
@@ -248,8 +251,7 @@ def write_template(model, path):
     # robot-compiler module interface (root is emitted as base_link by default)
     lines.append("")
     lines.append("# --- robot-compiler module interface (optional) ---")
-    lines.append("# up_axis: z   # URDF up axis: z turns SolidWorks Y-up to Z-up; "
-                 "y keeps the CAD frame")
+    lines.append("# up_axis: z   # opt in to Z-up when there is no authored base frame")
     lines.append("# root_link_name: base_link   # input port; '' keeps the part name")
     lines.append("# ports:                       # output connectors (-> dummy_link)")
     lines.append("#   - parent: <tip link>       # xyz/rpy in that link's frame,")

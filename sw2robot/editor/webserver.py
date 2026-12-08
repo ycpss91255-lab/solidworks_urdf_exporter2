@@ -1014,8 +1014,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
     given, else the URDF stem.
 
-    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb``) and ``collision_fmt``
-    (``stl`` default / ``glb``) pick the mesh format per context, independently.
+    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb`` / ``obj``) and
+    ``collision_fmt`` (``stl`` default / ``glb`` / ``obj``) pick the mesh format
+    per context, independently.
     ``dae`` visual keeps colour as COLLADA; ``stl`` visual is colourless, so the
     per-link colour is emitted as a URDF ``<material>`` instead (RViz-friendly);
     ``glb`` keeps colour in the mesh (three.js / native-mesh consumers; not
@@ -1027,9 +1028,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     one and its sidecars.
     Returns ``(pkg, bytes)`` so the caller can name the download after the
     actual package."""
-    if visual_fmt not in ("dae", "stl", "glb"):
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
         raise ValueError(f"unsupported visual mesh format: {visual_fmt}")
-    if collision_fmt not in ("stl", "glb"):
+    if collision_fmt not in ("stl", "glb", "obj"):
         raise ValueError(f"unsupported collision mesh format: {collision_fmt}")
 
     # The per-edit rebuilds skip the dropped-geometry check (it re-decodes every
@@ -1121,10 +1122,10 @@ def _parse_export_query(cls, query):
     if target not in ("ros", "mujoco"):
         return None, (f"unsupported export target: {target}", 400)
     visual_fmt = (query.get("meshes") or ["dae"])[0]
-    if visual_fmt not in ("dae", "stl", "glb"):
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
         return None, (f"unsupported visual mesh format: {visual_fmt}", 400)
     collision_fmt = (query.get("colfmt") or ["stl"])[0]
-    if collision_fmt not in ("stl", "glb"):
+    if collision_fmt not in ("stl", "glb", "obj"):
         return None, (f"unsupported collision mesh format: {collision_fmt}", 400)
     ros = (query.get("ros") or ["1"])[0]
     if ros not in ("1", "2"):
@@ -4919,7 +4920,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 up = re.search(r"(?m)^up_axis:[ \t]*(\S+)", txt)
                 return self._send_json({"rpy": rpy, "xyz": xyz,
                                         "base": m.group(1) if m else None,
-                                        "up_axis": up.group(1).lower() if up else "z"})
+                                        "up_axis": up.group(1).lower() if up else "y"})
             if path == "/api/mirror_attach_suggest":
                 # Where the mirrored limb's mount ALREADY is, so the panel can
                 # offer it rather than making the user find the far side's
@@ -6092,7 +6093,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
                 if not os.path.exists(yml):
                     return self._send_json(
-                        {"error": "joints.yaml not found"}, 400)
+                        {"error": f"{name}.joints.yaml not found. Rebuild this "
+                                  "package with the original --config to enable "
+                                  "root-frame edits."}, 400)
                 import numpy as np
                 from skrobot.coordinates.math import rpy2homogeneous
 

@@ -1,10 +1,4 @@
-"""``up_axis``: the URDF comes out Z-up by default (issue #54).
-
-SolidWorks draws Y up.  ROS, Gazebo, Isaac Sim and MuJoCo expect +Z up, so by
-default ``build`` turns the root frame from SolidWorks Y-up to Z-up (RPY
-(-pi/2, 0, 0) on the base anchor, the same rotation SW2URDF applies for
-"Z is up").  ``up_axis: y`` keeps the CAD frame as it is, and an explicit
-``root_rpy`` / ``root_xyz`` composes on top of the up-axis rotation.
+"""Root axes follow the assembly by default, with Z-up available as an opt-in.
 
 The synthetic assembly: a base part at the CAD origin and a lid 0.5 m above it
 along SolidWorks +Y (0.3 m along +X, 0.2 m along +Z)."""
@@ -70,19 +64,19 @@ def _lid_mesh_in_root(model):
     return (_pose(j.xyz, j.rpy) @ _pose(lid.visual_xyz, lid.visual_rpy))
 
 
-# ------------------------------------------------------------- default: z
+# --------------------------------------------------------------- opt-in Z-up
 
-def test_default_puts_solidworks_y_up_on_urdf_z():
+def test_opt_in_puts_solidworks_y_up_on_urdf_z():
     from sw2robot.exporter.model import build_model
-    model = build_model(_graph(), config=_config())
+    model = build_model(_graph(), config=_config(up_axis="z"))
     # SW (x, y, z) -> URDF (x, -z, y): up (SW +Y) is URDF +Z
     np.testing.assert_allclose(_lid_in_root(model), [0.3, -0.2, 0.5],
                                atol=1e-9)
 
 
-def test_default_turns_the_base_mesh_with_the_root_frame():
+def test_opt_in_turns_the_base_mesh_with_the_root_frame():
     from sw2robot.exporter.model import build_model
-    model = build_model(_graph(), config=_config())
+    model = build_model(_graph(), config=_config(up_axis="z"))
     base = next(c for c in model.components if c.link_name == "base")
     mesh = _pose(base.visual_xyz, base.visual_rpy)
     # the base part's own +Y (its CAD up) points along the URDF +Z
@@ -90,9 +84,9 @@ def test_default_turns_the_base_mesh_with_the_root_frame():
     np.testing.assert_allclose(mesh[:3, 3], [0, 0, 0], atol=1e-9)
 
 
-def test_default_puts_a_hinge_about_cad_up_on_urdf_z():
+def test_opt_in_puts_a_hinge_about_cad_up_on_urdf_z():
     from sw2robot.exporter.model import build_model
-    model = build_model(_graph(), config=_config("revolute"))
+    model = build_model(_graph(), config=_config("revolute", up_axis="z"))
     j = _lid_joint(model)
     axis_in_root = _pose(j.xyz, j.rpy)[:3, :3] @ np.asarray(j.axis, float)
     np.testing.assert_allclose(np.abs(axis_in_root), [0, 0, 1], atol=1e-9)
@@ -101,10 +95,10 @@ def test_default_puts_a_hinge_about_cad_up_on_urdf_z():
                                [0.3, -0.2, 0.5], atol=1e-9)
 
 
-def test_explicit_up_axis_z_is_the_default():
+def test_explicit_up_axis_y_is_the_default():
     from sw2robot.exporter.model import build_model
     default = build_model(_graph(), config=_config())
-    explicit = build_model(_graph(), config=_config(up_axis="z"))
+    explicit = build_model(_graph(), config=_config(up_axis="y"))
     np.testing.assert_allclose(_lid_in_root(explicit), _lid_in_root(default),
                                atol=1e-12)
 
@@ -133,27 +127,27 @@ def test_root_rpy_composes_on_top_of_the_up_axis_rotation():
     from sw2robot.exporter.model import build_model
     # yaw +90 deg about the (already Z-up) root +Z: (x, y, z) -> (y, -x, z)
     model = build_model(_graph(),
-                        config=_config(root_rpy=[0.0, 0.0, np.pi / 2]))
+                        config=_config(up_axis="z", root_rpy=[0.0, 0.0, np.pi / 2]))
     np.testing.assert_allclose(_lid_in_root(model), [-0.2, -0.3, 0.5],
                                atol=1e-9)
 
 
 def test_root_xyz_shifts_along_the_z_up_axes():
     from sw2robot.exporter.model import build_model
-    model = build_model(_graph(), config=_config(root_xyz=[0.0, 0.0, 0.1]))
+    model = build_model(_graph(), config=_config(up_axis="z", root_xyz=[0.0, 0.0, 0.1]))
     np.testing.assert_allclose(_lid_in_root(model), [0.3, -0.2, 0.4],
                                atol=1e-9)
 
 
-def test_hand_written_z_up_root_rpy_matches_the_default():
-    """What a user wrote by hand before (#54) is what the default now does."""
+def test_hand_written_z_up_root_rpy_matches_opt_in():
+    """Manual and opt-in Z-up rotations give the same pose."""
     from sw2robot.exporter.model import build_model
     by_hand = build_model(_graph(), config=_config(
         up_axis="y", root_rpy=[-np.pi / 2, 0.0, 0.0]))
-    default = build_model(_graph(), config=_config())
-    np.testing.assert_allclose(_lid_in_root(default), _lid_in_root(by_hand),
+    opt_in = build_model(_graph(), config=_config(up_axis="z"))
+    np.testing.assert_allclose(_lid_in_root(opt_in), _lid_in_root(by_hand),
                                atol=1e-9)
-    np.testing.assert_allclose(_lid_joint(default).rpy,
+    np.testing.assert_allclose(_lid_joint(opt_in).rpy,
                                _lid_joint(by_hand).rpy, atol=1e-9)
 
 
@@ -166,13 +160,13 @@ def _urdf_lid_xyz(urdf_path):
     return [float(v) for v in joint.find("origin").get("xyz").split()]
 
 
-def test_build_without_a_config_comes_out_z_up(tmp_path):
+def test_build_without_a_config_keeps_y_up(tmp_path):
     from sw2robot.exporter.export import build
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     _graph().save(str(pkg / "graph.json"))
     urdf = build(str(pkg), check_geometry=False)
-    np.testing.assert_allclose(_urdf_lid_xyz(urdf), [0.3, -0.2, 0.5],
+    np.testing.assert_allclose(_urdf_lid_xyz(urdf), LID_SW,
                                atol=1e-6)
 
 
@@ -193,12 +187,12 @@ def test_build_with_up_axis_y_keeps_the_cad_frame(tmp_path):
 
 def test_world_link_is_z_up_at_the_assembly_origin(tmp_path):
     """``world_link`` puts the root at the CAD assembly origin.  With the
-    default Z-up output, a base part 74 mm above the CAD floor (SolidWorks +Y)
+    opt-in Z-up output, a base part 74 mm above the CAD floor (SolidWorks +Y)
     sits 74 mm up the world's +Z, not along its Y."""
     from sw2robot.exporter.model import build_model
     from sw2robot.exporter.urdf_writer import write_urdf
     model = build_model(_graph(base_world=_xlate(0.0, 0.074, 0.0)),
-                        config=_config())
+                        config=_config(up_axis="z"))
     out = tmp_path / "urdf" / "r.urdf"
     write_urdf(model, str(out), world_link=True)
     root = ET.parse(out).getroot()
@@ -275,7 +269,7 @@ def test_collisions_turn_with_the_base_link_frame(tmp_path):
     link exactly as a hand-written ``root_rpy: [-pi/2, 0, 0]`` does: both
     give the same URDF, mesh collisions, the hook's capsule chain and a
     primitive on the base link included."""
-    default = _hook_robot_urdf(tmp_path, "z")
+    default = _hook_robot_urdf(tmp_path, "z", up_axis="z")
     by_hand = _hook_robot_urdf(tmp_path, "y", up_axis="y",
                                root_rpy=[-np.pi / 2, 0.0, 0.0])
     assert 'name="top"' in default and 'name="fit_capsule_0' in default
@@ -283,3 +277,69 @@ def test_collisions_turn_with_the_base_link_frame(tmp_path):
     assert default == by_hand
     # and the turn is real: the CAD frame build differs
     assert _hook_robot_urdf(tmp_path, "cad", up_axis="y") != default
+
+
+@pytest.mark.parametrize("options, rotation, xyz", [
+    ({}, np.eye(3), LID_SW),
+    ({"up_axis": "z"}, [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [0.3, -0.2, 0.5]),
+])
+def test_root_uses_assembly_axes_with_rotated_component(options, rotation, xyz):
+    from sw2robot.exporter.model import build_model
+
+    world = _pose([0, 0, 0], [0, 0, np.pi / 2])
+    model = build_model(_graph(world.flatten().tolist()), config=_config(**options))
+    np.testing.assert_allclose(_lid_mesh_in_root(model)[:3, 3], xyz, atol=1e-9)
+    np.testing.assert_allclose(_lid_mesh_in_root(model)[:3, :3], rotation, atol=1e-9)
+
+
+@pytest.mark.parametrize("up_axis, authored, expected", [
+    ("y", False, LID_SW),
+    ("z", False, [0.3, -0.2, 0.5]),
+    ("y", True, [0.3, -0.2, 0.5]),
+    ("z", True, [0.3, -0.2, 0.5]),
+])
+def test_ros2_xacro_preserves_urdf_root_rule(tmp_path, up_axis, authored, expected):
+    import yaml
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import CoordinateSystemState
+
+    graph = _graph()
+    if authored:
+        frame = _pose([0, 0, 0], [-np.pi / 2, 0, 0])
+        graph.coordinate_systems = [CoordinateSystemState(
+            name="Origin_global", document_from_frame=frame.flatten().tolist())]
+    graph.save(str(tmp_path / "graph.json"))
+    config = tmp_path / "r.joints.yaml"
+    config.write_text(yaml.safe_dump(_config(up_axis=up_axis)), encoding="utf-8")
+    urdf = build(str(tmp_path), config_path=str(config), check_geometry=False)
+    files = dict(build_ros_description(str(tmp_path), "r", ros_version=2))
+    macro = ET.fromstring(files["r_description/urdf/r_description.urdf.xacro"])
+    joint = next(j for j in macro.iter("joint")
+                 if j.find("child").get("link") == "${prefix}lid")
+    xyz = [float(value) for value in joint.find("origin").get("xyz").split()]
+    np.testing.assert_allclose(xyz, expected, atol=1e-6)
+    np.testing.assert_allclose(xyz, _urdf_lid_xyz(urdf), atol=1e-9)
+
+
+@pytest.mark.parametrize("name", ["Origin_global", "base_origin"])
+def test_mate_route_preserves_named_authored_base_and_reports_mapping(name, capsys):
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import CoordinateSystemState
+
+    graph = _graph()
+    frame = _pose([0.1, 0.2, 0.3], [-np.pi / 2, 0, 0])
+    graph.coordinate_systems = [CoordinateSystemState(
+        name=name, document_from_frame=frame.flatten().tolist())]
+    model = build_model(graph, config={"sw2urdf_config": "off", "base": "base",
+                                       "up_axis": "z", "root_rpy": [0, 0, 0.4],
+                                       "root_xyz": [1, 2, 3], "root_z_offset": 0.5})
+    base = next(c for c in model.components if c.name == "base")
+    np.testing.assert_allclose(_pose(base.visual_xyz, base.visual_rpy),
+                               np.linalg.inv(frame), atol=1e-9)
+    log = capsys.readouterr().out
+    assert f"WARN: up_axis: z ignored for authored base frame {name!r}" in log
+    assert f"WARN: root pose offsets ignored for authored base frame {name!r}" in log
+    assert (f"root frame: authored base frame {name!r} (no extra rotation); "
+            "URDF X = CAD +X, Y = CAD -Z, Z = CAD +Y") in log

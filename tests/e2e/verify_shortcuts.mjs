@@ -163,15 +163,15 @@ check('Ctrl+Escape still clears the selection (Escape is exempt)',
 // ---- Space: view orientation menu and navigation gizmo -------------------
 const menuVisible = () => page.$eval('#viewmenu',
   el => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible');
+const viewCenter = () => page.$eval('#viewwrap', el => {
+  const { left, top, width, height } = el.getBoundingClientRect();
+  return { x: left + width / 2, y: top + height / 2 };
+});
 const openViewMenu = async () => {
-  const rect = await page.$eval('#viewwrap', el => {
-    const { left, top, width, height } = el.getBoundingClientRect();
-    return { x: left + width / 2, y: top + height / 2 };
-  });
-  await page.mouse.move(rect.x, rect.y);
+  const { x, y } = await viewCenter();
+  await page.mouse.move(x, y);
   await page.keyboard.press('Space');
 };
-const viewButton = name => `#views button[data-v="${name}"]`;
 const pose = () => page.evaluate(() => new Promise(resolve => {
   // Wait for viewer updates and the gizmo's projection before sampling.
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -200,6 +200,24 @@ const compareView = (label, button, before, actual) => {
 };
 
 await page.waitForSelector('#updateBar', { visible: true });
+const readLayout = () => page.evaluate(() => {
+  const rect = id => document.getElementById(id).getBoundingClientRect();
+  const view = rect('viewwrap');
+  const gizmo = rect('navgizmo');
+  return {
+    top: gizmo.top - view.top,
+    right: view.right - gizmo.right,
+    toolbarGap: gizmo.left - rect('views').right,
+    viewButtons: document.querySelectorAll('#views button[data-v]').length,
+    legendGap: document.getElementById('heatlegend')
+      ? rect('heatlegend').top - gizmo.bottom : null,
+  };
+});
+const layout = await readLayout();
+check('gizmo sits at the top right of the viewer clear of the toolbar',
+      layout.top >= 0 && layout.top <= 16 && layout.right >= 0 && layout.right <= 16
+      && layout.toolbarGap >= 0, JSON.stringify(layout));
+check('toolbar has no orientation buttons', layout.viewButtons === 0);
 await page.evaluate(() => document.activeElement?.blur?.());
 await openViewMenu();
 check('Space over the viewer opens the view menu', await menuVisible());
@@ -212,15 +230,41 @@ await page.click('#title');
 check('clicking outside closes the view menu',
       openBeforeOutsideClick && !(await menuVisible()));
 
-const front = await clickPose(viewButton('front'));
-const iso = await clickPose(viewButton('iso'));
-await openViewMenu();
-const menuOpened = await menuVisible();
-const menuFront = menuOpened
-  ? await clickPose('#viewmenu button[data-v="front"]')
-  : { pose: await pose(), clicked: false, hit: 'menu did not open' };
-compareView('menu Front matches the Front view button', front, iso, menuFront);
-check('choosing a view closes the menu', menuOpened && !(await menuVisible()));
+const pickMenuView = async name => {
+  const { x, y } = await viewCenter();
+  await page.mouse.click(x, y, { button: 'right' });
+  if (!(await menuVisible())) return { pose: await pose(), clicked: false };
+  return clickPose(`#viewmenu button[data-v="${name}"]`);
+};
+const menuFront = await pickMenuView('front');
+check('right-click opens the view menu and selecting Front closes it',
+      menuFront.clicked && !(await menuVisible()));
+
+const { x, y } = await viewCenter();
+await page.evaluate(() => {
+  const dialog = document.createElement('div');
+  dialog.id = 'orientation-test-dialog';
+  dialog.setAttribute('role', 'dialog');
+  dialog.style.cssText = 'position: fixed; left: 0; top: 0; width: 20px; height: 20px;';
+  document.body.append(dialog);
+});
+await page.mouse.click(x, y, { button: 'right' });
+check('right-click leaves the view menu closed while a dialog is visible', !(await menuVisible()));
+await page.$eval('#orientation-test-dialog', el => el.remove());
+
+const beforePan = await pose();
+await page.mouse.move(x, y);
+await page.mouse.down({ button: 'right' });
+await page.mouse.move(x + 40, y + 20, { steps: 4 });
+await page.mouse.up({ button: 'right' });
+check('right-drag pans without opening the view menu',
+      far(beforePan, await pose()) && !(await menuVisible()));
+
+const iso = await pickMenuView('iso');
+const isoOffset = iso.pose.slice(0, 3).map((v, i) => v - iso.pose[i + 3]);
+const diagonal = Math.hypot(...isoOffset) / Math.sqrt(3);
+check('right-click menu restores the isometric direction',
+      iso.clicked && diagonal > 0 && !far(isoOffset, [diagonal, diagonal, -diagonal]));
 
 const inputFocused = await page.evaluate(() => {
   const input = document.createElement('input');
@@ -240,12 +284,32 @@ for (const [axis, view] of Object.entries({
   '+x': 'front', '-x': 'back', '+y': 'right', '-y': 'left',
   '+z': 'top', '-z': 'bottom',
 })) {
-  const button = await clickPose(viewButton(view));
+  const button = await pickMenuView(view);
   // Reproject from iso so every axis is separated and the pose must change.
-  const before = await clickPose(viewButton('iso'));
+  const before = await pickMenuView('iso');
   const actual = await clickPose(`#navgizmo [data-axis="${axis}"] circle`);
-  compareView(`gizmo ${axis} matches the ${view} view button`, button, before, actual);
+  compareView(`gizmo ${axis} matches the ${view} menu view`, button, before, actual);
 }
+
+for (const key of ['Enter', 'Space']) {
+  const beforeKeyboard = await pickMenuView('iso');
+  await page.$eval('#navgizmo [data-axis="+x"]', el => el.focus());
+  await page.keyboard.press(key);
+  const afterKeyboard = await pose();
+  check(`${key} on a focused gizmo axis snaps to that view`,
+        beforeKeyboard.clicked && far(beforeKeyboard.pose, afterKeyboard)
+        && !far(menuFront.pose, afterKeyboard) && !(await menuVisible()));
+}
+
+await page.setViewport({ width: 950, height: 360 });
+await page.click('#massheat');
+await page.waitForSelector('#heatlegend', { visible: true });
+const compactLayout = await readLayout();
+check('gizmo clears the wrapped toolbar and heat legend in a compact viewer',
+      compactLayout.toolbarGap >= 0 && compactLayout.legendGap >= 0,
+      JSON.stringify(compactLayout));
+await page.click('#massheat');
+await page.setViewport({ width: 1500, height: 900 });
 
 // ---- f: flipTargetJointAxis() -- run last because it reloads the robot ----
 const plan = await page.evaluate(() => {
