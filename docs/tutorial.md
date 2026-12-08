@@ -186,7 +186,7 @@ than like a robot:
     slider in the tree on the right; drag one to see it move.
 
     - **= rename** gives links and joints readable names. Non-ASCII names
-      are transliterated (`擋板模組` → `DangBanMoZu`) and clashes get
+      are transliterated (`測試零件` → `CeShiLingJian`) and clashes get
       `_2`, `_3`, etc. Mesh filenames follow the final link name on rebuild.
       Old `c_...` keys still work and print a note.
     - Select a right knee and press **`f`** to flip its axis.
@@ -311,3 +311,33 @@ Measured on WSL 2 with ROS 2 Jazzy, the build took 3.4 s.
   the mirrored legs.
 - The [README](https://github.com/jsk-ros-pkg/solidworks_urdf_exporter2#readme)
   lists every editor feature and keyboard shortcut.
+
+
+## Reuse a SW2URDF annotation in another assembly
+
+Annotate a sub-assembly or part in its own SolidWorks document with the SW2URDF
+add-in. When you extract and build a parent assembly, each instance can reuse
+those links and joints. Names include the instance path, for example
+`cart_1__wheel` and `cart_2__wheel`. Joint axes retain their authored sign
+when an instance is rotated. An annotation in the parent takes precedence if
+it already assigns components inside the instance.
+
+A parent link whose main component is the whole instance becomes the
+module's root and keeps its own name and joint. In other cases the module
+attaches with a fixed joint. The joint uses the module root's coordinate system,
+the first `mount_link*` coordinate system if the root has none, or the instance
+origin if neither datum exists.
+
+With the default `sw2urdf_config: auto`, a parent with no annotation of its
+own can now use the payload reconstruction route if its children carry
+annotations. The exporter composes those annotations under a generated
+`base_link` before trying reconstruction from reference geometry.
+
+`sw2urdf_config: sw2urdf_compat` reproduces the add-in's output for the parent
+assembly and requires an embedded annotation on that assembly. A graph with
+only nested annotations raises an error in this mode. Use `auto` for that graph.
+
+Include `--part-frames` in the initial extraction to collect part annotations.
+Use `sw2urdf-extract <pkg_dir> --refresh frames` to reread annotations from
+loaded documents. Set `sw2urdf_config: off` in the joint configuration to
+disable SW2URDF annotation import.

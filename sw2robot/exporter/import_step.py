@@ -525,7 +525,7 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
     for (_, _, solid, world_mm), part in zip(leaves, identity):
         counts[part] = counts.get(part, 0) + 1
         name = f"{part}-{counts[part]}"
-        link = unique_name(safe_name(name), links)
+        link = unique_name(safe_name(name), links, case_sensitive=False)
         mesh_mm = _tessellate(solid)
         contact[name] = _fcl_object(mesh_mm)
         # The mesh is written in metres in the component's own frame (its

@@ -1,0 +1,110 @@
+"""The extract reads each sub-assembly's own SW2URDF annotation (#18).
+
+The parent build can only reuse a module's annotation if the extract keeps
+it: the attribute of every sub-assembly document lands in its ``SubGraph``,
+with the PIDs resolved inside that document, and a part document's own
+attribute lands in ``GraphState.part_sw2urdf_config_xml``.
+"""
+import pytest
+from test_sw2urdf_attribute_lookup import _attribute, _Document, _folder
+
+from sw2robot.exporter import model
+from sw2robot.exporter.model import extract_subgraphs, to_graph_state
+from sw2robot.exporter.state import GraphState
+
+CART = r"C:\cad\cart_module.SLDASM"
+PAYLOAD = '<Link xmlns="http://schemas.datacontract.org/2004/07/SW2URDF">cart</Link>'
+MARKER = "URDF Export Configuration (v1.4)"
+
+
+class _SubDocument(_Document):
+    def GetComponents(self, _top_level_only):
+        return []
+
+
+class _Component:
+    def __init__(self, name, doc):
+        self.Name2 = name
+        self._doc = doc
+
+    def GetModelDoc2(self):
+        return self._doc
+
+
+class _Assembly:
+    def __init__(self, components):
+        self._components = components
+
+    def GetComponents(self, _top_level_only):
+        return self._components
+
+
+class _Comp:
+    name = "carts-1"
+    part_path = CART
+    is_subassembly = True
+    configuration = None
+    color = None
+
+
+@pytest.fixture(autouse=True)
+def _no_com(monkeypatch):
+    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    monkeypatch.setattr(model, "extract_components", lambda *a, **k: [])
+    monkeypatch.setattr(model, "build_mate_graph", lambda *a, **k: ([], []))
+    monkeypatch.setattr(model, "resolve_sw2urdf_pids",
+                        lambda _doc, xml: {"chassis-1@cart_module": "chassis-1"}
+                        if xml else {})
+
+
+def test_a_sub_assembly_attribute_is_extracted():
+    sub_doc = _SubDocument([_folder(), _attribute(MARKER, PAYLOAD)])
+    top = _Assembly([_Component("carts-1", sub_doc)])
+    annotations = {}
+    subgraphs = extract_subgraphs(top, [_Comp()], sw2urdf_out=annotations)
+    assert CART in subgraphs
+    assert annotations[CART] == {
+        "marker": MARKER, "config_xml": PAYLOAD,
+        "pid_names": {"chassis-1@cart_module": "chassis-1"}}
+
+
+def test_a_sub_assembly_without_an_attribute_records_none():
+    sub_doc = _SubDocument([_folder("Origin")])
+    top = _Assembly([_Component("carts-1", sub_doc)])
+    annotations = {}
+    extract_subgraphs(top, [_Comp()], sw2urdf_out=annotations)
+    assert CART not in annotations
+
+
+def test_the_graph_keeps_every_nested_annotation():
+    graph = to_graph_state(
+        [], [], [], "line", "line.SLDASM",
+        subassemblies={CART: ([], [], [])},
+        subassembly_sw2urdf={CART: {
+            "marker": MARKER, "config_xml": PAYLOAD,
+            "pid_names": {"chassis-1@cart_module": "chassis-1"}}},
+        part_sw2urdf_config_xml={r"C:\cad\sensor.SLDPRT": PAYLOAD})
+    sub = graph.subassemblies[CART]
+    assert sub.sw2urdf_config_xml == PAYLOAD
+    assert sub.sw2urdf_pid_names == {"chassis-1@cart_module": "chassis-1"}
+    assert graph.part_sw2urdf_config_xml == {r"C:\cad\sensor.SLDPRT": PAYLOAD}
+    # and it survives a save/load round trip
+    again = GraphState.model_validate_json(graph.model_dump_json())
+    assert again.subassemblies[CART].sw2urdf_config_xml == PAYLOAD
+    assert again.part_sw2urdf_config_xml == graph.part_sw2urdf_config_xml
+
+
+
+def test_part_feature_scan_reads_and_clears_the_annotation():
+    from sw2robot.exporter.model import extract_part_reference_geometry
+
+    path = "sensor.SLDPRT"
+    annotations = {}
+    annotated = _Document([_attribute(MARKER, PAYLOAD)])
+    assert extract_part_reference_geometry(
+        annotated, sw2urdf_out=annotations, part_path=path) == ([], [])
+    assert annotations == {path: PAYLOAD}
+
+    extract_part_reference_geometry(
+        _Document([_folder("Origin")]), sw2urdf_out=annotations, part_path=path)
+    assert annotations == {}

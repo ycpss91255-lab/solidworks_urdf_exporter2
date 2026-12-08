@@ -181,4 +181,3 @@ try {
   await browser.close();
 }
 process.exitCode = failures ? 1 : 0;
-

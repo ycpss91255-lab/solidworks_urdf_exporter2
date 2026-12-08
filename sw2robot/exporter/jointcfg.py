@@ -33,11 +33,13 @@ base component's origin. The default is ``up_axis: y``. Opt in with
 For an assembly-aligned root, ``root_rpy`` (radians) applies after this
 conversion, followed by ``root_xyz`` and ``root_z_offset`` (metres in the rotated
 frame). The exporter warns when these settings would modify an authored frame.
-URDF and ROS 2 xacro use the same root pose.
+URDF and ROS 2 xacro use the same root pose. Set ``keep_hidden: true``
+to export all hidden components as frame-only links. By default, only hidden
+components needed to support joints on visible parts are retained.
 
 Rename links / joints in the emitted URDF (the web editor writes these when you
 rename in the viewer).  Keyed by the COMPONENT link name / the ``parent__child``
-joint name. Non-ASCII names are transliterated (擋板模組 -> DangBanMoZu),
+joint name. Non-ASCII names are transliterated (測試零件 -> CeShiLingJian),
 clashes get _2, _3, and mesh filenames follow the final link name. Legacy
 c_... keys still work and print a note. The value is the display name::
 

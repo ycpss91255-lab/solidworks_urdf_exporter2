@@ -17,7 +17,8 @@ from sw2robot.exporter.state import GraphState, LimitJoint
 def test_hidden_subassembly_ground_still_anchors_limit_slider():
     g = _sub_slider_graph()
     g.hidden = ["module-1/case-1"]
-    model = build_model(GraphState.model_validate_json(g.model_dump_json()))
+    model = build_model(GraphState.model_validate_json(g.model_dump_json()),
+                        config={"keep_hidden": True})
     j = next(j for j in model.joints if j.child == "module_1__slider_1")
     assert j.jtype == "prismatic"
     np.testing.assert_allclose([round(x) for x in j.axis], [-1, 0, 0])
@@ -36,7 +37,7 @@ def test_hidden_top_level_part_still_anchors_limit_slider():
                     lower=-0.05, upper=0.15)
     g = _graph(lj)
     g.hidden = ["base"]
-    model = build_model(g)
+    model = build_model(g, config={"keep_hidden": True})
     j = next(j for j in model.joints if j.child == "slider")
     assert j.jtype == "prismatic"
     base = next(c for c in model.components if c.name == "base")
@@ -46,7 +47,7 @@ def test_hidden_top_level_part_still_anchors_limit_slider():
 def test_hidden_subassembly_instance_children_inherit_frame_only():
     g = make_graph()
     g.hidden = ["servo-1"]
-    comps, _, _ = from_graph(g)
+    comps, _, _ = from_graph(g, keep_hidden=True)
     by_name = {c.name: c for c in comps}
     assert {"servo-1/case-1", "servo-1/horn-1"} <= set(by_name)
     assert by_name["servo-1/case-1"].frame_only

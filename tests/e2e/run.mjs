@@ -173,10 +173,9 @@ check('eye: restores meshes', shown.hid === 0);
 await page.keyboard.press('Escape');
 
 // ---- 4. make-root: no blank frames, undo/redo round trip -------------------
-await page.evaluate(() => {
+const baselineMeshes = await page.evaluate(() => {
   const v = document.getElementById('viewer');
-  window.__samples = [];
-  window.__t = setInterval(() => {
+  const countMeshes = () => {
     let m = 0;
     // helpers only, never the robot: the mirror-plane preview is a mesh in
     // the robot's own subtree, so counting it makes the baseline one higher
@@ -184,8 +183,14 @@ await page.evaluate(() => {
     v.world.traverse(c => {
       if (c.isMesh && c.visible && !c.userData?.sw2robotMarker) { m++; }
     });
-    window.__samples.push(m);
-  }, 40);
+    return m;
+  };
+  // Sample the settled scene before clicking. The first timer tick can occur
+  // after re-rooting has added the load cover alongside the current robot.
+  const baseline = countMeshes();
+  window.__samples = [];
+  window.__t = setInterval(() => window.__samples.push(countMeshes()), 40);
+  return baseline;
 });
 await page.evaluate(t => {
   [...document.querySelectorAll('.joint:not(.root)')]
@@ -200,8 +205,8 @@ const samples = await page.evaluate(() => {
 const newBase = (await rootPose()).base;
 check('make-root: base changed', newBase === target, `base=${newBase}`);
 check('make-root: no blank frames',
-      Math.min(...samples) >= samples[0] * 0.95,
-      `min=${Math.min(...samples)} baseline=${samples[0]}`);
+      baselineMeshes > 0 && samples.length > 0 && Math.min(...samples) >= baselineMeshes * 0.95,
+      `min=${Math.min(...samples)} baseline=${baselineMeshes}`);
 const rootRow = await page.evaluate(() =>
   document.querySelector('.joint.root .rootcomp')?.textContent);
 check('make-root: tree shows new component', rootRow?.includes(target),

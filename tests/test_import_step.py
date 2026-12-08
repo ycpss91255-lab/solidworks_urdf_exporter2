@@ -126,3 +126,19 @@ def test_generic_labels_take_the_assembly_name():
         "PCB/Board/Open_CASCADE_STEP_translator_7_5",
         "Open_CASCADE_STEP_translator_7_5") == "Board"
     assert import_step.part_label("robot/arm", "arm") == "arm"
+
+
+def test_step_mesh_paths_are_unique_ignoring_case(tmp_path):
+    bd = _import_extra("build123d")
+    _import_extra("fcl")
+    first = bd.Box(10, 10, 10)
+    first.label = "Arm"
+    second = bd.Pos(30, 0, 0) * bd.Box(20, 10, 10)
+    second.label = "arm"
+    step = str(tmp_path / "case.step")
+    bd.export_step(bd.Compound(children=[first, second]), step)
+
+    package = import_step.import_step(step, str(tmp_path))
+    graph = GraphState.load(os.path.join(package, "graph.json"))
+
+    assert len({c.mesh_file.casefold() for c in graph.components}) == 2

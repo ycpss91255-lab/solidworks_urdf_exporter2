@@ -19,8 +19,9 @@ from sw2robot.exporter.urdf_writer import write_urdf
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
-    ("擋板模組", "DangBanMoZu"),
-    ("座標系1", "ZuoBiaoXi1"),
+    ("測試零件", "CeShiLingJian"),
+    ("座標系A", "ZuoBiaoXiA"),
+    ("座標系2", "ZuoBiaoXi2"),
     ("立柱", "LiZhu"),
     ("leg-left", "leg_left"),
     ("1-leg", "c_1_leg"),
@@ -60,11 +61,46 @@ def test_build_mesh_filename_follows_link_override(tmp_path):
 
     urdf = Path(build(str(tmp_path), config_path=str(config), check_geometry=False))
 
-    mesh = ET.parse(urdf).find("./link[@name='distal']/visual/geometry/mesh")
+    visual = ET.parse(urdf).find("./link[@name='distal']/visual")
+    assert visual is not None
+    assert visual.attrib["name"] == "source_mesh:arm_link.stl"
+    mesh = visual.find("geometry/mesh")
+    assert source_mesh.is_file()
     assert mesh is not None
     output_mesh = urdf.parent / mesh.attrib["filename"]
     assert output_mesh.stem == "distal"
     assert output_mesh.is_file()
+
+
+def test_ascii_link_names_are_case_sensitive():
+    from sw2robot.exporter.model import unique_name
+
+    used = set()
+    assert [unique_name(safe_name(n), used) for n in ("Arm-1", "arm-1", "ARM-1")] \
+        == ["Arm_1", "arm_1", "ARM_1"]
+
+
+def test_ascii_parts_have_no_legacy_aliases():
+    from sw2robot.exporter.model import legacy_link_aliases
+
+    comps = [_component("a-1", "a_1"), _component("a_1", "a_1_2"),
+             _component("Arm-1", "Arm_1")]
+    assert legacy_link_aliases(comps) == {}
+
+
+def test_legacy_key_shadowed_by_current_name_is_reported(capsys):
+    from sw2robot.exporter.model import legacy_link_aliases
+
+    cjk = _component("座標系1", "ZuoBiaoXi1")
+    plain = _component("c-1", "c_1")
+    first = legacy_link_aliases([cjk, plain])
+    out = capsys.readouterr().out
+    legacy_link_aliases([cjk, plain])
+    again = capsys.readouterr().out
+
+    assert first == {}
+    assert "'c_1'" in out and "ZuoBiaoXi1" in out and "'c-1'" in out
+    assert again == ""
 
 
 def _legacy_safe_name(raw):
@@ -78,7 +114,7 @@ def test_legacy_joints_yaml_key_applies_and_is_reported_once(
     base = _component("Base-1", "base_link", fixed=True)
     # Supply the post-transliteration name so this tests legacy resolution
     # independently of safe_name's implementation.
-    arm = _component("座標系1-3", "ZuoBiaoXi1_3")
+    arm = _component("座標系A-3", "ZuoBiaoXiA_3")
     old = _legacy_safe_name(arm.name)
     parent, child = ((old, base.link_name) if legacy_endpoint == "parent"
                      else (base.link_name, old))
