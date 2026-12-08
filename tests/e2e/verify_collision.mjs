@@ -13,6 +13,7 @@
 //   node tests/e2e/verify_collision.mjs [url] [screenshot dir]
 //
 // Clears the link's collision entry before exiting.
+import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8092';
@@ -170,7 +171,10 @@ try {
 
   // --- add to a hull instead of replacing the mesh -------------------------
   await page.select('#li_coll .cl-combine', 'add');
-  await page.waitForFunction(() => !document.querySelector('#li_coll .cl-mode').disabled);
+  assert.ok(await waitFor(async () =>
+    (await entry())?.combine === 'add'
+    && await page.$eval('#li_coll .cl-mode', el => !el.disabled)),
+  'Add must be saved and enable the collision source selector');
   await page.select('#li_coll .cl-mode', 'hull');
   check('combine add + hull source saved', await waitFor(async () => {
     const e = await entry();
