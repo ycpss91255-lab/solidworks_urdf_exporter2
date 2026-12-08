@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 from . import jointcfg
 from .mesh import (
@@ -852,6 +853,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # frame link of its own, which has to be in the model before it is written
     from .ros_export import (
         GZ_SENSORS_SIDECAR,
+        _atomic_write,
         gz_sensors_from_config,
         place_sensor_frames,
     )
@@ -903,6 +905,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not config_path:
         jointcfg.write_template(model, tmpl)
+    elif not os.path.exists(tmpl) or not os.path.samefile(config_path, tmpl):
+        # The editor reads and edits the package copy when rebuilding the URDF.
+        _atomic_write(tmpl, Path(config_path).read_bytes())
 
     # Persist any closed-loop data beside the package so a LATER ROS 2 export --
     # the CLI here OR the editor's ZIP download, which both only see the on-disk
@@ -963,6 +968,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if not config_path:
         print(f"  Config: {tmpl}  (edit, re-run: "
               "python -m sw2robot.exporter.build with --config)")
+    else:
+        print(f"  Config: {tmpl}")
     print(f"  View:   uv run visualize-urdf \"{urdf_path}\"")
     return urdf_path
 

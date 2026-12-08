@@ -6093,7 +6093,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
                 if not os.path.exists(yml):
                     return self._send_json(
-                        {"error": "joints.yaml not found"}, 400)
+                        {"error": f"{name}.joints.yaml not found. Rebuild this "
+                                  "package with the original --config to enable "
+                                  "root-frame edits."}, 400)
                 import numpy as np
                 from skrobot.coordinates.math import rpy2homogeneous
 
