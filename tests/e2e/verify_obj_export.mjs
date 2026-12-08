@@ -6,6 +6,7 @@ import { mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
+import {waitForEditor} from './wait-for-editor.mjs';
 
 const base = process.argv[2];
 const phase = process.argv[3] ?? 'after';
@@ -20,9 +21,8 @@ try {
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 950 });
   page.on('dialog', dialog => dialog.accept());
-  await page.goto(base + '?lang=en', { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => document.querySelector('urdf-manipulator')?.robot,
-    { timeout: 60000 });
+  await waitForEditor(page, base + '?lang=en',
+    () => document.querySelector('urdf-manipulator')?.robot);
   const formats = await page.evaluate(() => ['expvisfmt', 'expcolfmt'].map(id => {
     const select = document.getElementById(id);
     return { current: select.value, choices: [...select.options].map(option => option.value) };

@@ -10,6 +10,7 @@
 //   node verify_joint_endpoints.mjs http://localhost:8090 '' ros
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
+import {waitForEditor} from './wait-for-editor.mjs';
 
 const base = process.argv[2] ?? 'http://localhost:8090';
 const screenshot = process.argv[3];
@@ -40,11 +41,10 @@ try {
   await page.setViewport({width: 1440, height: 900});
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(base + '/?lang=en', {waitUntil: 'domcontentloaded'});
-  await page.waitForFunction(async name => {
+  await waitForEditor(page, base + '/?lang=en', async name => {
     const {rows} = await import('./joint-rows.js');
     return !!rows.get(name)?.slider;
-  }, {timeout: 60000}, name);
+  }, {args: [name], stage: 'joint slider'});
 
   await page.evaluate(async name => {
     const {rows} = await import('./joint-rows.js');

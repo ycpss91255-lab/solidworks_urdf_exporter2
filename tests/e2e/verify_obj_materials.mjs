@@ -5,6 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
+import {waitForEditor} from './wait-for-editor.mjs';
 
 const base = process.argv[2];
 const phase = process.argv[3] ?? 'after';
@@ -52,9 +53,8 @@ try {
       ? request.respond({ status: 200, contentType: 'text/plain', body: files.get(path) })
       : request.respond({ status: 404, body: 'Missing sidecar' });
   });
-  await page.goto(base + '?lang=en', { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => document.querySelector('urdf-manipulator')?.robot,
-    { timeout: 60000 });
+  await waitForEditor(page, base + '?lang=en',
+    () => document.querySelector('urdf-manipulator')?.robot);
   const colours = await page.evaluate(async () => {
     const viewer = document.querySelector('urdf-manipulator');
     await new Promise(resolve => {
