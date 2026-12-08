@@ -66,6 +66,8 @@ class _PartDoc:
 class _Component:
     """An IComponent2 instance of the part in the assembly."""
 
+    Visible = True
+
     def __init__(self, name, part_doc, xyz, override=None):
         self.Name2 = name
         self._doc = part_doc
@@ -108,11 +110,14 @@ class _Component:
 
 
 class _AssemblyDoc:
-    def __init__(self, comps):
+    def __init__(self, comps, nested=()):
         self._comps = comps
+        self._nested = nested
 
-    def GetComponents(self, _top_only):
-        return list(self._comps)
+    def GetComponents(self, top_only):
+        if top_only:
+            return list(self._comps)
+        return [*self._comps, *self._nested]
 
 
 @pytest.fixture
@@ -203,6 +208,80 @@ class _SubAssembly(_Component):
         return r"C:\cad\rack.SLDASM"
 
 
+def test_repeated_subassemblies_keep_their_own_overrides(assembly):
+    green, blue = (48, 165, 84), (44, 97, 185)
+    sub_doc = _AssemblyDoc([_Component("cart-1", _PartDoc(), (0, 0, 0))])
+    top = _AssemblyDoc([
+        _SubAssembly("rack-1", sub_doc, green),
+        _SubAssembly("rack-2", sub_doc, blue),
+        _SubAssembly("rack-3", sub_doc),
+    ])
+    comps = model.extract_components(top)
+    graph = model.to_graph_state(
+        comps, {}, set(), "rack", "rack.SLDASM",
+        subassemblies=model.extract_subgraphs(top, comps),
+    )
+    children, _, _ = model._expand_subassemblies(
+        graph, comps, {}, set(), expand=["rack"])
+    colors = {child.name: child.color for child in children}
+
+    assert colors == {
+        "rack-1/cart-1": _rgba(green),
+        "rack-2/cart-1": _rgba(blue),
+        "rack-3/cart-1": None,
+    }
+
+
+def test_nested_occurrence_colors_reach_ros_meshes(assembly, tmp_path):
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    green, blue = (48, 165, 84), (44, 97, 185)
+    part = _PartDoc()
+    sub_doc = _AssemblyDoc([
+        _Component("cart-1", part, (0, 0, 0), override=green),
+    ])
+    top = _AssemblyDoc(
+        [_SubAssembly(f"rack-{i}", sub_doc) for i in range(1, 4)],
+        [_Component(f"rack-{i}/cart-1", part, (i, 0, 0), override=color)
+         for i, color in enumerate((green, blue, None), 1)],
+    )
+    comps = model.extract_components(top)
+    colors = {}
+    worlds, hidden = model.capture_deep_worlds(top, colors_out=colors)
+    subgraphs = model.extract_subgraphs(top, comps)
+    for children, _, _ in subgraphs.values():
+        for child in children:
+            child.mesh_file = "meshes/cart.glb"
+    graph = model.to_graph_state(
+        comps, {}, {"rack-1"}, "rack", "rack.SLDASM",
+        subassemblies=subgraphs, deep_worlds=worlds,
+        deep_colors=colors, hidden=hidden,
+    )
+    (tmp_path / "meshes").mkdir()
+    _green_mesh(str(tmp_path / "meshes" / "cart.glb"))
+    graph.save(str(tmp_path / "graph.json"))
+    config = tmp_path / "joints.yaml"
+    config.write_text("expand: [rack]\n", encoding="utf-8")
+    build(str(tmp_path), config_path=str(config))
+    files = dict(build_ros_description(str(tmp_path), "rack"))
+    urdf = ET.fromstring(next(data for path, data in files.items()
+                             if path.endswith(".urdf")))
+    by_name = {os.path.basename(path): data for path, data in files.items()}
+    mesh_colors = {}
+    for link in urdf.findall("link"):
+        visual = link.find("visual/geometry/mesh")
+        if visual is not None:
+            mesh_colors[link.get("name")] = _dae_colours(
+                by_name[os.path.basename(visual.get("filename"))])
+    assert len(mesh_colors) == 3
+    assert next(value for name, value in mesh_colors.items()
+                if name.startswith("rack_2")) == {blue}
+    assert next(value for name, value in mesh_colors.items()
+                if name.startswith("rack_3")) == {PART_GREEN}
+    assert {green} in mesh_colors.values()
+
+
 def _subgraph_children(outer_override):
     part = _PartDoc()
     sub_doc = _AssemblyDoc([
@@ -211,9 +290,12 @@ def _subgraph_children(outer_override):
     ])
     top = _AssemblyDoc([_SubAssembly("rack-1", sub_doc, outer_override)])
     comps = model.extract_components(top)
-    subgraphs = model.extract_subgraphs(top, comps)
-    (children, _adj, _ground), = subgraphs.values()
-    return {c.name: c.color for c in children}
+    graph = model.to_graph_state(
+        comps, {}, set(), "rack", "rack.SLDASM",
+        subassemblies=model.extract_subgraphs(top, comps),
+    )
+    children, _, _ = model.from_graph(graph, expand=["rack"])
+    return {c.name.split("/")[-1]: c.color for c in children}
 
 
 def test_override_inside_a_sub_assembly_reaches_its_child(assembly):
@@ -235,34 +317,44 @@ def test_an_outer_override_wins_over_the_childrens(assembly):
 def test_composed_sub_assembly_mesh_paints_overridden_children(
         assembly, monkeypatch, tmp_path):
     from sw2robot.exporter import mesh
+    from sw2robot.exporter.ros_export import _load_mesh_metres
 
-    def fake_save(_doc, out):
+    accent = (11, 23, 42)
+
+    def fake_load(path, **kwargs):
+        if not str(path).endswith(".3dxml"):
+            return real_load(path, **kwargs)
         box = trimesh.creation.box((10.0, 10.0, 10.0))       # mm
-        box.visual.face_colors = np.tile([*PART_GREEN, 255],
-                                         (len(box.faces), 1))
-        box.export(out, file_type="glb")
-        return True
+        colors = np.tile([*PART_GREEN, 255], (len(box.faces), 1))
+        colors[0] = (*accent, 255)
+        box.visual.face_colors = colors
+        return box
 
     real_load = trimesh.load
-    monkeypatch.setattr(mesh, "_save_3dxml", fake_save)
-    monkeypatch.setattr(trimesh, "load",
-                        lambda f, **kw: real_load(f, file_type="glb"))
+    monkeypatch.setattr(mesh, "_save_3dxml", lambda *_: True)
+    monkeypatch.setattr(trimesh, "load", fake_load)
     sub_doc = _AssemblyDoc([
         _Component("cart-1", _PartDoc(), (0.0, 0.0, 0.0)),
         _Component("cart-2", _PartDoc(), (1.0, 0.0, 0.0),
                    override=OVERRIDE_BLUE),
     ])
     out = str(tmp_path / "rack.glb")
+    meshes = tmp_path / "meshes"
+    meshes.mkdir()
+    by_path = {}
 
-    assert mesh._compose_from_parts(None, sub_doc, r"C:\cad\rack.SLDASM", out)
+    assert mesh._compose_from_parts(
+        None, sub_doc, r"C:\cad\rack.SLDASM", out, str(meshes), by_path)
 
-    merged = real_load(out, file_type="glb")
-    merged = merged.to_mesh() if isinstance(merged, trimesh.Scene) else merged
-    visual = merged.visual
-    if visual.kind == "texture":
-        visual = visual.to_color()
-    colours = {tuple(int(v) for v in c[:3]) for c in visual.face_colors}
-    assert colours == {PART_GREEN, OVERRIDE_BLUE}
+    def face_counts(path):
+        colors = _load_mesh_metres(str(path)).visual.face_colors[:, :3]
+        unique, counts = np.unique(colors, axis=0, return_counts=True)
+        return {tuple(color): count for color, count in zip(unique, counts)}
+
+    assert face_counts(out) == {PART_GREEN: 11, accent: 1, OVERRIDE_BLUE: 12}
+    assert by_path
+    for cached in by_path.values():
+        assert face_counts(tmp_path / cached) == {PART_GREEN: 11, accent: 1}
 
 
 class _Recorded:

@@ -624,6 +624,8 @@ def _load_mesh_metres(src):
             loaded = trimesh.load(plain, file_type="3dxml")
     if loaded is None:
         loaded = trimesh.load(src)
+    if str(src).lower().endswith((".glb", ".gltf")):
+        _pbr.restore_glb_face_colors(loaded)
     if isinstance(loaded, trimesh.Scene):
         # to_geometry() is trimesh's current single-mesh flatten; fall back to
         # the older dump() on versions that predate it
@@ -725,6 +727,17 @@ def _baked(mesh, transform):
     return mesh
 
 
+def _dae_z_up(data):
+    """Patch the trimesh COLLADA asset without reserializing the mesh."""
+    before, asset_start, rest = data.partition(b"<asset>")
+    asset, asset_end, after = rest.partition(b"</asset>")
+    asset, count = re.subn(rb"(<up_axis>)[XYZ]_UP(</up_axis>)",
+                           rb"\g<1>Z_UP\2", asset)
+    if not asset_start or not asset_end or count != 1:
+        raise ValueError("Expected one up_axis in the trimesh COLLADA asset")
+    return before + asset_start + asset + asset_end + after
+
+
 def _mesh_to_dae_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     """COLLADA (.dae) bytes in metres, with colours baked into materials.
     ``color`` (``'#RRGGBB'``) overrides the mesh's own colours; ``transform``
@@ -734,9 +747,11 @@ def _mesh_to_dae_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     m = mesh if mesh is not None else _load_mesh_metres(src)
     meshes = _collada_meshes(_apply_uniform_color(_baked(m, transform), color))
     if len(meshes) == 1:
-        return meshes[0].export(file_type="dae")
-    from trimesh.exchange.dae import export_collada
-    return export_collada(meshes)
+        data = meshes[0].export(file_type="dae")
+    else:
+        from trimesh.exchange.dae import export_collada
+        data = export_collada(meshes)
+    return _dae_z_up(data)
 
 
 def _mesh_to_stl_bytes(src, color=None, transform=None, mesh=None, pbr=None):
@@ -784,7 +799,7 @@ def _mesh_to_glb_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     if pbr:
         return _pbr.glb_with_materials(m, pbr["metallic"], pbr["roughness"],
                                        name=pbr.get("preset"))
-    return m.export(file_type="glb")
+    return _pbr.mesh_to_glb(m)
 
 
 _CONVERT = {"dae": _mesh_to_dae_bytes, "stl": _mesh_to_stl_bytes,
@@ -878,7 +893,8 @@ def _atomic_write(path, data):
 # -- v3: faces textured in SolidWorks keep their image in the glb
 # -- v4: a part with textured faces keeps its other faces' colours
 # -- v5: a mesh with no colour gets the default grey in a dae, not black
-_MESH_CACHE_VERSION = 5
+# Regenerate cached DAE meshes that still declare Y_UP.
+_MESH_CACHE_VERSION = 6
 
 
 class _MeshCache:
@@ -1380,7 +1396,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     os.makedirs(preview_dir, exist_ok=True)
     own_pkgs = _own_pkg_names(pkg_dir)
     urdf_path = urdf_path or os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
-    root = ET.parse(urdf_path).getroot()
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root = ET.parse(urdf_path, parser=parser).getroot()
     links = root.findall("link")
     total = len(links)
     if max_workers is None:

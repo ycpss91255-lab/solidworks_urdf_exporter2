@@ -982,6 +982,8 @@ class RobotModel:
     # has the link granularity the config author intended.
     lumped_links: list = field(default_factory=list)
     up_axis: str = "y"
+    # Graph instance paths bound to configured SW2URDF visuals.
+    configured_components: set[str] = field(default_factory=set)
 
 
 def legacy_link_aliases(comps):
@@ -1671,7 +1673,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
 
 def extract_components(doc, exclude=None, progress=None,
                        part_coordinate_systems_out=None,
-                       part_frames_scanned=None):
+                       part_frames_scanned=None,
+                       part_reference_axes_out=None):
     """``progress(link_name)`` -- if given -- is called as each component is
     about to be read (its material/mass-property lookup is the per-part cost),
     so a UI can show WHICH part the (multi-minute) load is on, not just a stage.
@@ -1690,7 +1693,12 @@ def extract_components(doc, exclude=None, progress=None,
     falls back to ``path in part_coordinate_systems_out``, which only records
     parts that HAVE a coordinate system, so every part without one -- almost all
     of them -- is re-walked in each document and each referenced configuration
-    it appears in."""
+    it appears in.
+
+    ``part_reference_axes_out`` -- if given, alongside
+    ``part_coordinate_systems_out`` -- is filled with ``{part_path:
+    [ReferenceAxisState, ...]}`` for the parts that define a reference axis,
+    read in the same feature walk."""
     exclude = [e.lower() for e in (exclude or [])]
     raw = list(safe_call(doc, "GetComponents", True) or [])
     comps = []
@@ -1737,13 +1745,15 @@ def extract_components(doc, exclude=None, progress=None,
                 if part_frames_scanned is not None:
                     part_frames_scanned[scan_key] = path
                 try:
-                    frames = extract_coordinate_systems(md)
+                    frames, axes = extract_part_reference_geometry(md)
                 except Exception as e:
                     print(f"      WARN: coordinate systems of "
                           f"{os.path.basename(path)} could not be read: {e!r}")
-                    frames = []
+                    frames, axes = [], []
                 if frames:
                     part_coordinate_systems_out[path] = frames
+                if axes and part_reference_axes_out is not None:
+                    part_reference_axes_out[path] = axes
         matcache[key] = props
         return props
     for c in raw:
@@ -4930,19 +4940,21 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
 
 def extract_graph(doc, robot_name, source_assembly, progress=None,
                   part_coordinate_systems_out=None,
-                  part_frames_scanned=None):
+                  part_frames_scanned=None,
+                  part_reference_axes_out=None):
     """SolidWorks -> internal (comps, adjacency, ground).
 
     Extracts ALL (non-suppressed) components and their mate graph.  Exclusion
     of parts is a BUILD-time decision, so nothing is excluded here.  Mesh files
     are filled in later (by mesh.export_meshes) before serializing.
     ``progress(link_name)`` is forwarded per component (see
-    :func:`extract_components`), as are ``part_coordinate_systems_out`` and
-    ``part_frames_scanned``."""
+    :func:`extract_components`), as are ``part_coordinate_systems_out``,
+    ``part_frames_scanned`` and ``part_reference_axes_out``."""
     comps = extract_components(
         doc, progress=progress,
         part_coordinate_systems_out=part_coordinate_systems_out,
-        part_frames_scanned=part_frames_scanned)
+        part_frames_scanned=part_frames_scanned,
+        part_reference_axes_out=part_reference_axes_out)
     # DOF-folder mode: if the top assembly marks its real joints in a 'dof' mate
     # folder, switch on the whitelist for this whole extraction (top + subgraphs).
     global _DOF_ACTIVE
@@ -5291,43 +5303,53 @@ def extract_coordinate_systems(doc, owners=False):
         safe_prop(doc, "Extension"), "IModelDocExtension")
     for fi in _document_features(doc):
         if safe_call(fi, "GetTypeName2") == "CoordSys":
-            name = safe_prop(fi, "Name") or ""
-            data = None
-            accessed = False
-            try:
-                transform = safe_call(
-                    extension, "GetCoordinateSystemTransformByName", name)
-                if transform is None or owners:
-                    data = as_iface(safe_call(fi, "GetDefinition"),
-                                    "ICoordinateSystemFeatureData")
-                    # SolidWorks' examples access the feature selections before
-                    # reading Transform (and OriginEntity needs them too).  Some
-                    # releases return the transform without this call, but use
-                    # the documented path here.
-                    accessed = bool(safe_call(
-                        data, "AccessSelections", doc, None))
-                if transform is None and data is not None:
-                    transform = safe_prop(data, "Transform")
-                if transform is None:
-                    raise ValueError("coordinate system has no Transform")
-                document_from_frame = transform_to_matrix(transform.ArrayData)
-                out.append(CoordinateSystemState(
-                    name=str(name),
-                    document_from_frame=[
-                        float(x) for x in document_from_frame.flatten()
-                    ],
-                    owner_component=(_coordsys_owner_component(data, doc)
-                                     if accessed else None)))
-            except Exception as e:
-                print(f"      WARN: coordinate system {name!r} could not be "
-                      f"read: {e!r}")
-            finally:
-                if accessed:
-                    safe_call(data, "ReleaseSelectionAccess")
+            frame = _coordinate_system_state(fi, doc, extension, owners)
+            if frame is not None:
+                out.append(frame)
     if out:
         print("      coordinate systems: " +
               ", ".join(repr(c.name) for c in out))
     return out
+
+
+def _coordinate_system_state(fi, doc, extension, owners=False):
+    """One ``CoordSys`` feature -> :class:`CoordinateSystemState`, or None
+    (with a warning) when it cannot be read.  See
+    :func:`extract_coordinate_systems`."""
+    name = safe_prop(fi, "Name") or ""
+    data = None
+    accessed = False
+    try:
+        transform = safe_call(
+            extension, "GetCoordinateSystemTransformByName", name)
+        if transform is None or owners:
+            data = as_iface(safe_call(fi, "GetDefinition"),
+                            "ICoordinateSystemFeatureData")
+            # SolidWorks' examples access the feature selections before
+            # reading Transform (and OriginEntity needs them too).  Some
+            # releases return the transform without this call, but use
+            # the documented path here.
+            accessed = bool(safe_call(
+                data, "AccessSelections", doc, None))
+        if transform is None and data is not None:
+            transform = safe_prop(data, "Transform")
+        if transform is None:
+            raise ValueError("coordinate system has no Transform")
+        document_from_frame = transform_to_matrix(transform.ArrayData)
+        return CoordinateSystemState(
+            name=str(name),
+            document_from_frame=[
+                float(x) for x in document_from_frame.flatten()
+            ],
+            owner_component=(_coordsys_owner_component(data, doc)
+                             if accessed else None))
+    except Exception as e:
+        print(f"      WARN: coordinate system {name!r} could not be "
+              f"read: {e!r}")
+        return None
+    finally:
+        if accessed:
+            safe_call(data, "ReleaseSelectionAccess")
 
 
 def extract_reference_axes(doc):
@@ -5342,31 +5364,70 @@ def extract_reference_axes(doc):
     for fi in _document_features(doc):
         if safe_call(fi, "GetTypeName2") != "RefAxis":
             continue
-        name = str(safe_prop(fi, "Name") or "")
-        try:
-            axis = as_iface(safe_call(fi, "GetSpecificFeature2"), "IRefAxis")
-            params = np.asarray(
-                list(safe_call(axis, "GetRefAxisParams") or []), float)
-            if params.size < 6:
-                raise ValueError("reference axis has no start/end points")
-            start = params[:3]
-            end = params[3:6]
-            direction = start - end
-            norm = float(np.linalg.norm(direction))
-            if norm <= 1e-12:
-                raise ValueError("reference axis direction is degenerate")
-            out.append(ReferenceAxisState(
-                name=name,
-                document_point=[float(x) for x in start],
-                document_direction=[float(x) for x in direction / norm],
-            ))
-        except Exception as e:
-            print(f"      WARN: reference axis {name!r} could not be "
-                  f"read: {e!r}")
+        axis = _reference_axis_state(fi)
+        if axis is not None:
+            out.append(axis)
     if out:
         print("      reference axes: " +
               ", ".join(repr(axis.name) for axis in out))
     return out
+
+
+def _reference_axis_state(fi):
+    """One ``RefAxis`` feature -> :class:`ReferenceAxisState`, or None (with
+    a warning) when it cannot be read.  See :func:`extract_reference_axes`."""
+    name = str(safe_prop(fi, "Name") or "")
+    try:
+        axis = as_iface(safe_call(fi, "GetSpecificFeature2"), "IRefAxis")
+        params = np.asarray(
+            list(safe_call(axis, "GetRefAxisParams") or []), float)
+        if params.size < 6:
+            raise ValueError("reference axis has no start/end points")
+        start = params[:3]
+        end = params[3:6]
+        direction = start - end
+        norm = float(np.linalg.norm(direction))
+        if norm <= 1e-12:
+            raise ValueError("reference axis direction is degenerate")
+        return ReferenceAxisState(
+            name=name,
+            document_point=[float(x) for x in start],
+            document_direction=[float(x) for x in direction / norm],
+        )
+    except Exception as e:
+        print(f"      WARN: reference axis {name!r} could not be "
+              f"read: {e!r}")
+        return None
+
+
+def extract_part_reference_geometry(doc):
+    """``(coordinate_systems, reference_axes)`` of a PART document.
+
+    Both come from ONE feature walk: walking a part's feature tree is the
+    most expensive step of an extraction (see :func:`extract_components`),
+    so reading the axes must not add a second walk.  Same conventions as
+    :func:`extract_coordinate_systems` and :func:`extract_reference_axes`.
+    """
+    frames, axes = [], []
+    extension = as_iface(
+        safe_prop(doc, "Extension"), "IModelDocExtension")
+    for fi in _document_features(doc):
+        kind = safe_call(fi, "GetTypeName2")
+        if kind == "CoordSys":
+            frame = _coordinate_system_state(fi, doc, extension)
+            if frame is not None:
+                frames.append(frame)
+        elif kind == "RefAxis":
+            axis = _reference_axis_state(fi)
+            if axis is not None:
+                axes.append(axis)
+    if frames:
+        print("      coordinate systems: " +
+              ", ".join(repr(c.name) for c in frames))
+    if axes:
+        print("      reference axes: " +
+              ", ".join(repr(axis.name) for axis in axes))
+    return frames, axes
 
 
 def extract_part_graph(doc, robot_name, part_path):
@@ -5541,7 +5602,9 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    subassembly_coordinate_systems=None, reference_axes=None,
                    sw2urdf_marker=None, sw2urdf_config_xml=None,
                    part_coordinate_systems=None, configuration=None,
-                   configurations=None, subassembly_limit_joints=None):
+                   configurations=None, subassembly_limit_joints=None,
+                   subassembly_reference_axes=None, part_reference_axes=None,
+                   deep_colors=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         subs[path] = SubGraph(components=_component_states(scomps),
@@ -5549,6 +5612,9 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                               ground=sorted(sground),
                               coordinate_systems=list(
                                   (subassembly_coordinate_systems or {})
+                                  .get(path, [])),
+                              reference_axes=list(
+                                  (subassembly_reference_axes or {})
                                   .get(path, [])),
                               limit_joints=[
                                   LimitJoint(**j) for j in
@@ -5563,10 +5629,14 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                           k: list(v) for k, v in
                           (part_coordinate_systems or {}).items() if v},
                       reference_axes=list(reference_axes or []),
+                      part_reference_axes={
+                          k: list(v) for k, v in
+                          (part_reference_axes or {}).items() if v},
                       sw2urdf_marker=sw2urdf_marker,
                       sw2urdf_config_xml=sw2urdf_config_xml,
                       subassemblies=subs,
-                      deep_worlds=deep_worlds or {}, hidden=hidden or [],
+                      deep_worlds=deep_worlds or {},
+                      deep_colors=deep_colors or {}, hidden=hidden or [],
                       limit_joints=[LimitJoint(**j) for j in
                                     (limit_joints or [])],
                       configuration=configuration,
@@ -5579,20 +5649,23 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc):
+def capture_deep_worlds(doc, colors_out=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
     the AS-POSED state, so flexible sub-assembly instances keep their own
     internal poses; hidden parts (stowed mechanism states, reference
     bodies) keep their links and mates at build but lose their visual,
-    collision and inertial (frame-only links, #47)."""
+    collision and inertial (frame-only links, #47). If provided, colors_out
+    receives each nested occurrence's component-level RGBA or None."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
         name = safe_prop(ct, "Name2")
         if not name:
             continue
+        if colors_out is not None and "/" in name:
+            colors_out[name] = component_appearance_color(ct)
         if not safe_prop(ct, "Visible"):
             hidden.append(name)
         td = safe_prop(ct, "Transform2")
@@ -5611,7 +5684,9 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                       coordinate_systems_out=None,
                       part_coordinate_systems_out=None,
                       part_frames_scanned=None,
-                      limit_joints_out=None):
+                      limit_joints_out=None,
+                      reference_axes_out=None,
+                      part_reference_axes_out=None):
     """{part_path: (comps, adjacency, ground)} for every unique sub-assembly
     appearing in ``comps``, RECURSIVELY (each sub-assembly's own internals in
     its own local frame).  Prefers the in-memory doc the parent resolved;
@@ -5621,7 +5696,11 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     forwarded per child component (see :func:`extract_components`) so the load
     indicator shows which part is being read.  ``limit_joints_out``, when
     given, receives ``{part_path: [limit joint spec, ...]}`` for the limit
-    mates authored inside each sub-assembly (see :func:`extract_limit_joints`)."""
+    mates authored inside each sub-assembly (see :func:`extract_limit_joints`).
+    ``reference_axes_out``, when given, receives ``{part_path:
+    [ReferenceAxisState, ...]}`` for the reference axes drawn in each
+    sub-assembly document; ``part_reference_axes_out`` is forwarded to
+    :func:`extract_components` for the parts inside."""
     live = {}
     for c in list(safe_call(doc, "GetComponents", True) or []):
         ct = as_iface(c, "IComponent2")
@@ -5629,17 +5708,12 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
 
     out = {}
     out_cfg = {}
-    out_color = {}
     opened_docs = []
-    # each item carries the appearance override of the sub-assembly instance
-    # (its own or one inherited from further out): an appearance set on an
-    # assembly component covers everything inside it, so it wins over the
-    # children's own overrides
     work = [(c.part_path, live.get(c.name),
-             getattr(c, "configuration", None), getattr(c, "color", None))
+             getattr(c, "configuration", None))
             for c in comps if c.is_subassembly and c.part_path]
     while work:
-        path, ct, cfg, color = work.pop(0)
+        path, ct, cfg = work.pop(0)
         if not path:
             continue
         if path in out:
@@ -5647,12 +5721,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                 print(f"      WARN: {os.path.basename(path)} is used with "
                       f"configurations {out_cfg[path]!r} AND {cfg!r}; its "
                       f"internals were extracted as {out_cfg[path]!r}")
-            if out_color.get(path) != color:
-                print(f"      WARN: {os.path.basename(path)} is used with "
-                      f"different appearance overrides; its children keep "
-                      f"the first one's colours")
             continue
-        out_color[path] = color
         md = safe_call(ct, "GetModelDoc2") if ct is not None else None
         if md is None and sw is not None:
             try:
@@ -5682,15 +5751,15 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         subcomps = extract_components(
             md, progress=progress,
             part_coordinate_systems_out=part_coordinate_systems_out,
-            part_frames_scanned=part_frames_scanned)
-        if color is not None:
-            for sc in subcomps:
-                sc.color = list(color)
+            part_frames_scanned=part_frames_scanned,
+            part_reference_axes_out=part_reference_axes_out)
         subadj, subground = build_mate_graph(md, subcomps)
         out[path] = (subcomps, subadj, subground)
         if coordinate_systems_out is not None:
             coordinate_systems_out[path] = extract_coordinate_systems(
                 md, owners=True)
+        if reference_axes_out is not None:
+            reference_axes_out[path] = extract_reference_axes(md)
         if limit_joints_out is not None:
             limit_joints_out[path] = extract_limit_joints(md, subcomps)
         print(f"      sub-assembly {os.path.basename(path)}: "
@@ -5702,8 +5771,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         for sc in subcomps:
             if sc.is_subassembly and sc.part_path:
                 work.append((sc.part_path, live2.get(sc.name),
-                             getattr(sc, "configuration", None),
-                             getattr(sc, "color", None)))
+                             getattr(sc, "configuration", None)))
     if sw is not None:
         for md in opened_docs:
             sw.close_doc(md)
@@ -6475,11 +6543,12 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
 
 def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 min_radius=None, use_limit_joints=True, limit_specs=None,
-                turning=None, fasteners=None):
+                turning=None, fasteners=None, deep_colors=None):
     T = inst.world
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
     deep = deep or {}
+    deep_colors = deep_colors or {}
     hidden = hidden or set()
     print(f"      expanding sub-assembly '{inst.name}' "
           f"({len(sub.components)} children)")
@@ -6505,13 +6574,18 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             world = actual
         else:
             world = composed
+        # An outer component override covers all descendants. Otherwise keep
+        # the occurrence's own appearance, including an explicit lack of one.
+        color = inst.color
+        if color is None:
+            color = deep_colors.get(gname, getattr(cs, "color", None))
         children.append(Component(
             name=gname, link_name=ln, part_path=cs.part_path,
             is_subassembly=cs.is_subassembly, world=world,
             fixed=False, dof=None, mesh_file=cs.mesh_file,
             material=cs.material, density=cs.density,
             appearance=getattr(cs, "appearance", None),
-            color=getattr(cs, "color", None),
+            color=color,
             sw_mass=cs.sw_mass, sw_com=cs.sw_com, sw_inertia=cs.sw_inertia,
             sw_mass_overridden=getattr(cs, "sw_mass_overridden", False),
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
@@ -6704,6 +6778,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         return movable[inst.part_path]
 
     deep = getattr(graph, "deep_worlds", None) or {}
+    deep_colors = getattr(graph, "deep_colors", None) or {}
     while True:
         inst = next((c for c in comps if c.is_subassembly and want(c)), None)
         if inst is None:
@@ -6712,7 +6787,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             inst, subs[inst.part_path], comps, adjacency, ground,
             deep=deep, hidden=hidden, min_radius=min_radius,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
-            turning=turning.get(inst.part_path), fasteners=fasteners)
+            turning=turning.get(inst.part_path), fasteners=fasteners,
+            deep_colors=deep_colors)
 
 
 # ====================================================================
@@ -6867,6 +6943,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     deep_worlds=getattr(graph, "deep_worlds", None),
                     part_coordinate_systems=getattr(
                         graph, "part_coordinate_systems", None),
+                    part_reference_axes=getattr(
+                        graph, "part_reference_axes", None),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"
@@ -7236,10 +7314,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if ports:
         print(f"      output ports: {n_ports}")
     lumped = []
+    configured_components = set()
     if sw2cfg is not None:
         by_comp = {c.name: c.link_name for c in comps}
-        for rec in sw2cfg["links"].values():
+        for anchor, rec in sw2cfg["links"].items():
+            configured_components.add(sw2_bound.get(anchor, anchor))
             for member in rec.get("extra_components") or []:
+                configured_components.add(sw2_bound.get(member, member))
                 ln = by_comp.get(member)
                 if ln:
                     lumped.append(ln)
@@ -7248,7 +7329,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        ports=ports,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
-                       lumped_links=lumped, up_axis=up_axis)
+                       lumped_links=lumped, up_axis=up_axis,
+                       configured_components=configured_components)
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --
     # and its output then goes back through the per-link overrides, so a mass or

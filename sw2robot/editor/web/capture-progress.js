@@ -4,7 +4,7 @@ import { openMassList, updateMassChip } from './mass-editor.js';
 import { refreshMassHeat } from './mass-heatmap.js';
 import { packageState, treeState } from './state.js';
 import {
-  ColladaLoader, GLTFLoader, OBJLoader, STLLoader, THREE, mergeGeometries,
+  GLTFLoader, OBJLoader, STLLoader, THREE, loadLinkFrameDae, mergeGeometries,
 } from './three-setup.js';
 // ---- screen recording: capture the whole tab (all UI + the keycast overlay)
 // to a .webm via getDisplayMedia + MediaRecorder.  The browser asks "share
@@ -359,7 +359,7 @@ viewer.loadMeshFunc = (path, manager, done) => {
     new STLLoader(manager).load(path, geom => ok(new THREE.Mesh(geom,
       new THREE.MeshPhongMaterial({ color: 0x999999 }))), null, fail);
   } else if (lower.endsWith('.dae')) {
-    new ColladaLoader(manager).load(path, dae => ok(dae.scene), null, fail);
+    loadLinkFrameDae(path, manager, ok, fail);
   } else if (lower.endsWith('.obj')) {
     // urdf-loader applies the URDF <material> colour only when the loaded mesh
     // is a THREE.Mesh (URDFLoader: `obj instanceof THREE.Mesh`).  OBJLoader

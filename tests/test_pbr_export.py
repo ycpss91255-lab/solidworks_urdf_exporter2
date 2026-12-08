@@ -126,7 +126,7 @@ def test_glb_with_materials_keeps_colours_and_finish():
     if not os.path.exists(_SAMPLE_MESH):
         pytest.skip("sample .3dxml mesh not present")
     plain = _mesh_to_glb_bytes(_SAMPLE_MESH)
-    assert pbr.glb_pbr(plain) is None                 # trimesh writes no material
+    assert pbr.glb_pbr(plain) == (0.0, 0.6, "default")
     shiny = _mesh_to_glb_bytes(_SAMPLE_MESH,
                                pbr={"metallic": 1.0, "roughness": 0.08,
                                     "preset": "chrome"})

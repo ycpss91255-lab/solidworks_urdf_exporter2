@@ -278,6 +278,7 @@ def mirror_mesh_file(src_path, dst_path, signs):
     loaded.
     """
     from .mesh import _cache_is_fresh
+    from .pbr import mesh_to_glb
     from .ros_export import _load_mesh_metres
 
     if _cache_is_fresh(dst_path, src_path):
@@ -296,7 +297,9 @@ def mirror_mesh_file(src_path, dst_path, signs):
         pass
     mesh.units = "meter"
     os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
-    mesh.export(dst_path, file_type="glb")
+    data = mesh_to_glb(mesh)
+    with open(dst_path, "wb") as stream:
+        stream.write(data)
     return dst_path
 
 

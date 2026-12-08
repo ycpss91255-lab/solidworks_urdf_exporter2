@@ -12,10 +12,12 @@ whether the assembled URDF actually has surface there.
 """
 import os
 import xml.etree.ElementTree as ET
+from urllib.parse import unquote
 
 import numpy as np
 
 from .inertia import mesh_scale_to_metres
+from .pbr import provenance
 from .state import package_path
 
 # Below this many meshes a pool costs more to start than it saves, and past
@@ -77,9 +79,13 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     as accidentally dropped parts and the warning tells the user to expand a
     sub-assembly that has nothing to do with it.
 
+    Hidden instances and their descendants are skipped by full graph path.
+
     Returns the list of dropped component names (empty if all present, and
     when the check cannot align the URDF with the CAD scene, which it says)."""
     skip_components = {str(s) for s in (skip_components or ())}
+    hidden = set(graph.get("hidden") or ())
+    hidden_prefixes = tuple(f"{key}/" for key in hidden)
     try:
         from scipy.spatial import cKDTree
     except Exception:
@@ -143,13 +149,14 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     from .urdf_writer import SOURCE_MESH_VISUAL_PREFIX
 
     # strip visuals so skrobot loads even with .3dxml refs, then FK link frames
-    tree = ET.parse(urdf_path)
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    tree = ET.parse(urdf_path, parser=parser)
     root = tree.getroot()
     _prefetch(os.path.join(meshes_dir, os.path.basename(me.get("filename") or ""))
               for link in root.findall("link")
               for vis in link.findall("visual")
               for me in [vis.find("geometry/mesh")] if me is not None)
-    link_mesh = {}          # link name -> [(glb_verts, visual_origin, mesh file)]
+    link_mesh = {}          # link name -> [(vertices, origin, source file, graph path)]
     for link in root.findall("link"):
         items = []
         for vis in link.findall("visual"):
@@ -164,7 +171,9 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                 name = vis.get("name", "")
                 source = (name.removeprefix(SOURCE_MESH_VISUAL_PREFIX)
                           if name.startswith(SOURCE_MESH_VISUAL_PREFIX) else fn)
-                items.append((verts, _origin_mat(vis.find("origin")), source))
+                component = unquote(provenance(vis).get("source_component", ""))
+                items.append((verts, _origin_mat(vis.find("origin")), source,
+                              component))
         if items:
             link_mesh[link.get("name")] = items
     for link in root.findall("link"):
@@ -178,7 +187,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         if ln not in L:
             continue
         W = L[ln].worldcoords().T()
-        for verts, vo, fn in items:
+        for verts, vo, fn, _component_path in items:
             T = W @ vo
             pts_of_file.setdefault(fn, []).append(
                 (T[:3, :3] @ verts.T).T + T[:3, 3])
@@ -262,31 +271,34 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     # all agree.  One that does not is a part whose pose the build changed (it
     # moves a part saved off its mate axis back onto it, while graph.json
     # keeps the saved pose) or a part taken for an identical one.  Keep the
-    # alignment the most visuals whose file names their part agree on (a
+    # alignment with the most exact instance or unique file matches (a link
     # name can be off by one: links renamed from 0 over parts numbered from
     # 1), then the most visuals; on a tie, one whose link is also named after
     # its part, then the first.
-    votes = []                  # [alignment, by file, visuals, named]
+    votes = []                  # [alignment, exact matches, visuals, named]
     for ln, items in link_mesh.items():
         if ln not in L:
             continue
-        for _mesh, vo, fn in items:
-            key = _part_drawn(ln, fn)
+        for _mesh, vo, fn, component in items:
+            # A configured visual names the exact instance, including folded
+            # members that share a mesh with other instances on the same link.
+            bound = component in parts_of_file.get(fn, ())
+            key = component if bound else _part_drawn(ln, fn)
             if key is None:
                 continue
             # scene pose of this mesh vs its part's graph world
             W = L[ln].worldcoords().T() @ vo
             T = W @ np.linalg.inv(np.array(dwld[key], float).reshape(4, 4))
-            by_file = int(len(parts_of_file[fn]) == 1)
+            exact = int(bound or len(parts_of_file[fn]) == 1)
             named = _named(_san(ln), key, whole=False)
             for vote in votes:
                 if np.abs(T - vote[0]).max() <= 1e-3:      # 1 mm, at any origin
-                    vote[1] += by_file
+                    vote[1] += exact
                     vote[2] += 1
                     vote[3] = vote[3] or named
                     break
             else:
-                votes.append([T, by_file, 1, named])
+                votes.append([T, exact, 1, named])
     # With no visual paired with its part there is nothing to align on.  The
     # identity is still tried (a model whose root sits at the CAD origin needs
     # no alignment), but an alignment under which no part at all is drawn is
@@ -361,6 +373,8 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     dropped = []
     drawn = 0
     for key, wl in (graph.get("deep_worlds") or {}).items():
+        if key in hidden or key.startswith(hidden_prefixes):
+            continue
         nm2 = key.split("/")[-1]
         mf = _leaf_mesh(key)
         if not mf:

@@ -892,13 +892,14 @@ def test_colour_override_repaints_visual_mesh(tmp_path):
     assert (_hex_to_rgba("#1188ff") == np.array([0x11, 0x88, 0xFF, 255])).all()
     assert _hex_to_rgba("#abc") is None and _hex_to_rgba(None) is None
 
-    # direct GLB converter: every vertex/face wears the solid override colour
+    # The GLB binds the override colour to every primitive's material.
     glb = _mesh_to_glb_bytes(_SAMPLE_MESH, color="#1188ff")
-    m = trimesh.load(io.BytesIO(glb), file_type="glb")
-    m = m.dump(concatenate=True) if isinstance(m, trimesh.Scene) else m
-    vis = m.visual.to_color() if m.visual.kind == "texture" else m.visual
-    cols = np.asarray(vis.vertex_colors)
-    assert len(cols) and (cols[:, :3] == [0x11, 0x88, 0xFF]).all()
+    scene = trimesh.load(io.BytesIO(glb), file_type="glb", force="scene")
+    assert scene.geometry
+    for part in scene.geometry.values():
+        assert len(part.faces)
+        np.testing.assert_array_equal(part.visual.material.baseColorFactor,
+                                      [0x11, 0x88, 0xFF, 255])
 
     # full export threads `colors` (keyed by the mesh basename 'part') into .dae
     pkg_dir = _make_pkg(tmp_path, robot="fing")

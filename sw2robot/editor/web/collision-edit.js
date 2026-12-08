@@ -5,7 +5,7 @@ import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, selectionState } from './state.js';
 import {
-  ColladaLoader, GLTFLoader, OBJLoader, STLLoader, THREE, TransformControls,
+  GLTFLoader, OBJLoader, STLLoader, THREE, TransformControls, loadLinkFrameDae,
 } from './three-setup.js';
 // ===== per-link collision geometry (joints.yaml `collision:`) ===============
 // The link panel's "Collision" section: the link's collision SOURCE (mesh /
@@ -189,7 +189,7 @@ function addSourceMeshes(link, grp) {
     } else if (lower.endsWith('.3dxml')) {
       new GLTFLoader().load(url + '&glb=1', g => place(g.scene), null, fail);
     } else if (lower.endsWith('.dae')) {
-      new ColladaLoader().load(url, d => place(d.scene), null, fail);
+      loadLinkFrameDae(url, undefined, place, fail);
     } else if (lower.endsWith('.obj')) {
       new OBJLoader().load(url, place, null, fail);
     }
@@ -425,6 +425,9 @@ function primEditorHtml(p) {
     `<div class="cl-row">${btn('cl-amake', t('coll.arrayMake'))}</div>` +
     `</div>`;
 }
+function fitUsesMultiplePrimitives(method) {
+  return method === 'spheres' || method === 'capsules';
+}
 function fitHtml() {
   const f = collState.fit;
   const byOpts = f.method === 'spheres'
@@ -435,10 +438,15 @@ function fitHtml() {
   const reg = collState.region;
   return `<div class="cl-fit"><div class="cl-row">${t('coll.fit')} ` +
     sel('cl-fmethod', [['spheres', t('coll.fitSpheres')],
-                       ['capsules', t('coll.fitCapsules')]], f.method) +
-    sel('cl-fby', byOpts, f.by) +
-    `<input type="number" step="any" min="0" class="cl-in cl-fval" ` +
-      `value="${val}">${f.by === 'error' ? ' mm' : ''}</div>` +
+                       ['capsules', t('coll.fitCapsules')],
+                       ['box', t('coll.fitBox')],
+                       ['cylinder', t('coll.fitCylinder')],
+                       ['sphere', t('coll.fitSphere')],
+                       ['auto', t('coll.fitAuto')]], f.method) +
+    (fitUsesMultiplePrimitives(f.method) ? sel('cl-fby', byOpts, f.by) +
+      `<input type="number" step="any" min="0" class="cl-in cl-fval" ` +
+      `value="${val}">${f.by === 'error' ? ' mm' : ''}` : '') +
+    '</div>' +
     `<div class="cl-row">${btn(`cl-fpick${collState.pickArmed ? ' on' : ''}`,
                                t('coll.fitPick'), t('coll.fitPickTitle'))} ` +
     `r <input type="number" step="any" min="0" class="cl-in cl-frad" ` +
@@ -581,9 +589,11 @@ async function runFit(el) {
   const f = collState.fit;
   const body = { link: collState.link, method: f.method,
                  taken: collState.draft.primitives.map(p => p.name) };
-  if (f.by === 'error') { body.max_error = f.maxErrMm / MM; }
-  else if (f.method === 'spheres') { body.count = Math.round(f.count); }
-  else { body.segments = Math.round(f.segments); }
+  if (fitUsesMultiplePrimitives(f.method)) {
+    if (f.by === 'error') { body.max_error = f.maxErrMm / MM; }
+    else if (f.method === 'spheres') { body.count = Math.round(f.count); }
+    else { body.segments = Math.round(f.segments); }
+  }
   if (collState.region) {
     const r = collState.region.radius;
     body.region = { center: collState.region.center, half_extents: [r, r, r] };
