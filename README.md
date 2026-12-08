@@ -254,6 +254,8 @@ Everything below edits the package server-side and rebuilds the URDF in place
   or click a face to **align the root** to it (origin = face center). Written as
   `root_rpy` / `root_xyz` in `joints.yaml`.
   An authored base coordinate system supplies the root position and orientation.
+  The exporter recognizes the imported SW2URDF base frame and the assembly
+  conventions `Origin_global` and `base_origin`.
   Otherwise the root uses the CAD assembly axes with Y up. Opt in with
   `up_axis: z` to map CAD +X to URDF +X, CAD +Y to URDF +Z, and CAD +Z to
   URDF -Y. With an authored base frame the exporter warns and keeps the
