@@ -20,15 +20,15 @@ def test_link_names_inverse_resolves_legacy_link_keys(tmp_path):
     graph = to_graph_state([base, arm], {}, [base.name], "demo", "demo.SLDASM")
     graph.save(str(tmp_path / "graph.json"))
     txt = (
-        "link_names: {c_1_3: distal}\n"
+        "link_names: {A_3: distal}\n"
         "joints:\n"
         "  - parent: base_link\n"
-        "    child: c_1_3\n"
+        "    child: A_3\n"
         "    type: fixed\n"
     )
 
     inverse = _link_names_inverse(txt, tmp_path)
-    assert inverse["distal"] == "ZuoBiaoXi1_3"
-    assert inverse["c_1_3"] == "ZuoBiaoXi1_3"
-    assert _link_names_inverse(txt, tmp_path, joint_entries=True)["distal"] == "c_1_3"
-    assert _link_names_inverse(txt)["distal"] == "c_1_3"
+    assert inverse["distal"] == "ZuoBiaoXiA_3"
+    assert inverse["A_3"] == "ZuoBiaoXiA_3"
+    assert _link_names_inverse(txt, tmp_path, joint_entries=True)["distal"] == "A_3"
+    assert _link_names_inverse(txt)["distal"] == "A_3"
