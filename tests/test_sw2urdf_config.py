@@ -1001,3 +1001,30 @@ def test_authored_z_up_base_takes_precedence_over_up_axis(capsys):
     np.testing.assert_allclose(second.xyz, first.xyz, atol=1e-9)
     np.testing.assert_allclose(second.rpy, first.rpy, atol=1e-9)
     assert "WARN: up_axis: z ignored" in capsys.readouterr().out
+
+
+def test_pose_check_accepts_renamed_links_with_a_folded_member_and_port(tmp_path, capsys):
+    import xml.etree.ElementTree as ET
+
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    xml = _payload_xml().replace(
+        _pid_blob("hip_link-1@asm"), _pid_blob2("hip_link-1@asm", "member-1@asm"))
+    graph = _payload_graph(xml)
+    graph.components.append(_comp("member-1", [0.0, 0.1, 0.1]))
+    graph.deep_worlds = {comp.name: comp.world for comp in graph.components}
+    graph.save(str(tmp_path / "graph.json"))
+    config = tmp_path / "sw2.joints.yaml"
+    config.write_text(yaml.safe_dump({
+        "sw2urdf_config": "require",
+        "link_names": {"hip_link": "renamed_hip"},
+        "ports": [{"name": "sensor_mount", "parent": "hip_link-1", "xyz": [0.1, 0, 0]}],
+    }), encoding="utf-8")
+
+    path = build(str(tmp_path), config_path=str(config), check_geometry=False)
+    root = ET.parse(path)
+    assert {link.get("name") for link in root.findall("link")} == {
+        "base_link", "renamed_hip", "sensor_mount", "Origin_global"}
+    assert "WARN: link pose" not in capsys.readouterr().out
