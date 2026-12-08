@@ -128,9 +128,9 @@ def _parent_payload(*children):
     return _link("base_link", ["base-1@line"], children=list(children))
 
 
-def _build(graph):
+def _build(graph, **options):
     return build_model(graph, config={"sw2urdf_config": "require",
-                                      "up_axis": "y"})
+                                      "up_axis": "y", **options})
 
 
 def _joints(model):
@@ -269,3 +269,201 @@ def test_child_without_mount_datum_attaches_at_the_instance_origin():
     mount = _joints(_build(graph))["carts_2__mount_joint"]
     np.testing.assert_allclose(mount.xyz, CART_2[:3, 3], atol=1e-9)
     np.testing.assert_allclose(mount.rpy, [0.0, 0.0, np.pi / 2], atol=1e-9)
+
+
+_XACRO_NS = {"x": "http://ros.org/wiki/xacro"}
+_ROS_URDF_DIR = "line_description/urdf/"
+
+
+def _ros2_package(tmp_path, graph, **options):
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    graph.save(tmp_path / "graph.json")
+    urdf = tmp_path / "urdf" / "line.urdf"
+    write_urdf(_build(graph, **options), str(urdf))
+    return dict(build_ros_description(tmp_path, "line", ros_version=2))
+
+
+def test_ros2_package_reuses_annotated_subassembly_macro(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    import trimesh
+
+    graph = _graph(_parent_payload())
+    meshes = tmp_path / "meshes"
+    meshes.mkdir()
+    trimesh.creation.box(extents=[0.05, 0.05, 0.05]).export(meshes / "module.stl")
+    graph.subassemblies[CART].components[0].mesh_file = "meshes/module.stl"
+    files = _ros2_package(tmp_path, graph)
+    directory, ns = _ROS_URDF_DIR, _XACRO_NS
+    module = ET.fromstring(files[directory + "cart_module.urdf.xacro"])
+    macro = module.find("x:macro", ns)
+    assert macro.attrib == {"name": "cart_module", "params": "parent prefix *origin"}
+    assert {link.get("name") for link in macro.findall("link")} == {
+        "${prefix}cart_base", "${prefix}wheel",
+    }
+    mesh = macro.find(".//visual/geometry/mesh").get("filename")
+    assert mesh.removeprefix("package://") in files
+    mount = macro.find("joint[@name='${prefix}mount_joint']")
+    assert mount.find("parent").get("link") == "${parent}"
+    assert mount.find("x:insert_block", ns).attrib == {"name": "origin"}
+    parent = ET.fromstring(files[directory + "line_description.urdf.xacro"])
+    assert parent.find("x:include", ns).get("filename") == "cart_module.urdf.xacro"
+    robot = parent.find("x:macro", ns)
+    assert {link.get("name") for link in robot.findall("link")} == {
+        "${prefix}base_link",
+        "${prefix}carts_1__cart_base_mount_link_1", "${prefix}carts_1__cart_base_wheel_frame",
+        "${prefix}carts_2__cart_base_mount_link_1", "${prefix}carts_2__cart_base_wheel_frame",
+    }
+    calls = robot.findall("x:cart_module", ns)
+    assert [call.get("prefix") for call in calls] == [
+        "${prefix}carts_1__", "${prefix}carts_2__",
+    ]
+    assert all(call.get("parent") == "${prefix}base_link" for call in calls)
+    np.testing.assert_allclose(
+        np.array([call.find("origin").get("xyz").split() for call in calls], float),
+        [[1, 0, -0.02], [2, 0, -0.02]], atol=1e-8,
+    )
+
+
+def test_ros2_parent_annotation_stays_in_parent_macro(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    parent = _parent_payload(_link(
+        "my_chassis", ["carts-1@line/chassis-1@cart_module"], root=False,
+        joint=("my_chassis_joint", "fixed", None, None),
+    ))
+    files = _ros2_package(tmp_path, _graph(parent))
+    root = ET.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
+    macro = root.find("x:macro", _XACRO_NS)
+    assert macro.find("link[@name='${prefix}my_chassis']") is not None
+    assert macro.find("joint[@name='${prefix}my_chassis_joint']") is not None
+    calls = macro.findall("x:cart_module", _XACRO_NS)
+    assert [call.get("prefix") for call in calls] == ["${prefix}carts_2__"]
+
+
+def test_ros2_module_can_attach_to_a_parent_link_with_the_module_prefix(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    payload = _link("carts_1__host", ["base-1@line"])
+    files = _ros2_package(tmp_path, _graph(payload), root_link_name="")
+    module = ET.fromstring(files[_ROS_URDF_DIR + "cart_module.urdf.xacro"])
+    mount = module.find("x:macro/joint[@name='${prefix}mount_joint']", _XACRO_NS)
+    assert mount.find("parent").get("link") == "${parent}"
+    parent = ET.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
+    call = parent.find("x:macro/x:cart_module[@prefix='${prefix}carts_1__']", _XACRO_NS)
+    assert call.get("parent") == "${prefix}carts_1__host"
+
+
+def _expand_xacro(path, text):
+    import xacro
+    from lxml import etree
+
+    path.write_text(text, encoding="utf-8")
+    return etree.fromstring(xacro.process_file(str(path)).toxml().encode("utf-8"))
+
+
+def _assert_joint_origin(actual, expected):
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+
+    np.testing.assert_allclose(
+        urdf_origin_matrix(actual.find("origin")),
+        urdf_origin_matrix(expected.find("origin")),
+        atol=1e-10,
+    )
+
+
+def test_ros2_subassembly_xacro_expands_to_packaged_urdf(tmp_path):
+    from lxml import etree
+
+    files = _ros2_package(tmp_path, _graph(_parent_payload()))
+    for name, contents in files.items():
+        if name.startswith(_ROS_URDF_DIR):
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+    urdf_dir = tmp_path / _ROS_URDF_DIR
+    packaged = etree.parse(str(urdf_dir / "line_description.urdf")).getroot()
+    expanded = _expand_xacro(urdf_dir / "robot.xacro", """
+        <robot name="robot" xmlns:xacro="http://ros.org/wiki/xacro">
+          <xacro:include filename="line_description.urdf.xacro"/>
+          <link name="world"/>
+          <xacro:line_description parent_link="world" prefix="test__"/>
+        </robot>
+    """)
+    assert {link.get("name") for link in expanded.findall("link")} == {
+        "world", *("test__" + link.get("name") for link in packaged.findall("link")),
+    }
+    joints = {joint.get("name"): joint for joint in expanded.findall("joint")}
+    connector = joints.pop("world_to_test__base_link_joint")
+    assert connector.find("parent").get("link") == "world"
+    assert set(joints) == {"test__" + joint.get("name") for joint in packaged.findall("joint")}
+    for expected in packaged.findall("joint"):
+        actual = joints["test__" + expected.get("name")]
+        assert actual.get("type") == expected.get("type")
+        for end in ("parent", "child"):
+            assert actual.find(end).get("link") == "test__" + expected.find(end).get("link")
+        _assert_joint_origin(actual, expected)
+
+    standalone = _expand_xacro(urdf_dir / "standalone.xacro", """
+        <robot name="standalone" xmlns:xacro="http://ros.org/wiki/xacro">
+          <xacro:include filename="cart_module.urdf.xacro"/>
+          <link name="other"/>
+          <xacro:cart_module parent="other" prefix="replacement__">
+            <origin xyz="1 2 3" rpy="0.1 0.2 0.3"/>
+          </xacro:cart_module>
+        </robot>
+    """)
+    assert {link.get("name") for link in standalone.findall("link")} == {
+        "other", "replacement__cart_base", "replacement__wheel",
+    }
+    assert {joint.get("name") for joint in standalone.findall("joint")} == {
+        "replacement__mount_joint", "replacement__wheel_joint",
+    }
+    mount = standalone.find("joint[@name='replacement__mount_joint']")
+    assert mount.find("parent").get("link") == "other"
+    assert mount.find("child").get("link") == "replacement__cart_base"
+    assert mount.find("origin").attrib == {"xyz": "1 2 3", "rpy": "0.1 0.2 0.3"}
+    _assert_joint_origin(
+        standalone.find("joint[@name='replacement__wheel_joint']"),
+        packaged.find("joint[@name='carts_1__wheel_joint']"),
+    )
+
+
+@pytest.mark.parametrize(("mimic_xml", "wheel_parent", "reason"), [
+    ('<mimic joint="${prefix}drive"/>', "${prefix}module__base", "outside the module"),
+    ("", "${prefix}base", "multiple attachment joints"),
+    ("", "${prefix}another_base", "different parent links"),
+], ids=["external-mimic", "multiple-mount-boundaries", "different-parents"])
+def test_ros2_module_fallback_keeps_joints_in_parent(
+        caplog, mimic_xml, wheel_parent, reason):
+    from lxml import etree
+
+    from sw2robot.exporter.subassembly_xacro import split_subassembly_macros
+
+    root = etree.fromstring(f"""
+      <robot xmlns:xacro="http://ros.org/wiki/xacro">
+        <xacro:macro name="parent" params="prefix">
+          <link name="${{prefix}}base"/>
+          <link name="${{prefix}}another_base"/>
+          <link name="${{prefix}}module__base"/>
+          <link name="${{prefix}}module__wheel"/>
+          <joint name="${{prefix}}drive" type="continuous">
+            <parent link="${{prefix}}base"/><child link="${{prefix}}another_base"/>
+          </joint>
+          <joint name="${{prefix}}module__mount_joint" type="fixed">
+            <parent link="${{prefix}}base"/><child link="${{prefix}}module__base"/>
+          </joint>
+          <joint name="${{prefix}}module__wheel_joint" type="continuous">
+            <parent link="{wheel_parent}"/><child link="${{prefix}}module__wheel"/>
+            {mimic_xml}
+          </joint>
+        </xacro:macro>
+      </robot>
+    """)
+    original = etree.tostring(root)
+    instances = [("synthetic.SLDASM", "module__", {"module__wheel"})]
+    assert split_subassembly_macros(root, instances, "parent", "parent") == []
+    assert etree.tostring(root) == original
+    assert any("module__" in message and reason in message for message in caplog.messages)

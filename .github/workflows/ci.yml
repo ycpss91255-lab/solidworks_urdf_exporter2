@@ -230,12 +230,14 @@ jobs:
           done
           echo "server did not come up"; cat server-jefy.log; exit 1
 
-      - name: Run the sub-assembly view e2e
+      - name: Run the option-label and sub-assembly view e2e
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
-        run: node verify_subassembly_ui.mjs http://localhost:8093
+        run: |
+          node verify_option_labels.mjs http://localhost:8093
+          node verify_subassembly_ui.mjs http://localhost:8093
 
       - name: Server log (on failure)
         if: failure()
@@ -322,6 +324,7 @@ jobs:
           node verify_variant_export.mjs http://localhost:8090
           node verify_collision.mjs http://localhost:8090
           node verify_obj_export.mjs http://localhost:8090
+          node verify_offline.mjs http://localhost:8090
           # LAST on purpose: proving the bare 'f' shortcut still works POSTs
           # /api/set_axis, which edits the served URDF.  The script flips back
           # when the count is odd, but keeping it after the others means no
