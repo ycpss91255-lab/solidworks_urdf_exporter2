@@ -298,7 +298,7 @@ def test_root_uses_assembly_axes_with_rotated_component(options, rotation, xyz):
     ("y", True, [0.3, -0.2, 0.5]),
     ("z", True, [0.3, -0.2, 0.5]),
 ])
-def test_ros2_xacro_preserves_urdf_root_rule(tmp_path, up_axis, authored, expected):
+def test_ros2_xacro_preserves_urdf_root_rule(tmp_path, up_axis, authored, expected, capsys):
     import yaml
 
     from sw2robot.exporter.export import build
@@ -314,6 +314,7 @@ def test_ros2_xacro_preserves_urdf_root_rule(tmp_path, up_axis, authored, expect
     config = tmp_path / "r.joints.yaml"
     config.write_text(yaml.safe_dump(_config(up_axis=up_axis)), encoding="utf-8")
     urdf = build(str(tmp_path), config_path=str(config), check_geometry=False)
+    assert "WARN: link pose" not in capsys.readouterr().out
     files = dict(build_ros_description(str(tmp_path), "r", ros_version=2))
     macro = ET.fromstring(files["r_description/urdf/r_description.urdf.xacro"])
     joint = next(j for j in macro.iter("joint")

@@ -771,6 +771,18 @@ def world_link_kwargs(graph, config, world_link=None):
     return out
 
 
+def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
+    from .validate import warn_link_pose_mismatches
+
+    emitted_names = {}
+    mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
+    world_options = {key: urdf_kwargs[key] for key in
+                     ("world_link", "world_link_name", "world_frame") if key in urdf_kwargs}
+    warn_link_pose_mismatches(urdf_path, model, emitted_names, **world_options)
+    return mass_only
+
+
+
 def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
     """Record the applied root rule alongside the URDF for the editor."""
     import numpy as np
@@ -889,7 +901,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # auto-limits resolve those); the portable ROS variant is a SEPARATE package.
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
     # selectable in the editor tree; only the exported package folds it away.
-    mass_only_links = write_urdf(model, urdf_path, **urdf_kwargs)
+    mass_only_links = _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs)
     _write_root_frame_metadata(pkg_dir, urdf_path, model, urdf_kwargs)
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
@@ -1107,7 +1119,7 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
                                      model, cfg.get("link_names"))
         sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                       cfg.get("joint_names"))
-    mass_only = write_urdf(model, urdf_path, **urdf_kwargs)
+    mass_only = _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs)
     closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,

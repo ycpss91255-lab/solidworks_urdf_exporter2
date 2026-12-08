@@ -258,7 +258,9 @@ Everything below edits the package server-side and rebuilds the URDF in place
   `up_axis: z` to map CAD +X to URDF +X, CAD +Y to URDF +Z, and CAD +Z to
   URDF -Y. With an authored base frame the exporter warns and keeps the
   authored frame when `up_axis: z` or root pose offsets are present.
-  The ROS 2 xacro uses the same robot poses as the URDF.
+  The ROS 2 xacro uses the same robot poses as the URDF. After writing the
+  URDF, the exporter compares each link at zero joint position with its
+  CAD-derived pose and warns about differences over 0.1 mm or 0.001 rad.
 - **⊕ Port (end-coords)** — click a face to drop a named, coordinate-only link
   there with **+Z = the face normal**, then nudge it with the gizmo
   (`g` move / `r` rotate) and **Place**. Handy for end-effector, sensor, or
