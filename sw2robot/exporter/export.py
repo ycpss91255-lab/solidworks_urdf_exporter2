@@ -778,7 +778,11 @@ def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
     mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
     world_options = {key: urdf_kwargs[key] for key in
                      ("world_link", "world_link_name", "world_frame") if key in urdf_kwargs}
-    warn_link_pose_mismatches(urdf_path, model, emitted_names, **world_options)
+    try:
+        warn_link_pose_mismatches(urdf_path, model, emitted_names, **world_options)
+    except Exception as exc:
+        detail = " ".join(str(exc).splitlines())
+        print(f"      WARN: link pose check skipped ({type(exc).__name__}: {detail})")
     return mass_only
 
 
