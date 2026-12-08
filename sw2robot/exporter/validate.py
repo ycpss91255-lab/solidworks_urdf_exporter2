@@ -27,6 +27,64 @@ _PREFETCH_MIN = 8
 _PREFETCH_MAX_WORKERS = 8
 
 
+def warn_link_pose_mismatches(urdf_path, model, emitted_names, *,
+                              world_link=False, world_link_name="world", world_frame=None,
+                              position_tol=1e-4, rotation_tol=1e-3):
+    """Compare exported zero-position FK with the CAD-derived link frames.
+
+    Position tolerance is in metres and rotation tolerance is in radians.
+    CAD component poses include the part-to-link offset used for its visual.
+    Ports use their offsets from the owning CAD link, and intentionally folded
+    links can be absent. Generated mirrors use their planned poses because
+    they have no CAD component.
+    """
+    from .geometry import urdf_link_world_poses
+    from .model import _up_axis_matrix
+    from .variant import _pose_matrix, link_frames
+
+    actual = urdf_link_world_poses(ET.parse(urdf_path).getroot())
+    cad = {c.link_name: c.world @ np.linalg.inv(_pose_matrix(c.visual_xyz, c.visual_rpy))
+           for c in model.components if c.mirrored_from is None}
+    generated = [c.link_name for c in model.components if c.mirrored_from is not None]
+    if generated:
+        planned = link_frames(model)
+        cad.update({name: planned[name] for name in generated})
+    link_names = emitted_names["links"]
+    expected = {name: cad[component] for component, name in link_names.items()
+                if component in cad}
+    for name, port in emitted_names["ports"].items():
+        parent = cad.get(port.parent_link)
+        if parent is not None:
+            expected[name] = parent @ _pose_matrix(port.xyz, port.rpy)
+    cad_from_root = cad[model.base_link]
+    if world_link:
+        cad_from_root = (_up_axis_matrix(model.up_axis) if world_frame is None
+                         else np.asarray(world_frame, float).reshape(4, 4))
+        expected[world_link_name] = cad_from_root
+
+    root_from_cad = np.linalg.inv(cad_from_root)
+    optional = {link_names[name] for name in link_names.keys() & set(model.lumped_links)}
+    for name in sorted(expected.keys() | actual.keys()):
+        if name not in actual:
+            if name not in optional:
+                print(f"      WARN: link pose {name!r} missing from exported URDF")
+            continue
+        if name not in expected:
+            print(f"      WARN: link pose {name!r} has no CAD reference")
+            continue
+        want = root_from_cad @ expected[name]
+        got = actual[name]
+        displacement = np.linalg.norm(got[:3, 3] - want[:3, 3])
+        rotation_delta = want[:3, :3].T @ got[:3, :3]
+        # The skew terms give 2 sin(angle); the trace gives 2 cos(angle).
+        skew = rotation_delta - rotation_delta.T
+        sine = np.linalg.norm(skew[[2, 0, 1], [1, 2, 0]])
+        angle = np.arctan2(sine, np.trace(rotation_delta) - 1)
+        if displacement > position_tol or angle > rotation_tol:
+            print(f"      WARN: link pose {name!r} differs from CAD by "
+                  f"{displacement:.6g} m and {angle:.6g} rad")
+
+
 def _load_glb_verts(path):
     """Vertices of the mesh at ``path`` (or its .glb sibling) in metres, or
     None.
