@@ -1,6 +1,7 @@
 """Legacy joints.yaml link keys in the web editor."""
 
 import numpy as np
+import pytest
 
 from sw2robot.editor.webserver import _link_names_inverse
 from sw2robot.exporter.model import Component, to_graph_state
