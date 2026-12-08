@@ -57,7 +57,11 @@ def _post(base, path, body):
 def _start(pkg, cfg_text, authored):
     from sw2robot.editor import webserver
     from sw2robot.exporter.export import build
-    from sw2robot.exporter.state import ComponentState, CoordinateSystemState, GraphState
+    from sw2robot.exporter.state import (
+        ComponentState,
+        CoordinateSystemState,
+        GraphState,
+    )
 
     graph = GraphState(
         robot_name="demo", source_assembly="x.SLDASM",
