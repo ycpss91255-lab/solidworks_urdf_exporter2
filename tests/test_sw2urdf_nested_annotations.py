@@ -341,3 +341,16 @@ def test_ros2_parent_annotation_stays_in_parent_macro(tmp_path):
     assert macro.find("joint[@name='${prefix}my_chassis_joint']") is not None
     calls = macro.findall("x:cart_module", _XACRO_NS)
     assert [call.get("prefix") for call in calls] == ["${prefix}carts_2__"]
+
+
+def test_ros2_module_can_attach_to_a_parent_link_with_the_module_prefix(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    payload = _link("carts_1__host", ["base-1@line"])
+    files = _ros2_package(tmp_path, _graph(payload))
+    module = ET.fromstring(files[_ROS_URDF_DIR + "cart_module.urdf.xacro"])
+    mount = module.find("x:macro/joint[@name='${prefix}mount_joint']", _XACRO_NS)
+    assert mount.find("parent").get("link") == "${parent}"
+    parent = ET.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
+    call = parent.find("x:macro/x:cart_module[@prefix='${prefix}carts_1__']", _XACRO_NS)
+    assert call.get("parent") == "${prefix}carts_1__host"

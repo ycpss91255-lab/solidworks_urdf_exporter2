@@ -117,10 +117,10 @@ def _module_body(elements, instance_prefix, parent, block_joint):
                 continue
             for attr in ("name", "link", "joint", "reference", "parent", "prefix"):
                 value = part.get(attr, "")
-                if value.startswith(instance_prefix):
-                    part.set(attr, _PREFIX + value[len(instance_prefix):])
-                elif value == parent and (part.tag == "parent" or attr == "parent"):
+                if value == parent and (part.tag == "parent" or attr == "parent"):
                     part.set(attr, "${parent}")
+                elif value.startswith(instance_prefix):
+                    part.set(attr, _PREFIX + value[len(instance_prefix):])
             if part.text is not None and not part.text.strip():
                 part.text = None
             if part.tail is not None and not part.tail.strip():
