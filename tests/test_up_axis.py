@@ -382,3 +382,23 @@ def test_mate_route_preserves_named_authored_base_and_reports_mapping(name, caps
     assert f"WARN: root pose offsets ignored for authored base frame {name!r}" in log
     assert (f"root frame: authored base frame {name!r} (no extra rotation); "
             "URDF X = CAD +X, Y = CAD -Z, Z = CAD +Y") in log
+
+
+
+def test_export_preserves_urdf_when_pose_check_has_no_cad_base(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+
+    from sw2robot.exporter import export
+
+    _graph().save(str(tmp_path / "graph.json"))
+    write = export.write_urdf
+
+    def write_then_drop_base_reference(model, path, **kwargs):
+        result = write(model, path, **kwargs)
+        model.components = [c for c in model.components if c.link_name != model.base_link]
+        return result
+
+    monkeypatch.setattr(export, "write_urdf", write_then_drop_base_reference)
+    path = Path(export.build(str(tmp_path), check_geometry=False))
+    np.testing.assert_allclose(_urdf_lid_xyz(path), LID_SW, atol=1e-9)
+    assert "WARN: link pose check skipped (KeyError:" in capsys.readouterr().out
