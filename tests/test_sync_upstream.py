@@ -86,3 +86,27 @@ def test_conflict_pr(repos, monkeypatch):
         "rev-parse", "FETCH_HEAD"
     )
     assert not repos("status", "--porcelain")
+
+
+def test_cli_syncs_configured_upstream_to_configured_base(repos, monkeypatch):
+    repos("branch", "-m", "develop")
+    repos("config", "url." + sync_upstream.UPSTREAM_URL + ".insteadOf",
+          "https://github.com/example/project.git")
+    calls = []
+
+    def github(*args):
+        calls.append(args)
+        return {"api": TAG, "list": "[]", "create": "https://example.com/pull/1"}[
+            args[0] if args[0] == "api" else args[1]
+        ]
+
+    monkeypatch.setattr(sync_upstream, "github", github)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["sync_upstream.py", "--upstream-repo", "example/project", "--base-branch", "develop"],
+    )
+    sync_upstream.main()
+    assert calls[0] == ("api", "repos/example/project/releases/latest", "--jq", ".tag_name")
+    for call in calls[1:]:
+        assert call[call.index("--base") + 1] == "develop"
+    assert f"https://github.com/example/project/releases/tag/{TAG}" in calls[-1][-1]
