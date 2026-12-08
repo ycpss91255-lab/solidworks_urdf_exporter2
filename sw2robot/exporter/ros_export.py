@@ -624,6 +624,8 @@ def _load_mesh_metres(src):
             loaded = trimesh.load(plain, file_type="3dxml")
     if loaded is None:
         loaded = trimesh.load(src)
+    if str(src).lower().endswith((".glb", ".gltf")):
+        _pbr.restore_glb_face_colors(loaded)
     if isinstance(loaded, trimesh.Scene):
         # to_geometry() is trimesh's current single-mesh flatten; fall back to
         # the older dump() on versions that predate it
@@ -725,6 +727,17 @@ def _baked(mesh, transform):
     return mesh
 
 
+def _dae_z_up(data):
+    """Patch the trimesh COLLADA asset without reserializing the mesh."""
+    before, asset_start, rest = data.partition(b"<asset>")
+    asset, asset_end, after = rest.partition(b"</asset>")
+    asset, count = re.subn(rb"(<up_axis>)[XYZ]_UP(</up_axis>)",
+                           rb"\g<1>Z_UP\2", asset)
+    if not asset_start or not asset_end or count != 1:
+        raise ValueError("Expected one up_axis in the trimesh COLLADA asset")
+    return before + asset_start + asset + asset_end + after
+
+
 def _mesh_to_dae_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     """COLLADA (.dae) bytes in metres, with colours baked into materials.
     ``color`` (``'#RRGGBB'``) overrides the mesh's own colours; ``transform``
@@ -734,9 +747,11 @@ def _mesh_to_dae_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     m = mesh if mesh is not None else _load_mesh_metres(src)
     meshes = _collada_meshes(_apply_uniform_color(_baked(m, transform), color))
     if len(meshes) == 1:
-        return meshes[0].export(file_type="dae")
-    from trimesh.exchange.dae import export_collada
-    return export_collada(meshes)
+        data = meshes[0].export(file_type="dae")
+    else:
+        from trimesh.exchange.dae import export_collada
+        data = export_collada(meshes)
+    return _dae_z_up(data)
 
 
 def _mesh_to_stl_bytes(src, color=None, transform=None, mesh=None, pbr=None):
@@ -784,7 +799,7 @@ def _mesh_to_glb_bytes(src, color=None, transform=None, mesh=None, pbr=None):
     if pbr:
         return _pbr.glb_with_materials(m, pbr["metallic"], pbr["roughness"],
                                        name=pbr.get("preset"))
-    return m.export(file_type="glb")
+    return _pbr.mesh_to_glb(m)
 
 
 def _obj_num(value, digits):
@@ -953,8 +968,9 @@ def _atomic_write(path, data):
 # -- v3: faces textured in SolidWorks keep their image in the glb
 # -- v4: a part with textured faces keeps its other faces' colours
 # -- v5: a mesh with no colour gets the default grey in a dae, not black
-# -- v6: obj entries are an .obj + .mtl pair keyed by the output stem
-_MESH_CACHE_VERSION = 6
+# -- v6: regenerate cached DAE meshes that still declare Y_UP
+# -- v7: obj entries are an .obj + .mtl pair keyed by the output stem
+_MESH_CACHE_VERSION = 7
 
 
 class _MeshCache:
@@ -1467,7 +1483,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     os.makedirs(preview_dir, exist_ok=True)
     own_pkgs = _own_pkg_names(pkg_dir)
     urdf_path = urdf_path or os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
-    root = ET.parse(urdf_path).getroot()
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root = ET.parse(urdf_path, parser=parser).getroot()
     links = root.findall("link")
     total = len(links)
     if max_workers is None:
@@ -2248,6 +2265,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 and not job.get("pbr"))
 
     # ---- phase 1: plan conversions, allocating names in tree order -----------
+    from .urdf_writer import SOURCE_MESH_VISUAL_PREFIX
+
     # one job per unique (src, fmt, colour, bake) key; mesh elements sharing a key
     # share its single conversion + output name (so a source reused by N links is
     # loaded + converted once).  Names are allocated here in deterministic tree
@@ -2269,6 +2288,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             _expand_collision_primitive(link)
         for ctx, fmt in ctx_fmt:
             for block in link.findall(ctx):
+                material_color = _material_hex(block) if ctx == "visual" else None
                 if (ctx == "collision" and collision != "copy"
                         and not is_configured_collision(block)):
                     continue               # handled by the collision expanders
@@ -2281,11 +2301,16 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         errors.append(f"no source mesh for '{base}'")
                         continue
                     keys = _pbr.part_keys(block, link.get("name"), folded)
-                    override = _first_entry(colors, [*keys, base])
+                    visual_name = block.get("name", "")
+                    source_base = base
+                    if ctx == "visual" and visual_name.startswith(SOURCE_MESH_VISUAL_PREFIX):
+                        source_base = os.path.splitext(
+                            visual_name.removeprefix(SOURCE_MESH_VISUAL_PREFIX))[0]
+                    lookup = [*keys, base, source_base]
+                    override = _first_entry(colors, lookup)
                     # without an override, a <visual> takes the colour the
                     # build wrote from graph.json (a part whose mesh has none)
-                    color = override or (_material_hex(block)
-                                         if ctx == "visual" else None)
+                    color = override or material_color
                     transform = bake.get(id(mesh))
                     if fmt == "glb" and glb_up == "y":
                         transform = GLB_Z_TO_Y_UP if transform is None                             else GLB_Z_TO_Y_UP @ transform
@@ -2299,7 +2324,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         pbr = _pbr.resolve(
                             appearance=prov.get("appearance"),
                             material=prov.get("material"),
-                            override=_first_entry(materials, [*keys, base]))
+                            override=_first_entry(materials, lookup))
                     pkey = None if pbr is None else (
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
                     key = (os.path.abspath(src), fmt, color, tkey, pkey)
@@ -2321,6 +2346,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     # in RViz.  Emit a URDF <material> instead: the per-link colour
                     # override if set, else a default colour.  dae/glb keep their
                     # colour in the mesh and get no <material>.
+                    if ctx == "visual" and fmt == "obj":
+                        material = block.find("material")
+                        if material is not None:
+                            block.remove(material)
                     existing = block.find("material/color")
                     override_rgba = _hex_to_rgba(override)
                     if ctx == "visual" and existing is not None \

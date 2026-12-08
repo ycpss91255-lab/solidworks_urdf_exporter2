@@ -1,0 +1,20 @@
+name: Follow upstream releases
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.repository == 'ycpss91255-lab/solidworks_urdf_exporter2'
+    uses: ./.github/workflows/reusable-upstream-sync.yml
+    with:
+      upstream_repo: jsk-ros-pkg/solidworks_urdf_exporter2
+      base_branch: main
+    secrets:
+      app_id: ${{ secrets.SYNC_APP_ID }}
+      app_private_key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}

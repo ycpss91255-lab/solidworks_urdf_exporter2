@@ -1,26 +1,29 @@
 import { escAttr, urdfInputMode } from './bootstrap.js';
+import { clearBoxSelection, selectLinksByName } from './box-select.js';
 import { highlightJoint } from './bulk-edit.js';
+import {
+  cadLayout, groupLinks, hasCadGroups, hideFrames, isOpen, prepareTreePrefs,
+  revealInGroups, setOpen, syncCadTools,
+} from './cad-tree.js';
 import { reRoot } from './camera-reroot.js';
 import { refreshCompMeta } from './capture-progress.js';
 import { jointsEl, viewer } from './dom.js';
 import { highlightLink } from './frames.js';
 import {
   attachInlineRename, collapsed, jointLinkOf, previewJoint,
-  previewJointForPlanRow, rows,
+  previewJointForPlanRow, rows, wireJointSliderKeys,
 } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
 import { selectLink } from './link-info.js';
 import { hiddenLinks, toggleLinkVisible } from './link-look.js';
 import { applyLinkEdit, postArgs } from './mass-editor.js';
 import { _jointLimits, _jointUnit, typeOptionsHtml } from './selection.js';
-import { packageState, treeState } from './state.js';
+import { packageState, selectionState, treeState } from './state.js';
 import { htmlEsc, variantQuery } from './subassembly-choices.js';
 import { openSubassemblyPreview } from './subassembly-preview.js';
 export function syncTreeModeControls() {
   const subassemblyModeAvailable = packageState.currentInfo?.mode !== 'urdf';
-  const effectiveMode = treeState.robotViewMode === 'collapsed_preview'
-    ? 'subassembly'
-    : subassemblyModeAvailable ? treeState.treeViewMode : 'expanded';
+  const effectiveMode = effectiveTreeViewMode();
   const readonly = effectiveMode === 'subassembly';
   const treeMode = document.getElementById('treemode');
   if (treeMode) {
@@ -28,10 +31,16 @@ export function syncTreeModeControls() {
       t('tree.modeExpanded');
     treeMode.querySelector('option[value="subassembly"]').textContent =
       t('tree.modeSubassembly');
+    const cadOpt = treeMode.querySelector('option[value="cad"]');
+    if (cadOpt) {
+      cadOpt.textContent = t('tree.modeCad');
+      cadOpt.disabled = !hasCadGroups();
+    }
     treeMode.value = effectiveMode;
     treeMode.disabled = treeState.robotViewMode === 'collapsed_preview'
       || !subassemblyModeAvailable;
   }
+  syncCadTools(effectiveMode === 'cad');
   for (const id of ['selall', 'bulktype', 'bulkset', 'bulkdel']) {
     const el = document.getElementById(id);
     if (el) { el.disabled = readonly; }
@@ -40,8 +49,41 @@ export function syncTreeModeControls() {
 
 export function effectiveTreeViewMode() {
   if (treeState.robotViewMode === 'collapsed_preview') { return 'subassembly'; }
-  return packageState.currentInfo?.mode === 'urdf' ? 'expanded' : treeState.treeViewMode;
+  if (packageState.currentInfo?.mode === 'urdf') { return 'expanded'; }
+  // the CAD groups need the components metadata; until it has arrived (or
+  // when the package has no sub-assemblies) the kinematic tree stands in
+  if (treeState.treeViewMode === 'cad' && !hasCadGroups()) { return 'expanded'; }
+  return treeState.treeViewMode;
 }
+
+// mark the selected link's row; called after every render
+function markSelectedRow() {
+  const sel = selectionState.selectedLink;
+  for (const r of rows.values()) {
+    r.row.classList.toggle('selrow', !!sel && r.child === sel);
+  }
+}
+
+// open whatever hides `link`'s row (its CAD groups, or its folded kinematic
+// ancestors) and re-render; true when the tree changed
+export function revealLinkRow(link) {
+  const robot = viewer.robot;
+  if (!robot || !link || !robot.links?.[link]) { return false; }
+  let changed = false;
+  if (effectiveTreeViewMode() === 'cad') {
+    changed = revealInGroups(link);
+  } else if (effectiveTreeViewMode() === 'expanded') {
+    let node = robot.links[link]?.parent;
+    while (node) {
+      if (node.isURDFLink && collapsed.delete(node.name)) { changed = true; }
+      node = node.parent;
+    }
+  }
+  if (changed) { buildJointRows(robot); }
+  return changed;
+}
+treeState.revealLink = revealLinkRow;
+
 
 function previewTreeLinkSet(row) {
   const links = new Set([row.link, ...(row.member_links || [])]);
@@ -107,10 +149,11 @@ function collapsedPreviewSlidersHtml(plan) {
       `${htmlEsc('preview: ' + previewName)}` +
       `${source ? htmlEsc(' / source: ' + source) : ''}</div>` +
       `<div class="jslider" style="margin-left:17px">` +
-      `<input type="range" min="${lo}" max="${hi}" step="${nativeStep}" ` +
+      `<input type="range" min="${lo}" max="${hi}" step="any" ` +
       `value="${Number(joint.angle) || 0}"></div>`;
     const slider = item.querySelector('input[type=range]');
     const val = item.querySelector('.jval');
+    wireJointSliderKeys(slider, nativeStep, v => previewJoint(joint.name, v));
     slider.addEventListener('input', () => {
       previewJoint(joint.name, parseFloat(slider.value));
     });
@@ -239,6 +282,13 @@ function driveTagHtml(child, isMov) {
 }
 
 export function buildJointRows(robot) {
+  prepareTreePrefs(robot);
+  const movable = renderJointRows(robot);
+  markSelectedRow();
+  return movable;
+}
+
+function renderJointRows(robot) {
   jointsEl.innerHTML = '';
   rows.clear();
   syncTreeModeControls();
@@ -363,7 +413,7 @@ export function buildJointRows(robot) {
       `</div>` +
       (isMov && !isMimic
         ? `<div class="jslider">` +
-          `<input type="range" min="${lo}" max="${hi}" step="0.01" ` +
+          `<input type="range" min="${lo}" max="${hi}" step="any" ` +
           `value="${Number(j.angle)}">` + tickBar + `</div>` : '');
     const slider = row.querySelector('input[type=range]');
     if (slider) {
@@ -371,16 +421,18 @@ export function buildJointRows(robot) {
       // mark (0, ±45, ±90 …) stick to that exact round value.  For a finer value
       // inside the snap zone, use the in-viewer panel's number field.
       const snapTol = um.pris ? 2 : 8;            // display units (mm / °)
+      wireJointSliderKeys(slider, 0.01, v => previewJoint(j.name, v));
       slider.addEventListener('input', () => {
-        let v = parseFloat(slider.value);
+        const v = slider.valueAsNumber;
+        if (v === lo || v === hi) { previewJoint(j.name, v); return; }
         const d = um.toDisp(v);
         let best = null, bd = snapTol;
         for (const td of ticks) {
           const dist = Math.abs(td - d);
           if (dist <= bd) { bd = dist; best = td; }
         }
-        if (best !== null) { v = um.toNat(best); slider.value = v; }
-        previewJoint(j.name, v);
+        const snapped = best === null ? v : um.toNat(best);
+        previewJoint(j.name, Math.min(hi, Math.max(lo, snapped)));
       });
     }
     const rec = { joint: j, row, parent, child,
@@ -524,6 +576,11 @@ export function buildJointRows(robot) {
     if (countEl) { countEl.textContent = ''; }
     return movable;
   }
+  if (effectiveTreeViewMode() === 'cad') {
+    renderRootHeads(roots);
+    renderCadGroups(q);
+    return movable;
+  }
   if (q) {
     const matches = Object.values(robot.joints)
       .filter(j => linkOf(j, 'child').toLowerCase().includes(q)
@@ -537,7 +594,110 @@ export function buildJointRows(robot) {
     return movable;
   }
   if (countEl) { countEl.textContent = ''; }
-  for (const rootName of roots.sort()) {
+  renderRootHeads(roots, true);
+  return movable;
+
+  // the CAD assembly view: one header row per sub-assembly instance, nested
+  // as in the FeatureManager tree; link rows keep their controls and are
+  // indented by kinematic depth inside their group
+  function renderCadGroups(q) {
+    const layout = cadLayout(robot);
+    const nLinks = Object.keys(robot.links).length;
+    const jointOf = new Map(Object.values(robot.joints)
+      .map(j => [jointLinkOf(j, 'child'), j]));
+    const hide = hideFrames();
+    const meta = packageState.compMeta;
+    const match = link => {
+      const j = jointOf.get(link);
+      return [link, j?.name, (meta[link]?.cad_path || []).join('/')]
+        .some(x => String(x || '').toLowerCase().includes(q));
+    };
+    const shown = q ? new Set(Object.keys(robot.links).filter(match)) : null;
+    const visible = link => (shown ? shown.has(link) : true);
+    const has = g => groupLinks(g).some(visible);
+    if (countEl) {
+      countEl.textContent = q
+        ? t('jfilter.count', { n: shown.size, total: Object.keys(robot.joints).length })
+        : '';
+    }
+    const header = (key, label, title, depth, open, links) => {
+      const el = document.createElement('div');
+      el.className = 'cadgroup';
+      el.dataset.groupKey = key;
+      el.dataset.depth = String(depth);
+      el.dataset.open = open ? '1' : '0';
+      el.style.marginLeft = (depth * 14) + 'px';
+      el.innerHTML = `<div class="row1">` +
+        `<span class="caret">${open ? '▾' : '▸'}</span>` +
+        `<span class="gname" title="${escAttr(title)}">${htmlEsc(label)}</span>` +
+        `<span class="gcount">${links.length}</span></div>`;
+      const caret = el.querySelector('.caret');
+      caret.style.cursor = 'pointer';
+      caret.addEventListener('click', ev => {
+        ev.stopPropagation();
+        setOpen(key, !open);
+        buildJointRows(robot);
+      });
+      el.querySelector('.gname').addEventListener('click', () => {
+        // a group header selects every link inside it (the same set as a
+        // box selection: tinted in 3D, bulk bar for type / colour / density)
+        clearBoxSelection();
+        selectLink(null);
+        selectLinksByName(links);
+        log(t('tree.groupSelected', { name: label, n: links.length }));
+      });
+      el.addEventListener('mouseenter', () => {
+        for (const l of links) { highlightLink(l, true); }
+      });
+      el.addEventListener('mouseleave', () => {
+        for (const l of links) { highlightLink(l, false); }
+      });
+      jointsEl.appendChild(el);
+    };
+    const linkRows = (list, key, depth) => {
+      const inGroup = new Set(list);
+      const kdepth = new Map();
+      for (const link of list) {
+        const p = layout.parentOf.get(link);
+        kdepth.set(link, inGroup.has(p) ? (kdepth.get(p) ?? 0) + 1 : 0);
+        if (!visible(link)) { continue; }
+        const j = jointOf.get(link);
+        if (!j) { continue; }
+        jointRow(j, depth + kdepth.get(link), true);
+        const rec = rows.get(j.name);
+        if (rec) { rec.row.dataset.group = key; }
+      }
+    };
+    const renderGroup = g => {
+      const depth = g.key ? g.depth + 1 : 0;   // rows sit one level below
+      if (g.key) {
+        if (!has(g)) { return; }
+        const open = q ? true : isOpen(g.key, nLinks);
+        header(g.key, g.name,
+               t('tree.groupTitle', { path: g.key, n: g.total }),
+               g.depth, open, groupLinks(g));
+        if (!open) { return; }
+      }
+      for (const k of g.kids) { renderGroup(k); }
+      linkRows(g.links, g.key, depth);
+      const frames = g.frames.filter(visible);
+      if (!frames.length || (hide && !q)) { return; }
+      if (!g.links.length && !g.kids.length) {
+        linkRows(g.frames, g.key, depth);
+        return;
+      }
+      const fk = g.key + '#frames';
+      const open = q ? true : isOpen(fk, nLinks);
+      header(fk, t('tree.framesGroup', { n: g.frames.length }),
+             t('tree.groupTitle', { path: g.key || '/', n: g.frames.length }),
+             depth, open, g.frames);
+      if (open) { linkRows(g.frames, g.key, depth + 1); }
+    };
+    renderGroup(layout.top);
+  }
+
+  function renderRootHeads(rootList, withKids = false) {
+  for (const rootName of rootList.sort()) {
     const head = document.createElement('div');
     head.className = 'joint root';
     head.innerHTML = `<div class="row1"><span class="caret">⌂</span>` +
@@ -586,8 +746,10 @@ export function buildJointRows(robot) {
     head.addEventListener('mouseleave',
       () => highlightLink(rootName, false));
     jointsEl.appendChild(head);
-    for (const j of byParent.get(rootName) ?? []) { jointRow(j, 1); }
+    if (withKids) {
+      for (const j of byParent.get(rootName) ?? []) { jointRow(j, 1); }
+    }
   }
-  return movable;
+  }
 }
 

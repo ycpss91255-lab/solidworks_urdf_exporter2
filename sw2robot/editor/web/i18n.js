@@ -43,6 +43,7 @@
     'common.rebuilding': { en: a => `${a.what} + rebuilding …`, ja: a => `${a.what} ・再ビルド中 …` },
     // language toggle
     'lang.title': { en: 'display language', ja: '表示言語' },
+    'lang.label': { en: 'Language', ja: '言語' },
     // status line
     'status.starting': { en: 'starting…', ja: '起動中…' },
     'status.rebuilding': { en: '⏳ rebuilding URDF …', ja: '⏳ URDF を再ビルド中 …' },
@@ -272,6 +273,21 @@
                                     ja: '動かせるpreview jointがありません。' },
     'tree.modeExpanded': { en: 'expanded', ja: '全展開' },
     'tree.modeSubassembly': { en: 'subassembly', ja: 'サブアセンブリ' },
+    'tree.modeCad': { en: 'CAD assembly', ja: 'CADアセンブリ' },
+    'tree.collapseAll': { en: '⊟ collapse', ja: '⊟ 折りたたむ' },
+    'tree.expandAll': { en: '⊞ expand', ja: '⊞ 展開' },
+    'tree.depthAll': { en: 'depth: all', ja: '深さ: すべて' },
+    'tree.depthN': { en: a => `depth: ${a.n}`, ja: a => `深さ: ${a.n}` },
+    'tree.hideFrames': { en: '◇ frames', ja: '◇ フレーム' },
+    'tree.framesGroup': { en: a => `frame-only links (${a.n})`,
+                          ja: a => `フレームのみのリンク (${a.n})` },
+    'tree.groupTitle': {
+      en: a => `${a.path}
+${a.n} links: click the name to select them all, the arrow to fold`,
+      ja: a => `${a.path}
+${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りたたみ` },
+    'tree.groupSelected': { en: a => `${a.name}: selected ${a.n} links`,
+                            ja: a => `${a.name}: ${a.n} 個のリンクを選択しました` },
     'tree.subasmLoading': { en: 'loading sub-assembly tree...',
                             ja: 'サブアセンブリtreeを読み込み中...' },
     'tree.subasmUnavailable': { en: a => `sub-assembly tree unavailable: ${a.e}`,
@@ -853,7 +869,17 @@
                      ja: 'まだパッケージが開かれていません — ビューアか 🗄 をクリックして開く（最近のファイル / フルパス貼り付け）' },
     // ---- static HTML (data-i18n / data-i18n-title) ----
     'ui.title': { en: 'sw2robot viewer', ja: 'sw2robot ビューア' },
-    't.iso': { en: 'isometric', ja: '等角投影' },
+    'vm.title': { en: 'View orientation', ja: '表示方向' },
+    'vm.iso': { en: 'Isometric', ja: '等角投影' },
+    'vm.front': { en: 'Front', ja: '正面' },
+    'vm.back': { en: 'Back', ja: '背面' },
+    'vm.left': { en: 'Left', ja: '左側面' },
+    'vm.right': { en: 'Right', ja: '右側面' },
+    'vm.top': { en: 'Top', ja: '上面' },
+    'vm.bottom': { en: 'Bottom', ja: '下面' },
+    'vm.normal': { en: 'Normal to selected face', ja: '選択した面に垂直' },
+    't.gizmo': { en: 'Click an axis to set the view or drag to orbit',
+      ja: '軸をクリックして表示方向を変更、ドラッグで視点を回転' },
     't.axes': { en: 'joint axes', ja: '関節軸' },
     't.dirs': { en: 'show + direction (arrow + rotation arc) on every joint; '
                   + 'otherwise it appears only on hover / selection',
@@ -975,6 +1001,14 @@
     't.jfilterPh': { en: 'Filter joints/links…', ja: '関節/リンクを絞り込み…' },
     't.treeMode': { en: 'switch the right tree between the editable expanded tree and a read-only sub-assembly tree',
                     ja: '右側treeを編集可能な全展開tree / 読み取り専用サブアセンブリtreeで切替' },
+    't.treeCollapseAll': { en: 'Fold every CAD sub-assembly group',
+                           ja: 'すべてのCADサブアセンブリグループを折りたたむ' },
+    't.treeExpandAll': { en: 'Unfold every CAD sub-assembly group',
+                         ja: 'すべてのCADサブアセンブリグループを展開' },
+    't.treeDepth': { en: 'Unfold the groups down to this many levels',
+                     ja: 'この階層までグループを展開' },
+    't.treeHideFrames': { en: 'Hide links that export only a coordinate frame (hidden parts, coordinate systems)',
+                          ja: '座標フレームだけを出力するリンク（非表示部品、座標系）を隠す' },
     'jfilter.count': { en: a => `${a.n} / ${a.total} shown`,
                        ja: a => `${a.n} / ${a.total} 件表示` },
     'ui.bulkDelete': { en: 'Delete', ja: '削除' },
@@ -1024,11 +1058,11 @@
                       ja: '通常のロボット、またはjoint configのbuild variant（CADサブアセンブリを1リンクにしたもの）をexportします' },
     'ui.expnormal': { en: 'normal robot', ja: '通常ロボット' },
     'ui.expvisfmt': { en: 'visual', ja: 'ビジュアル' },
-    't.expvisfmt': { en: "visual mesh format. dae = colour COLLADA (RViz/Gazebo). stl = plain STL; colour is emitted as a URDF <material> (the override, else the mesh's own colour). glb = colour kept in the mesh (three.js / native-mesh; not RViz-loadable).",
-                     ja: 'ビジュアルメッシュ形式。dae = カラー COLLADA（RViz/Gazebo）。stl = STL；色は URDF <material> として出力（オーバーライド、なければメッシュ自身の色）。glb = 色をメッシュに保持（three.js / ネイティブメッシュ向け、RViz 不可）。' },
+    't.expvisfmt': { en: "visual mesh format. dae = colour COLLADA (RViz/Gazebo). stl = plain STL; colour is emitted as a URDF <material> (the override, else the mesh's own colour). glb = colour kept in the mesh (three.js / native-mesh; not RViz-loadable). obj = Wavefront OBJ with MTL colours.",
+                     ja: 'ビジュアルメッシュ形式。dae = カラー COLLADA（RViz/Gazebo）。stl = STL；色は URDF <material> として出力（オーバーライド、なければメッシュ自身の色）。glb = 色をメッシュに保持（three.js / ネイティブメッシュ向け、RViz 不可）。obj = MTL で色を保持する Wavefront OBJ。' },
     'ui.expcolfmt': { en: 'collision', ja: 'コリジョン' },
-    't.expcolfmt': { en: 'collision mesh format (independent of visual). stl is the ROS convention; glb for native-mesh consumers. (CoACD always emits stl parts.)',
-                     ja: 'コリジョンメッシュ形式（ビジュアルとは独立）。stl が ROS の慣例。glb はネイティブメッシュ向け。（CoACD は常に stl パーツを出力）。' },
+    't.expcolfmt': { en: 'collision mesh format (independent of visual). stl is the ROS convention; glb for native-mesh consumers. (CoACD always emits stl parts.) obj includes a companion MTL.',
+                     ja: 'コリジョンメッシュ形式（ビジュアルとは独立）。stl が ROS の慣例。glb はネイティブメッシュ向け。（CoACD は常に stl パーツを出力）。obj には MTL が付属。' },
     't.expdae': { en: 'portable ROS 1 (catkin) package (<name>_description): package:// URLs, meshes in the chosen format (loads in RViz/Gazebo)',
                   ja: 'ポータブルな ROS 1 (catkin) パッケージ (<name>_description): package:// URL、選択した形式のメッシュ（RViz/Gazebo で読込可）' },
     'ui.expdae': { en: '⬇ ROS1 package', ja: '⬇ ROS1 パッケージ' },
@@ -1144,6 +1178,10 @@
       ja: "カプセル列" },
     'coll.fitByCount': { en: "count",
       ja: "個数" },
+    'coll.fitBox': { en: "box", ja: "直方体" },
+    'coll.fitCylinder': { en: "cylinder", ja: "円柱" },
+    'coll.fitSphere': { en: "sphere", ja: "球体" },
+    'coll.fitAuto': { en: "auto", ja: "自動" },
     'coll.fitBySegments': { en: "segments",
       ja: "セグメント数" },
     'coll.fitByError': { en: "max error",
@@ -1272,14 +1310,14 @@
   }
   window.applyStaticI18n = applyStaticI18n;
 
-  // one button per language; boot.js marks the active one, diagnostics.js
-  // wires the clicks
+  // one option per language in the #langbar drop-down; diagnostics.js wires
+  // its change event to setLang
   document.getElementById('langbar')?.replaceChildren(...LANGS.map(l => {
-    const b = document.createElement('button');
-    b.dataset.lang = l.code;
-    b.textContent = l.label;
-    b.style.cssText = 'font-size:11px;padding:1px 7px';
-    return b;
+    const o = document.createElement('option');
+    o.value = l.code;
+    o.textContent = l.label;
+    o.selected = l.code === window.__lang;
+    return o;
   }));
 
   function setLang(lang) {
@@ -1287,8 +1325,8 @@
     window.__lang = lang;
     localStorage.setItem('sw2robot.lang', lang);
     document.documentElement.lang = lang;
-    document.querySelectorAll('#langbar button').forEach(b =>
-      b.classList.toggle('active', b.dataset.lang === lang));
+    const bar = document.getElementById('langbar');
+    if (bar) { bar.value = lang; }
     applyStaticI18n();
     window.onLangChange?.();        // module re-renders its dynamic bits
   }

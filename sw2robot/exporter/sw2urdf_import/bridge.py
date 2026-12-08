@@ -1,10 +1,16 @@
 """Turn a parsed SW2URDF payload into a link/joint mapping.
 
 The payload states the configuration outright, so this route infers nothing:
-it resolves each payload link to its top-level component(s), each joint to
+it resolves each payload link to the component(s) it names -- at any depth:
+a part inside a sub-assembly binds to that part, and the build expands the
+sub-assemblies on its path -- each joint to
 the named RefAxis / CoordSys features, and mirrors limits when the axis sign
 is normalised.  Everything it cannot resolve is reported and refused rather
 than guessed.
+
+A link with no component is a frame.  As a leaf it becomes a port; as the
+root, or with children, it becomes a frame-only link of the tree, keyed by
+:func:`._common.frame_link_key` wherever the mapping is keyed by component.
 """
 
 from __future__ import annotations
@@ -21,11 +27,12 @@ from ._common import (
     _point_line_distance,
     _unit,
     _warn,
+    frame_link_key,
 )
 
 
-def _payload_component_name(pid_value, pid_names=None):
-    """The top-level component a payload PID entry names.
+def _payload_component_path(pid_value, pid_names=None):
+    """The instance path a payload PID entry names (``"body-1/plate-2"``).
 
     ``pid_names`` maps a stored PID name to the component SolidWorks
     resolved it to at extract time (``"body-1/plate-2"``); without an entry
@@ -34,8 +41,62 @@ def _payload_component_name(pid_value, pid_names=None):
     text = str(pid_value or "").strip()
     resolved = (pid_names or {}).get(text)
     if resolved:
-        return str(resolved).split("/", 1)[0].strip()
-    return text.split("@", 1)[0].strip()
+        parts = str(resolved).split("/")
+    else:
+        parts = [seg.split("@", 1)[0] for seg in text.split("/")]
+    return "/".join(seg.strip() for seg in parts if seg.strip())
+
+
+def _nested_components(components, subassemblies=None, deep_worlds=None):
+    """Every component instance by instance path, at any depth.
+
+    Top-level components keep their own records.  A child of a sub-assembly
+    whose structure the extract captured is listed as ``"<parent>/<child>"``
+    -- the name the build gives it once it expands that sub-assembly -- with
+    its assembly-frame ``world`` (the as-posed one from ``deep_worlds`` when
+    the extract recorded it, for a flexible sub-assembly).
+
+    Returns
+    -------
+    dict
+        ``{instance path: component}``; nested entries are dicts with
+        ``name``, ``part_path``, ``is_subassembly`` and a flat ``world``.
+    """
+    subs = subassemblies or {}
+    deep = deep_worlds or {}
+    out = {}
+
+    def world_of(component):
+        if hasattr(component, "world_matrix"):
+            return np.asarray(component.world_matrix(), float)
+        return np.asarray(_field(component, "world"), float).reshape(4, 4)
+
+    def walk(name, component, world, depth):
+        out[name] = component
+        sub = subs.get(_field(component, "part_path"))
+        if sub is None or depth > 32:
+            return
+        for child in _field(sub, "components", None) or []:
+            cname = f"{name}/{_field(child, 'name')}"
+            if cname in deep:
+                cworld = np.asarray(deep[cname], float).reshape(4, 4)
+            else:
+                cworld = world @ world_of(child)
+            walk(cname, {"name": cname,
+                         "part_path": _field(child, "part_path"),
+                         "is_subassembly": _field(child, "is_subassembly"),
+                         "world": [float(v) for v in cworld.flatten()]},
+                 cworld, depth + 1)
+
+    for component in components or []:
+        name = str(_field(component, "name"))
+        walk(name, component, world_of(component), 0)
+    return out
+
+
+def _within(name, owner):
+    """True when instance path ``name`` is ``owner`` or lies inside it."""
+    return name == owner or name.startswith(owner + "/")
 
 
 def _payload_float(value):
@@ -131,7 +192,10 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                                             tolerance=1e-5,
                                             subassemblies=None,
                                             compat=False,
-                                            pid_names=None):
+                                            pid_names=None,
+                                            deep_worlds=None,
+                                            part_coordinate_systems=None,
+                                            part_reference_axes=None):
     """Reconstruct SW2URDF mapping from parsed SW2URDF payload data.
 
     Parameters
@@ -163,6 +227,20 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         ``GraphState.sw2urdf_pid_names``: the component each stored PID
         name resolves to now.  A component renamed or replaced after the
         configuration was saved is matched through it.
+    deep_worlds : mapping, optional
+        ``GraphState.deep_worlds``: as-posed worlds of nested instances.
+    part_coordinate_systems : mapping, optional
+        ``GraphState.part_coordinate_systems``: coordinate systems drawn in
+        each part document, by part path.
+    part_reference_axes : mapping, optional
+        ``GraphState.part_reference_axes``: reference axes drawn in each part
+        document, by part path.  With ``subassemblies[...].reference_axes``
+        these resolve a scoped ``"<axis> <component path>"`` joint axis.
+
+    A link naming a component inside a sub-assembly is keyed by its instance
+    path (``"module-1/stopper-1"``); the caller expands the sub-assemblies on
+    that path.  A path whose sub-assembly structure the graph does not carry
+    binds to the deepest component it does carry.
 
     Returns
     -------
@@ -180,10 +258,15 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         _warn("payload step 1 failed: payload must contain dict root and list links")
         return None
 
-    component_by_name = {
-        str(_field(component, "name")): component
-        for component in (components or [])
-    }
+    component_by_name = _nested_components(components, subassemblies,
+                                           deep_worlds)
+
+    def component_path(pid_value):
+        """The deepest known component on a PID's instance path."""
+        path = _payload_component_path(pid_value, pid_names)
+        while path and path not in component_by_name and "/" in path:
+            path = path.rsplit("/", 1)[0]
+        return path
     coord_by_name = {
         str(_field(coord, "name")): coord
         for coord in (coordinate_systems or [])
@@ -202,18 +285,18 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         """
         candidates = []
         for pid_value in pid_values or []:
-            top = _payload_component_name(pid_value, pid_names)
-            if top and top not in candidates:
-                candidates.append(top)
+            name = component_path(pid_value)
+            if name and name not in candidates:
+                candidates.append(name)
         matches = [name for name in candidates if name in component_by_name]
         if not matches:
             _warn("payload step 1 failed: link "
-                  f"{payload_link_name!r} resolved to zero top-level components "
+                  f"{payload_link_name!r} resolved to zero components "
                   f"from PIDs {candidates!r}")
             return None, []
         main = None
         if main_pid:
-            main_name = _payload_component_name(main_pid, pid_names)
+            main_name = component_path(main_pid)
             if main_name in matches:
                 main = main_name
         if main is None:
@@ -230,9 +313,11 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         """Document-frame 4x4 for a payload CoordSys reference, or None.
 
         Tries, in order: exact top-level name; a scoped
-        ``"<name> <component-N>"`` reference resolved through that
-        component's sub-assembly coordinate systems (composed with the
-        component's world transform); the bare name at top level.
+        ``"<name> <component-N>"`` reference -- the component at any depth
+        (``"<name> <module-1/stopper-1>"``) -- resolved through the
+        coordinate systems of that component's sub-assembly or part document
+        (composed with the component's world transform); the bare name at
+        top level.
         """
         coord = coord_by_name.get(coordsys_name)
         if coord is not None:
@@ -240,11 +325,13 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         m = _SCOPED_COORDSYS_RE.match(coordsys_name)
         if m:
             base = m.group(1)
-            component = component_by_name.get(m.group(2))
+            component = component_by_name.get(m.group(2).strip())
             if component is not None:
                 part_path = _field(component, "part_path")
                 sub = (subassemblies or {}).get(part_path)
-                for cs in _field(sub, "coordinate_systems", None) or []:
+                frames = (_field(sub, "coordinate_systems", None)
+                          or (part_coordinate_systems or {}).get(part_path))
+                for cs in frames or []:
                     if str(_field(cs, "name")) == base:
                         world = np.asarray(
                             _field(component, "world"), float).reshape(4, 4)
@@ -252,6 +339,48 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             coord = coord_by_name.get(base)
             if coord is not None:
                 return _coord_matrix(coord)
+        return None
+
+    def resolve_axis_line(axis_name):
+        """Document-frame ``(point, unit direction)`` for a payload reference
+        axis, or None when it is not found.
+
+        Raises ValueError for a found axis whose direction is degenerate.
+        Same lookup order as :func:`resolve_coordsys_matrix`: exact top-level
+        name; a scoped ``"<name> <component path>"`` reference resolved
+        through the reference axes of that component's sub-assembly or part
+        document (moved by the component's world transform); the bare name at
+        top level.
+        """
+        def line_of(axis):
+            line = _axis_line(axis)
+            if line is None:
+                raise ValueError(axis_name)
+            return line
+
+        axis = axis_by_name.get(axis_name)
+        if axis is not None:
+            return line_of(axis)
+        m = _SCOPED_COORDSYS_RE.match(axis_name)
+        if not m:
+            return None
+        base = m.group(1)
+        component = component_by_name.get(m.group(2).strip())
+        if component is not None:
+            part_path = _field(component, "part_path")
+            sub = (subassemblies or {}).get(part_path)
+            local = (_field(sub, "reference_axes", None)
+                     or (part_reference_axes or {}).get(part_path))
+            for ax in local or []:
+                if str(_field(ax, "name")) == base:
+                    point, direction = line_of(ax)
+                    world = np.asarray(
+                        _field(component, "world"), float).reshape(4, 4)
+                    return (world[:3, :3] @ point + world[:3, 3],
+                            _unit(world[:3, :3] @ direction))
+        axis = axis_by_name.get(base)
+        if axis is not None:
+            return line_of(axis)
         return None
 
     def origin_from_coordsys(component_name, coordsys_name, axis_point=None,
@@ -281,17 +410,38 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         _warn("payload step 1 failed: root link_name is empty")
         return None
 
-    root_component, root_members = resolve_component(
-        root_link_name,
-        root_payload.get("components") or [],
-        root_payload.get("main_component"))
-    if root_component is None:
-        return None
+    # Links named as a parent: a component-less one among them cannot be a
+    # port (a port is a leaf), so it becomes a frame-only link of the tree.
+    parent_names = {str(rec.get("parent_link_name") or "").strip()
+                    for rec in link_payloads if isinstance(rec, dict)}
+    frame_components = {}
+
+    if root_payload.get("components"):
+        root_component, root_members = resolve_component(
+            root_link_name,
+            root_payload.get("components") or [],
+            root_payload.get("main_component"))
+        if root_component is None:
+            return None
+    else:
+        root_component, root_members = frame_link_key(root_link_name), []
+        frame_components[root_component] = root_link_name
 
     link_to_component = {root_link_name: root_component}
     members_by_component = {root_component: root_members}
     frame_links = []
     ordered_links = []
+
+    def frame_link(rec, link_name):
+        """Keep a component-less link: a port if a leaf, else a tree frame."""
+        if link_name not in parent_names:
+            frame_links.append(rec)
+            return
+        key = frame_link_key(link_name)
+        frame_components[key] = link_name
+        link_to_component[link_name] = key
+        members_by_component[key] = []
+        ordered_links.append(rec)
     for rec in link_payloads:
         if not isinstance(rec, dict):
             _warn("payload step 1 failed: non-dict entry in payload links list")
@@ -304,34 +454,36 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             return None
         if not (rec.get("components") or []):
             # SW2URDF lets a link carry NO component: a pure coordinate frame
-            # (NejiNeji's `dummy_link` connector).  Keep it as a frame link
-            # rather than failing the whole route.
-            frame_links.append(rec)
+            # (NejiNeji's `dummy_link` connector, a grouping frame).  Keep it
+            # as a frame rather than failing the whole route.
+            frame_link(rec, child_link_name)
             continue
         pids = list(rec.get("components") or [])
         joint_type = str((rec.get("joint") or {}).get("type") or "").strip()
         if joint_type == "fixed":
-            # The add-in picks a link's parts INSIDE sub-assemblies, so a
-            # fixed accessory link can name parts of a component another link
-            # already holds (a holder listed in both; a sensor inside the
-            # component its mount is).  The tree here is made of top-level
-            # components: such a part stays with the link that took its
-            # component first, and a link left with none becomes a frame.
-            # Only across a FIXED joint, where nothing moves either way.
+            # A fixed accessory link can name a component another link
+            # already holds, or a part inside one (a holder listed in both; a
+            # sensor inside the sub-assembly its mount link holds whole).
+            # Such a part stays with the link that took it first, and a link
+            # left with none becomes a frame.  Only across a FIXED joint,
+            # where nothing moves either way.
             claimed = set(link_to_component.values())
             for members in members_by_component.values():
                 claimed.update(members)
-            taken = sorted({_payload_component_name(p, pid_names)
-                            for p in pids}
-                           & claimed)
+
+            def holder(pid):
+                name = component_path(pid)
+                return next((c for c in sorted(claimed) if _within(name, c)),
+                            None)
+
+            taken = sorted({holder(p) for p in pids} - {None})
             if taken:
-                pids = [p for p in pids
-                        if _payload_component_name(p, pid_names) not in taken]
+                pids = [p for p in pids if holder(p) is None]
                 if not pids:
                     _warn("payload step 1 warning: fixed link "
                           f"{child_link_name!r} lies inside {taken!r}, "
                           "already another link's; emitted as a frame")
-                    frame_links.append(rec)
+                    frame_link(rec, child_link_name)
                     continue
                 _warn("payload step 1 warning: fixed link "
                       f"{child_link_name!r} also lists parts of {taken!r}, "
@@ -362,6 +514,11 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                      None)
         for member in members:
             usage.setdefault(member, set()).add(owner or comp)
+    # a link holding a sub-assembly whole also holds every part inside it
+    for comp in list(usage):
+        for owner in list(usage):
+            if comp != owner and _within(comp, owner):
+                usage[comp] = usage[comp] | usage[owner]
     shared = {c: sorted(ls) for c, ls in usage.items() if len(ls) > 1}
     if shared:
         _warn("payload step 1 failed: components shared between links "
@@ -438,15 +595,15 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         axis_point = None
         axis_direction = None
         if axis_name:
-            axis_feature = axis_by_name.get(axis_name)
-            if axis_feature is not None:
-                line = _axis_line(axis_feature)
-                if line is None:
-                    _warn("payload step 3 failed: reference axis "
-                          f"{axis_name!r} has degenerate direction")
-                    return None
-                axis_point = line[0].copy()
-                axis_direction = line[1].copy()
+            try:
+                line = resolve_axis_line(axis_name)
+            except ValueError:
+                _warn("payload step 3 failed: reference axis "
+                      f"{axis_name!r} has degenerate direction")
+                return None
+            if line is not None:
+                axis_point = np.array(line[0], float)
+                axis_direction = np.array(line[1], float)
             else:
                 _warn("payload step 3 warning: reference axis "
                       f"{axis_name!r} is missing; falling back to payload axis "
@@ -465,12 +622,18 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                           f"{joint_name!r} has no usable axis data")
                     return None
 
-        origin, origin_name = origin_from_coordsys(
-            child_component,
-            coordsys_name,
-            axis_point=axis_point,
-            context=f"link {child_link_name!r}",
-        )
+        if (child_component in frame_components and not coordsys_name
+                and axis_point is None and parent_component in links):
+            # a frame link with nothing to place it sits on its parent
+            origin = np.array(links[parent_component]["origin"], float)
+            origin_name = None
+        else:
+            origin, origin_name = origin_from_coordsys(
+                child_component,
+                coordsys_name,
+                axis_point=axis_point,
+                context=f"link {child_link_name!r}",
+            )
 
         if child_component in links:
             prev = links[child_component]
@@ -651,9 +814,16 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
               "link(s) emitted as ports: "
               + ", ".join(sorted(frame_names)))
 
+    if frame_components:
+        print(f"      SW2URDF config: {len(frame_components)} component-less "
+              "link(s) kept as frame-only links of the tree: "
+              + ", ".join(sorted(frame_components.values())))
+
     return {
         "links": links,
         "root_link": root_component,
         "joints": joints,
         "frame_links": frame_out,
+        # key -> link name of each frame-only link in ``links``
+        "frame_components": frame_components,
     }

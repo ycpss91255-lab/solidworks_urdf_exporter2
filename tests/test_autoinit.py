@@ -15,6 +15,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from conftest import FCL_REQUIRED, requires_fcl
+
+from sw2robot.editor.autoinit import is_fcl_available
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CACHE = REPO_ROOT / "output" / "feetech_hand"
@@ -89,7 +92,7 @@ def _skrobot_ready():
         from trimesh.collision import CollisionManager  # noqa: F401
     except Exception:
         return False
-    return True
+    return is_fcl_available()
 
 
 def _load_robot_and_meshes(urdf_path):
@@ -112,8 +115,9 @@ def _load_robot_and_meshes(urdf_path):
     return robot, {k: v for k, v in meshes.items() if v is not None}
 
 
+@requires_fcl
 def test_sweep_limits_finds_limits_and_restores_pose(built_pkg):
-    if not _skrobot_ready():
+    if not FCL_REQUIRED and not _skrobot_ready():
         pytest.skip("skrobot / python-fcl not available")
     from sw2robot.editor import autoinit
 
@@ -133,10 +137,11 @@ def test_sweep_limits_finds_limits_and_restores_pose(built_pkg):
             assert abs(float(j.joint_angle())) < 1e-6
 
 
+@requires_fcl
 def test_sweep_margin_tightens_limit(built_pkg):
     """A bigger backoff margin must never WIDEN a hit-bounded limit (it backs
     further off the colliding edge).  Guards the configurable margin_deg."""
-    if not _skrobot_ready():
+    if not FCL_REQUIRED and not _skrobot_ready():
         pytest.skip("skrobot / python-fcl not available")
     from sw2robot.editor import autoinit
 
@@ -155,8 +160,9 @@ def test_sweep_margin_tightens_limit(built_pkg):
         assert big[hit]["lower"] >= small[hit]["lower"] - 1e-9
 
 
+@requires_fcl
 def test_self_collision_min_distance(built_pkg):
-    if not _skrobot_ready():
+    if not FCL_REQUIRED and not _skrobot_ready():
         pytest.skip("skrobot / python-fcl not available")
     from sw2robot.editor import autoinit
 

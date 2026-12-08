@@ -772,7 +772,7 @@ def _origin_line(xyz, rpy, indent):
             f'rpy="{fmt_urdf_vec(rpy)}"/>')
 
 
-def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root):
+def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root, mesh_file=None):
     """The ``<collision>`` lines of one link.
 
     Parameters
@@ -785,6 +785,9 @@ def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root):
         visual).
     pkg_root : str
         The package directory.
+    mesh_file : str or None
+        The link's mesh as written, when it is a copy named after the final
+        link instead of ``comp.mesh_file``; the default collision uses it.
 
     Returns
     -------
@@ -818,8 +821,8 @@ def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root):
 
     if spec.emits_source:
         if spec.mode == MODE_MESH:
-            if comp.mesh_file:
-                mesh_block(comp.mesh_file, marked=False)
+            if mesh_file or comp.mesh_file:
+                mesh_block(mesh_file or comp.mesh_file, marked=False)
         elif spec.mode != MODE_FILE and not comp.mesh_file:
             raise ValueError(
                 f"{COLLISION_KEY}.{comp.link_name}: mode {spec.mode!r} needs "

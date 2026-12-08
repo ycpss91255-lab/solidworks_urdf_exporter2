@@ -4,6 +4,7 @@ still catching real inter-link collisions.  Uses lightweight robot stubs +
 box meshes (trimesh + python-fcl only, no skrobot)."""
 import numpy as np
 import trimesh
+from conftest import requires_fcl
 
 from sw2robot.editor.autoinit import SelfCollision, load_collision_parts
 
@@ -58,6 +59,7 @@ def test_load_collision_parts_roundtrip(tmp_path):
     assert allv[:, 0].min() == -0.5 and abs(allv[:, 0].max() - 3.5) < 1e-6
 
 
+@requires_fcl
 def test_parts_ignore_intra_link_seams_catch_inter_link():
     # link a: two boxes that OVERLAP (a CoACD seam) -- must NOT self-flag
     a, b = _Link("a"), _Link("b")

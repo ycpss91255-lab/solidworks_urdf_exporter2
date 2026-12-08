@@ -135,6 +135,11 @@ try {
   await shot('01_primitive_selected');
 
   // --- the rebuilt URDF carries it -----------------------------------------
+  // set_collision writes joints.yaml before it rebuilds, so the entry above
+  // can be saved while the URDF still holds the previous pose: wait for the
+  // rebuild to land (the checks below still say what is wrong if it never does)
+  await waitFor(async () => /<collision name="cylinder_0">[\s\S]*?<origin xyz="0.012 0 0" /
+    .test(await linkXml()));
   const xml = await linkXml();
   const col = xml.match(/<collision name="cylinder_0">[\s\S]*?<\/collision>/)?.[0] ?? '';
   check('URDF: collision is the cylinder, not the CAD mesh',

@@ -67,6 +67,7 @@ def _hinge_origin(tmp_path, extra=""):
     cfg = pkg / "joints.yaml"
     cfg.write_text(
         "base: fingertip_front_2\n"
+        "up_axis: y\n"
         "joints:\n"
         "  - parent: fingertip_front_2\n"
         "    child: screwlock_male_hard_jointbase_v4_1\n"
@@ -86,5 +87,5 @@ def test_a_configured_axis_point_is_used_as_written(tmp_path):
         tmp_path / "b",
         "    axis_point: [0.0, -0.017, 0.01]\n"
         "    axis_dir: [0.0, -1.0, 0.0]\n")
-    assert slid[1] == pytest.approx(-0.002)
-    assert pinned[1] == pytest.approx(0.0015)
+    assert slid[1] == pytest.approx(0.002)
+    assert pinned[1] == pytest.approx(-0.0015)

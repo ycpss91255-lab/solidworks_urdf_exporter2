@@ -1,11 +1,11 @@
-"""Traditional Chinese (zh-TW) is a display language of the web editor (#416).
+"""Traditional Chinese (zh-TW) is a display language of the web editor (issue #6).
 
 The editor is served by ``sw2robot.editor.webserver`` and opened in headless
 Chromium.  The tests check what a user sees, not the source text:
 
 * the zh-TW table the page loads has every key of the English base catalogue,
   and no entry is empty;
-* the language bar offers a ``zh-TW`` button labelled 繁體中文;
+* the language drop-down offers ``zh-TW`` labelled 繁體中文;
 * with zh-TW selected, known strings render in Traditional Chinese with
   Taiwan terminology;
 * a browser whose preferred language is zh-TW, zh-Hant or zh-HK starts in
@@ -100,7 +100,7 @@ _CATALOG_JS = r"""
 })()
 """
 
-# what the user sees: the language bar and a few static and scripted strings
+# what the user sees: the drop-down and a few static and scripted strings
 _VIEW_JS = r"""
 (() => {
   const bar = document.getElementById('langbar');
@@ -108,9 +108,9 @@ _VIEW_JS = r"""
   return {
     lang: window.__lang,
     htmlLang: document.documentElement.lang,
-    options: [...bar.querySelectorAll('button')]
-      .map(b => [b.dataset.lang, b.textContent]),
-    active: bar.querySelector('button.active')?.dataset.lang,
+    options: [...bar.querySelectorAll('option')].map(o => [o.value, o.textContent]),
+    value: bar.value,
+    label: text('label[for="langbar"]'),
     title: bar.title,
     useactive: text('[data-i18n="ui.useactive"]'),
     fsbrowse: text('[data-i18n="ui.fsbrowse"]'),
@@ -128,7 +128,7 @@ _PAGE_STATE_JS = r"""
 JSON.stringify({
   href: location.href, readyState: document.readyState,
   leftPage: !!window.__sw2LeftPage, lang: window.__lang ?? null,
-  buttons: document.querySelectorAll('#langbar button').length,
+  options: document.getElementById('langbar')?.options.length ?? null,
   i18n: typeof window.t,
   // [file, HTTP status, body bytes] of each classic script the page fetched
   scripts: performance.getEntriesByType('resource')
@@ -189,8 +189,8 @@ async def _session(base, browser):
                     try:
                         if await cdp.eval(
                                 "!window.__sw2LeftPage"
-                                " && !!document.querySelector('#langbar button')"
-                                " && !!window.__lang"):
+                                " && !!document.getElementById('langbar')"
+                                "?.options.length && !!window.__lang"):
                             return
                     except RuntimeError:
                         pass            # context replaced mid-navigation
@@ -258,7 +258,7 @@ def test_zh_tw_covers_every_english_key(seen):
     assert seen["catalog"]["empty"] == [], "zh-TW entries that render empty"
 
 
-def test_language_bar_offers_traditional_chinese(seen):
+def test_menu_offers_traditional_chinese(seen):
     options = dict(seen["zh-TW"]["options"])
     assert options.get("zh-TW") == "繁體中文"
     # Simplified Chinese stays on offer next to it
@@ -268,7 +268,8 @@ def test_language_bar_offers_traditional_chinese(seen):
 def test_selecting_zh_tw_renders_traditional_chinese(seen):
     v = seen["zh-TW"]
     assert v["lang"] == "zh-TW" and v["htmlLang"] == "zh-TW"
-    assert v["active"] == "zh-TW"
+    assert v["value"] == "zh-TW"
+    assert v["label"] == "語言"
     assert v["title"] == "顯示語言"
     # SolidWorks Traditional Chinese UI terms
     assert "組合件" in v["asm"], v["asm"]
@@ -286,7 +287,7 @@ MAINLAND_TERMS = ("默認", "界面", "文件夾", "裝配體", "鼠標", "屏�
 
 
 def test_zh_tw_uses_taiwan_wording(seen):
-    # the bar lists each language in its own script (简体中文), so skip it
+    # the menu lists each language in its own script (简体中文), so skip it
     view = {k: v for k, v in seen["zh-TW"].items() if k != "options"}
     rendered = json.dumps(view, ensure_ascii=False)
     hits = sorted({c for c in rendered if c in SIMPLIFIED})

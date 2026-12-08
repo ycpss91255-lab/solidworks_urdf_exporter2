@@ -685,15 +685,23 @@ def test_rigid_instance_keeps_composed_transform():
     assert np.allclose(horn.world[:3, 3], [0.1, 0, 0.02])
 
 
-def test_hidden_components_excluded():
+def test_hidden_components_kept_as_frame_only():
+    # Opt in to keeping a hidden part as a bare frame so its mates still
+    # place its neighbours (#47), while its shape and mass are omitted.
     g = make_graph()
     g.hidden = ["servo-1/horn-1"]
-    comps, adj, ground = from_graph(g)
-    assert "servo-1/horn-1" not in {c.name for c in comps}
+    comps, adj, ground = from_graph(g, keep_hidden=True)
+    by_name = {c.name: c for c in comps}
+    assert "servo-1/horn-1" in by_name
+    assert by_name["servo-1/horn-1"].frame_only
+    assert any(set(key) == {"servo-1/case-1", "servo-1/horn-1"}
+               for key in adj)
     g2 = make_graph()
     g2.hidden = ["plate-1"]
-    comps2, _, _ = from_graph(g2)
-    assert "plate-1" not in {c.name for c in comps2}
+    comps2, _, _ = from_graph(g2, keep_hidden=True)
+    by_name2 = {c.name: c for c in comps2}
+    assert "plate-1" in by_name2
+    assert by_name2["plate-1"].frame_only
 
 
 def test_exclude_applies_after_subassembly_expansion():

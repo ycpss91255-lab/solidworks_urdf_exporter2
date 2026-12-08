@@ -164,11 +164,15 @@ def _convert_3dxml_to_glb(src):
         return cache
     print(f"[sw2robot.web] converting {os.path.basename(src)} -> glb ...")
     import trimesh
+
+    from sw2robot.exporter.pbr import mesh_to_glb
+
     mesh = _to_single_mesh(trimesh.load(src))
     mesh.apply_scale(0.001)
     mesh.units = "meter"
     tmp = cache + ".part.glb"
-    mesh.export(tmp, file_type="glb")
+    with open(tmp, "wb") as stream:
+        stream.write(mesh_to_glb(mesh))
     os.replace(tmp, cache)
     return cache
 
@@ -832,6 +836,20 @@ def _um_rename(state, kind, old, new):
 # 📋 paste-a-full-path.  Both hand the server a real path; no indexing, no walk.
 
 
+def _root_frame_metadata(pkg_dir, urdf_rel):
+    """Read the mapping recorded by the build that produced this URDF."""
+    from sw2robot.exporter.export import ROOT_FRAME_FILE
+
+    try:
+        with open(os.path.join(pkg_dir, ROOT_FRAME_FILE), encoding="utf-8") as f:
+            metadata = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if isinstance(metadata, dict) and metadata.get("urdf") == os.path.basename(urdf_rel):
+        return metadata
+    return {}
+
+
 def _read_root_pose(txt):
     """Current root_rpy / root_xyz / root_z_offset from joints.yaml text."""
     import re
@@ -918,6 +936,7 @@ def _warn_dropped_geometry_on_export(pkg_dir):
 
         from sw2robot.exporter.export import (
             build_model,
+            config_exclude,
             dropped_geometry_exempt,
         )
         from sw2robot.exporter.state import GraphState
@@ -941,7 +960,8 @@ def _warn_dropped_geometry_on_export(pkg_dir):
             raw = _json.load(f)
         dropped = warn_dropped_geometry(
             pkg_dir, urdf[0], raw,
-            skip_components=dropped_geometry_exempt(model))
+            skip_components=dropped_geometry_exempt(
+                model, raw, config_exclude(config)))
         if dropped:
             print("      -> add the parent sub-assembly to the joint config's "
                   "`expand:` list to bring these parts into the exported "
@@ -1008,8 +1028,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
     given, else the URDF stem.
 
-    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb``) and ``collision_fmt``
-    (``stl`` default / ``glb``) pick the mesh format per context, independently.
+    ``visual_fmt`` (``dae`` default / ``stl`` / ``glb`` / ``obj``) and
+    ``collision_fmt`` (``stl`` default / ``glb`` / ``obj``) pick the mesh format
+    per context, independently.
     ``dae`` visual keeps colour as COLLADA; ``stl`` visual is colourless, so the
     per-link colour is emitted as a URDF ``<material>`` instead (RViz-friendly);
     ``glb`` keeps colour in the mesh (three.js / native-mesh consumers; not
@@ -1021,9 +1042,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     one and its sidecars.
     Returns ``(pkg, bytes)`` so the caller can name the download after the
     actual package."""
-    if visual_fmt not in ("dae", "stl", "glb"):
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
         raise ValueError(f"unsupported visual mesh format: {visual_fmt}")
-    if collision_fmt not in ("stl", "glb"):
+    if collision_fmt not in ("stl", "glb", "obj"):
         raise ValueError(f"unsupported collision mesh format: {collision_fmt}")
 
     # The per-edit rebuilds skip the dropped-geometry check (it re-decodes every
@@ -1115,10 +1136,10 @@ def _parse_export_query(cls, query):
     if target not in ("ros", "mujoco"):
         return None, (f"unsupported export target: {target}", 400)
     visual_fmt = (query.get("meshes") or ["dae"])[0]
-    if visual_fmt not in ("dae", "stl", "glb"):
+    if visual_fmt not in ("dae", "stl", "glb", "obj"):
         return None, (f"unsupported visual mesh format: {visual_fmt}", 400)
     collision_fmt = (query.get("colfmt") or ["stl"])[0]
-    if collision_fmt not in ("stl", "glb"):
+    if collision_fmt not in ("stl", "glb", "obj"):
         return None, (f"unsupported collision mesh format: {collision_fmt}", 400)
     ros = (query.get("ros") or ["1"])[0]
     if ros not in ("1", "2"):
@@ -1371,9 +1392,6 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
         return inv
     aliases = {old: comp.link_name
                for old, comp in legacy_link_aliases(graph.components).items()}
-    if not aliases:
-        # no non-ASCII part had an old key: nothing to translate
-        return inv
     current = {name: c.link_name for c in graph.components
                for name in (c.name, c.link_name)}
     current.update(aliases)
@@ -1612,6 +1630,69 @@ def _urdf_link_names(pkg_dir, urdf_rel):
     except Exception:
         return []
     return [ln.get("name") for ln in root.findall("link") if ln.get("name")]
+
+
+def _link_cad_paths(graph, names, inv):
+    """The CAD instance path of every built link, for the editor's tree view.
+
+    The side panel groups link rows by the sub-assembly they come from, as in
+    the FeatureManager tree.  This only describes where each link's part sits
+    in the CAD assembly; it never changes the build.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The package's extracted CAD graph.
+    names : list of str
+        The built URDF's link names (display names).
+    inv : dict
+        Display link name -> graph component key (link name or Name2), as
+        ``_link_names_inverse`` returns it.
+
+    Returns
+    -------
+    dict
+        Display link name -> list of SolidWorks Name2 segments from the top
+        assembly down to the link's own component, for example
+        ``["leg-1", "foot-1", "horn-1"]``.  A link that names no component at
+        any depth (a coordinate-system frame, a generated link) is left out;
+        the editor places it next to its kinematic parent.
+    """
+    from sw2robot.exporter.model import safe_name
+
+    by_link, by_name = {}, {}
+    subs = graph.subassemblies or {}
+
+    def walk(comps, prefix, link_prefix, depth):
+        for c in comps:
+            path = [*prefix, c.name]
+            # the build names an expanded child "<instance link>__<child link>"
+            # (model._expand_one), so the same rule finds it here
+            link = (safe_name(f"{link_prefix}__{c.link_name}")
+                    if link_prefix else c.link_name)
+            by_link.setdefault(link, path)
+            by_name.setdefault("/".join(path), path)
+            sub = subs.get(c.part_path) if c.is_subassembly else None
+            if sub is not None and depth < 32:
+                walk(sub.components, path, link, depth + 1)
+
+    walk(graph.components, [], "", 0)
+    longest_first = sorted(by_link, key=len, reverse=True)
+    out = {}
+    for dl in names:
+        key = str(inv.get(dl, dl))
+        path = by_link.get(key) or by_name.get(key) or by_link.get(dl)
+        if path is None:
+            # a link the build named below a component (a merged or renamed
+            # child whose exact name the walk above cannot predict) sits in
+            # that component's group
+            owner = next((ln for ln in longest_first
+                          if key.startswith(ln + "__")), None)
+            if owner is not None:
+                path = [*by_link[owner], key]
+        if path is not None:
+            out[dl] = list(path)
+    return out
 
 
 def _urdf_link_masses(pkg_dir, urdf_rel):
@@ -4565,6 +4646,8 @@ def _set_joint_limit(txt, child, lower, upper, continuous):
     inline ``# mates: ...`` comment.  continuous → set type + drop limits;
     else keep the type and write/replace lower/upper.  Returns (text, n)."""
     import re
+
+    from sw2robot.exporter.jointcfg import yaml_num
     pat = re.compile(
         r"(- parent:\s*\S+\n)(\s*)child:(\s*)" + re.escape(child) +
         r"\s*\n(\s*)type:(\s*)(\S+)([^\n]*)\n"
@@ -4577,7 +4660,8 @@ def _set_joint_limit(txt, child, lower, upper, continuous):
                     f"{ti}type:{ts}continuous{comment}\n")
         return (f"{parent_l}{ci}child:{cs}{child}\n"
                 f"{ti}type:{ts}{typ}{comment}\n"
-                f"{ti}lower: {lower:.5f}\n{ti}upper: {upper:.5f}\n")
+                f"{ti}lower: {yaml_num(lower)}\n"
+                f"{ti}upper: {yaml_num(upper)}\n")
 
     return pat.subn(repl, txt)
 
@@ -4844,11 +4928,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
                 txt = open(yml, encoding="utf-8").read() \
                     if os.path.exists(yml) else ""
-                rpy, xyz, z0 = _read_root_pose(txt)
+                meta = _root_frame_metadata(cls.pkg_dir, cls.urdf_rel)
+                editable = meta.get("editable", True)
+                rpy, xyz, z0 = _read_root_pose(txt) if editable else ([0] * 3, [0] * 3, 0)
                 xyz = [xyz[0], xyz[1], xyz[2] + z0]
                 m = re.search(r"(?m)^base:\s*(\S+)", txt)
+                up = re.search(r"(?m)^up_axis:[ \t]*(\S+)", txt)
                 return self._send_json({"rpy": rpy, "xyz": xyz,
-                                        "base": m.group(1) if m else None})
+                                        "base": m.group(1) if m else None,
+                                        "mapping": meta.get("mapping"),
+                                        "editable": editable,
+                                        "up_axis": meta.get("up_axis", up.group(1).lower() if up else "y")})
             if path == "/api/mirror_attach_suggest":
                 # Where the mirrored limb's mount ALREADY is, so the panel can
                 # offer it rather than making the user find the far side's
@@ -4951,6 +5041,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # metadata that drives its own checkbox
                 names = _urdf_link_names(cls.pkg_dir, cls.urdf_rel) \
                     or list(urdf_masses) or [c.link_name for c in gs.components]
+                cad_paths = _link_cad_paths(gs, names, inv)
                 links = {}
                 for dl in names:
                     key = inv.get(dl, dl)
@@ -4997,7 +5088,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         # how likely a motor turns its parent joint (motor /
                         # authored / shaft / hardware / free / unknown)
                         "joint_drive": (jdrives.get(dl) or {}).get("drive"),
-                        "joint_drive_why": (jdrives.get(dl) or {}).get("why")}
+                        "joint_drive_why": (jdrives.get(dl) or {}).get("why"),
+                        # where the link's part sits in the CAD assembly
+                        # (Name2 segments); the tree groups rows by it
+                        "cad_path": cad_paths.get(dl)}
                 excluded = []
                 if yml_txt:
                     m = re.search(r"(?m)^exclude:\n((?:- .*\n)*)", yml_txt)
@@ -5874,7 +5968,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 graph = GraphState.load(gj)
                 comps, adjacency, _gnd = _M.from_graph(
                     graph, exclude=list(cfg.get("exclude") or []),
-                    expand=cfg.get("expand"), no_expand=cfg.get("no_expand"))
+                    expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
+                    keep_hidden=bool(cfg.get("keep_hidden", False)))
                 base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
                 joints = _M.build_tree(comps, adjacency, base)
                 by_name = {j.name: j for j in joints}
@@ -5975,7 +6070,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # root_rpy/root_xyz were authored relative to the OLD base;
                 # carrying them onto a new base puts the origin in a
                 # nonsense place -- re-rooting starts from the new
-                # component's own frame (undo restores the whole yaml)
+                # component's own frame (undo restores the whole yaml).
+                # Keep up_axis because it is a property of the CAD.
                 txt = re.sub(r"(?m)^root_(rpy|xyz|z_offset):.*$\n?", "", txt)
                 dropped = []
                 if _cad_mode(cls.pkg_dir):
@@ -6006,16 +6102,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in
                 # the CURRENT root frame).  Compose with the existing
                 # root_rpy/root_xyz/root_z_offset and write back.
+                # Keep up_axis as authored and write root_rpy relative to it.
                 cls = type(self)
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 if not cls.pkg_dir:
                     return self._send_json({"error": "no package open"}, 400)
+                if not _root_frame_metadata(cls.pkg_dir, cls.urdf_rel).get("editable", True):
+                    return self._send_json(
+                        {"error": "The exported root frame is fixed by the model."}, 400)
                 name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
                 yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
                 if not os.path.exists(yml):
                     return self._send_json(
-                        {"error": "joints.yaml not found"}, 400)
+                        {"error": f"{name}.joints.yaml not found. Rebuild this "
+                                  "package with the original --config to enable "
+                                  "root-frame edits."}, 400)
                 import numpy as np
                 from skrobot.coordinates.math import rpy2homogeneous
 
@@ -6055,7 +6157,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 R_new = M_new[:3, :3]
                 xyz_new = R_new.T @ M_new[:3, 3]
                 _, rpy_new = matrix_to_xyz_rpy(M_new)
-                fmt = lambda v: "[" + ", ".join(f"{x:.6g}" for x in v) + "]"
+                fmt = lambda v: "[" + ", ".join(f"{x:.12g}" for x in v) + "]"
                 for key, val in (("root_rpy", fmt(rpy_new)),
                                  ("root_xyz", fmt(xyz_new))):
                     if re.search(r"(?m)^" + key + r":", txt):
@@ -6435,6 +6537,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 import xml.etree.ElementTree as ET
 
                 from sw2robot.exporter import collision_fit as F
+                method = body.get("method")
+                methods = ("spheres", "capsules", *F.SINGLE_PRIMITIVE_METHODS)
+                if method not in methods:
+                    allowed = ", ".join(repr(m) for m in methods)
+                    return self._send_json(
+                        {"error": f"method must be one of {allowed}, got {method!r}"}, 400)
                 try:
                     urdf_path = os.path.join(cls.pkg_dir, cls.urdf_rel)
                     mesh = F.link_mesh(ET.parse(urdf_path).getroot(),
@@ -6444,7 +6552,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         mesh = F.crop_to_box(mesh, region.get("center"),
                                              region.get("half_extents"))
                     taken = set(body.get("taken") or [])
-                    method = body.get("method")
                     if method == "spheres":
                         prims = F.fit_spheres(
                             mesh, max_error=body.get("max_error"),
@@ -6454,9 +6561,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             mesh, segments=body.get("segments"),
                             max_error=body.get("max_error"), taken=taken)
                     else:
-                        return self._send_json(
-                            {"error": f"method must be 'spheres' or "
-                                      f"'capsules', got {method!r}"}, 400)
+                        prims = [F.fit_single_primitive(mesh, method, taken=taken)]
                     report = F.fit_report(mesh, prims)
                 except (ValueError, TypeError) as e:
                     return self._send_json({"error": str(e)}, 400)
@@ -6728,7 +6833,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 cur = _urdf_names(cls.pkg_dir, cls.urdf_rel, tag)
                 if old not in cur:
                     return self._send_json({"error": f"no {kind} '{old}'"}, 400)
-                if not reset and new in cur and new != old:
+                names = set(cur) - {old}
+                clashes = (new.casefold() in {name.casefold() for name in names}
+                           if kind == "link" else new in names)
+                if not reset and clashes:
                     return self._send_json(
                         {"error": f"'{new}' already names another {kind}"}, 400)
                 if old == new:

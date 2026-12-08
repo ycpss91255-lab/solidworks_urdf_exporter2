@@ -253,8 +253,16 @@ Everything below edits the package server-side and rebuilds the URDF in place
 - **Root frame** — rotate the root about its current axes or type exact numbers;
   or click a face to **align the root** to it (origin = face center). Written as
   `root_rpy` / `root_xyz` in `joints.yaml`.
-  Set `up_axis: z` to turn SolidWorks Y-up into URDF Z-up before these offsets;
-  the default `up_axis: y` keeps the CAD frame.
+  An authored base coordinate system supplies the root position and orientation.
+  The exporter recognizes the imported SW2URDF base frame and the assembly
+  conventions `Origin_global` and `base_origin`.
+  Otherwise the root uses the CAD assembly axes with Y up. Opt in with
+  `up_axis: z` to map CAD +X to URDF +X, CAD +Y to URDF +Z, and CAD +Z to
+  URDF -Y. With an authored base frame the exporter warns and keeps the
+  authored frame when `up_axis: z` or root pose offsets are present.
+  The ROS 2 xacro uses the same robot poses as the URDF. After writing the
+  URDF, the exporter compares each link at zero joint position with its
+  CAD-derived pose and warns about differences over 0.1 mm or 0.001 rad.
 - **⊕ Port (end-coords)** — click a face to drop a named, coordinate-only link
   there with **+Z = the face normal**, then nudge it with the gizmo
   (`g` move / `r` rotate) and **Place**. Handy for end-effector, sensor, or
@@ -309,9 +317,13 @@ recentre the orbit on it, or **`c`** for a full view reset.
 | `0` / `Home` | reset **pose** (all joints to 0) |
 | `c` | reset the **view** (pose, iso camera, orbit back on the model) |
 | `v` | **recentre** the orbit on the focused link (or model), keeping your angle/zoom |
-| `Esc` | clear selection / cancel the current mode |
+| `Space` or right-click | open the view orientation menu at the pointer when it is over the viewer |
+| `Esc` | close the view orientation menu, clear selection, or cancel the current mode |
 | `click` · `dbl-click` · `Shift+drag` | select · **focus** (orbit around it + jump to its tree row) · box-select a range |
 | mouse | left-drag orbit · right-drag pan · wheel zoom (dollies right inside the model) |
+
+Click an axis tip on the lower-right navigation gizmo to switch views, or drag the gizmo to orbit.
+The menu offers **Normal to selected face** only when a face is selected in align or port mode.
 
 In a port/end-coords placement session the gizmo owns the keys: `g` move,
 `r` rotate, `Esc` cancel.
@@ -507,6 +519,13 @@ python -m sw2robot.exporter.export path/to/assembly.sldasm -o output --isaac --w
 # the ROS package can carry the same glb visuals
 python -m sw2robot.exporter.export path/to/assembly.sldasm -o output --ros-pkg --visual-format glb
 ```
+
+For a ROS package with OBJ meshes and companion MTL colour files, use
+`--visual-format obj` and/or `--collision-format obj` with either
+`sw2robot.exporter.export` or `sw2robot.exporter.build` and `--ros-pkg` or
+`--ros2`. The defaults are DAE for visuals and STL for collisions. Choose
+OBJ for consumers such as MuJoCo or Drake that read OBJ, DAE for the usual
+ROS visual workflow, or GLB when the consumer supports glTF PBR materials.
 
 The `.glb` vertices are in the link frame, Z up, which trimesh-based loaders
 (scikit-robot, and Isaac Sim through its URDF-to-USD conversion) take as they
@@ -898,6 +917,16 @@ tests/                   pytest (sw2robot.exporter classification) + tests/e2e (
 ```
 
 ## Tests
+
+Install all test extras and run the Python suite:
+
+```bash
+pip install -e ".[ui,test,coacd,mcp,sim,step]"
+pytest -q --ignore=tests/e2e
+```
+
+Use `pytest -rs` to list skip reasons for missing extras.
+Set `SW2ROBOT_REQUIRE_EXTRAS=fcl,...` to turn missing required extras into failures.
 
 ```bash
 PYTHONPATH= pytest                       # sw2robot.exporter unit tests

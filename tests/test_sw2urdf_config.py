@@ -520,6 +520,62 @@ def test_sw2urdf_payload_multi_component_link_gets_fixed_members():
     assert fixed[0].child == "bracket_1"
 
 
+def test_dropped_geometry_with_configured_links_sharing_a_mesh(tmp_path, capsys):
+    import xml.etree.ElementTree as ET
+
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.validate import warn_dropped_geometry
+
+    base, arm, member = "底板-1", "支架-1", "支架-2"
+    xml = _payload_xml().replace(_pid_blob("base_link-1@asm"), _pid_blob(f"{base}@asm"))
+    xml = xml.replace(_pid_blob("hip_link-1@asm"),
+                      _pid_blob2(f"{arm}@asm", f"{member}@asm"))
+    graph = _payload_graph(xml)
+    graph.components = [_comp(base, [0.3, 0.2, 0.1]),
+                        _comp(arm, [0.3, 0.2, 0.2]),
+                        _comp(member, [0.3, 0.4, 0.2])]
+    graph.edges = [_edge(base, arm, [0.3, 0.2, 0.2], [1, 0, 0])]
+    graph.ground = [base]
+    graph.coordinate_systems = [_coord("Origin_global", [0.3, 0.2, 0.1]),
+                                _coord("frameA", [0.3, 0.2, 0.2])]
+    graph.reference_axes = [_axis("hip_y", [0.3, 0.2, 0.2], [1, 0, 0])]
+    graph.deep_worlds = {comp.name: comp.world for comp in graph.components}
+    for comp in graph.components:
+        comp.mesh_file = "meshes/shared.glb"
+    (tmp_path / "meshes").mkdir()
+    trimesh.creation.box(extents=(0.03, 0.02, 0.01)).export(
+        tmp_path / "meshes" / "shared.glb")
+    (tmp_path / "graph.json").write_text(graph.model_dump_json(), encoding="utf-8")
+    config = tmp_path / "sw2.joints.yaml"
+    config.write_text("sw2urdf_config: require\nup_axis: z\n")
+    build(str(tmp_path), config_path=str(config))
+
+    output = capsys.readouterr().out
+    assert "no alignment" not in output
+    assert "dropped-geometry check skipped" not in output
+    assert "MISSING from the URDF" not in output
+    urdf = tmp_path / "urdf" / "sw2.urdf"
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    tree = ET.parse(urdf, parser=parser)
+    arm_link = tree.find("link[@name='hip_link']")
+    visuals = arm_link.findall("visual")
+    assert len(visuals) == 2
+    arm_link.remove(visuals[0])
+    assert len(tree.findall(".//visual")) == 2
+    tree.write(urdf, encoding="utf-8")
+    dropped = warn_dropped_geometry(str(tmp_path), str(urdf), graph.model_dump())
+    assert dropped == [arm]
+
+    # The folded member can also supply the only surviving alignment anchor.
+    base_link = tree.find("link[@name='base_link']")
+    base_link.remove(base_link.find("visual"))
+    tree.write(urdf, encoding="utf-8")
+    assert warn_dropped_geometry(str(tmp_path), str(urdf), graph.model_dump()) == [
+        base, arm]
+
+
 def _expanded_link_graph():
     # hip_link-1 is a sub-assembly: a horn turning on the base and a bracket
     # fixed to the sub-assembly's frame with it
@@ -880,29 +936,6 @@ def test_sw2urdf_compat_refuses_a_graph_without_the_payload():
         build_model(graph, config={"sw2urdf_config": "sw2urdf_compat"})
 
 
-def test_the_build_log_counts_continuous_joints():
-    from types import SimpleNamespace
-
-    from sw2robot.exporter.model import _joint_type_summary
-
-    joints = [SimpleNamespace(jtype=t) for t in
-              ("continuous", "continuous", "revolute", "fixed")]
-    assert _joint_type_summary(joints) == \
-        "1 revolute, 2 continuous, 0 prismatic, 1 fixed"
-    # without continuous joints the line reads as it always did
-    assert _joint_type_summary(joints[2:]) == \
-        "1 revolute, 0 prismatic, 1 fixed"
-
-
-def test_actuated_joints_only_leaves_an_sw2urdf_joint_alone():
-    # no motor anywhere, yet the configuration's author defined the hip
-    model = build_model(_payload_graph(_payload_xml()),
-                        config={"sw2urdf_config": "auto",
-                                "actuated_joints_only": True})
-    by_name = {j.name: j for j in model.joints}
-    assert by_name["hip_y"].jtype == "revolute"
-
-
 def test_sw2urdf_geometric_tied_assignment_of_collinear_axes_is_ambiguous(capsys):
     # Two axes on one line, each pair's mate geometry on that line too.  Both ways of giving
     # the axes to the pairs cost the same (0.2 + 0.2 == 0.3 + 0.1), so step 1 must refuse to
@@ -930,6 +963,29 @@ def test_sw2urdf_geometric_tied_assignment_of_collinear_axes_is_ambiguous(capsys
     assert cfg is None
     assert "geometric step 1 failed" in out
     assert "ambiguous" in out
+
+
+def test_the_build_log_counts_continuous_joints():
+    from types import SimpleNamespace
+
+    from sw2robot.exporter.model import _joint_type_summary
+
+    joints = [SimpleNamespace(jtype=t) for t in
+              ("continuous", "continuous", "revolute", "fixed")]
+    assert _joint_type_summary(joints) == \
+        "1 revolute, 2 continuous, 0 prismatic, 1 fixed"
+    # without continuous joints the line reads as it always did
+    assert _joint_type_summary(joints[2:]) == \
+        "1 revolute, 0 prismatic, 1 fixed"
+
+
+def test_actuated_joints_only_leaves_an_sw2urdf_joint_alone():
+    # no motor anywhere, yet the configuration's author defined the hip
+    model = build_model(_payload_graph(_payload_xml()),
+                        config={"sw2urdf_config": "auto",
+                                "actuated_joints_only": True})
+    by_name = {j.name: j for j in model.joints}
+    assert by_name["hip_y"].jtype == "revolute"
 
 
 def test_sw2urdf_geometric_more_axes_than_pairs_says_so(capsys):
@@ -967,3 +1023,45 @@ def test_sw2urdf_geometric_copy_outside_the_tree_keeps_bare_link_name():
     assert cfg is not None
     assert "shin-2" not in cfg["links"]
     assert cfg["links"]["shin-1"]["link_name"] == "shin"
+
+
+def test_authored_z_up_base_takes_precedence_over_up_axis(capsys):
+    graph = _two_segment_arm()
+    root = next(cs for cs in graph.coordinate_systems if cs.name == "Origin_global")
+    root.document_from_frame = [1, 0, 0, 0, 0, 0, 1, 0.05, 0, -1, 0, 0, 0, 0, 0, 1]
+    config = {"sw2urdf_config": "require"}
+    plain = build_model(graph, config=config)
+    opted_in = build_model(graph, config={**config, "up_axis": "z"})
+    first = next(j for j in plain.joints if j.name == "prox_joint")
+    second = next(j for j in opted_in.joints if j.name == "prox_joint")
+    np.testing.assert_allclose(first.xyz, [0, -0.1, -0.05], atol=1e-9)
+    np.testing.assert_allclose(second.xyz, first.xyz, atol=1e-9)
+    np.testing.assert_allclose(second.rpy, first.rpy, atol=1e-9)
+    assert "WARN: up_axis: z ignored" in capsys.readouterr().out
+
+
+def test_pose_check_accepts_renamed_links_with_a_folded_member_and_port(tmp_path, capsys):
+    import xml.etree.ElementTree as ET
+
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    xml = _payload_xml().replace(
+        _pid_blob("hip_link-1@asm"), _pid_blob2("hip_link-1@asm", "member-1@asm"))
+    graph = _payload_graph(xml)
+    graph.components.append(_comp("member-1", [0.0, 0.1, 0.1]))
+    graph.deep_worlds = {comp.name: comp.world for comp in graph.components}
+    graph.save(str(tmp_path / "graph.json"))
+    config = tmp_path / "sw2.joints.yaml"
+    config.write_text(yaml.safe_dump({
+        "sw2urdf_config": "require",
+        "link_names": {"hip_link": "renamed_hip"},
+        "ports": [{"name": "sensor_mount", "parent": "hip_link-1", "xyz": [0.1, 0, 0]}],
+    }), encoding="utf-8")
+
+    path = build(str(tmp_path), config_path=str(config), check_geometry=False)
+    root = ET.parse(path)
+    assert {link.get("name") for link in root.findall("link")} == {
+        "base_link", "renamed_hip", "sensor_mount", "Origin_global"}
+    assert "WARN: link pose" not in capsys.readouterr().out

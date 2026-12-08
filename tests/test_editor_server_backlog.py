@@ -3,8 +3,8 @@
 The editor page fetches about a hundred scripts together.  With
 socketserver's default listen backlog of 5, Windows refuses every
 connection past the fifth while the accept thread is busy, so on a loaded
-machine a script such as i18n.js fails to load and the page comes up
-without it.
+machine a script such as i18n.js failed to load and the page came up
+without its language bar (seen in CI as "the language bar never filled").
 """
 
 import socket

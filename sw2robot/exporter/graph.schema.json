@@ -769,6 +769,14 @@
           },
           "title": "Limit Joints",
           "type": "array"
+        },
+        "reference_axes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ReferenceAxisState"
+          },
+          "title": "Reference Axes",
+          "type": "array"
         }
       },
       "title": "SubGraph",
@@ -839,6 +847,24 @@
       "title": "Coordinate Systems",
       "type": "array"
     },
+    "deep_colors": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "default": {},
+      "title": "Deep Colors",
+      "type": "object"
+    },
     "deep_worlds": {
       "additionalProperties": {
         "items": {
@@ -899,6 +925,17 @@
       },
       "default": {},
       "title": "Part Coordinate Systems",
+      "type": "object"
+    },
+    "part_reference_axes": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/ReferenceAxisState"
+        },
+        "type": "array"
+      },
+      "default": {},
+      "title": "Part Reference Axes",
       "type": "object"
     },
     "reference_axes": {

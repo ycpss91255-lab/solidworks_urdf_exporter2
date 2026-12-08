@@ -48,6 +48,10 @@ jobs:
               repo: context.repo.repo,
               pull_number: prs[0].number,
             });
+            if (pr.head.ref.startsWith("sync/upstream-")) {
+              core.info("Upstream sync PRs require a human merge.");
+              return;
+            }
             core.setOutput("labels", JSON.stringify(pr.labels.map(l => l.name)));
 
       - name: Auto-merge when labelled auto-merge-ok

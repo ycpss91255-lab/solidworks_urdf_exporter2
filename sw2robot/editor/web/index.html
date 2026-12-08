@@ -29,7 +29,7 @@
 <!-- Self-update banner: shown when a newer GitHub Release exists.  Sits above
      the backend-down banner so its "restarting…" message stays visible while
      the server is briefly down mid-swap. -->
-<div id="updateBar" style="position:fixed;top:0;left:0;right:0;z-index:1001;
+<div id="updateBar" style="position:relative;z-index:1001;
      display:none;background:#1f4d2b;color:#fff;padding:8px 14px;font-size:13px;
      text-align:center;box-shadow:0 2px 10px #0009">
   <span id="updateMsg"></span>
@@ -47,14 +47,22 @@
   <div id="viewwrap">
     <urdf-manipulator id="viewer" up="Z" highlight-color="#ffb86b">
     </urdf-manipulator>
+    <div id="viewmenu" role="group" aria-labelledby="viewmenu-title" hidden>
+      <strong id="viewmenu-title" data-i18n="vm.title">View orientation</strong>
+      <button type="button" data-v="iso" data-i18n="vm.iso">Isometric</button>
+      <button type="button" data-v="front" data-i18n="vm.front">Front</button>
+      <button type="button" data-v="back" data-i18n="vm.back">Back</button>
+      <button type="button" data-v="left" data-i18n="vm.left">Left</button>
+      <button type="button" data-v="right" data-i18n="vm.right">Right</button>
+      <button type="button" data-v="top" data-i18n="vm.top">Top</button>
+      <button type="button" data-v="bottom" data-i18n="vm.bottom">Bottom</button>
+      <button type="button" data-v="normal" data-i18n="vm.normal" hidden>Normal to selected face</button>
+    </div>
+    <svg id="navgizmo" viewBox="0 0 104 104" role="group" aria-labelledby="navgizmo-title">
+      <title id="navgizmo-title" data-i18n="t.gizmo">Click an axis to set the view or drag to orbit</title>
+    </svg>
+    <div id="navcorner"></div>
     <div id="views">
-      <button data-v="iso"   data-i18n-title="t.iso" title="isometric">◇ Iso</button>
-      <button data-v="front" title="+X">Front</button>
-      <button data-v="back"  title="−X">Back</button>
-      <button data-v="left"  title="−Y">Left</button>
-      <button data-v="right" title="+Y">Right</button>
-      <button data-v="top"   title="+Z">Top</button>
-      <button data-v="bottom" title="−Z">Btm</button>
       <button id="axes" class="toggle active" data-i18n-title="t.axes"
               title="joint axes">axes
       </button>
@@ -254,9 +262,10 @@
        fill="#fff" stroke="#111" stroke-width="1.3" stroke-linejoin="round"/></svg></div>
   <div id="resizer" data-i18n-title="t.resizer" title="ドラッグでパネル幅を調整"></div>
   <div id="panel">
-    <div id="langbar" style="display:flex;gap:4px;justify-content:flex-end;
-         margin-bottom:2px" data-i18n-title="lang.title" title="display language">
-      <!-- one button per language, made by i18n.js from its LANGS list -->
+    <!-- one option per LANGS entry, filled in by i18n.js -->
+    <div style="display:flex;justify-content:flex-end;align-items:center;gap:4px;margin-bottom:2px">
+      <label for="langbar" data-i18n="lang.label">Language</label>
+      <select id="langbar" data-i18n-title="lang.title" title="display language"></select>
     </div>
     <!-- #title / #status carry dynamic text (package name, live status), so
          they are NOT data-i18n (that would reset them on a language switch);
@@ -358,6 +367,7 @@
       <div style="color:#8a93a3;font-size:11px;margin-bottom:4px"
            data-i18n="ui.rootframe">
         root frame (rotate about current axes / set numbers)</div>
+      <div id="root-frame-mapping" style="color:#8a93a3;font-size:11px;margin-bottom:4px"></div>
       <div style="display:flex;gap:3px;flex-wrap:wrap">
         <button class="rot" data-ax="0" data-s="1"
                 style="color:#ff9d9d">X+90</button>
@@ -415,8 +425,23 @@
                 style="background:#15171a;color:#cfe3ff;border:1px solid #444;
                        border-radius:3px;padding:2px 4px;font-size:11px">
           <option value="expanded">expanded</option>
+          <option value="cad">CAD assembly</option>
           <option value="subassembly">subassembly</option>
         </select>
+      </div>
+      <div id="cadtools" style="display:none;gap:4px;align-items:center;
+           width:100%;flex-wrap:wrap">
+        <button id="treecollapseall" data-i18n="tree.collapseAll"
+                data-i18n-title="t.treeCollapseAll"
+                title="Fold every CAD sub-assembly group">⊟ collapse</button>
+        <button id="treeexpandall" data-i18n="tree.expandAll"
+                data-i18n-title="t.treeExpandAll"
+                title="Unfold every CAD sub-assembly group">⊞ expand</button>
+        <select id="treedepth" data-i18n-title="t.treeDepth"
+                title="Unfold the groups down to this many levels"></select>
+        <button id="treehideframes" data-i18n="tree.hideFrames"
+                data-i18n-title="t.treeHideFrames"
+                title="Hide links that export only a coordinate frame">◇ frames</button>
       </div>
       <input type="checkbox" id="selall" data-i18n-title="t.selall"
              title="select all">
@@ -565,21 +590,25 @@ colour-coded) on top of the visual meshes.">
         <select id="expvisfmt" data-i18n-title="t.expvisfmt"
                 title="visual mesh format. dae = colour COLLADA (RViz/Gazebo).
 stl = plain STL; colour is emitted as a URDF <material> (override, else the mesh's
-own colour). glb = colour kept in the mesh (three.js / native-mesh; not RViz-loadable)."
+own colour). glb = colour kept in the mesh (three.js / native-mesh; not RViz-loadable).
+obj = Wavefront OBJ with MTL colours."
                 style="background:#15171a;color:#cfe3ff;border:1px solid #2d4a35;
                        border-radius:3px;padding:2px 4px;font-size:11px">
           <option value="dae">dae</option>
           <option value="stl">stl</option>
           <option value="glb">glb</option>
+          <option value="obj">obj</option>
         </select>
         <span style="color:#8a93a3" data-i18n="ui.expcolfmt">collision</span>
         <select id="expcolfmt" data-i18n-title="t.expcolfmt"
                 title="collision mesh format (independent of visual). stl is the ROS
-convention; glb for native-mesh consumers. (CoACD always emits stl parts.)"
+convention; glb for native-mesh consumers. (CoACD always emits stl parts.)
+obj includes a companion MTL."
                 style="background:#15171a;color:#cfe3ff;border:1px solid #2d4a35;
                        border-radius:3px;padding:2px 4px;font-size:11px">
           <option value="stl">stl</option>
           <option value="glb">glb</option>
+          <option value="obj">obj</option>
         </select>
       </div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">

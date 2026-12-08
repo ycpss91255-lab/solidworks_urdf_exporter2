@@ -286,6 +286,7 @@ def test_log_counts_continuous_joints(tmp_path, capsys):
     log, ours, _addin = _build(_package(tmp_path, "3_DOF_ARM"), capsys)
     assert [j.get("type") for j in ours.findall("joint")] == ["continuous"] * 3
     assert "0 revolute, 0 prismatic, 3 fixed" not in log
+    assert "3 continuous" in log
 
 
 @pytest.mark.parametrize("name", ["3_DOF_ARM", "4_WHEELER"])

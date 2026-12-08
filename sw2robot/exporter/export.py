@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 from . import jointcfg
 from .mesh import (
@@ -42,6 +43,7 @@ from .model import (
     extract_graph,
     extract_limit_joints,
     extract_part_graph,
+    extract_part_reference_geometry,
     extract_reference_axes,
     extract_reference_geometry,
     extract_subgraphs,
@@ -50,7 +52,7 @@ from .model import (
     safe_name,
     to_graph_state,
 )
-from .state import CoordinateSystemState, GraphState
+from .state import CoordinateSystemState, GraphState, ReferenceAxisState
 from .swcom import (
     SW_DOC_PART,
     SolidWorks,
@@ -63,6 +65,7 @@ from .swcom import (
 from .urdf_writer import write_ros_package, write_urdf
 
 GRAPH_FILE = "graph.json"
+ROOT_FRAME_FILE = "root_frame.json"
 
 
 def configuration_names(cad_path, sw=None, visible=False):
@@ -157,10 +160,11 @@ def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
 
 
 PART_FRAMES_CACHE = "part_frames_cache.json"
+PART_FRAMES_CACHE_VERSION = 2   # 2: also records each part's reference axes
 
 
 def _part_frames_cache_load(pkg_dir):
-    """``(frames, scanned)`` remembered from an earlier extraction here.
+    """``(frames, axes, scanned)`` remembered from an earlier extraction here.
 
     Walking a part's feature tree looking for ``CoordSys`` features is the
     single most expensive step of an extraction -- 121 s of a measured 410 s run
@@ -168,14 +172,18 @@ def _part_frames_cache_load(pkg_dir):
     changes only when the part FILE changes.  So cache it across runs keyed on
     (mtime, size), the same rule the mesh cache uses.  ``scanned`` maps
     ``lower-cased path -> path`` and deliberately INCLUDES the parts that have
-    no coordinate system: those are the ones worth not walking again.
+    no coordinate system: those are the ones worth not walking again.  The
+    same walk reads the part's reference axes (``axes``), so they share the
+    cache; a cache written before axes were recorded is not used.
     """
-    frames, scanned = {}, {}
+    frames, axes, scanned = {}, {}, {}
     try:
         with open(os.path.join(pkg_dir, PART_FRAMES_CACHE), encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return frames, scanned          # no cache / unreadable: just re-scan
+        return frames, axes, scanned    # no cache / unreadable: just re-scan
+    if data.get("version") != PART_FRAMES_CACHE_VERSION:
+        return frames, axes, scanned    # older layout (no axes): re-scan
     for key, rec in (data.get("parts") or {}).items():
         src = rec.get("path") or key
         try:
@@ -184,17 +192,21 @@ def _part_frames_cache_load(pkg_dir):
             continue                    # moved or deleted -> re-scan
         if st.st_size != rec.get("size") or st.st_mtime != rec.get("mtime"):
             continue                    # edited -> re-scan
-        scanned[key] = src
         try:
             got = [CoordinateSystemState(**d) for d in (rec.get("frames") or [])]
+            got_axes = [ReferenceAxisState(**d)
+                        for d in (rec.get("axes") or [])]
         except (TypeError, ValueError):
             continue                    # stale schema -> re-scan
+        scanned[key] = src
         if got:
             frames[src] = got
-    return frames, scanned
+        if got_axes:
+            axes[src] = got_axes
+    return frames, axes, scanned
 
 
-def _part_frames_cache_save(pkg_dir, frames, scanned):
+def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None):
     """Persist what this run learned so the next extraction can skip the walk.
 
     Never fails the export: a cache that cannot be written just means the next
@@ -211,11 +223,13 @@ def _part_frames_cache_save(pkg_dir, frames, scanned):
             "mtime": st.st_mtime,
             "size": st.st_size,
             "frames": [cs.model_dump() for cs in (frames.get(src) or [])],
+            "axes": [ax.model_dump() for ax in ((axes or {}).get(src) or [])],
         }
     try:
         with open(os.path.join(pkg_dir, PART_FRAMES_CACHE), "w",
                   encoding="utf-8") as f:
-            json.dump({"version": 1, "parts": parts}, f, indent=1)
+            json.dump({"version": PART_FRAMES_CACHE_VERSION, "parts": parts},
+                      f, indent=1)
     except OSError as e:
         print(f"      note: part-frame cache not written ({e!r})")
 
@@ -263,7 +277,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     # so an unchanged part file is never walked twice; `scanned` is shared with
     # extract_subgraphs so one part appearing in several sub-assemblies -- or
     # under two referenced configurations -- is walked ONCE.
-    part_coordinate_systems, part_frames_scanned = \
+    part_coordinate_systems, part_reference_axes, part_frames_scanned = \
         _part_frames_cache_load(pkg_dir)
     if part_frames_scanned:
         _say(f"part frames: {len(part_frames_scanned)} unchanged part file(s) "
@@ -280,10 +294,12 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
              "--part-frames, or without a full re-extract: "
              "sw2urdf-extract <pkg_dir> --refresh frames --attach")
     frames_out = part_coordinate_systems if scan_part_frames else None
+    axes_out = part_reference_axes if scan_part_frames else None
     comps, adjacency, ground = extract_graph(
         doc, robot_name, assembly_path, progress=_part,
         part_coordinate_systems_out=frames_out,
-        part_frames_scanned=part_frames_scanned)
+        part_frames_scanned=part_frames_scanned,
+        part_reference_axes_out=axes_out)
     (coordinate_systems,
      reference_axes,
      sw2urdf_marker,
@@ -307,15 +323,23 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     if limit_joints:
         _say(f"found {len(limit_joints)} limit-mate joint(s)")
 
+    # Capture occurrence appearance in the parent display state before the
+    # subgraph walk switches referenced document configurations.
+    deep_colors = {}
+    deep_worlds, hidden = capture_deep_worlds(doc, colors_out=deep_colors)
+
     _say("reading sub-assembly internals ...")
     subassembly_coordinate_systems = {}
+    subassembly_reference_axes = {}
     subassembly_limit_joints = {}
     subgraphs = extract_subgraphs(
         doc, comps, sw=sw, progress=_part,
         coordinate_systems_out=subassembly_coordinate_systems,
         limit_joints_out=subassembly_limit_joints,
         part_coordinate_systems_out=frames_out,
-        part_frames_scanned=part_frames_scanned)
+        part_frames_scanned=part_frames_scanned,
+        reference_axes_out=subassembly_reference_axes,
+        part_reference_axes_out=axes_out)
 
     # A SolidWorks mirror copy inherits geometry but not per-body materials or
     # an Override Mass Properties value, so its weight silently falls back to
@@ -327,8 +351,6 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     # from the wrong child density -- both need the fix, from the same plans.
     print_mirror_report(
         apply_mirror_mass_inheritance(sw.app, comps, subgraphs))
-
-    deep_worlds, hidden = capture_deep_worlds(doc)
 
     by_path = {}
     n = export_meshes(
@@ -382,6 +404,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     graph = to_graph_state(comps, adjacency, ground, robot_name,
                            assembly_path, assembly_mesh=whole_rel,
                            subassemblies=subgraphs, deep_worlds=deep_worlds,
+                           deep_colors=deep_colors,
                            hidden=hidden, limit_joints=limit_joints,
                            coordinate_systems=coordinate_systems,
                            reference_axes=reference_axes,
@@ -390,12 +413,15 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                            subassembly_coordinate_systems=
                            subassembly_coordinate_systems,
                            subassembly_limit_joints=subassembly_limit_joints,
+                           subassembly_reference_axes=
+                           subassembly_reference_axes,
                            part_coordinate_systems=part_coordinate_systems,
+                           part_reference_axes=part_reference_axes,
                            configuration=used_cfg, configurations=cfgs)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     _part_frames_cache_save(pkg_dir, part_coordinate_systems,
-                            part_frames_scanned)
+                            part_frames_scanned, part_reference_axes)
     sw.close_doc(doc)
     return pkg_dir
 
@@ -580,6 +606,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                         continue
                     sub.coordinate_systems = extract_coordinate_systems(
                         md, owners=True)
+                    sub.reference_axes = extract_reference_axes(md)
             # frames drawn inside PART files: re-read from the loaded part
             # documents.  This session's paths may be temp-dir copies while
             # graph.json holds the originals, so key them back onto the paths
@@ -596,6 +623,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
             # not loaded in this session keeps its cached frames instead of
             # silently losing them (same rule as the sub-assemblies above)
             part_frames = dict(graph.part_coordinate_systems)
+            part_axes = dict(graph.part_reference_axes)
             seen_parts, unloaded = set(), 0
             for c in list(safe_call(doc, "GetComponents", False) or []):
                 ct = as_iface(c, "IComponent2")
@@ -610,19 +638,21 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 if md is None:
                     unloaded += 1
                     continue
-                frames = extract_coordinate_systems(md)
+                frames, axes = extract_part_reference_geometry(md)
                 target = known.get(key, path)
-                if frames:
-                    part_frames[target] = frames
-                else:
-                    # read successfully and it has none any more: a frame the
-                    # author DELETED must disappear from graph.json too
-                    part_frames.pop(target, None)
+                # read successfully and it has none any more: a frame or axis
+                # the author DELETED must disappear from graph.json too
+                for found, store in ((frames, part_frames), (axes, part_axes)):
+                    if found:
+                        store[target] = found
+                    else:
+                        store.pop(target, None)
             if unloaded:
                 print(f"      WARN: {unloaded} part document(s) are not loaded "
                       f"in this session; keeping their cached coordinate "
                       f"systems")
             graph.part_coordinate_systems = part_frames
+            graph.part_reference_axes = part_axes
         finally:
             sw_sess.close_doc(doc)
 
@@ -671,17 +701,41 @@ def _loop_closures_cfg(model, joint_overrides):
 
 
 # ---------------------------------------------------------------- build
-def dropped_geometry_exempt(model):
+def dropped_geometry_exempt(model, graph=None, exclude=()):
     """Component names whose geometry is missing from the URDF ON PURPOSE.
 
-    A ``frame_only:`` / ``mass_only:`` link has no shape by request, so the
-    dropped-geometry check must not report it as an accidentally lost part.
+    A ``frame_only:`` / ``mass_only:`` link has no shape by request, and a
+    component removed with ``exclude:`` (the joint config's list plus any
+    passed to the build, given here as ``exclude``) is not in the model at
+    all, so the dropped-geometry check must not report either as an
+    accidentally lost part.  Excluded components are matched the way the
+    model matches them, by name or link name, against every instance path in
+    ``graph``'s ``deep_worlds`` (a dict or a GraphState).
     Shared with the editor's export path: the two callers have to agree on this
     or one of them starts warning about links the user deliberately stripped.
     """
-    return {c.name for c in model.components
-            if getattr(c, "frame_only", False)
-            or getattr(c, "mass_only", False)}
+    exempt = {c.name for c in model.components
+              if getattr(c, "frame_only", False)
+              or getattr(c, "mass_only", False)}
+    patterns = [str(e) for e in (exclude or ())]
+    if patterns and graph is not None:
+        from .model import _excluded, safe_name
+        worlds = (graph.get("deep_worlds") if isinstance(graph, dict)
+                  else getattr(graph, "deep_worlds", None)) or {}
+        for key in worlds:
+            link = "__".join(safe_name(p) for p in key.split("/"))
+            if _excluded(key, link, patterns):
+                exempt.add(key)
+    return exempt
+
+
+def config_exclude(config, exclude=None):
+    """The components a build leaves out: ``exclude`` plus the joint
+    config's ``exclude:`` list, as :func:`build_model` combines them."""
+    out = list(exclude or [])
+    if isinstance(config, dict):
+        out += list(config.get("exclude") or [])
+    return out
 
 
 def world_link_kwargs(graph, config, world_link=None):
@@ -718,6 +772,46 @@ def world_link_kwargs(graph, config, world_link=None):
     return out
 
 
+def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
+    from .validate import warn_link_pose_mismatches
+
+    emitted_names = {}
+    mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
+    world_options = {key: urdf_kwargs[key] for key in
+                     ("world_link", "world_link_name", "world_frame") if key in urdf_kwargs}
+    try:
+        warn_link_pose_mismatches(urdf_path, model, emitted_names, **world_options)
+    except Exception as exc:
+        detail = " ".join(str(exc).splitlines())
+        print(f"      WARN: link pose check skipped ({type(exc).__name__}: {detail})")
+    return mass_only
+
+
+def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
+    """Record the applied root rule alongside the URDF for the editor."""
+    import numpy as np
+
+    from .model import _root_axis_mapping, _up_axis_matrix
+
+    up_axis = model.up_axis
+    mapping = model.root_frame
+    editable = not model.authored_root
+    if world_options.get("world_link"):
+        frame = world_options.get("world_frame")
+        if frame is None:
+            mapping = f"world link; URDF {_root_axis_mapping(_up_axis_matrix(up_axis))}"
+        else:
+            frame = np.asarray(frame, float).reshape(4, 4)
+            name = world_options["world_link_name"]
+            mapping = f"authored world frame {name!r}; URDF {_root_axis_mapping(frame)}"
+            up_axis = "y"
+        editable = False
+        print(f"      exported root frame: {mapping}")
+    with open(os.path.join(pkg_dir, ROOT_FRAME_FILE), "w", encoding="utf-8") as stream:
+        json.dump({"urdf": os.path.basename(urdf_path), "mapping": mapping,
+                   "editable": editable, "up_axis": up_axis}, stream)
+
+
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           ros_pkg=False, density=None, ros_version=1, ros_pkg_name=None,
           ros_urdf_name=None, ros_robot_name=None, collision="copy",
@@ -726,7 +820,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_name=None, mujoco_fixed_base=False, mujoco_actuator="position",
           mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
-          isaac_pkg_name=None, world_link=None, glb_up="z", variant=None):
+          isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
+          collision_format="stl"):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -750,6 +845,13 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if isinstance(config, dict):
         urdf_kwargs["link_overrides"] = config.get("link_names") or {}
         urdf_kwargs["joint_overrides"] = config.get("joint_names") or {}
+        if urdf_kwargs["link_overrides"]:
+            # Excluded and collapsed components still own their extracted meshes.
+            groups = [graph.components, *(sub.components for sub in
+                      (graph.subassemblies or {}).values())]
+            urdf_kwargs["extracted_meshes"] = {
+                comp.mesh_file for group in groups for comp in group
+                if comp.mesh_file}
     urdf_kwargs.update(world_link_kwargs(graph, config, world_link))
     if urdf_kwargs.get("world_link_name"):
         print(f"[build] root link {urdf_kwargs['world_link_name']!r} at the "
@@ -774,6 +876,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "mujoco_self_collision": mujoco_self_collision,
         "mujoco_backemf_damping": mujoco_backemf_damping,
         "visual_format": visual_format,
+        "collision_format": collision_format,
         "isaac": isaac,
         "isaac_pkg_name": isaac_pkg_name,
         "glb_up": glb_up,
@@ -791,6 +894,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # frame link of its own, which has to be in the model before it is written
     from .ros_export import (
         GZ_SENSORS_SIDECAR,
+        _atomic_write,
         gz_sensors_from_config,
         place_sensor_frames,
     )
@@ -804,7 +908,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # auto-limits resolve those); the portable ROS variant is a SEPARATE package.
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
     # selectable in the editor tree; only the exported package folds it away.
-    mass_only_links = write_urdf(model, urdf_path, **urdf_kwargs)
+    mass_only_links = _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs)
+    _write_root_frame_metadata(pkg_dir, urdf_path, model, urdf_kwargs)
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
     # Surface parts that resolved + got a mesh but whose geometry never makes it
@@ -830,7 +935,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                 _graph = _json.load(_f)
             _dropped = warn_dropped_geometry(
                 pkg_dir, urdf_path, _graph,
-                skip_components=dropped_geometry_exempt(model))
+                skip_components=dropped_geometry_exempt(
+                    model, _graph, config_exclude(config, exclude)))
             if _dropped:
                 print("      -> add the parent sub-assembly to the joint "
                       "config's `expand:` list to bring these parts into the "
@@ -841,6 +947,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not config_path:
         jointcfg.write_template(model, tmpl)
+    elif not os.path.exists(tmpl) or not os.path.samefile(config_path, tmpl):
+        # The editor reads and edits the package copy when rebuilding the URDF.
+        _atomic_write(tmpl, Path(config_path).read_bytes())
 
     # Persist any closed-loop data beside the package so a LATER ROS 2 export --
     # the CLI here OR the editor's ZIP download, which both only see the on-disk
@@ -901,6 +1010,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if not config_path:
         print(f"  Config: {tmpl}  (edit, re-run: "
               "python -m sw2robot.exporter.build with --config)")
+    else:
+        print(f"  Config: {tmpl}")
     print(f"  View:   uv run visualize-urdf \"{urdf_path}\"")
     return urdf_path
 
@@ -912,7 +1023,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_actuator, mujoco_kp, mujoco_armature,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
-                    mass_only=None, gazebo_sensors=None):
+                    mass_only=None, gazebo_sensors=None, collision_format="stl"):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -935,7 +1046,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             collision=collision, coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, mesh_dir=ros_mesh_dir,
             loop_closures=closures,
-            ctx_fmt=(("visual", visual_format), ("collision", "stl")),
+            ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
             mass_only=mass_only)
 
@@ -1020,7 +1131,7 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
                                      model, cfg.get("link_names"))
         sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                       cfg.get("joint_names"))
-    mass_only = write_urdf(model, urdf_path, **urdf_kwargs)
+    mass_only = _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs)
     closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,
@@ -1046,7 +1157,8 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            mujoco_actuator="position", mujoco_kp=50.0, mujoco_armature=0.0,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
-           world_link=None, glb_up="z", variant=None):
+           world_link=None, glb_up="z", variant=None,
+           collision_format="stl"):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames)
@@ -1063,13 +1175,23 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  mujoco_armature=mujoco_armature,
                  mujoco_self_collision=mujoco_self_collision,
                  mujoco_backemf_damping=mujoco_backemf_damping,
-                 visual_format=visual_format, isaac=isaac,
+                 visual_format=visual_format, collision_format=collision_format,
+                 isaac=isaac,
                  isaac_pkg_name=isaac_pkg_name, world_link=world_link,
                  glb_up=glb_up, variant=variant)
 
 
 def _exclude_list(s):
     return [x.strip() for x in s.split(",")] if s else None
+
+
+def _add_ros_mesh_format_args(parser):
+    parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
+                        default="dae", help="ROS visual mesh format (default: dae); "
+                        "obj includes a companion MTL with mesh colours")
+    parser.add_argument("--collision-format", choices=("stl", "glb", "obj"),
+                        default="stl", help="ROS collision mesh format (default: stl); "
+                        "generated convex hull and CoACD pieces use STL")
 
 
 def main():
@@ -1129,15 +1251,7 @@ def main():
                     help="package-relative directory the --ros-pkg meshes go in "
                          "and that the URDF's package:// refs point at (default: "
                          "'meshes'); e.g. 'urdf/mesh' for a different layout")
-    ap.add_argument("--visual-format", choices=("dae", "stl", "glb"),
-                    default="dae",
-                    help="<visual> mesh format of the --ros-pkg package: "
-                         "'dae' (default, RViz-loadable, colours) / 'stl' "
-                         "(colourless; a <material> is emitted instead) / "
-                         "'glb' (glTF with a PBR material per link -- "
-                         "metallic/roughness from the part's SolidWorks "
-                         "appearance or material, or a joints.yaml "
-                         "'materials:' override; for Isaac Sim, three.js)")
+    _add_ros_mesh_format_args(ap)
     ap.add_argument("--glb-up", choices=("z", "y"), default="z",
                     help="up axis of the --ros-pkg package's .glb meshes: 'z' "
                          "(default, the link frame as it is, for trimesh-based "
@@ -1253,7 +1367,8 @@ def main():
            mujoco_armature=args.mujoco_armature,
            mujoco_self_collision=args.mujoco_self_collision,
            mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-           visual_format=args.visual_format, isaac=args.isaac,
+           visual_format=args.visual_format, collision_format=args.collision_format,
+           isaac=args.isaac,
            isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
            glb_up=args.glb_up, variant=args.variant)
 

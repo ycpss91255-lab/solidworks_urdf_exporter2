@@ -97,8 +97,10 @@ class ComponentState(BaseModel):
     # (e.g. "metal/aluminum/satin finish aluminum"); None on older extracts
     appearance: str | None = None
     # One RGBA colour (0..1) for the whole part, for sources whose meshes carry
-    # none (STL from code, an agent).  None keeps the mesh's own colours; a
-    # joint config `colors:` entry still wins over it.
+    # none (STL from code, an agent) or whose colour is a component-level
+    # appearance in the CAD assembly rather than the part's own (a SolidWorks
+    # component override).  None keeps the mesh's own colours; a joint config
+    # `colors:` entry still wins over it.
     color: Rgba | None = None
     # SolidWorks-native mass properties of the PART, in its own (part-local)
     # frame and SI units -- the same frame the mesh is exported in.  Preferred
@@ -321,6 +323,10 @@ class SubGraph(BaseModel):
     edges: list[MateEdge] = []
     ground: list[str] = []
     coordinate_systems: list[CoordinateSystemState] = []
+    # Named reference axes authored in this sub-assembly document, in its own
+    # frame (the add-in names one "<axis> <instance path>"; empty on older
+    # extracts)
+    reference_axes: list[ReferenceAxisState] = []
     # LimitDistance/LimitAngle mates authored INSIDE this sub-assembly, in its
     # own frame, ``a``/``b`` naming its children (empty on older extracts)
     limit_joints: list[LimitJoint] = []
@@ -352,6 +358,10 @@ class GraphState(BaseModel):
     # correspond to the official SolidWorks URDF Exporter's Reference Joint
     # choices and are intentionally separate from mate-derived joint axes.
     reference_axes: list[ReferenceAxisState] = []
+    # Named reference axes authored inside PART documents, keyed by part path,
+    # in the part's own frame.  Read together with part_coordinate_systems.
+    # Empty on graphs from older extracts.
+    part_reference_axes: dict[str, list[ReferenceAxisState]] = {}
     # Definitive SW2URDF fingerprint: top-level feature name
     # "URDF Export Configuration (vX.Y)". None on older extracts / assemblies
     # not authored with the add-in.
@@ -372,6 +382,8 @@ class GraphState(BaseModel):
     # instances pose their internals differently per instance; expansion
     # prefers these actual worlds over (instance transform x local layout).
     deep_worlds: dict[str, list[float]] = {}
+    # Full nested Name2 -> component-level RGBA, or None for no override.
+    deep_colors: dict[str, list[float] | None] = {}
     # full nested Name2 of components that are HIDDEN in the assembly --
     # SolidWorks renders (and exports) without them, so the build drops them
     hidden: list[str] = []

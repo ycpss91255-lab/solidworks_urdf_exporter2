@@ -55,7 +55,9 @@ def _arm_origin(model):
 
 def test_variant_roots_at_the_part_a_base_subassembly_is_fixed_by():
     graph = _graph()
-    config = {"base": "chassis_1", "variants": {"modules": {}}}
+    # the fixture is drawn Z-up: keep it in its CAD frame
+    config = {"base": "chassis_1", "up_axis": "y",
+              "variants": {"modules": {}}}
     normal = build_model(graph, base_hint="chassis_1", config=config)
     assert normal.base_link == "chassis_1"
 

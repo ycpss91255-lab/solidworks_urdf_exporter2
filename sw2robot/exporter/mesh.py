@@ -928,7 +928,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     import trimesh
 
     from .geometry import transform_to_matrix
-    from .model import safe_name
+    from .model import component_appearance_color, safe_name
+    from .pbr import mesh_to_glb
 
     opened = None
     if md is None:
@@ -955,7 +956,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             dst = mesh_out_path(meshes_dir, f"{stem}_{i}", ".glb")
         try:
             tmp = dst + ".part.glb"
-            m_local.export(tmp, file_type="glb")
+            with open(tmp, "wb") as stream:
+                stream.write(mesh_to_glb(m_local))
             if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
                 os.replace(tmp, dst)
                 _persisted[dst] = key
@@ -965,7 +967,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             print(f"    compose: could not persist part mesh "
                   f"{os.path.basename(cpath)}: {e!r}")
 
-    def walk(doc_md, T_parent):
+    def walk(doc_md, T_parent, outer_color=None):
         for c in list(safe_call(doc_md, "GetComponents", True) or []):
             ct = as_iface(c, "IComponent2")
             if safe_call(ct, "GetSuppression") == 0:
@@ -973,6 +975,9 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             cpath = safe_prop(ct, "GetPathName")
             if not cpath:
                 continue
+            # an appearance set on a component (in the assembly it sits in)
+            # is not in the part's own mesh; one set further out wins
+            color = outer_color or component_appearance_color(ct)
             T = T_parent
             try:
                 T = T_parent @ transform_to_matrix(
@@ -982,7 +987,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             cmd = safe_call(ct, "GetModelDoc2")
             if cpath.lower().endswith(".sldasm"):
                 if cmd is not None:
-                    walk(cmd, T)
+                    walk(cmd, T, color)
                 else:
                     # nested sub-assembly not in memory: open it ourselves,
                     # otherwise its whole branch (motors etc.) silently
@@ -990,7 +995,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     sub = _open_doc(app, cpath)
                     if sub is not None:
                         try:
-                            walk(sub, T)
+                            walk(sub, T, color)
                         finally:
                             try:
                                 app.CloseDoc(safe_prop(sub, "GetTitle"))
@@ -1031,6 +1036,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                 # expanded child's own visual, THEN place it for the merge
                 _persist_part(cpath, ccfg, m)
                 m = m.copy()
+                if color is not None:
+                    _paint(m, color)
                 m.apply_transform(T)
                 meshes.append(m)
             except Exception as e:
@@ -1052,7 +1059,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     merged.units = "meter"
     os.makedirs(os.path.dirname(out_glb), exist_ok=True)
     tmp = out_glb + ".part.glb"
-    merged.export(tmp, file_type="glb")
+    with open(tmp, "wb") as stream:
+        stream.write(mesh_to_glb(merged))
     if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
         os.replace(tmp, out_glb)
         return True
@@ -1061,6 +1069,17 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     except OSError:
         pass
     return False
+
+
+def _paint(mesh, color):
+    """Give every face of ``mesh`` the RGBA ``color`` (0..1 floats)."""
+    import numpy as np
+    import trimesh
+
+    rgba = np.clip(np.round(np.asarray(color, float) * 255), 0, 255)
+    mesh.visual = trimesh.visual.ColorVisuals(
+        mesh=mesh, face_colors=np.tile(rgba.astype(np.uint8),
+                                       (len(mesh.faces), 1)))
 
 
 def _mkey(path, cfg):

@@ -39,6 +39,10 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
     const r = await (await fetch('/api/root_pose')).json();
     if (r.error) { return; }
     setRootFields(r.rpy, r.xyz);
+    document.getElementById('root-frame-mapping').textContent = r.mapping ?? '';
+    for (const control of document.querySelectorAll('#rootbox button, #rootbox input')) {
+      control.disabled = r.editable === false;
+    }
     packageState.rootBaseName = r.base ?? null;
     const rc = document.querySelector('.joint.root .rootcomp');
     if (rc) {
@@ -79,9 +83,10 @@ async function postRootPose(body, what) {
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     applyRootPose(r.rpy, r.xyz);     // in-place: no reload, no flash
+    await refreshRootBox();
     refreshHistory();
     log(t('root.ok'), 'ok');
-    statusEl.textContent = t('root.okStatus');
+    document.getElementById('status').textContent = t('root.okStatus');
   } catch (e) {
     log(t('root.fail', { e: e.message ?? e }), 'err');
   }

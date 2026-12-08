@@ -32,8 +32,20 @@ const check = (n, ok, d = '') => {
 const browser = await puppeteer.launch({
   executablePath: CHROME, headless: 'new', args: ['--disable-gpu', ...EXTRA] });
 const page = await browser.newPage();
+await page.setViewport({ width: 1500, height: 900 });
 const errs = [];
 page.on('pageerror', e => errs.push(e.message.split('\n')[0]));
+// Exercise the toolbar with the update banner visible, regardless of release state.
+await page.setRequestInterception(true);
+const versionURL = new globalThis.URL('/api/version', BASE).href;
+page.on('request', request => {
+  if (request.url() === versionURL) {
+    return request.respond({ contentType: 'application/json', body: JSON.stringify({
+      current: '0.0.0', latest: '0.0.1', update_available: true, frozen: false,
+    }) });
+  }
+  return request.continue();
+});
 // 'f' mutates the served URDF through this POST -- watch the wire, so the check
 // does not depend on the reload that follows finishing in time.
 let axisPosts = 0;
@@ -148,7 +160,158 @@ const selAfter = await page.evaluate(() => window.sw2robot.dump().selected);
 check('Ctrl+Escape still clears the selection (Escape is exempt)',
       selAfter === null, `selected=${selAfter}`);
 
-// ---- f: flipTargetJointAxis() -- the one that EDITS THE MODEL -------------
+// ---- Space: view orientation menu and navigation gizmo -------------------
+const menuVisible = () => page.$eval('#viewmenu',
+  el => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible');
+const viewCenter = () => page.$eval('#viewwrap', el => {
+  const { left, top, width, height } = el.getBoundingClientRect();
+  return { x: left + width / 2, y: top + height / 2 };
+});
+const openViewMenu = async () => {
+  const { x, y } = await viewCenter();
+  await page.mouse.move(x, y);
+  await page.keyboard.press('Space');
+};
+const pose = () => page.evaluate(() => new Promise(resolve => {
+  // Wait for viewer updates and the gizmo's projection before sampling.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const { camera, controls } = window.viewer;
+    resolve([...camera.position.toArray(), ...controls.target.toArray()]);
+  }));
+}));
+const clickPose = async selector => {
+  const hit = await page.$eval(selector, el => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    const x = left + width / 2;
+    const y = top + height / 2;
+    const target = document.elementFromPoint(x, y);
+    return {
+      x, y, reachable: width > 0 && height > 0 && el.contains(target),
+      target: target?.outerHTML.split('>')[0] ?? null,
+    };
+  });
+  if (hit.reachable) await page.mouse.click(hit.x, hit.y);
+  return { pose: await pose(), clicked: hit.reachable, hit: hit.target };
+};
+const compareView = (label, button, before, actual) => {
+  check(label, button.clicked && before.clicked && actual.clicked
+        && far(before.pose, actual.pose) && !far(button.pose, actual.pose),
+        JSON.stringify({ button, before, actual }));
+};
+
+await page.waitForSelector('#updateBar', { visible: true });
+const readLayout = () => page.evaluate(() => {
+  const rect = id => document.getElementById(id).getBoundingClientRect();
+  const view = rect('viewwrap');
+  const gizmo = rect('navgizmo');
+  return {
+    top: gizmo.top - view.top,
+    right: view.right - gizmo.right,
+    toolbarGap: gizmo.left - rect('views').right,
+    viewButtons: document.querySelectorAll('#views button[data-v]').length,
+    legendGap: document.getElementById('heatlegend')
+      ? rect('heatlegend').top - gizmo.bottom : null,
+  };
+});
+const layout = await readLayout();
+check('gizmo sits at the top right of the viewer clear of the toolbar',
+      layout.top >= 0 && layout.top <= 16 && layout.right >= 0 && layout.right <= 16
+      && layout.toolbarGap >= 0, JSON.stringify(layout));
+check('toolbar has no orientation buttons', layout.viewButtons === 0);
+await page.evaluate(() => document.activeElement?.blur?.());
+await openViewMenu();
+check('Space over the viewer opens the view menu', await menuVisible());
+await page.keyboard.press('Escape');
+check('Escape closes the view menu', !(await menuVisible()));
+
+await openViewMenu();
+const openBeforeOutsideClick = await menuVisible();
+await page.click('#title');
+check('clicking outside closes the view menu',
+      openBeforeOutsideClick && !(await menuVisible()));
+
+const pickMenuView = async name => {
+  const { x, y } = await viewCenter();
+  await page.mouse.click(x, y, { button: 'right' });
+  if (!(await menuVisible())) return { pose: await pose(), clicked: false };
+  return clickPose(`#viewmenu button[data-v="${name}"]`);
+};
+const menuFront = await pickMenuView('front');
+check('right-click opens the view menu and selecting Front closes it',
+      menuFront.clicked && !(await menuVisible()));
+
+const { x, y } = await viewCenter();
+await page.evaluate(() => {
+  const dialog = document.createElement('div');
+  dialog.id = 'orientation-test-dialog';
+  dialog.setAttribute('role', 'dialog');
+  dialog.style.cssText = 'position: fixed; left: 0; top: 0; width: 20px; height: 20px;';
+  document.body.append(dialog);
+});
+await page.mouse.click(x, y, { button: 'right' });
+check('right-click leaves the view menu closed while a dialog is visible', !(await menuVisible()));
+await page.$eval('#orientation-test-dialog', el => el.remove());
+
+const beforePan = await pose();
+await page.mouse.move(x, y);
+await page.mouse.down({ button: 'right' });
+await page.mouse.move(x + 40, y + 20, { steps: 4 });
+await page.mouse.up({ button: 'right' });
+check('right-drag pans without opening the view menu',
+      far(beforePan, await pose()) && !(await menuVisible()));
+
+const iso = await pickMenuView('iso');
+const isoOffset = iso.pose.slice(0, 3).map((v, i) => v - iso.pose[i + 3]);
+const diagonal = Math.hypot(...isoOffset) / Math.sqrt(3);
+check('right-click menu restores the isometric direction',
+      iso.clicked && diagonal > 0 && !far(isoOffset, [diagonal, diagonal, -diagonal]));
+
+const inputFocused = await page.evaluate(() => {
+  const input = document.createElement('input');
+  input.id = 'shortcut-test-input';
+  document.getElementById('panel').append(input);
+  input.focus({ preventScroll: true });
+  return document.activeElement === input;
+});
+await openViewMenu();
+check('Space in a focused input leaves the view menu closed',
+      inputFocused && !(await menuVisible()));
+await page.$eval('#shortcut-test-input', el => el.remove());
+// Clear any unexpected open menu so the axis checks can still run.
+if (await menuVisible()) { await page.keyboard.press('Escape'); }
+
+for (const [axis, view] of Object.entries({
+  '+x': 'front', '-x': 'back', '+y': 'right', '-y': 'left',
+  '+z': 'top', '-z': 'bottom',
+})) {
+  const button = await pickMenuView(view);
+  // Reproject from iso so every axis is separated and the pose must change.
+  const before = await pickMenuView('iso');
+  const actual = await clickPose(`#navgizmo [data-axis="${axis}"] circle`);
+  compareView(`gizmo ${axis} matches the ${view} menu view`, button, before, actual);
+}
+
+for (const key of ['Enter', 'Space']) {
+  const beforeKeyboard = await pickMenuView('iso');
+  await page.$eval('#navgizmo [data-axis="+x"]', el => el.focus());
+  await page.keyboard.press(key);
+  const afterKeyboard = await pose();
+  check(`${key} on a focused gizmo axis snaps to that view`,
+        beforeKeyboard.clicked && far(beforeKeyboard.pose, afterKeyboard)
+        && !far(menuFront.pose, afterKeyboard) && !(await menuVisible()));
+}
+
+await page.setViewport({ width: 950, height: 360 });
+await page.click('#massheat');
+await page.waitForSelector('#heatlegend', { visible: true });
+const compactLayout = await readLayout();
+check('gizmo clears the wrapped toolbar and heat legend in a compact viewer',
+      compactLayout.toolbarGap >= 0 && compactLayout.legendGap >= 0,
+      JSON.stringify(compactLayout));
+await page.click('#massheat');
+await page.setViewport({ width: 1500, height: 900 });
+
+// ---- f: flipTargetJointAxis() -- run last because it reloads the robot ----
 const plan = await page.evaluate(() => {
   const j = Object.values(window.viewer.robot.joints)
     .find(x => x.jointType !== 'fixed' && !x.mimicJoint);
