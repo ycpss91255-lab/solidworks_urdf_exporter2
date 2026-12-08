@@ -82,7 +82,7 @@ async function postRootPose(body, what) {
     applyRootPose(r.rpy, r.xyz);     // in-place: no reload, no flash
     refreshHistory();
     log(t('root.ok'), 'ok');
-    statusEl.textContent = t('root.okStatus');
+    document.getElementById('status').textContent = t('root.okStatus');
   } catch (e) {
     log(t('root.fail', { e: e.message ?? e }), 'err');
   }
