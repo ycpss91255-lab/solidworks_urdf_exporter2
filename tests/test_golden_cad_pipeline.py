@@ -41,17 +41,17 @@ pytestmark = pytest.mark.skipif(
     reason="golden URDF snapshots are baselined on Linux "
            "(mesh-coordinate float formatting differs across platforms)")
 
-# mass / CoM / inertia are recomputed by build() from the mesh (trimesh) -- they
-# are NOT what the edit-overlay refactor touches, and their exact values vary
-# with platform / optional-dep availability (scipy, the 3dxml loader).  Collapse
-# the <inertial> block so the golden stays stable and focuses on the edit-driven
-# structure (names / types / limits / axis / mimic).  The inertia maths has its
-# own tests (test_autoinit, test_sw_inertia).
+# build() recomputes inertials from the mesh. Their values vary with the platform
+# and dependencies, and scikit-robot's vertex welding can change the reported
+# method from hull to mesh. Normalize both for the edit-structure comparison.
 _INERTIAL = re.compile(r"<inertial>.*?</inertial>", re.DOTALL)
+_MESH_INERTIA_METHOD = re.compile(r'<!-- sw2robot inertia="(?:mesh|hull)" -->')
 
 
 def _normalize(urdf_text):
-    return _INERTIAL.sub("<inertial/>", urdf_text)
+    urdf_text = _INERTIAL.sub("<inertial/>", urdf_text)
+    return _MESH_INERTIA_METHOD.sub('<!-- sw2robot inertia="mesh-or-hull" -->',
+                                   urdf_text)
 
 
 def test_normalize_inertia_method_for_cad_edit_comparison():
@@ -91,8 +91,7 @@ def _fresh_pkg(tmp_path):
 
 
 def _assert_golden(name, actual):
-    """Compare ``actual`` (with its <inertial> blocks normalized away) to
-    ``tests/golden/<name>`` line for line, or re-baseline under
+    """Compare normalized URDF line for line, or re-baseline under
     SW2ROBOT_UPDATE_GOLDEN."""
     actual = _normalize(actual)
     golden = GOLDEN / name
@@ -100,7 +99,7 @@ def _assert_golden(name, actual):
         golden.write_text(actual, encoding="utf-8")
         pytest.skip(f"re-baselined {name}")
     assert golden.is_file(), f"missing golden {golden} (run SW2ROBOT_UPDATE_GOLDEN=1)"
-    expected = golden.read_text(encoding="utf-8")
+    expected = _normalize(golden.read_text(encoding="utf-8"))
     assert actual.splitlines() == expected.splitlines(), (
         f"{name} drifted from the committed golden -- the edit pipeline changed "
         f"its URDF output.  If intentional, re-baseline with "
