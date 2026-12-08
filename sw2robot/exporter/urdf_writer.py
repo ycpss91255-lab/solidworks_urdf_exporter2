@@ -575,6 +575,8 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     if emitted_names is not None:
         emitted_names["links"] = {
             key[1]: name for key, name in link_names.items() if key[0] == "comp"}
+        emitted_names["ports"] = {
+            link_names[("port", i)]: port for i, port in enumerate(ports)}
         emitted_names["joints"] = {
             key[1]: name for key, name in joint_names.items() if key[0] == "joint"}
 
