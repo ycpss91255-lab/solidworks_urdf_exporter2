@@ -302,7 +302,6 @@ def test_ros2_package_reuses_annotated_subassembly_macro(tmp_path):
     assert macro.attrib == {"name": "cart_module", "params": "parent prefix *origin"}
     assert {link.get("name") for link in macro.findall("link")} == {
         "${prefix}cart_base", "${prefix}wheel",
-        "${prefix}cart_base_mount_link_1", "${prefix}cart_base_wheel_frame",
     }
     mesh = macro.find(".//visual/geometry/mesh").get("filename")
     assert mesh.removeprefix("package://") in files
@@ -312,7 +311,11 @@ def test_ros2_package_reuses_annotated_subassembly_macro(tmp_path):
     parent = ET.fromstring(files[directory + "line_description.urdf.xacro"])
     assert parent.find("x:include", ns).get("filename") == "cart_module.urdf.xacro"
     robot = parent.find("x:macro", ns)
-    assert {link.get("name") for link in robot.findall("link")} == {"${prefix}base_link"}
+    assert {link.get("name") for link in robot.findall("link")} == {
+        "${prefix}base_link",
+        "${prefix}carts_1__cart_base_mount_link_1", "${prefix}carts_1__cart_base_wheel_frame",
+        "${prefix}carts_2__cart_base_mount_link_1", "${prefix}carts_2__cart_base_wheel_frame",
+    }
     calls = robot.findall("x:cart_module", ns)
     assert [call.get("prefix") for call in calls] == [
         "${prefix}carts_1__", "${prefix}carts_2__",

@@ -71,13 +71,14 @@ def _joint_link(joint, tag):
 
 def _module_elements(robot, prefix, calls, annotated_links):
     """Find the emitted instance, using its #18 mount or a parent-owned root."""
-    names = {element.get("name") for element in robot.findall("link")
-             if element.get("name", "").startswith(prefix)}
+    # Generated datum ports use robot-level joint names (dummy_joint_*),
+    # so keep them in the parent scope while their links target the module.
     joints = [joint for joint in robot.findall("joint")
-              if _joint_link(joint, "child") in names]
+              if joint.get("name", "").startswith(prefix)
+              and (_joint_link(joint, "child") or "").startswith(prefix)]
+    names = {_joint_link(joint, "child") for joint in joints}
     boundary = [joint for joint in joints if _joint_link(joint, "parent") not in names]
-    if not boundary or any(not joint.get("name", "").startswith(prefix)
-                           for joint in joints):
+    if not boundary:
         return None
     parent = _joint_link(boundary[0], "parent")
     if not parent or any(_joint_link(joint, "parent") != parent for joint in boundary):
