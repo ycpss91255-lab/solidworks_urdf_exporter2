@@ -113,6 +113,8 @@ def _module_body(elements, instance_prefix, parent, block_joint):
     for element in elements:
         node = copy.deepcopy(element)
         for part in node.iter():
+            if not isinstance(part.tag, str):
+                continue
             for attr in ("name", "link", "joint", "reference", "parent", "prefix"):
                 value = part.get(attr, "")
                 if value.startswith(instance_prefix):
