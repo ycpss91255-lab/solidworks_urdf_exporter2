@@ -321,3 +321,37 @@ def test_ros2_xacro_preserves_urdf_root_rule(tmp_path, up_axis, authored, expect
     xyz = [float(value) for value in joint.find("origin").get("xyz").split()]
     np.testing.assert_allclose(xyz, expected, atol=1e-6)
     np.testing.assert_allclose(xyz, _urdf_lid_xyz(urdf), atol=1e-9)
+
+
+@pytest.mark.parametrize("attribute, value, diagnostic", [
+    ("xyz", "0.3 0.55 0.2", "0.05 m"),
+    ("rpy", "0 0 0.2", "0.2 rad"),
+])
+def test_export_reports_a_misplaced_link(tmp_path, monkeypatch, capsys,
+                                         attribute, value, diagnostic):
+    import yaml
+
+    from sw2robot.exporter import export
+
+    _graph().save(str(tmp_path / "graph.json"))
+    config = tmp_path / "r.joints.yaml"
+    config.write_text(yaml.safe_dump(_config()), encoding="utf-8")
+    export.build(str(tmp_path), config_path=str(config), check_geometry=False)
+    assert "WARN: link pose" not in capsys.readouterr().out
+
+    write = export.write_urdf
+
+    def write_misplaced_link(model, path, **kwargs):
+        result = write(model, path, **kwargs)
+        tree = ET.parse(path)
+        for joint in tree.findall("joint"):
+            if joint.find("child").get("link") == "lid":
+                joint.find("origin").set(attribute, value)
+        tree.write(path, encoding="utf-8", xml_declaration=True)
+        return result
+
+    monkeypatch.setattr(export, "write_urdf", write_misplaced_link)
+    export.build(str(tmp_path), config_path=str(config), check_geometry=False)
+    output = capsys.readouterr().out
+    assert "WARN: link pose 'lid'" in output
+    assert diagnostic in output
