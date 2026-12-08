@@ -141,6 +141,19 @@ def _link_of(model):
     return {c.name: c.link_name for c in model.components}
 
 
+def test_auto_reuses_nested_annotations_without_a_parent_payload():
+    model = build_model(_graph(None), config={"sw2urdf_config": "auto"})
+    link_of = _link_of(model)
+    assert link_of["base-1"] == "base_link"
+    assert link_of["carts-1/wheel-1"] == "carts_1__wheel"
+    assert _joints(model)["carts_1__mount_joint"].parent == "base_link"
+
+
+def test_compat_requires_a_parent_payload_even_with_nested_annotations():
+    with pytest.raises(RuntimeError, match="embedded configuration payload in the parent assembly"):
+        build_model(_graph(None), config={"sw2urdf_config": "sw2urdf_compat"})
+
+
 @pytest.mark.parametrize("parent_xml", [_parent_payload(), None],
                          ids=["annotated-parent", "unannotated-parent"])
 def test_each_instance_gets_its_own_prefixed_links(parent_xml):
