@@ -34,6 +34,8 @@ primitives (``uncovered``) and how far the primitives reach outside the mesh
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from .collision import BOX, CAPSULE, CYLINDER, SPHERE, Primitive
@@ -557,6 +559,17 @@ def union_signed_distance(prims, points):
                             for p in prims]), axis=0)
 
 
+def _primitive_volume(prim):
+    if prim.type == BOX:
+        return math.prod(prim.size)
+    if prim.type == CYLINDER:
+        return math.pi * prim.radius ** 2 * prim.length
+    sphere = 4 / 3 * math.pi * prim.radius ** 3
+    if prim.type == CAPSULE:
+        return sphere + math.pi * prim.radius ** 2 * prim.length
+    return sphere
+
+
 def fit_report(mesh, prims):
     """How well ``prims`` stand in for ``mesh``.
 
@@ -572,7 +585,10 @@ def fit_report(mesh, prims):
         ``uncovered``: the furthest a mesh surface point sits outside every
         primitive; ``overreach``: the furthest a point of the primitives'
         outer surface sits outside the mesh (metres, 0 when none does);
-        ``count``: the number of primitives.
+        ``count``: the number of primitives; ``volume_ratio``: the fitted
+        primitive's volume divided by the mesh volume, present for a single
+        primitive when the mesh is watertight and consistently oriented
+        with finite, positive volume.
     """
     import trimesh
 
@@ -593,5 +609,12 @@ def fit_report(mesh, prims):
     if len(outer):
         signed = trimesh.proximity.signed_distance(mesh, outer)  # + inside
         overreach = float(max(0.0, -signed.min()))
-    return {"uncovered": uncovered, "overreach": overreach,
-            "count": len(prims)}
+    report = {"uncovered": uncovered, "overreach": overreach,
+              "count": len(prims)}
+    if len(prims) == 1 and mesh.is_volume:
+        mesh_volume = float(mesh.volume)
+        if math.isfinite(mesh_volume):
+            ratio = _primitive_volume(prims[0]) / mesh_volume
+            if math.isfinite(ratio):
+                report["volume_ratio"] = ratio
+    return report

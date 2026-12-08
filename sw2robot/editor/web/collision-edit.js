@@ -57,6 +57,7 @@ export const collState = {
   urdfLinks: {},         // link -> its <link> element in the built URDF
   pickArmed: false,      // the next click on the link sets the fit region
   region: null,          // {center: [x, y, z] link frame (m), radius (m)}
+  fitVolumeRatio: null,  // the last fit on the current link
   fit: { method: 'spheres', by: 'count', count: DEFAULT_FIT_COUNT,
          segments: DEFAULT_FIT_SEGMENTS, maxErrMm: DEFAULT_FIT_MAX_ERROR_MM,
          radiusMm: DEFAULT_REGION_RADIUS_MM },
@@ -436,6 +437,9 @@ function fitHtml() {
   const val = f.by === 'error' ? f.maxErrMm
     : (f.method === 'spheres' ? f.count : f.segments);
   const reg = collState.region;
+  const ratio = collState.fitVolumeRatio;
+  const volumeNote = Number.isFinite(ratio)
+    ? t('coll.fitVolumeRatio', { ratio: ratio.toFixed(2) }) : '';
   return `<div class="cl-fit"><div class="cl-row">${t('coll.fit')} ` +
     sel('cl-fmethod', [['spheres', t('coll.fitSpheres')],
                        ['capsules', t('coll.fitCapsules')],
@@ -455,7 +459,7 @@ function fitHtml() {
       c: reg.center.map(v => (v * MM).toFixed(1)).join(', ') })}</span> ` +
       btn('cl-fclear', '✕', t('coll.fitRegionClear')) : '') +
     `</div><div class="cl-row">${btn('cl-fgo', t('coll.fitGo'))}` +
-    `<span class="cl-note cl-freport"></span></div></div>`;
+    `<span class="cl-note cl-freport" aria-live="polite">${volumeNote}</span></div></div>`;
 }
 function renderPanel() {
   const el = collState.container;
@@ -599,6 +603,7 @@ async function runFit(el) {
     body.region = { center: collState.region.center, half_extents: [r, r, r] };
   }
   const report = el.querySelector('.cl-freport');
+  collState.fitVolumeRatio = null;
   if (report) { report.textContent = t('coll.fitting'); }
   op('fitCollision', { link: collState.link, method: f.method });
   try {
@@ -607,6 +612,8 @@ async function runFit(el) {
       body: JSON.stringify(body) });
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+    if (collState.link !== body.link) { return; }
+    collState.fitVolumeRatio = r.report.volume_ratio ?? null;
     log(t('coll.fitOk', { n: r.primitives.length,
                           u: (r.report.uncovered * MM).toFixed(2),
                           o: (r.report.overreach * MM).toFixed(2) }), 'ok');
@@ -733,6 +740,7 @@ export function mountCollisionPanel(container, link) {
     collState.sel = null;
     collState.region = null;
     collState.pickArmed = false;
+    collState.fitVolumeRatio = null;
   }
   collState.link = link;
   collState.container = container;

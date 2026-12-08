@@ -1198,6 +1198,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
       ja: "フィットして追加" },
     'coll.fitting': { en: "fitting…",
       ja: "フィット中…" },
+    'coll.fitVolumeRatio': { en: a => `Primitive / mesh volume: ${a.ratio}×`,
+      ja: a => `プリミティブ / メッシュ体積比: ${a.ratio}倍` },
     'coll.fitOk': { en: a => `fitted ${a.n} primitive(s): surface outside them ≤ ${a.u} mm, reaching ≤ ${a.o} mm out of the part`,
       ja: a => `${a.n} 個のプリミティブをフィット: はみ出した表面 ≤ ${a.u} mm、部品からの張り出し ≤ ${a.o} mm` },
     'coll.fitFail': { en: a => `fit failed: ${a.e}`,
