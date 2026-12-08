@@ -7496,6 +7496,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         if anchor_frames:
             print(f"      SW2URDF config: {len(anchor_frames)} authored link "
                   "frame(s) used as anchors")
+    if base.name == frame_root:
+        anchor_frames[base.name] = base.world
+        authored_name = base.link_name
     if authored_name is None:
         # The same conventional assembly frames may be present without an
         # SW2URDF tree, for example when mates determine the joints.
