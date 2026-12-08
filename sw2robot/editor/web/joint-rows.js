@@ -12,6 +12,7 @@ export const playRows = new Map();    // joint name -> "move" mode slider record
 // editor's keyboard increments independently of the browser's step grid.
 export function wireJointSliderKeys(slider, step, apply, coarseStep = step) {
   slider.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.altKey || event.metaKey) { return; }
     const lo = Number(slider.min), hi = Number(slider.max);
     const current = slider.valueAsNumber;
     const nudge = event.shiftKey ? coarseStep : step;
