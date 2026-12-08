@@ -4,7 +4,7 @@ The ruleset requires a single "ci-summary" check, and pull requests land
 through the merge queue.  For that to work the workflow must:
 
 * run on ``merge_group`` events (otherwise the queue waits forever),
-* have a ``ci-summary`` job that waits for every other job, always runs,
+* have a ``ci-summary`` job that waits for every other job, runs for non-draft events,
   and fails when any of them failed or was cancelled (skipped is fine),
 * never cancel a merge-queue run because a newer one started,
 * run no macOS job: the fork does not require (or run) macOS CI (see #40).
@@ -130,10 +130,37 @@ def test_ci_summary_does_not_need_macos(wf):
     assert not macos_needs, f"ci-summary requires macOS jobs: {macos_needs}"
 
 
-def test_ci_summary_runs_always(wf):
-    job = _summary(wf)
-    assert "if" in job, "ci-summary has no 'if'; it would be skipped when a job fails"
-    assert _strip_expr(job["if"]) == "always()"
+def test_pull_request_activities_and_no_push_trigger(wf):
+    triggers = wf.get("on", wf.get(True))
+    pull_request = triggers["pull_request"] or {}
+    assert set(pull_request.get("types", ())) == {
+        "opened", "synchronize", "reopened", "ready_for_review",
+    }
+    assert "push" not in triggers
+
+
+@pytest.mark.parametrize("event,draft,expected", [
+    ("pull_request", True, False),
+    ("pull_request", False, True),
+    ("merge_group", None, True),
+    ("workflow_dispatch", None, True),
+])
+def test_ci_job_conditions(wf, event, draft, expected):
+    for name, job in wf["jobs"].items():
+        condition = _strip_expr(job.get("if", "true"))
+        prefix = "always()&&(" if name == SUMMARY else ""
+        suffix = ")" if name == SUMMARY else ""
+        guard = "github.event_name!='pull_request'||github.event.pull_request.draft==false"
+        # Evaluate the supported conditions against synthetic event contexts.
+        decisions = {
+            "true": True,
+            "always()": True,
+            prefix + guard + suffix: event != "pull_request" or draft is False,
+        }
+        assert condition in decisions, f"{name}: unexpected condition {condition!r}"
+        assert decisions[condition] is expected, f"{name}: {event}, draft={draft}"
+        if name == SUMMARY and expected:
+            assert condition.startswith("always()"), "summary must run after failed jobs"
 
 
 def test_ci_summary_fails_on_failure_or_cancelled(wf):
