@@ -982,6 +982,7 @@ class RobotModel:
     # has the link granularity the config author intended.
     lumped_links: list = field(default_factory=list)
     up_axis: str = "y"
+    root_frame: str = ""
     # Graph instance paths bound to configured SW2URDF visuals.
     configured_components: set[str] = field(default_factory=set)
 
@@ -4755,22 +4756,22 @@ def _up_axis_matrix(up_axis):
     return rpy2homogeneous(-np.pi / 2, 0, 0) if up_axis == "z" else np.eye(4)
 
 
-def _root_anchor(base, anchor_frames, up_axis, root_rpy, root_xyz, root_z_offset):
-    """Anchor the base link at the base component's own frame by default.
+def _root_axis_mapping(cad_from_root):
+    """Describe the URDF axes in assembly coordinates."""
+    def direction(column):
+        index = int(np.argmax(np.abs(column)))
+        if np.allclose(np.abs(column), np.eye(3)[index], atol=1e-10):
+            return f"{'+' if column[index] > 0 else '-'}{'XYZ'[index]}"
+        return "(" + ", ".join(f"{value:+.6g}" for value in column) + ")"
 
-    The URDF root starts in that part's coordinate system, with its mesh at
-    the root origin (identity visual origin). An SW2URDF-authored CoordSys
-    replaces the component frame verbatim, including position and orientation,
-    before any root adjustments.
+    return ", ".join(f"{axis} = CAD {direction(cad_from_root[:3, i])}"
+                     for i, axis in enumerate("XYZ"))
 
-    Setting up_axis to "z" turns the frame Z-up, and root_rpy applies a
-    further rotation. The editor's click-to-align uses root_xyz for the full
-    origin shift in that re-oriented frame. root_z_offset then slides the
-    origin along the re-oriented +Z, for example onto a connector face.
-    """
-    anchor = np.asarray(anchor_frames.get(base.name, base.world), float).copy()
-    if up_axis == "z":
-        anchor = anchor @ _up_axis_matrix(up_axis)
+
+def _root_anchor(base, up_axis, root_rpy, root_xyz, root_z_offset):
+    """Place the root at the component origin with assembly-aligned axes."""
+    anchor = _up_axis_matrix(up_axis)
+    anchor[:3, 3] = base.world[:3, 3]
     if root_rpy:
         anchor = anchor @ rpy2homogeneous(*root_rpy)
     if root_xyz:
@@ -4784,9 +4785,8 @@ def _root_anchor(base, anchor_frames, up_axis, root_rpy, root_xyz, root_z_offset
     return anchor
 
 
-def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
-                   root_z_offset=0.0, root_xyz=None, anchor_frames=None,
-                   anchors_out=None, up_axis="y"):
+def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
+                   anchor_frames, anchors_out):
     """Compute anchors, visual origins and Joint objects from a parent map.
 
     ``anchors_out`` -- if given -- is updated with the ``{component name: 4x4}``
@@ -4796,9 +4796,6 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
 
     # Revolute links anchor a world-aligned frame on the rotation axis.
     # Everything else anchors its own component frame by default.
-    anchor_frames = anchor_frames or {}
-    base_anchor = _root_anchor(base, anchor_frames, up_axis, root_rpy,
-                               root_xyz, root_z_offset)
     anchor = {base.name: base_anchor}
     for child, parent in parent_of.items():
         info = edge_info.get((child, parent), {"type": "fixed", "axis": None})
@@ -4906,6 +4903,10 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, root_rpy=None,
 def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
                root_z_offset=0.0, root_xyz=None, closures_out=None,
                anchor_frames=None, anchors_out=None, up_axis="y"):
+    anchor_frames = anchor_frames or {}
+    base_anchor = anchor_frames.get(base.name)
+    if base_anchor is None:
+        base_anchor = _root_anchor(base, up_axis, root_rpy, root_xyz, root_z_offset)
     if directed:
         parent_of, edge_info = _config_parent_map(comps, adjacency, base,
                                                   directed)
@@ -4913,12 +4914,8 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
         parent_of, edge_info = _auto_parent_map(comps, adjacency, base)
         _auto_mimic(comps, adjacency, parent_of, edge_info)
         _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base)
-    # The runtime-IK relay measures closure hinges in the base component frame
-    # with only the up-axis conversion and the root rotation applied.
+    # The relay receives its closure geometry in the exported root frame.
     if closures_out is not None:
-        base_anchor = base.world @ _up_axis_matrix(up_axis)
-        if root_rpy:
-            base_anchor = base_anchor @ rpy2homogeneous(*root_rpy)
         saved = base.world
         try:
             base.world = base_anchor
@@ -4929,9 +4926,7 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
         if lc:
             closures_out.append(lc)
     return _finalize_tree(comps, adjacency, base, parent_of, edge_info,
-                          root_rpy=root_rpy, root_z_offset=root_z_offset,
-                          root_xyz=root_xyz, anchor_frames=anchor_frames,
-                          anchors_out=anchors_out, up_axis=up_axis)
+                          base_anchor, anchor_frames, anchors_out)
 
 
 # ====================================================================
@@ -7222,26 +7217,50 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     closures_out = []
     # authored link frames (CoordSys) -> anchors, so the URDF comes out in
     # the frames the SW2URDF config declares
-    anchor_frames = None
+    anchor_frames = {}
+    authored_name = None
     if sw2cfg is not None:
-        anchor_frames = {sw2_bound.get(comp, comp): rec["origin"]
-                         for comp, rec in sw2cfg["links"].items()
-                         if rec.get("origin_name")}
+        for comp, rec in sw2cfg["links"].items():
+            bound = sw2_bound.get(comp, comp)
+            if rec.get("origin_name"):
+                anchor_frames[bound] = rec["origin"]
+                if bound == base.name:
+                    authored_name = rec["origin_name"]
         if anchor_frames:
             print(f"      SW2URDF config: {len(anchor_frames)} authored link "
                   "frame(s) used as anchors")
-    up_axis = str((config or {}).get(
-        "up_axis", "y" if sw2cfg is not None else "z")).lower()
+    if authored_name is None:
+        # The same conventional assembly frames may be present without an
+        # SW2URDF tree, for example when mates determine the joints.
+        for name in ("Origin_global", "base_origin"):
+            coord = next((cs for cs in graph.coordinate_systems if cs.name == name), None)
+            if coord is not None:
+                anchor_frames[base.name] = coord.document_from_frame_matrix()
+                authored_name = coord.name
+                break
+    up_axis = str((config or {}).get("up_axis", "y")).lower()
     if up_axis not in _VALID_UP_AXES:
         raise ValueError(f"up_axis must be 'y' or 'z', got {up_axis!r}")
-    if up_axis == "z":
-        print("      up_axis: z (root frame turned from SolidWorks Y-up to Z-up)")
+    if authored_name is not None:
+        if up_axis == "z":
+            print(f"      WARN: up_axis: z ignored for authored base frame {authored_name!r}")
+        if root_rpy or root_xyz or root_z_offset:
+            print(f"      WARN: root pose offsets ignored for authored base frame {authored_name!r}")
+        up_axis = "y"
     anchors = {}
     joints = build_tree(comps, adjacency, base, directed=directed,
                         root_rpy=root_rpy, root_z_offset=root_z_offset,
                         root_xyz=root_xyz, closures_out=closures_out,
                         anchor_frames=anchor_frames, anchors_out=anchors,
                         up_axis=up_axis)
+
+    mapping = _root_axis_mapping(anchors[base.name])
+    if authored_name is not None:
+        root_frame = f"authored base frame {authored_name!r} (no extra rotation); URDF {mapping}"
+    else:
+        rule = "up_axis: z" if up_axis == "z" else "assembly axes"
+        root_frame = f"URDF {mapping} ({rule})"
+    print(f"      root frame: {root_frame}")
 
     # Named CAD coordinate systems -> frame-only links.  Done here, not with the
     # config ports above, because the pose is expressed in the owning link's
@@ -7329,7 +7348,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        ports=ports,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
-                       lumped_links=lumped, up_axis=up_axis,
+                       lumped_links=lumped, up_axis=up_axis, root_frame=root_frame,
                        configured_components=configured_components)
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --
