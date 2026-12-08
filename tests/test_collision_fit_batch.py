@@ -15,16 +15,16 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def package(tmp_path):
-    trimesh.creation.box(extents=[100, 200, 300]).export(tmp_path / "box.stl")
+    trimesh.creation.box(extents=[0.1, 0.2, 0.3]).export(tmp_path / "box.stl")
     (tmp_path / "urdf").mkdir()
     (tmp_path / "urdf" / "demo.urdf").write_text(
         """<robot name="demo">
           <link name="first"><visual><origin xyz="1 0 0"/>
-            <geometry><mesh filename="box.stl"/></geometry></visual></link>
+            <geometry><mesh filename="../box.stl"/></geometry></visual></link>
           <link name="missing"><visual>
-            <geometry><mesh filename="absent.stl"/></geometry></visual></link>
+            <geometry><mesh filename="../absent.stl"/></geometry></visual></link>
           <link name="second"><visual>
-            <geometry><mesh filename="box.stl"/></geometry></visual></link>
+            <geometry><mesh filename="../box.stl"/></geometry></visual></link>
           <link name="frame"/>
         </robot>""",
         encoding="utf-8",
