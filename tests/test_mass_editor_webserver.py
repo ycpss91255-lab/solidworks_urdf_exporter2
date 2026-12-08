@@ -139,6 +139,28 @@ def test_components_excludes_frame_only_link_from_default_mass_review(server):
     assert _get_json(base, "/api/components")["default_mass_links"] == []
 
 
+def test_default_mass_review_includes_an_automatically_selected_root(server):
+    from sw2robot.editor.webserver import _default_mass_links
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import GraphState
+
+    _base, pkg = server
+    graph_path = str(pkg / "graph.json")
+    graph = GraphState.load(graph_path)
+    graph.components[0].material = None
+    graph.save(graph_path)
+    config = _yaml(pkg)
+    del config["base"]
+    config_path = pkg / "demo.joints.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+    build(str(pkg), config_path=str(config_path))
+
+    urdf_path = "urdf/demo.urdf"
+    root_link = ET.parse(pkg / urdf_path).find("link[@name='base_link']")
+    assert root_link.find("inertial") is not None
+    assert _default_mass_links(str(pkg), urdf_path) == {"base", "guess"}
+
+
 # --------------------------------------------------------------- /api/set_masses
 
 def test_set_masses_sets_urdf_mass_and_resolves_flag(server):

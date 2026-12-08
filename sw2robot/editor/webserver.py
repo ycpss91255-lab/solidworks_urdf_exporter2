@@ -1548,8 +1548,8 @@ def _default_mass_links(pkg_dir, urdf_rel):
     is unset, but the weight it carries is the source's real one, not a
     default.  A sub-assembly link never carries a material of its own -- its
     SolidWorks mass is the sum of its parts' -- so it is judged by those parts
-    (recursively) when their extract is available.  Returns an empty set for a
-    non-CAD / missing package."""
+    (recursively) when their extract is available. Returns an empty set when
+    the CAD graph or built URDF is unavailable or unreadable."""
     if not pkg_dir or not urdf_rel:
         return set()
     gj = os.path.join(pkg_dir, "graph.json")
@@ -1579,6 +1579,11 @@ def _default_mass_links(pkg_dir, urdf_rel):
     except (OSError, ET.ParseError):
         return set()
     inverse = _link_names_inverse(yml_txt, pkg_dir)
+    base = _root_frame_metadata(pkg_dir, urdf_rel).get("base_component")
+    if base:
+        from sw2robot.exporter.model import safe_name
+        root_name = safe_name(cfg.get("root_link_name", "base_link") or base)
+        inverse[root_name] = base
     inertial_links = {inverse.get(link.get("name"), link.get("name"))
                       for link in root.findall("link")
                       if link.find("inertial") is not None}
