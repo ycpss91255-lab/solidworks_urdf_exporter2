@@ -350,6 +350,7 @@ def test_isaac_actuator_readback(tmp_path):
 
 @pytest.mark.parametrize(("entries", "field"), [
     ("l_hip: {mode: velocity, kv_Nms_rad: .nan}", "kv_Nms_rad"),
+    (f"l_hip: {{mode: velocity, kv_Nms_rad: {10 ** 400}}}", "kv_Nms_rad"),
     ("l_hip: {mode: position, kp_Nm_rad: 2}", "kd_Nms_rad"),
     ("r_hip: {mode: effort, effort_limit: 4}", "effort_limit"),
     ("r_hip: {mode: passive, kp_N_m: 1}", "kp_N_m"),
@@ -386,3 +387,21 @@ def test_actuator_profile_effort_and_default_passive(tmp_path):
     right = root.find(".//body/joint[@name='r_hip']")
     assert float(right.attrib["damping"]) == 0.4
     assert float(right.attrib["frictionloss"]) == 0.1
+
+
+def test_actuator_profile_zero_limits_and_mimic(tmp_path):
+    from sw2robot.exporter.actuators import read_actuators
+
+    source, root, profile = _actuator_fixture(tmp_path)
+    left = root.find("joint[@name='l_hip']/limit")
+    left.attrib.update(effort="0", velocity="0")
+    right = root.find("joint[@name='r_hip']")
+    ET.SubElement(right, "mimic", joint="l_hip")
+    with pytest.raises(ValueError, match="r_hip.*non-mimic"):
+        read_actuators(source, "rb", root)
+    profile.write_text('schema_version: "1.0"\nactuators: {}\n', encoding="utf-8")
+    resolved = read_actuators(source, "rb", root)
+    assert set(resolved) == {"l_hip"}
+    assert resolved["l_hip"].mode == "passive"
+    assert resolved["l_hip"].effort is None
+    assert resolved["l_hip"].velocity is None

@@ -562,7 +562,9 @@ def _actuator_controllers(control, base_yaml, profile):
     modes = {"position": [], "velocity": [], "effort": []}
     for joint in control.findall("joint"):
         name = joint.attrib["name"].removeprefix("${prefix}")
-        spec = profile[name]
+        spec = profile.get(name)
+        if spec is None:
+            raise ValueError(f"actuator {name!r}: exported command joint missing from the profile")
         joint.remove(joint.find("command_interface"))
         if spec.mode == "passive":
             continue
@@ -2660,9 +2662,11 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
             root = Path(staging) / pkg
             usd_name = f"{urdf_stem}.usda"
             write_actuated_usd(Path(staging) / urdf_arc, root / usd_name, profile)
-            files.extend((f"{pkg}/{path.relative_to(root).as_posix()}", path.read_bytes())
-                         for path in sorted(root.rglob("*")) if path.is_file()
-                         and (path.name == usd_name or path.relative_to(root).parts[0] == "textures"))
+            input_files = {arc for arc, _ in files}
+            for path in sorted(root.rglob("*")):
+                arc = f"{pkg}/{path.relative_to(root).as_posix()}"
+                if path.is_file() and arc not in input_files:
+                    files.append((arc, path.read_bytes()))
         readme += f"\nOpen `{usd_name}` to use the configured joint drives.\n"
     files.append((f"{pkg}/README.md", readme.encode("utf-8")))
     _write_files(dest_dir, files)

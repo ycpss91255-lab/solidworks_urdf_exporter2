@@ -40,11 +40,18 @@ _MOVABLE = {"revolute", "continuous", "prismatic"}
 
 def _number(entry, joint, key, *, positive=False):
     value = entry[key]
-    if (type(value) not in (int, float) or not isfinite(value)
+    bound = "positive" if positive else "nonnegative"
+    error = f"actuator {joint!r}: {key} must be finite and {bound}"
+    try:
+        if type(value) not in (int, float):
+            raise ValueError(error)
+        value = float(value)
+    except OverflowError as exc:
+        raise ValueError(error) from exc
+    if (not isfinite(value)
             or value < 0 or (positive and value == 0)):
-        bound = "positive" if positive else "nonnegative"
-        raise ValueError(f"actuator {joint!r}: {key} must be finite and {bound}")
-    return float(value)
+        raise ValueError(error)
+    return value
 
 
 def _urdf_number(element, key):
@@ -54,6 +61,11 @@ def _urdf_number(element, key):
 
 
 def _limit(entry, joint, key, hard):
+    # URDF writers commonly use zero for an unspecified effort or speed cap.
+    if hard == 0:
+        hard = None
+    if hard is not None and (not isfinite(hard) or hard < 0):
+        raise ValueError(f"actuator {joint!r}: invalid URDF {key} {hard}")
     if key not in entry:
         return hard
     value = _number(entry, joint, key, positive=True)
@@ -79,6 +91,8 @@ def read_actuators(pkg_dir, robot_name, root):
     joints = {j.get("name"): j for j in root.findall("joint")
               if j.get("type") in _MOVABLE and j.find("mimic") is None}
     for name in entries:
+        if not isinstance(name, str):
+            raise ValueError(f"actuator {name!r}: quote joint names parsed as YAML scalars")
         if name not in joints:
             raise ValueError(f"actuator {name!r}: expected a known movable, non-mimic joint")
     return {name: _resolve(name, joint, entries.get(name, {"mode": "passive"}))

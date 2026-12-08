@@ -596,8 +596,10 @@ is optional and nonnegative. The optional `effort_limit` and
 `velocity_limit` are positive caps in URDF units and can only tighten the
 corresponding hard limits. Use `extras` for application-specific metadata.
 Joint names must be unique and refer to movable, non-mimic joints. With a
-profile, unlisted movable joints are passive. With no profile, the export
-uses its existing defaults.
+profile, unlisted movable joints are passive and per-joint settings take
+precedence over MuJoCo's global actuator, armature and back-EMF defaults.
+With no profile, the export uses its existing defaults. A zero URDF effort
+or velocity value is treated as an unspecified cap.
 
 MuJoCo writes per-joint armature and URDF passive dynamics, with effort
 caps on actuators and velocity caps on velocity targets. ROS 2 uses an
@@ -610,9 +612,8 @@ Configured Isaac export requires `usd-core` and writes an additional
 `.usda` articulation with its drive values. Angular gains are written
 per degree and angular speed caps in degrees per second. The stage is
 Z-up in metres and retains the exported link and joint transforms. Use
-the USDA for the configured drives and armature. The accompanying
-URDF retains the source passive damping and friction for consumers that
-read them.
+the USDA for the configured drives and armature. Passive damping and
+friction are retained in the accompanying URDF.
 
 **Build variants: sub-assemblies as single links.** A robot assembled from
 CAD modules (a servo with its bracket, a leg) is often wanted twice: once with
