@@ -1,3 +1,13 @@
+// From the repository root, with the editor's UI dependencies installed:
+//   python -m sw2robot.editor.webserver tests/e2e/fixtures/joint_endpoints --port 8090 --no-browser
+// In another shell, run from tests/e2e after npm install. Set CHROME_PATH to
+// the Chrome or Chromium executable and CHROME_ARGS to any comma-separated
+// flags required by the environment, such as --no-sandbox in CI.
+//   node verify_joint_endpoints.mjs http://localhost:8090 [screenshot.png]
+// For the ROS control, prepare an urdf_tutorial package with package.xml,
+// meshes/, and only urdf/07-physics.urdf from ros/urdf_tutorial (ros2).
+// Serve that package in place of joint_endpoints, then run:
+//   node verify_joint_endpoints.mjs http://localhost:8090 '' ros
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
@@ -5,10 +15,14 @@ const base = process.argv[2] ?? 'http://localhost:8090';
 const screenshot = process.argv[3];
 const ros = process.argv[4] === 'ros';
 const name = ros ? 'gripper_extension' : 'travel';
+const chrome = process.env.CHROME_PATH;
+if (!chrome) {
+  throw new Error('Set CHROME_PATH to the Chrome or Chromium executable before running this test.');
+}
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME_PATH ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  executablePath: chrome,
   headless: true,
-  args: ['--disable-gpu', ...(process.env.CHROME_ARGS ?? '').split(',').filter(Boolean)],
+  args: ['--disable-gpu', ...(process.env.CHROME_ARGS ?? '').split(',').map(s => s.trim()).filter(Boolean)],
 });
 let failures = 0;
 function check(label, actual, expected) {
@@ -117,6 +131,15 @@ try {
   const playNumber = '#endpoint-play .pval';
   await exact('play', play, 'play', 1, lower, 0);
   if (screenshot) await page.screenshot({path: screenshot});
+
+  for (const modifier of ['altKey', 'ctrlKey', 'metaKey']) {
+    const allowed = await page.$eval(play, (slider, modifier) =>
+      slider.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'ArrowLeft', [modifier]: true, bubbles: true, cancelable: true,
+      })), modifier);
+    check(modifier + ' arrow default allowed', allowed, true);
+    check(modifier + ' arrow leaves joint at zero', (await state(name)).position, 0);
+  }
 
   for (const [label, action] of [
     ['play numeric zero', () => enter(playNumber, '0.0')],

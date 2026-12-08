@@ -320,9 +320,48 @@ jobs:
           # script above ever observes a mid-flip model.
           node verify_shortcuts.mjs http://localhost:8090
 
+          run_joint_endpoints() (
+            fixture=$1
+            shift
+            python -m sw2robot.editor.webserver "$fixture" --port 8091 --no-browser \
+              > joint-endpoints-server.log 2>&1 &
+            server=$!
+            trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+            for i in $(seq 1 60); do
+              if curl -fsS http://localhost:8091/api/info >/dev/null 2>&1; then
+                node verify_joint_endpoints.mjs http://localhost:8091 "$@"
+                exit $?
+              fi
+              kill -0 "$server" 2>/dev/null || break
+              sleep 1
+            done
+            cat joint-endpoints-server.log
+            exit 1
+          )
+
+          run_joint_endpoints fixtures/joint_endpoints
+
+          # Isolate 07-physics.urdf so the editor loads only the control model.
+          ros_ref=050f1e47cfdb2c5f3eb0746bc15c57e6a870faef
+          ros_tmp=$(mktemp -d)
+          trap 'rm -rf "$ros_tmp"' EXIT
+          curl -fsSL "https://codeload.github.com/ros/urdf_tutorial/tar.gz/$ros_ref" \
+            -o "$ros_tmp/tutorial.tar.gz"
+          tar -xzf "$ros_tmp/tutorial.tar.gz" -C "$ros_tmp"
+          ros_source="$ros_tmp/urdf_tutorial-$ros_ref"
+          ros_fixture="$ros_tmp/urdf_tutorial"
+          mkdir -p "$ros_fixture/urdf"
+          cp "$ros_source/urdf/07-physics.urdf" "$ros_fixture/urdf/"
+          cp -a "$ros_source/package.xml" "$ros_source/meshes" "$ros_fixture/"
+          run_joint_endpoints "$ros_fixture" '' ros
+
       - name: Server log (on failure)
         if: failure()
-        run: cat server.log
+        run: |
+          cat server.log
+          if [ -f tests/e2e/joint-endpoints-server.log ]; then
+            cat tests/e2e/joint-endpoints-server.log
+          fi
 
   e2e-urdf:
     name: web e2e -- URDF-input mode (puppeteer)
