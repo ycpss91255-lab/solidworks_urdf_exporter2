@@ -449,6 +449,9 @@ def test_ros2_module_fallback_keeps_joints_in_parent(
           <link name="${{prefix}}another_base"/>
           <link name="${{prefix}}module__base"/>
           <link name="${{prefix}}module__wheel"/>
+          <joint name="${{prefix}}drive" type="continuous">
+            <parent link="${{prefix}}base"/><child link="${{prefix}}another_base"/>
+          </joint>
           <joint name="${{prefix}}module__mount_joint" type="fixed">
             <parent link="${{prefix}}base"/><child link="${{prefix}}module__base"/>
           </joint>

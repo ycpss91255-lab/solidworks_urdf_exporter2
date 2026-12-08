@@ -1416,6 +1416,8 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=()):
     visual-mesh diagonal, capped at 1.0) so RViz triads do not dwarf small parts.
     ``shifts``, when a dict, receives ``{link name: d}`` for every re-centred
     link (its new frame is the old one translated by ``d``, in that frame).
+    ``keep_frames`` preserves authored module attachment frames while still
+    baking visual and collision origins into the meshes on those links.
     Best effort: a link whose mesh cannot be loaded keeps its (zeroed) origin and
     is not re-centred."""
     import numpy as np

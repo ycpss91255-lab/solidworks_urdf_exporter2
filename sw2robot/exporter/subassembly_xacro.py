@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import ntpath
 import os
 import re
@@ -17,6 +18,7 @@ from .sw2urdf_import.payload import parse_sw2urdf_payload
 
 _XACRO = "{http://ros.org/wiki/xacro}"
 _PREFIX = "${prefix}"
+_LOG = logging.getLogger(__name__)
 _RESERVED = {"arg", "attribute", "call", "element", "if", "include",
              "insert_block", "macro", "property", "unless"}
 
@@ -69,6 +71,11 @@ def _joint_link(joint, tag):
     return element.get("link") if element is not None else None
 
 
+def _keep_inline(prefix, reason):
+    _LOG.warning("Keeping subassembly %s inline in the robot xacro: %s",
+                 prefix.removeprefix(_PREFIX), reason)
+
+
 def _module_elements(robot, prefix, calls, annotated_links):
     """Find the emitted instance, using its #18 mount or a parent-owned root."""
     # Generated datum ports use robot-level joint names (dummy_joint_*),
@@ -76,27 +83,33 @@ def _module_elements(robot, prefix, calls, annotated_links):
     joints = [joint for joint in robot.findall("joint")
               if joint.get("name", "").startswith(prefix)
               and (_joint_link(joint, "child") or "").startswith(prefix)]
+    if not joints:
+        # A parent annotation can preempt the entire instance.
+        return None
     names = {_joint_link(joint, "child") for joint in joints}
     boundary = [joint for joint in joints if _joint_link(joint, "parent") not in names]
     if not boundary:
-        return None
+        return _keep_inline(prefix, "no attachment joint found")
     parent = _joint_link(boundary[0], "parent")
-    if not parent or any(_joint_link(joint, "parent") != parent for joint in boundary):
-        return None
+    if not parent:
+        return _keep_inline(prefix, "attachment joint has no parent link")
+    if any(_joint_link(joint, "parent") != parent for joint in boundary):
+        return _keep_inline(prefix, "attachment joints use different parent links")
 
     # A mimic can refer to a joint outside the module. Keep this occurrence
     # in scope of the parent macro so its external reference remains valid.
-    if any(not mimic.get("joint", "").startswith(prefix)
+    joint_names = {joint.get("name") for joint in joints}
+    if any(mimic.get("joint") not in joint_names
            for joint in joints for mimic in joint.findall("mimic")):
-        return None
+        return _keep_inline(prefix, "a mimic joint refers to a joint outside the module")
 
     mount = next((joint for joint in boundary
                   if joint.get("name") == prefix + "mount_joint"), None)
     if mount is not None and len(boundary) != 1:
-        return None
-    if mount is None and not any(joint.find("child").get("link") in annotated_links
+        return _keep_inline(prefix, "the authored mount has multiple attachment joints")
+    if mount is None and not any(_joint_link(joint, "child") in annotated_links
                                  for joint in boundary):
-        return None
+        return _keep_inline(prefix, "no attachment joint matches the annotation")
     # When the parent names the whole instance as its own link, it owns the
     # root and its joint. Export the remaining annotated contents separately.
     elements = [el for el in robot if el in joints
@@ -155,6 +168,7 @@ def split_subassembly_macros(xacro_root, instances, robot_macro, urdf_stem):
     files = []
     for path, prefix, links in instances:
         if counts[prefix] != 1:
+            _keep_inline(prefix, "more than one occurrence has the same sanitized prefix")
             continue
         prefix = _PREFIX + prefix
         module = _module_elements(
