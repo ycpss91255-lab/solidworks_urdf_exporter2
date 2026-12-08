@@ -24,7 +24,7 @@ Variants are configured in joints.yaml and never change the normal build::
         subassemblies:                  # CAD instance name -> mode
           body_servo-1: no_expand       #   no_expand: one link
           arm-1: expand                 #   expand: keep its parts as links
-          gripper-1: auto               #   auto: one link unless it moves inside
+          gripper-1: auto               #   auto: one link unless the export tree has an internal movable joint
         links:                          # variant link name -> settings
           leg_left_1:
             parent: base_link_group     # pick the parent among several
@@ -605,8 +605,11 @@ def variant_spec(config, name, graph=None, known_links=()):
 
 
 # --------------------------------------------------------------- grouping
-def subassembly_rows(graph, spec, config=None):
+def subassembly_rows(graph, spec, model):
     """Which top-level CAD sub-assemblies the variant collapses, and why.
+
+    Auto uses the joints of the expanded export model. A joint across a
+    sub-assembly boundary does not make the sub-assembly itself articulated.
 
     Returns
     -------
@@ -616,12 +619,9 @@ def subassembly_rows(graph, spec, config=None):
         ``movable``, ``mode`` (effective), ``mode_source`` (``saved`` |
         ``default``), ``collapsed`` and ``reason``.
     """
-    from .model import _subgraph_is_movable, observed_turning_pairs
-
-    config = config if isinstance(config, dict) else {}
     subs = getattr(graph, "subassemblies", None) or {}
-    fasteners = (config.get("fastener"), config.get("not_fastener"))
-    turning = observed_turning_pairs(graph, fasteners) if subs else {}
+    movable_joints = [(j.parent, j.child) for j in model.joints
+                      if j.jtype in MOVABLE]
     names = {c.name for c in getattr(graph, "components", None) or []
              if getattr(c, "is_subassembly", False) and c.part_path}
     out = []
@@ -632,17 +632,19 @@ def subassembly_rows(graph, spec, config=None):
         mode = spec.subassemblies.get(c.name)
         source = "saved" if mode else "default"
         mode = mode or spec.default
-        movable = bool(sub and _subgraph_is_movable(
-            sub, subs, turning=turning, part_path=c.part_path,
-            fasteners=fasteners))
+        members = set(subassembly_member_links(model, c.name))
+        movable = any(parent in members and child in members
+                      for parent, child in movable_joints)
         if mode == "no_expand":
             collapsed, reason = True, "one link (no_expand)"
         elif mode == "expand":
             collapsed, reason = False, "expanded (expand)"
         elif movable:
-            collapsed, reason = False, "expanded (auto: moves inside)"
+            collapsed = False
+            reason = "expanded (auto: movable internal joint in the export tree)"
         else:
-            collapsed, reason = True, "one link (auto: rigid inside)"
+            collapsed = True
+            reason = "one link (auto: no movable internal joint in the export tree)"
         out.append({
             "name": c.name, "link_name": c.link_name, "path": c.part_path,
             "children": len(sub.components) if sub else 0,
@@ -943,8 +945,8 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     spec : VariantSpec
         The variant settings.
     config : dict, optional
-        The joint config (fastener rules for ``auto``, the per-link
-        settings checked by :func:`_check_link_settings`).
+        The joint config (per-link settings checked by
+        :func:`_check_link_settings`).
     normal_model : callable, optional
         Returns the normal build's RobotModel; called only when a per-link
         setting matches no link of ``model``.  Default: the normal build of
@@ -957,7 +959,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         ``plan.issues`` so an editor can show them.  Malformed names in the
         settings are issues too.
     """
-    rows = subassembly_rows(graph, spec, config)
+    rows = subassembly_rows(graph, spec, model)
     links = [c.link_name for c in model.components]
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}
