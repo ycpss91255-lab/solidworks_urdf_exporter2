@@ -131,9 +131,13 @@ def test_reusable_workflow_wires_caller_credentials_and_checkouts():
     assert interface["secrets"].keys() == job["secrets"].keys()
     steps = reusable["jobs"]["sync"]["steps"]
     token = next(step for step in steps if step.get("id") == "sync-token")
-    assert token["with"]["permission-workflows"] == "write"
-    assert "owner" not in token["with"]
-    assert "repositories" not in token["with"]
+    assert token["with"]["owner"] == "${{ github.repository_owner }}"
+    assert token["with"]["repositories"] == "${{ github.event.repository.name }}"
+    assert {key: value for key, value in token["with"].items() if key.startswith("permission-")} == {
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+        "permission-workflows": "write",
+    }
     source, target = [step["with"] for step in steps if "actions/checkout@" in step.get("uses", "")]
     assert source["repository"] == "${{ job.workflow_repository }}"
     assert source["ref"] == "${{ job.workflow_sha }}"
