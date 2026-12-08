@@ -6149,7 +6149,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 R_new = M_new[:3, :3]
                 xyz_new = R_new.T @ M_new[:3, 3]
                 _, rpy_new = matrix_to_xyz_rpy(M_new)
-                fmt = lambda v: "[" + ", ".join(f"{x:.6g}" for x in v) + "]"
+                fmt = lambda v: "[" + ", ".join(f"{x:.12g}" for x in v) + "]"
                 for key, val in (("root_rpy", fmt(rpy_new)),
                                  ("root_xyz", fmt(xyz_new))):
                     if re.search(r"(?m)^" + key + r":", txt):
