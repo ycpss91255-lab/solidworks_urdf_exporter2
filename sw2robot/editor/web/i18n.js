@@ -143,7 +143,7 @@
     'subasm.collapsedTag': { en: 'collapsed', ja: '畳み込み' },
     'subasm.parentChoicesTitle': { en: 'Attach parent choices',
                                    ja: '接続先parent候補' },
-    'subasm.parentAuto': { en: 'auto', ja: 'auto' },
+    'subasm.parentAuto': { en: 'auto', ja: '自動 (auto)' },
     'subasm.parentUnavailable': {
       en: 'saved choice is unavailable', ja: '保存済みの選択を利用できません' },
     'subasm.parentSetOk': { en: a => `${a.name}: attach parent ${a.parent} ✓`,
@@ -182,7 +182,7 @@
     'subasm.driverJointChoicesHelp': {
       en: 'Choose the expanded joint that becomes the joint into each variant link. When a link is only screwed on, the movable joint inside the parent that drives the mount is used, and the parts it moves join the link.',
       ja: '各variant linkへのjointになる全展開側のjointを選びます。固定で取り付けられているだけの場合は、親の中で取り付け部を動かす可動jointが使われ、それが動かす部品はlink側に入ります。' },
-    'subasm.driverJointAuto': { en: 'auto', ja: 'auto' },
+    'subasm.driverJointAuto': { en: 'auto', ja: '自動 (auto)' },
     'subasm.driverJointAmbiguous': {
       en: 'Ambiguous: choose a boundary joint',
       ja: '候補が曖昧です: 境界jointを選択してください' },
@@ -230,7 +230,7 @@
     'subasm.typeUpper': { en: 'upper', ja: 'upper' },
     'subasm.cycleBreakChoicesTitle': { en: 'Cycle break joints',
                                        ja: 'cycle解消joint' },
-    'subasm.cycleBreakAuto': { en: 'auto', ja: 'auto' },
+    'subasm.cycleBreakAuto': { en: 'auto', ja: '自動 (auto)' },
     'subasm.details': { en: 'details', ja: '詳細' },
     'subasm.cycleBreakStale': {
       en: 'saved drop is not on an active cycle; reset to auto if no longer needed',
@@ -244,9 +244,13 @@
     'subasm.backSubasm': { en: '← sub-assemblies', ja: '← サブアセンブリ' },
     'subasm.stateExpanded': { en: 'expanded', ja: '展開' },
     'subasm.stateKept': { en: 'kept as one link', ja: '1リンク保持' },
-    'subasm.overrideAuto': { en: 'auto', ja: 'auto' },
-    'subasm.overrideExpand': { en: 'expand', ja: 'expand' },
-    'subasm.overrideNoExpand': { en: 'no_expand', ja: 'no_expand' },
+    'subasm.overrideAuto': { en: 'auto', ja: '自動 (auto)' },
+    'subasm.overrideExpand': { en: 'expand', ja: '展開 (expand)' },
+    'subasm.overrideNoExpand': { en: 'no_expand', ja: '展開しない (no_expand)' },
+    'jointType.fixed': { en: 'fixed', ja: '固定 (fixed)' },
+    'jointType.revolute': { en: 'revolute', ja: '回転 (revolute)' },
+    'jointType.continuous': { en: 'continuous', ja: '連続回転 (continuous)' },
+    'jointType.prismatic': { en: 'prismatic', ja: '直動 (prismatic)' },
     'subasm.modeDefault': { en: 'default', ja: '初期値' },
     'subasm.setOk': { en: a => `${a.name}: ${a.mode} ✓`,
                       ja: a => `${a.name}: ${a.mode} ✓` },
