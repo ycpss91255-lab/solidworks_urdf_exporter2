@@ -332,6 +332,11 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     if limit_joints:
         _say(f"found {len(limit_joints)} limit-mate joint(s)")
 
+    # Capture occurrence appearance in the parent display state before the
+    # subgraph walk switches referenced document configurations.
+    deep_colors = {}
+    deep_worlds, hidden = capture_deep_worlds(doc, colors_out=deep_colors)
+
     _say("reading sub-assembly internals ...")
     subassembly_coordinate_systems = {}
     subassembly_reference_axes = {}
@@ -357,8 +362,6 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     # from the wrong child density -- both need the fix, from the same plans.
     print_mirror_report(
         apply_mirror_mass_inheritance(sw.app, comps, subgraphs))
-
-    deep_worlds, hidden = capture_deep_worlds(doc)
 
     by_path = {}
     n = export_meshes(
@@ -412,6 +415,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     graph = to_graph_state(comps, adjacency, ground, robot_name,
                            assembly_path, assembly_mesh=whole_rel,
                            subassemblies=subgraphs, deep_worlds=deep_worlds,
+                           deep_colors=deep_colors,
                            hidden=hidden, limit_joints=limit_joints,
                            coordinate_systems=coordinate_systems,
                            reference_axes=reference_axes,
