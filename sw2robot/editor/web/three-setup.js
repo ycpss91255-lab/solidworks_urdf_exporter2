@@ -3,7 +3,7 @@
 // that reads THREE at evaluation time is guaranteed to see it filled in.
 // The top-level await makes every importer async -- which the whole block
 // already was.
-export let THREE, GLTFLoader, STLLoader, OBJLoader, mergeGeometries,
+export let THREE, GLTFLoader, STLLoader, OBJLoader, MTLLoader, mergeGeometries,
     TransformControls;
 let ColladaLoader;
 
@@ -23,6 +23,7 @@ try {
   ({ ColladaLoader } =
       await import('three/examples/jsm/loaders/ColladaLoader.js'));
   ({ OBJLoader } = await import('three/examples/jsm/loaders/OBJLoader.js'));
+  ({ MTLLoader } = await import('three/examples/jsm/loaders/MTLLoader.js'));
   ({ mergeGeometries } =
       await import('three/examples/jsm/utils/BufferGeometryUtils.js'));
   ({ TransformControls } =
