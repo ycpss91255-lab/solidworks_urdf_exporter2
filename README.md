@@ -253,9 +253,12 @@ Everything below edits the package server-side and rebuilds the URDF in place
 - **Root frame** — rotate the root about its current axes or type exact numbers;
   or click a face to **align the root** to it (origin = face center). Written as
   `root_rpy` / `root_xyz` in `joints.yaml`.
-  Set `up_axis: y` to keep the CAD frame before these offsets, or use the default
-  `up_axis: z` to turn SolidWorks Y-up into URDF Z-up (SW2URDF configs default
-  to `y` to preserve their authored frames).
+  `up_axis: z` applies a −90° rotation about the base frame's local X before
+  `root_rpy` and `root_xyz`. This is the default without an SW2URDF config
+  and converts a Y-up base frame to Z-up. With an SW2URDF config, the rotation
+  is applied on top of the authored base frame when present. Use `up_axis: y`
+  (the SW2URDF default) to skip the rotation when the authored +Z already
+  points up in the assembly.
 - **⊕ Port (end-coords)** — click a face to drop a named, coordinate-only link
   there with **+Z = the face normal**, then nudge it with the gizmo
   (`g` move / `r` rotate) and **Place**. Handy for end-effector, sensor, or

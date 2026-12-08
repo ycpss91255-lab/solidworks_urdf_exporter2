@@ -4763,10 +4763,10 @@ def _root_anchor(base, anchor_frames, up_axis, root_rpy, root_xyz, root_z_offset
     replaces the component frame verbatim, including position and orientation,
     before any root adjustments.
 
-    Setting up_axis to "z" turns the frame Z-up, and root_rpy applies a
-    further rotation. The editor's click-to-align uses root_xyz for the full
-    origin shift in that re-oriented frame. root_z_offset then slides the
-    origin along the re-oriented +Z, for example onto a connector face.
+    Setting up_axis to "z" applies Rx(-90 deg) in the selected frame, and
+    root_rpy applies a further rotation. The editor's click-to-align uses
+    root_xyz for the full origin shift in that re-oriented frame. root_z_offset
+    then slides the origin along the re-oriented +Z, for example onto a connector face.
     """
     anchor = np.asarray(anchor_frames.get(base.name, base.world), float).copy()
     if up_axis == "z":
@@ -7234,8 +7234,20 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         "up_axis", "y" if sw2cfg is not None else "z")).lower()
     if up_axis not in _VALID_UP_AXES:
         raise ValueError(f"up_axis must be 'y' or 'z', got {up_axis!r}")
-    if up_axis == "z":
-        print("      up_axis: z (root frame turned from SolidWorks Y-up to Z-up)")
+    authored_base = (anchor_frames or {}).get(base.name)
+    if authored_base is not None:
+        if up_axis == "z":
+            print("      up_axis: z (applied Rx(-90 deg) to the authored base frame "
+                  "before root_rpy)")
+            if np.isclose(authored_base[1, 2], 1.0, rtol=0, atol=1e-6):
+                print("      WARN: up_axis: z rotates an already Z-up authored base frame "
+                      "(its +Z aligns with assembly +Y). Use up_axis: y to keep "
+                      "the authored orientation before root_rpy.")
+        else:
+            print("      up_axis: y (kept the authored base frame before root_rpy)")
+    elif up_axis == "z":
+        print("      up_axis: z (applied Rx(-90 deg) to the base component frame "
+              "before root_rpy)")
     anchors = {}
     joints = build_tree(comps, adjacency, base, directed=directed,
                         root_rpy=root_rpy, root_z_offset=root_z_offset,
