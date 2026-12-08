@@ -4,8 +4,8 @@
   // paths) and are resolved server-side; we only translate UI chrome. --------
   const I18N = {
     // boot / module load
-    'boot.pageLoaded': { en: 'page loaded; importing three.js + urdf-loader from unpkg.com …',
-                         ja: 'ページを読み込みました。three.js + urdf-loader を unpkg.com から取得中 …' },
+    'boot.pageLoaded': { en: 'page loaded; loading bundled three.js + urdf-loader …',
+                         ja: 'ページを読み込みました。同梱の three.js + urdf-loader を読み込み中 …' },
     'boot.jsError': { en: a => `JS error: ${a.msg} (${a.file}:${a.line})`,
                       ja: a => `JSエラー: ${a.msg} (${a.file}:${a.line})` },
     'boot.promiseRejected': { en: a => `promise rejected: ${a.reason}`,
@@ -31,9 +31,9 @@
     'ver.latest': { en: 'up to date — click to re-check', ja: '最新です — クリックで再確認' },
     'ver.update': { en: a => `update available: ${a.v}`, ja: a => `更新あり: ${a.v}` },
     'load.ok': { en: 'three.js + urdf-loader loaded ✓', ja: 'three.js + urdf-loader を読み込みました ✓' },
-    'load.fail': { en: a => `CDN import failed: ${a.e}`, ja: a => `CDN の読み込みに失敗: ${a.e}` },
-    'load.failHint': { en: '→ check internet access / proxy for unpkg.com, then reload',
-                       ja: '→ unpkg.com へのインターネット接続/プロキシを確認してリロードしてください' },
+    'load.fail': { en: a => `Viewer module import failed: ${a.e}`, ja: a => `ビューアーモジュールの読み込みに失敗: ${a.e}` },
+    'load.failHint': { en: '→ reload the editor; if the problem persists, reinstall sw2robot',
+                       ja: '→ エディターを再読み込みしてください。問題が続く場合は sw2robot を再インストールしてください' },
     // common
     'common.close': { en: 'close', ja: '閉じる' },
     'common.cancel': { en: 'cancel', ja: 'キャンセル' },
@@ -143,7 +143,7 @@
     'subasm.collapsedTag': { en: 'collapsed', ja: '畳み込み' },
     'subasm.parentChoicesTitle': { en: 'Attach parent choices',
                                    ja: '接続先parent候補' },
-    'subasm.parentAuto': { en: 'auto', ja: 'auto' },
+    'subasm.parentAuto': { en: 'auto', ja: '自動 (auto)' },
     'subasm.parentUnavailable': {
       en: 'saved choice is unavailable', ja: '保存済みの選択を利用できません' },
     'subasm.parentSetOk': { en: a => `${a.name}: attach parent ${a.parent} ✓`,
@@ -182,7 +182,7 @@
     'subasm.driverJointChoicesHelp': {
       en: 'Choose the expanded joint that becomes the joint into each variant link. When a link is only screwed on, the movable joint inside the parent that drives the mount is used, and the parts it moves join the link.',
       ja: '各variant linkへのjointになる全展開側のjointを選びます。固定で取り付けられているだけの場合は、親の中で取り付け部を動かす可動jointが使われ、それが動かす部品はlink側に入ります。' },
-    'subasm.driverJointAuto': { en: 'auto', ja: 'auto' },
+    'subasm.driverJointAuto': { en: 'auto', ja: '自動 (auto)' },
     'subasm.driverJointAmbiguous': {
       en: 'Ambiguous: choose a boundary joint',
       ja: '候補が曖昧です: 境界jointを選択してください' },
@@ -230,7 +230,7 @@
     'subasm.typeUpper': { en: 'upper', ja: 'upper' },
     'subasm.cycleBreakChoicesTitle': { en: 'Cycle break joints',
                                        ja: 'cycle解消joint' },
-    'subasm.cycleBreakAuto': { en: 'auto', ja: 'auto' },
+    'subasm.cycleBreakAuto': { en: 'auto', ja: '自動 (auto)' },
     'subasm.details': { en: 'details', ja: '詳細' },
     'subasm.cycleBreakStale': {
       en: 'saved drop is not on an active cycle; reset to auto if no longer needed',
@@ -244,9 +244,13 @@
     'subasm.backSubasm': { en: '← sub-assemblies', ja: '← サブアセンブリ' },
     'subasm.stateExpanded': { en: 'expanded', ja: '展開' },
     'subasm.stateKept': { en: 'kept as one link', ja: '1リンク保持' },
-    'subasm.overrideAuto': { en: 'auto', ja: 'auto' },
-    'subasm.overrideExpand': { en: 'expand', ja: 'expand' },
-    'subasm.overrideNoExpand': { en: 'no_expand', ja: 'no_expand' },
+    'subasm.overrideAuto': { en: 'auto', ja: '自動 (auto)' },
+    'subasm.overrideExpand': { en: 'expand', ja: '展開 (expand)' },
+    'subasm.overrideNoExpand': { en: 'no_expand', ja: '展開しない (no_expand)' },
+    'jointType.fixed': { en: 'fixed', ja: '固定 (fixed)' },
+    'jointType.revolute': { en: 'revolute', ja: '回転 (revolute)' },
+    'jointType.continuous': { en: 'continuous', ja: '連続回転 (continuous)' },
+    'jointType.prismatic': { en: 'prismatic', ja: '直動 (prismatic)' },
     'subasm.modeDefault': { en: 'default', ja: '初期値' },
     'subasm.setOk': { en: a => `${a.name}: ${a.mode} ✓`,
                       ja: a => `${a.name}: ${a.mode} ✓` },

@@ -18,8 +18,7 @@ check keeps the shading readable: a face turned 60 degrees from the camera
 must be clearly darker than the head-on face, and not black.
 
 The test needs a Chromium build (CHROME_PATH, or Chrome/Edge/Chromium found on
-the machine), the ``websockets`` package and network access to unpkg.com (the
-viewer loads three.js from there); it is skipped when any of them is missing.
+the machine) and the ``websockets`` package. It is skipped when either is missing.
 """
 
 import asyncio
@@ -218,11 +217,6 @@ def _load_viewer(tmp_path_factory):
     if not browser:
         pytest.skip("no Chrome/Chromium/Edge found (set CHROME_PATH)")
     pytest.importorskip("websockets")
-    try:
-        urllib.request.urlopen("https://unpkg.com/three@0.160.0/package.json", timeout=10)
-    except Exception:
-        pytest.skip("unpkg.com not reachable (the viewer loads three.js from it)")
-
     from sw2robot.editor import webserver
 
     def load(name, write_package, read_page):

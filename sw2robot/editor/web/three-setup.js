@@ -1,5 +1,5 @@
 // ---- three.js + the loaders + the urdf-manipulator element --------------
-// A LEAF module: it imports nothing (only the CDN packages), so every module
+// A LEAF module: it imports only the bundled libraries, so every module
 // that reads THREE at evaluation time is guaranteed to see it filled in.
 // The top-level await makes every importer async -- which the whole block
 // already was.
@@ -29,7 +29,7 @@ try {
   ({ TransformControls } =
       await import('three/examples/jsm/controls/TransformControls.js'));
   const { default: URDFManipulator } = await import(
-    'https://unpkg.com/urdf-loader@0.12.7/src/urdf-manipulator-element.js');
+    'urdf-loader/manipulator');
   log(t('load.ok'), 'ok');
   customElements.define('urdf-manipulator', URDFManipulator);
 } catch (e) {

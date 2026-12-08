@@ -99,9 +99,9 @@ const JTYPES = ['revolute', 'continuous', 'prismatic', 'fixed'];
 // the type dropdowns also offer "mass-only": a fixed joint whose child link
 // keeps its weight but drops its geometry (value 'mass_only', shown 'mass-only')
 const JTYPES_SEL = [...JTYPES, 'mass_only'];
-const typeLabel = t => (t === 'mass_only' ? 'mass-only' : t);
-export function typeOptionsHtml(cur) { return JTYPES_SEL.map(t =>
-  `<option value="${t}" ${t === cur ? 'selected' : ''}>${typeLabel(t)}</option>`)
+const typeLabel = type => (type === 'mass_only' ? 'mass-only' : t(`jointType.${type}`));
+export function typeOptionsHtml(cur) { return JTYPES_SEL.map(type =>
+  `<option value="${type}" ${type === cur ? 'selected' : ''}>${typeLabel(type)}</option>`)
   .join(''); }
 
 export function _jointUnit(jtype) {

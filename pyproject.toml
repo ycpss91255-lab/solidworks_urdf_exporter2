@@ -117,6 +117,7 @@ step = [
 test = [
     "catkin_pkg",
     "pytest",
+    "xacro>=2.1.1",
     # `pytest -n auto` in CI: the suite is ~1100 independent tests
     "pytest-xdist",
     "packaging",

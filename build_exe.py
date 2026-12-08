@@ -242,7 +242,7 @@ def main() -> int:
         "--windowed" if windowed else "--console",
         "--paths", ROOT,                       # so `sw2robot` imports at build
         # bundle the editor page at the path WEB_DIR expects (HERE/web).
-        # The whole directory, so style.css rides along with index.html.
+        # Include the whole tree, including vendored modules and their licenses.
         "--add-data", f"{web}{os.pathsep}sw2robot/editor/web",
         # grab lazily / dynamically imported package code
         "--collect-submodules", "sw2robot",
