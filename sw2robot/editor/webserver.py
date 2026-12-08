@@ -838,12 +838,16 @@ def _um_rename(state, kind, old, new):
 
 def _root_frame_metadata(pkg_dir, urdf_rel):
     """Read the mapping recorded by the build that produced this URDF."""
+    from sw2robot.exporter.export import ROOT_FRAME_FILE
+
     try:
-        with open(os.path.join(pkg_dir, urdf_rel) + ".root-frame.json", encoding="utf-8") as f:
+        with open(os.path.join(pkg_dir, ROOT_FRAME_FILE), encoding="utf-8") as f:
             metadata = json.load(f)
     except (OSError, ValueError):
         return {}
-    return metadata if isinstance(metadata, dict) else {}
+    if isinstance(metadata, dict) and metadata.get("urdf") == os.path.basename(urdf_rel):
+        return metadata
+    return {}
 
 
 def _read_root_pose(txt):

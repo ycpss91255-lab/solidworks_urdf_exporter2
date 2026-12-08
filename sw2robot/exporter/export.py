@@ -64,6 +64,7 @@ from .swcom import (
 from .urdf_writer import write_ros_package, write_urdf
 
 GRAPH_FILE = "graph.json"
+ROOT_FRAME_FILE = "root_frame.json"
 
 
 def configuration_names(cad_path, sw=None, visible=False):
@@ -770,7 +771,7 @@ def world_link_kwargs(graph, config, world_link=None):
     return out
 
 
-def _write_root_frame_metadata(urdf_path, model, world_options):
+def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
     """Record the applied root rule alongside the URDF for the editor."""
     import numpy as np
 
@@ -790,8 +791,9 @@ def _write_root_frame_metadata(urdf_path, model, world_options):
             up_axis = "y"
         editable = False
         print(f"      exported root frame: {mapping}")
-    with open(urdf_path + ".root-frame.json", "w", encoding="utf-8") as stream:
-        json.dump({"mapping": mapping, "editable": editable, "up_axis": up_axis}, stream)
+    with open(os.path.join(pkg_dir, ROOT_FRAME_FILE), "w", encoding="utf-8") as stream:
+        json.dump({"urdf": os.path.basename(urdf_path), "mapping": mapping,
+                   "editable": editable, "up_axis": up_axis}, stream)
 
 
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
@@ -888,7 +890,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
     # selectable in the editor tree; only the exported package folds it away.
     mass_only_links = write_urdf(model, urdf_path, **urdf_kwargs)
-    _write_root_frame_metadata(urdf_path, model, urdf_kwargs)
+    _write_root_frame_metadata(pkg_dir, urdf_path, model, urdf_kwargs)
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
     # Surface parts that resolved + got a mesh but whose geometry never makes it
