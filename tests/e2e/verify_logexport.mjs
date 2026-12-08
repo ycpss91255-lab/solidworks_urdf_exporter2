@@ -28,8 +28,54 @@ page.on('pageerror', e => errs.push(e.message.split('\n')[0]));
 
 // route downloads to a temp dir so we can assert the files land
 const dlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sw2log-'));
-const client = await page.target().createCDPSession();
-await client.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: dlDir });
+const client = await browser.target().createCDPSession();
+await client.send('Browser.setDownloadBehavior', {
+  behavior: 'allow', downloadPath: dlDir, eventsEnabled: true,
+});
+
+// Listen before the click so even a download that completes immediately is observed.
+async function clickForDownload(extension, click) {
+  const suffix = `-actions.${extension}`;
+  const suggestedNames = [];
+  let matchingDownload;
+  let finish;
+  const result = new Promise(resolve => { finish = resolve; });
+  const began = event => {
+    suggestedNames.push(event.suggestedFilename);
+    if (event.suggestedFilename.endsWith(suffix)) matchingDownload = event;
+  };
+  const progressed = event => {
+    if (event.guid !== matchingDownload?.guid) return;
+    const name = matchingDownload.suggestedFilename;
+    if (event.state === 'completed') {
+      const file = event.filePath ?? path.join(dlDir, name);
+      finish({ file, detail: name });
+    } else if (event.state === 'canceled') {
+      finish({ detail: `${name} was canceled` });
+    }
+  };
+
+  client.on('Browser.downloadWillBegin', began);
+  client.on('Browser.downloadProgress', progressed);
+  const timer = setTimeout(() => {
+    const detail = matchingDownload
+      ? `${matchingDownload.suggestedFilename} started but did not complete`
+      : `suggested filenames: ${suggestedNames.join(', ') || '(none)'}`;
+    finish({ detail: `timed out waiting for ${suffix}; ${detail}` });
+  }, 10000);
+
+  try {
+    await click();
+    const { file, detail } = await result;
+    const landed = !!file && fs.existsSync(file);
+    check(`download: a .${extension} file landed`, landed, detail);
+    return landed ? file : undefined;
+  } finally {
+    clearTimeout(timer);
+    client.off('Browser.downloadWillBegin', began);
+    client.off('Browser.downloadProgress', progressed);
+  }
+}
 
 await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
 await page.waitForFunction(() => window.sw2robot, { timeout: 60000 });
@@ -67,20 +113,17 @@ if (shouldDelayJson) {
 }
 
 // ⤓ click -> .txt, shift+click -> .json
-await page.click('#savelog');
-await sleep(400);
-await page.keyboard.down('Shift');
-await page.click('#savelog');
-await page.keyboard.up('Shift');
-await sleep(400);
-const files = fs.readdirSync(dlDir).filter(f => !f.endsWith('.crdownload'));
-check('download: a .txt file landed', files.some(f => f.endsWith('-actions.txt')),
-      files.join(', '));
-check('download: a .json file landed', files.some(f => f.endsWith('-actions.json')),
-      files.join(', '));
-const jf = files.find(f => f.endsWith('.json'));
+await clickForDownload('txt', () => page.click('#savelog'));
+const jf = await clickForDownload('json', async () => {
+  await page.keyboard.down('Shift');
+  try {
+    await page.click('#savelog');
+  } finally {
+    await page.keyboard.up('Shift');
+  }
+});
 if (jf) {
-  const parsed = JSON.parse(fs.readFileSync(path.join(dlDir, jf), 'utf8'));
+  const parsed = JSON.parse(fs.readFileSync(jf, 'utf8'));
   check('download: .json is the raw oplog array', Array.isArray(parsed)
         && parsed.some(o => o.op === 'select'), `entries=${parsed.length}`);
 }
