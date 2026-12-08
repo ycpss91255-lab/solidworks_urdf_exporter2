@@ -34,6 +34,10 @@ primitives (``uncovered``) and how far the primitives reach outside the mesh
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
 import numpy as np
 
 from .collision import BOX, CAPSULE, CYLINDER, SPHERE, Primitive
@@ -595,3 +599,115 @@ def fit_report(mesh, prims):
         overreach = float(max(0.0, -signed.min()))
     return {"uncovered": uncovered, "overreach": overreach,
             "count": len(prims)}
+
+
+# ------------------------------------------------------------ package fits
+@dataclass
+class BatchFitReport:
+    """Fitted link names and reasons keyed by skipped or failed link name."""
+
+    fitted: tuple[str, ...]
+    skipped: dict[str, str]
+    failed: dict[str, str]
+
+
+def fit_package_collisions(package, method="auto") -> BatchFitReport:
+    """Fit one primitive per visual-mesh link and save the joint config.
+
+    Pass an exported package directory or its built URDF path. Successful
+    fits replace the corresponding collision entries. Meshless links and
+    failed fits keep their entries. This writes the config once without
+    rebuilding the URDF. Package or config errors are raised to the caller.
+    """
+    from sw2robot.editor.webserver import (
+        _collision_block_yaml,
+        _link_names_inverse,
+        _resolve_package,
+        _set_top_level_block,
+        _yaml_config,
+    )
+
+    from .collision import COLLISION_KEY, parse_link_collision
+    from .ros_export import _atomic_write
+
+    if method not in SINGLE_PRIMITIVE_METHODS:
+        raise FitError(f"unknown fit method {method!r}; choose from "
+                       f"{', '.join(SINGLE_PRIMITIVE_METHODS)}")
+
+    pkg_dir, urdf_rel = _resolve_package(package)
+    urdf = Path(pkg_dir, urdf_rel)
+    root = ET.parse(urdf).getroot()
+    if root.tag != "robot":
+        raise FitError(f"expected a URDF robot in {urdf}")
+    config_path = Path(pkg_dir, urdf.stem + ".joints.yaml")
+    generic_path = Path(pkg_dir, "joints.yaml")
+    if not config_path.exists() and generic_path.exists():
+        config_path = generic_path
+    original = config_path.read_bytes() if config_path.exists() else None
+    before = original.decode("utf-8-sig") if original is not None else ""
+    config = _yaml_config(before)
+    collisions = config.get(COLLISION_KEY)
+    if collisions is None:
+        collisions = {}
+    if not isinstance(collisions, dict):
+        raise FitError(f"{COLLISION_KEY} must be a mapping in {config_path}")
+    entries = collisions.copy()
+    names = _link_names_inverse(before, pkg_dir)
+
+    fitted, skipped, failed = [], {}, {}
+    for link in root.findall("link"):
+        name = link.get("name")
+        if not name:
+            raise FitError(f"unnamed link in {urdf}")
+        if link.find("visual/geometry/mesh") is None:
+            skipped[name] = "no visual mesh"
+            continue
+        key = names.get(name, name)
+        try:
+            mesh = link_mesh(root, pkg_dir, name)
+            primitive = fit_single_primitive(mesh, method)
+            entry = {"primitives": [primitive.to_config()]}
+            entries[key] = parse_link_collision(entry, f"{COLLISION_KEY}.{key}").to_config()
+        except Exception as exc:
+            # Mesh loaders and fit backends can raise their own exceptions.
+            failed[name] = str(exc) or type(exc).__name__
+        else:
+            fitted.append(name)
+
+    if entries != collisions:
+        after = _set_top_level_block(before, COLLISION_KEY, _collision_block_yaml(entries))
+        if _yaml_config(after) != {**config, COLLISION_KEY: entries}:
+            raise FitError(f"could not safely update {COLLISION_KEY} in {config_path}")
+        current = config_path.read_bytes() if config_path.exists() else None
+        if current != original:
+            raise FitError(f"{config_path} changed during fitting; retry the batch")
+        encoding = "utf-8-sig" if original and original.startswith(b"\xef\xbb\xbf") else "utf-8"
+        _atomic_write(config_path, after.encode(encoding))
+    return BatchFitReport(tuple(fitted), skipped, failed)
+
+
+def main(argv=None):
+    import argparse
+    import sys
+    parser = argparse.ArgumentParser(
+        description="Fit collision primitives and write the package's joints.yaml.",
+        epilog="Existing collision entries for successfully fitted links are replaced.",
+    )
+    parser.add_argument("--package", required=True, help="exported package directory or URDF")
+    parser.add_argument("--method", choices=SINGLE_PRIMITIVE_METHODS, default="auto")
+    args = parser.parse_args(argv)
+    try:
+        report = fit_package_collisions(args.package, args.method)
+    except (OSError, ValueError, ET.ParseError) as exc:
+        parser.exit(2, f"{parser.prog}: {exc}\n")
+    for name in report.fitted:
+        print(f"Fitted: {name}")
+    for name, reason in report.skipped.items():
+        print(f"Skipped: {name}: {reason}")
+    for name, reason in report.failed.items():
+        print(f"Failed: {name}: {reason}", file=sys.stderr)
+    return int(bool(report.failed))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
