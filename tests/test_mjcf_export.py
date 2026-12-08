@@ -234,3 +234,33 @@ def test_package_and_model_names_reject_path_separators(tmp_path):
     for bad in ("a/b", "a\\b"):
         with pytest.raises(ValueError):
             mjcf_model_stem("robot", bad)
+
+def test_per_joint_actuator_readback(tmp_path):
+    from pathlib import Path
+
+    from sw2robot.exporter.mjcf_export import write_mjcf_package
+
+    source = Path(_make_legged_pkg(tmp_path / "src"))
+    (source / "rb.actuators.yaml").write_text(
+        'schema_version: "1.0"\n'
+        'actuators:\n'
+        '  l_hip:\n'
+        '    mode: position\n'
+        '    kp_Nm_rad: 37\n'
+        '    kd_Nms_rad: 2\n'
+        '    armature_kgm2: 0.015\n'
+        '    effort_limit: 2\n'
+        '  r_hip:\n'
+        '    mode: velocity\n'
+        '    kv_Nms_rad: 4\n',
+        encoding="utf-8",
+    )
+    out = Path(write_mjcf_package(source, "rb", tmp_path / "out"))
+    root = ET.parse(out / "mjcf" / "rb.xml").getroot()
+    left = root.find("./actuator/position[@joint='l_hip']")
+    right = root.find("./actuator/velocity[@joint='r_hip']")
+    assert left is not None and float(left.attrib["kp"]) == 37
+    assert float(left.attrib["kv"]) == 2
+    assert [float(value) for value in left.attrib["forcerange"].split()] == [-2, 2]
+    assert right is not None and float(right.attrib["kv"]) == 4
+    assert float(root.find(".//body/joint[@name='l_hip']").attrib["armature"]) == 0.015
