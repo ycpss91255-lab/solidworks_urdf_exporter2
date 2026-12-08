@@ -37,6 +37,7 @@ from .mesh import (
 )
 from .mirror import apply_mirror_mass_inheritance, print_mirror_report
 from .model import (
+    _SCOPED_FRAME_REF,
     build_model,
     capture_deep_worlds,
     extract_coordinate_systems,
@@ -48,6 +49,7 @@ from .model import (
     extract_reference_geometry,
     extract_subgraphs,
     extract_sw2urdf_attribute,
+    resolve_cad_frame,
     resolve_sw2urdf_pids,
     safe_name,
     to_graph_state,
@@ -768,30 +770,34 @@ def world_link_kwargs(graph, config, world_link=None):
     the joint config's ``world_link:``, else off.  Whether the model is
     welded to the CAD origin is a property of the model (a fixture: yes; a
     mobile robot: no), not of the output format, so --isaac does not imply
-    it.  A NAME instead of true roots the URDF at a link of that name,
-    placed at the assembly coordinate system of that name (a mobile robot's
-    base_footprint).  The build and the editor's variant preview both take
-    their root from here, so the two agree.
+    it. A frame reference supplies the root's entire pose. It accepts the
+    same assembly and component coordinate systems as ``frames:``. The build
+    and the editor's variant preview both take their root from here.
 
     Raises
     ------
     ValueError
-        When the name is no coordinate system of the top assembly.
+        When the coordinate system reference cannot be resolved.
     """
+    config = config if isinstance(config, dict) else {}
     if world_link is None:
-        world_link = (config.get("world_link") if isinstance(config, dict)
-                      and config.get("world_link") is not None else False)
+        world_link = config.get("world_link")
     out = {"world_link": bool(world_link)}
     if isinstance(world_link, str):
-        frame = next((cs for cs in graph.coordinate_systems or []
-                      if cs.name == world_link), None)
+        ref = world_link.strip()
+        frame = resolve_cad_frame(graph, ref)
         if frame is None:
-            known = sorted(cs.name for cs in graph.coordinate_systems or [])
-            raise ValueError(
-                f"world_link: {world_link!r} names no coordinate system of "
-                f"the top assembly; it has {known}")
-        out["world_link_name"] = world_link
-        out["world_frame"] = frame.document_from_frame
+            raise ValueError(f"world_link: cannot resolve coordinate system {world_link!r}")
+        out["world_link_name"] = "world" if _SCOPED_FRAME_REF.match(ref) else ref
+        out["world_frame"] = frame.flatten().tolist()
+        out["world_frame_ref"] = ref
+    elif not world_link:
+        return out
+    name = config.get("world_link_name")
+    if name is not None:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("world_link_name: expected a nonempty link name")
+        out["world_link_name"] = safe_name(name)
     return out
 
 
@@ -825,7 +831,7 @@ def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
             mapping = f"world link; URDF {_root_axis_mapping(_up_axis_matrix(up_axis))}"
         else:
             frame = np.asarray(frame, float).reshape(4, 4)
-            name = world_options["world_link_name"]
+            name = world_options["world_frame_ref"]
             mapping = f"authored world frame {name!r}; URDF {_root_axis_mapping(frame)}"
             up_axis = "y"
         editable = False
@@ -876,9 +882,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                 comp.mesh_file for group in groups for comp in group
                 if comp.mesh_file}
     urdf_kwargs.update(world_link_kwargs(graph, config, world_link))
-    if urdf_kwargs.get("world_link_name"):
+    if urdf_kwargs.get("world_frame_ref"):
         print(f"[build] root link {urdf_kwargs['world_link_name']!r} at the "
-              "assembly coordinate system of that name")
+              f"coordinate system {urdf_kwargs['world_frame_ref']!r}")
     package_opts = {
         "ros_pkg": ros_pkg,
         "ros_version": ros_version,
@@ -1296,10 +1302,10 @@ def main():
                          "the CAD origin (for fixtures; without it a base "
                          "part sitting above the CAD floor loads that far "
                          "into a simulator's ground). Also `world_link: true` "
-                         "in the joint config. With FRAME (e.g. "
-                         "base_footprint) the root link is named FRAME and "
-                         "sits at the top assembly's coordinate system of "
-                         "that name; `world_link: FRAME` in the config")
+                         "in the joint config. FRAME names an assembly "
+                         "coordinate system or a component coordinate system "
+                         "(e.g. 'mount <plate-1>'). Set world_link_name in "
+                         "the joint config to choose the root link name.")
     ap.add_argument("--no-world-link", dest="world_link", action="store_const",
                     const=False, help="never add the 'world' root link")
     ap.add_argument("--collision",

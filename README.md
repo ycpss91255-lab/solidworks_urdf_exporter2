@@ -513,6 +513,20 @@ assembly's coordinate system of that name. Put that coordinate system on the
 floor under the robot, X forward and Z up, and the URDF's origin is there
 whatever the CAD origin is.
 
+Prefer `world_link` when a component coordinate system should be an extra
+root fixed to the selected base. Give the frame and its component instance
+as in `frames:`, and optionally choose the root link name independently:
+
+```yaml
+world_link: "mount <plate-1>"
+world_link_name: module_root
+```
+
+The component frame supplies the whole root pose as drawn. The link defaults
+to `world` for component frames. `root_link_name` names the base below
+the fixed joint. Use `frames:` when explicit `joints:` entries should
+refer to the frame as a node in the tree.
+
 ```bash
 python -m sw2robot.exporter.export path/to/assembly.sldasm -o output --isaac --world-link
 
