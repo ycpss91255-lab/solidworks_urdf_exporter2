@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
+import {TimeoutError} from 'puppeteer-core';
 import {waitForEditor} from './wait-for-editor.mjs';
 
 const url = 'http://localhost:8090/?lang=en';
@@ -26,8 +27,7 @@ for (const [registered, robot, stage] of [
 ]) {
   test(`reports ${stage} with browser evidence`, async () => {
     const page = new EventEmitter();
-    const timeout = new Error('Waiting failed: 60000ms exceeded');
-    timeout.name = 'TimeoutError';
+    const timeout = new TimeoutError('Waiting failed: 60000ms exceeded');
     page.goto = () => {
       page.emit('requestfailed', {
         url: () => 'https://unpkg.com/example.js',
@@ -51,3 +51,23 @@ for (const [registered, robot, stage] of [
     }
   });
 }
+test('reports navigation timeouts without starting the readiness predicate', async () => {
+  const page = new EventEmitter();
+  const timeout = new TimeoutError('Navigation timeout');
+  page.goto = () => { throw timeout; };
+  page.waitForFunction = () => assert.fail('readiness should not be polled');
+  page.evaluate = () => ({registered: false, robot: false});
+  await assert.rejects(waitForEditor(page, url, ready), error => {
+    assert.match(error.message, /timed out at navigation/);
+    assert.equal(error.cause, timeout);
+    return true;
+  });
+});
+
+test('reports an unknown stage when the browser state cannot be read', async () => {
+  const page = new EventEmitter();
+  page.goto = () => {};
+  page.waitForFunction = () => { throw new TimeoutError('Waiting failed'); };
+  page.evaluate = () => { throw new Error('Execution context was destroyed'); };
+  await assert.rejects(waitForEditor(page, url, ready), /unknown stage.*Execution context was destroyed/);
+});
