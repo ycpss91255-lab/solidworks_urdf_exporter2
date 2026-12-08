@@ -1171,12 +1171,18 @@ def test_variant_auto_collapses_authored_rigid_subassembly():
     ])
     config = {
         "sw2urdf_config": "require",
-        "variants": {"automatic": {"default": "auto"}},
+        "variants": {
+            "automatic": {"default": "auto"},
+            "collapsed": {"default": "no_expand"},
+        },
     }
+
+    _, collapsed = build_variant(graph, config, "collapsed")
+    assert len(collapsed.groups) == 2
 
     model, plan = build_variant(graph, config, "automatic")
 
     assert model.joints
     assert {joint.jtype for joint in model.joints} == {"fixed"}
     assert plan.rows[0]["collapsed"], plan.rows[0]["reason"]
-    assert len(model.components) == 2
+    assert plan.groups.keys() == collapsed.groups.keys()
