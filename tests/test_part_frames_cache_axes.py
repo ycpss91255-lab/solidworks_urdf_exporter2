@@ -46,3 +46,33 @@ def test_cache_without_axes_is_rescanned(tmp_path):
     }), encoding="utf-8")
 
     assert export_mod._part_frames_cache_load(str(tmp_path)) == ({}, {}, {})
+
+
+
+def test_cache_round_trips_part_annotations(tmp_path):
+    part = tmp_path / "sensor.sldprt"
+    part.write_bytes(b"cad")
+    src = str(part)
+    annotations = {src: "<Link />"}
+    export_mod._part_frames_cache_save(
+        str(tmp_path), {}, {src.lower(): src}, part_sw2urdf_config_xml=annotations)
+
+    loaded = {}
+    assert export_mod._part_frames_cache_load(
+        str(tmp_path), part_sw2urdf_out=loaded) == ({}, {}, {src.lower(): src})
+    assert loaded == annotations
+
+
+def test_cache_without_annotations_is_rescanned(tmp_path):
+    part = tmp_path / "sensor.sldprt"
+    part.write_bytes(b"cad")
+    src = str(part)
+    st = part.stat()
+    (tmp_path / export_mod.PART_FRAMES_CACHE).write_text(json.dumps({
+        "version": 2,
+        "parts": {src.lower(): {
+            "path": src, "mtime": st.st_mtime, "size": st.st_size,
+            "frames": [], "axes": []}},
+    }), encoding="utf-8")
+
+    assert export_mod._part_frames_cache_load(str(tmp_path)) == ({}, {}, {})

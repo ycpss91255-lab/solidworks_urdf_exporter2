@@ -777,6 +777,26 @@
           },
           "title": "Reference Axes",
           "type": "array"
+        },
+        "sw2urdf_config_xml": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sw2Urdf Config Xml"
+        },
+        "sw2urdf_pid_names": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Sw2Urdf Pid Names",
+          "type": "object"
         }
       },
       "title": "SubGraph",
@@ -936,6 +956,14 @@
       },
       "default": {},
       "title": "Part Reference Axes",
+      "type": "object"
+    },
+    "part_sw2urdf_config_xml": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {},
+      "title": "Part Sw2Urdf Config Xml",
       "type": "object"
     },
     "reference_axes": {
