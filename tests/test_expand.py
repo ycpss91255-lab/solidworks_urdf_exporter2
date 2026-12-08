@@ -1142,3 +1142,41 @@ def test_mate_less_island_uses_another_frame_fixed_child():
     _, adj, _ = from_graph(graph, expand=["unit"])
     assert adj[frozenset(("unit-1/arm-1", "unit-1/cap-1"))]["types"] \
         == ["LOCK"]
+
+
+def test_variant_auto_collapses_authored_rigid_subassembly():
+    from test_sw2urdf_nested_links import _link
+
+    from sw2robot.exporter.variant import build_variant
+
+    graph = make_graph()
+    sub = next(iter(graph.subassemblies.values()))
+    sub.components.extend([
+        _comp("bracket-1", "bracket_1", xyz=(0.1, 0, 0)),
+        _comp("brace-1", "brace_1", xyz=(0.05, 0.02, 0)),
+    ])
+    sub.edges = [
+        _edge("case-1", "horn-1",
+              dup(_conc_r(O, 0.005), coinc_planes(O, Z))),
+        _edge("bracket-1", "horn-1",
+              dup(_conc_r([0.1, 0, 0], 0.005))),
+        _edge("case-1", "brace-1",
+              dup(_conc_r(O, 0.005), coinc_planes(O, Z))),
+        _edge("bracket-1", "brace-1",
+              dup(_conc_r([0.1, 0.04, 0], 0.005))),
+    ]
+    graph.sw2urdf_config_xml = _link("base_link", ["plate-1@t"], children=[
+        _link("module", ["servo-1@t"],
+              joint=("module_mount", "fixed", None, None)),
+    ])
+    config = {
+        "sw2urdf_config": "require",
+        "variants": {"automatic": {"default": "auto"}},
+    }
+
+    model, plan = build_variant(graph, config, "automatic")
+
+    assert model.joints
+    assert {joint.jtype for joint in model.joints} == {"fixed"}
+    assert plan.rows[0]["collapsed"], plan.rows[0]["reason"]
+    assert len(model.components) == 2
