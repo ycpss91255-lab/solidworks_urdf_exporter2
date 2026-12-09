@@ -15,7 +15,9 @@ from sw2robot.exporter.variant import (
     JointSpec,
     LinkSpec,
     VariantSpec,
+    _pose_matrix,
     expanded_model,
+    parse_variant,
     plan_variant,
     variant_model,
 )
@@ -59,17 +61,18 @@ def nested_graph():
 
 
 def test_nested_part_and_subassembly_axes_follow_their_instance(nested_graph):
-    model = expanded_model(nested_graph)
+    model = expanded_model(nested_graph, base_hint="plate-1")
     axes = {label: (link, point, direction)
             for link, label, point, direction in model.reference_axes}
     component = next(c for c in model.components if c.name == "servo-1/case-1")
+    joint = next(j for j in model.joints if j.child == component.link_name)
+    assert joint.parent == model.base_link
+    origin = _pose_matrix(joint.xyz, joint.rpy)
     for label, point, direction in [
             ("housing <servo-1>", [0.075, 0, 0], [0, 1, 0]),
             ("bearing--guide <servo-1/case-1>", [0.09, 0, 0], [-1, 0, 0])]:
         link, local_point, local_direction = axes[label]
         assert link == component.link_name
-        # With no authored frame, the fixed child's anchor follows its CAD pose.
-        origin = component.world
         np.testing.assert_allclose(origin[:3, :3] @ local_point + origin[:3, 3],
                                    point, atol=1e-8)
         np.testing.assert_allclose(origin[:3, :3] @ local_direction,
@@ -77,27 +80,29 @@ def test_nested_part_and_subassembly_axes_follow_their_instance(nested_graph):
 
 
 def test_lumped_link_axes_keep_their_world_pose(nested_graph, tmp_path):
-    model = expanded_model(nested_graph)
+    model = expanded_model(nested_graph, base_hint="plate-1")
     before = _urdf(model, tmp_path)
     carrier, label, point, direction = next(
         axis for axis in _comments(before, "cad-axis") if axis[1].startswith("bearing"))
     assert carrier != model.root_link_name
-    component = next(c for c in model.components if c.link_name == carrier)
+    joint = before.find(f"joint/child[@link='{carrier}']/../origin")
+    pose = _pose_matrix([float(x) for x in joint.get("xyz").split()],
+                        [float(x) for x in joint.get("rpy").split()])
     model.lumped_links = [carrier]
     after = _urdf(model, tmp_path)
     assert after.find(f"link[@name='{carrier}']") is None
     owner, _, new_point, new_direction = next(
         axis for axis in _comments(after, "cad-axis") if axis[1] == label)
     assert owner == model.root_link_name
-    np.testing.assert_allclose(new_point, component.world[:3, :3] @ point
-                               + component.world[:3, 3], atol=1e-8)
-    np.testing.assert_allclose(new_direction, component.world[:3, :3] @ direction,
+    np.testing.assert_allclose(new_point, pose[:3, :3] @ point + pose[:3, 3],
+                               atol=1e-8)
+    np.testing.assert_allclose(new_direction, pose[:3, :3] @ direction,
                                atol=1e-8)
 
 
 def test_variant_axis_labels_move_to_the_collapsed_link(nested_graph, tmp_path):
-    model = expanded_model(nested_graph)
-    spec = VariantSpec(name="compact", subassemblies={"servo-1": "collapse"})
+    model = expanded_model(nested_graph, base_hint="plate-1")
+    spec = parse_variant("compact", {"subassemblies": {"servo-1": "no_expand"}})
     plan = plan_variant(model, nested_graph, spec)
     variant = variant_model(model, plan)
     axes = _comments(_urdf(variant, tmp_path), "cad-axis")
@@ -124,17 +129,20 @@ def test_sw2urdf_joint_row_only_identifies_the_axis_it_uses(axis_dir, tmp_path):
         assert joint.find("axis").get("xyz") == "0 0 1"
 
 
-@pytest.mark.parametrize("explicit", [False, True])
-def test_variant_joint_source_matches_the_selected_axis(explicit, tmp_path):
+@pytest.mark.parametrize(("joint", "sources"), [
+    (JointSpec(), ["elbow"]),
+    (JointSpec(axis_reference="elbow"), ["elbow"]),
+    (JointSpec(axis=[1, 0, 0]), []),
+])
+def test_variant_joint_source_matches_the_selected_axis(joint, sources, tmp_path):
     graph = _welded_graph()
     graph.reference_axes = [_axis("elbow", [0, 0, 0], [0, 0, 1])]
     config = {"axis_joints": [{"axis": "elbow", "parent": "frame-1", "child": "arm-1"}]}
     model = build_model(graph, config=config)
-    joint = JointSpec(axis=[1, 0, 0]) if explicit else JointSpec(axis_reference="elbow")
     spec = VariantSpec(name="checked", links={"arm_1": LinkSpec(joint=joint)})
     variant = variant_model(model, plan_variant(model, graph, spec))
     result = _urdf(variant, tmp_path).find("joint[child]")
-    assert _comments(result, "joint-axis") == ([] if explicit else ["elbow"])
+    assert _comments(result, "joint-axis") == sources
 
 
 def test_marker_provenance_leaves_configured_mate_axis_unchanged(tmp_path):

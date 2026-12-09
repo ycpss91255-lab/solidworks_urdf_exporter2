@@ -4514,20 +4514,14 @@ def _config_parent_map(comps, adjacency, base, directed):
         jtype = d.get("type", "fixed")
         rec = adjacency.get(frozenset((child, parent)), {})
         lj = rec.get("limit_joint")
-        reference = rec.get("reference_axis")
         ax = None
         if d.get("axis_dir"):
             # explicit direction wins; a point is optional (default: child origin)
             pt = (np.asarray(d["axis_point"], float) if d.get("axis_point")
                   else by_name[child].world[:3, 3].copy())
             ax = (pt, np.asarray(d["axis_dir"], float))
-        elif reference and not (lj and jtype == lj["type"]):
-            ax = reference["axis"]
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
-        reference_name = d.get("reference_axis")
-        if reference and ax is reference["axis"]:
-            reference_name = reference["name"]
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
         limit_source = ("joint config" if lo is not None or up is not None
@@ -4559,7 +4553,7 @@ def _config_parent_map(comps, adjacency, base, directed):
         edge_info[(child, parent)] = {
             "name": d.get("name"),
             "type": jtype, "axis": ax, "note": note,
-            "reference_axis": reference_name,
+            "reference_axis": d.get("reference_axis"),
             # a point the user wrote is where the frame goes, verbatim
             "axis_point_given": bool(d.get("axis_dir") and d.get("axis_point")),
             "flip_axis": bool(d.get("flip_axis")),
