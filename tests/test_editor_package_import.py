@@ -1,10 +1,27 @@
 """Rebuild after editing ROS 2 package mounts while preserving the CAD URDF."""
 
+from hashlib import sha256
+
 import yaml
 from test_expand import _get_json, _post_json, _server, make_graph
 from test_variant_editor_export import _zip
 
 from sw2robot.exporter.export import build
+
+# Exact main baseline eefee9f2302d52c2f1803edd0e6df86eb21776a7 for make_graph().
+# ZIP member names and bytes are stable. ZIP entry timestamps vary per request.
+MAIN_CAD_URDF = "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
+MAIN_ROS1_PAYLOAD = "aabd2c31f98b0a8fc9d35341a32dc20a14b85a315fda09a524a8fe87ac4b5315"
+MAIN_ROS2_PAYLOAD = "6283a664f831ba51900e4df315cffdc1438fef15fec86ef400164809d98aa1eb"
+
+
+def _payload_sha256(base, query):
+    digest = sha256()
+    with _zip(base, query) as archive:
+        for name in sorted(archive.namelist()):
+            content = archive.read(name)
+            digest.update(name.encode() + b"\0" + len(content).to_bytes(8, "big") + content)
+    return digest.hexdigest()
 
 
 def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
@@ -30,16 +47,16 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert data["instances"] == [{"name": "servo-1", "mount": None}]
         exported = config.parent / "urdf/t.urdf"
         build(str(config.parent), config_path=str(config), check_geometry=False)
-        original = exported.read_bytes()
-        default_urdf = "t_description/urdf/t_description.urdf"
-        default_export = _zip(base, "ack=1").read(default_urdf)
+        assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
+        assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
+        assert _payload_sha256(base, "ros=2&ack=1") == MAIN_ROS2_PAYLOAD
         exported.unlink()
         body = {"name": "servo-1", "package": package, "prefix": "arm_"}
         code, data = _post_json(base, path, body)
         assert code == 200, data
         assert data["rebuilt"] is True
-        assert exported.read_bytes() == original
-        assert _zip(base, "ack=1").read(default_urdf) == default_export
+        assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
+        assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
         ros2 = _zip(base, "ros=2&ack=1")
         assert package.encode() in ros2.read("t_description/package.xml")
         assert b"arm_" in ros2.read("t_description/urdf/t_description.module.xacro")
@@ -62,7 +79,7 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert code == 200, data
         assert data["changed"] is False
         assert data["rebuilt"] is True
-        assert exported.read_bytes() == original
+        assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
         marker.unlink()
         _, data = _get_json(base, path)
         assert data["installed"] == []
@@ -76,7 +93,8 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert code == 200, data
         assert data["instances"][0]["mount"] is None
         assert config.read_text() == "# Keep this\nbase: plate-1\n"
-        assert exported.read_bytes() == original
+        assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
+        assert _payload_sha256(base, "ros=2&ack=1") == MAIN_ROS2_PAYLOAD
 
 
 def test_clear_stale_package_mount(tmp_path, monkeypatch):
