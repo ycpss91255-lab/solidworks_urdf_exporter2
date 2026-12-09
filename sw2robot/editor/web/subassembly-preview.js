@@ -3,6 +3,7 @@ import { loadRobot } from './load.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, treeState } from './state.js';
+import { addPackageMountEditor } from './subassembly-packages.js';
 import {
   applyCollapsedPreviewChoices, bindCollapsedJointAxisChoices,
   bindJointTypeChoices, bindSubassemblyDriverJointChoices,
@@ -267,6 +268,12 @@ export async function openSubassemblyList(ov) {
       html += '</tbody></table>';
     }
     card.innerHTML = html;
+    if (r.mode === 'cad') {
+      const mounts = document.createElement('section');
+      mounts.className = 'subasm-packages';
+      card.prepend(mounts);
+      void addPackageMountEditor(mounts);
+    }
     const bar = document.createElement('div');
     bar.style.cssText = 'display:flex;gap:8px;margin-top:10px';
     const preview = document.createElement('button');

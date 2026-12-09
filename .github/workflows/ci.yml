@@ -186,7 +186,7 @@ jobs:
       - name: Start the web editor server
         run: |
           nohup python -m sw2robot.editor.webserver examples/fingertip --port 8090 \
-            > server.log 2>&1 &
+            --no-browser > server.log 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://localhost:8090/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
@@ -220,7 +220,16 @@ jobs:
           cp -r examples/jefy "$RUNNER_TEMP/jefy"
           python -m sw2robot.exporter.build "$RUNNER_TEMP/jefy" \
             --config "$RUNNER_TEMP/jefy/jefy.joints.yaml"
-          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/jefy" \
+          # A synthetic ament install provides a module with an intentionally
+          # different graph revision for the package import warning.
+          prefix="$RUNNER_TEMP/jefy-install"
+          share="$prefix/share"
+          markers="$share/ament_index/resource_index/packages"
+          module="$share/jefy_module_description/urdf"
+          mkdir -p "$markers" "$module"
+          touch "$markers/jefy_module_description" "$module/jefy_module_description.module.xacro"
+          printf '{"version":1,"graph_sha256":"%064d"}\n' 0 > "$module/sw2robot_revision.json"
+          AMENT_PREFIX_PATH="$prefix" nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/jefy" \
             --port 8093 --no-browser > server-jefy.log 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://localhost:8093/api/info >/dev/null 2>&1; then
@@ -230,7 +239,7 @@ jobs:
           done
           echo "server did not come up"; cat server-jefy.log; exit 1
 
-      - name: Run the option-label, sub-assembly and CAD motion e2e
+      - name: Run the option-label, sub-assembly, CAD motion and package import e2e
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
@@ -239,6 +248,7 @@ jobs:
           node verify_option_labels.mjs http://localhost:8093
           node verify_subassembly_ui.mjs http://localhost:8093
           node verify_cad_motion.mjs http://localhost:8093
+          node verify_package_import.mjs http://localhost:8093 jefy_module_description
 
       - name: Server log (on failure)
         if: failure()

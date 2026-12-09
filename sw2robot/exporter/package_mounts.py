@@ -11,7 +11,7 @@ import yaml
 from lxml import etree
 
 from .model import _subassembly_instances, safe_name
-from .package_revision import diagnose_package_revision
+from .package_revision import PACKAGE_NAME, diagnose_package_revision
 from .state import GraphState
 from .subassembly_xacro import _PREFIX, _XACRO, _joint_link
 from .sw2urdf_import.nested import instance_prefix
@@ -37,6 +37,48 @@ def read_package_config(pkg_dir, robot_name):
     return {}
 
 
+def package_instances(graph):
+    return {name: path for path, matches in _subassembly_instances(graph).items()
+            for name, _ in matches}
+
+
+def _package_mount_stems(instance):
+    legacy_stem = safe_name(instance_prefix(instance))
+    stem = legacy_stem if instance.isascii() else safe_name(instance.replace("/", "__"))
+    return stem, legacy_stem
+
+
+def package_mount_settings(instance, spec):
+    """Read both the shorthand and the expanded package mapping syntax."""
+    stem, _ = _package_mount_stems(instance)
+    default_prefix = stem + "_"
+    if isinstance(spec, dict):
+        return spec.get("package"), spec.get("prefix", default_prefix)
+    return spec, default_prefix
+
+
+def validated_package_mounts(instances, parent_package, packages):
+    if not isinstance(packages, dict):
+        raise ValueError("packages: expected a mapping from CAD instances to ROS packages")
+    prefixes = set()
+    for instance, spec in packages.items():
+        if instance not in instances:
+            raise ValueError(f"packages: unknown subassembly instance {instance!r}")
+        if any(other.startswith(instance + "/") for other in packages if other != instance):
+            raise ValueError(f"packages: overlapping mappings beneath {instance!r}")
+        package, prefix = package_mount_settings(instance, spec)
+        if not isinstance(package, str) or not PACKAGE_NAME.fullmatch(package):
+            raise ValueError(f"packages: invalid ROS package for {instance!r}: {package!r}")
+        if package == parent_package:
+            raise ValueError(f"packages: {instance!r} cannot include its parent package")
+        if not isinstance(prefix, str) or not re.fullmatch(r"[a-zA-Z0-9_]*", prefix):
+            raise ValueError(f"packages: invalid prefix for {instance!r}: {prefix!r}")
+        if prefix in prefixes:
+            raise ValueError(f"packages: duplicate prefix {prefix!r}")
+        prefixes.add(prefix)
+        yield instance, package, prefix
+
+
 def extract_package_mounts(root, pkg_dir, parent_package, packages):
     """Leave a geometry-free attachment stub until the parent frames are baked."""
     if not isinstance(packages, dict):
@@ -44,29 +86,12 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
     if not packages:
         return []
     graph = GraphState.load(Path(pkg_dir, "graph.json"))
-    instances = {name: path for path, matches in _subassembly_instances(graph).items()
-                 for name, _ in matches}
+    instances = package_instances(graph)
     mounts = []
-    prefixes = set()
-    for instance, spec in packages.items():
-        if instance not in instances:
-            raise ValueError(f"packages: unknown subassembly instance {instance!r}")
-        if any(other.startswith(instance + "/") for other in packages if other != instance):
-            raise ValueError(f"packages: overlapping mappings beneath {instance!r}")
-        package = spec.get("package") if isinstance(spec, dict) else spec
-        if not isinstance(package, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", package):
-            raise ValueError(f"packages: invalid ROS package for {instance!r}: {package!r}")
-        if package == parent_package:
-            raise ValueError(f"packages: {instance!r} cannot include its parent package")
-        legacy_stem = safe_name(instance_prefix(instance))
-        stem = legacy_stem if instance.isascii() else safe_name(instance.replace("/", "__"))
-        default_prefix = stem + "_"
-        prefix = spec.get("prefix", default_prefix) if isinstance(spec, dict) else default_prefix
-        if not isinstance(prefix, str) or not re.fullmatch(r"[a-zA-Z0-9_]*", prefix):
-            raise ValueError(f"packages: invalid prefix for {instance!r}: {prefix!r}")
-        if prefix in prefixes:
-            raise ValueError(f"packages: duplicate prefix {prefix!r}")
-        prefixes.add(prefix)
+    for instance, package, prefix in validated_package_mounts(
+        instances, parent_package, packages,
+    ):
+        stem, legacy_stem = _package_mount_stems(instance)
         links = {link.get("name"): link for link in root.findall("link")}
         joints = root.findall("joint")
         namespace = stem + "__"
