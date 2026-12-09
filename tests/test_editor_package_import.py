@@ -1,0 +1,54 @@
+"""Edit ROS 2 package mounts without rebuilding the local CAD URDF."""
+
+import yaml
+from test_expand import _get_json, _post_json, _server, make_graph
+
+from sw2robot.exporter.export import build
+
+
+def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
+    prefix = tmp_path / "installed"
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(prefix))
+    package = "servo_description"
+    share = prefix / "share"
+    marker = share / "ament_index/resource_index/packages" / package
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    urdf = share / package / "urdf"
+    urdf.mkdir(parents=True)
+    (urdf / f"{package}.module.xacro").touch()
+    revision = urdf / "sw2robot_revision.json"
+    revision.write_text('{"version": 1, "graph_sha256": "' + "0" * 64 + '"}')
+
+    with _server(tmp_path / "model", make_graph(), "# Keep this\nbase: plate-1\n") as (
+        base, config,
+    ):
+        path = "/api/subassembly_packages"
+        _, data = _get_json(base, path)
+        assert data["installed"] == [package]
+        assert data["instances"] == [{"name": "servo-1", "mount": None}]
+        exported = config.parent / "urdf/t.urdf"
+        build(str(config.parent), config_path=str(config), check_geometry=False)
+        original = exported.read_bytes()
+        exported.unlink()
+        body = {"name": "servo-1", "package": package, "prefix": "arm_"}
+        code, data = _post_json(base, path, body)
+        assert code == 200, data
+        assert data["rebuilt"] is True
+        assert exported.read_bytes() == original
+        assert "does not match" in data["instances"][0]["mount"]["diagnostic"]
+        assert yaml.safe_load(config.read_text())["packages"] == {
+            "servo-1": {"package": package, "prefix": "arm_"},
+        }
+        assert config.read_text().startswith("# Keep this\nbase: plate-1\n")
+        marker.unlink()
+        _, data = _get_json(base, path)
+        assert data["installed"] == []
+        assert "not installed" in data["instances"][0]["mount"]["diagnostic"]
+        code, _ = _post_json(base, path, {**body, "prefix": "has spaces"})
+        assert code == 400
+        code, data = _post_json(base, path, {"name": "servo-1", "package": ""})
+        assert code == 200, data
+        assert data["instances"][0]["mount"] is None
+        assert config.read_text() == "# Keep this\nbase: plate-1\n"
+        assert exported.read_bytes() == original
