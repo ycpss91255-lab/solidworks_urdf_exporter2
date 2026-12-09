@@ -5620,13 +5620,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     from skrobot.urdf import merge_fixed_links
 
                     from sw2robot.exporter.ros_export import _read_mass_only
+                    from sw2robot.exporter.urdf_writer import remap_folded_cad_axes
                     # fold the mass-only links too, so the "merge fixed" preview
                     # matches what the export produces (build_ros_description folds
                     # them via the same sidecar).  In URDF mode there is no sidecar
                     # -> empty set -> a no-op (build_urdf already folded them above).
-                    root = _ET.fromstring(txt)
-                    merge_fixed_links(
-                        root, force_merge=_read_mass_only(cls.pkg_dir))
+                    parser = _ET.XMLParser(target=_ET.TreeBuilder(insert_comments=True))
+                    root = _ET.fromstring(txt, parser=parser)
+                    remap_folded_cad_axes(root, lambda: merge_fixed_links(
+                        root, force_merge=_read_mass_only(cls.pkg_dir)))
                     return _ET.tostring(root, encoding="unicode")
                 # a build variant's preview, rendered in memory
                 with _VARIANT_PREVIEW_CACHE_LOCK:

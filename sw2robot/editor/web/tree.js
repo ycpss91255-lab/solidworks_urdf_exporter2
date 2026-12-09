@@ -1,6 +1,7 @@
 import { escAttr, urdfInputMode } from './bootstrap.js';
 import { clearBoxSelection, selectLinksByName } from './box-select.js';
 import { highlightJoint } from './bulk-edit.js';
+import { cadMetadata } from './cad-metadata.js';
 import {
   cadLayout, groupLinks, hasCadGroups, hideFrames, isOpen, prepareTreePrefs,
   revealInGroups, setOpen, syncCadTools,
@@ -415,6 +416,13 @@ function renderJointRows(robot) {
         ? `<div class="jslider">` +
           `<input type="range" min="${lo}" max="${hi}" step="any" ` +
           `value="${Number(j.angle)}">` + tickBar + `</div>` : '');
+    const [referenceAxis] = cadMetadata(j.urdfNode, 'joint-axis');
+    if (isMov && typeof referenceAxis === 'string') {
+      const source = document.createElement('div');
+      source.className = 'cad-axis-source';
+      source.textContent = t('row.referenceAxis', { name: referenceAxis });
+      row.append(source);
+    }
     const slider = row.querySelector('input[type=range]');
     if (slider) {
       // magnetic snap: when the thumb lands within a small tolerance of a guide

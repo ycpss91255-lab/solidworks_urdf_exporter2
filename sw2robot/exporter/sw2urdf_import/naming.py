@@ -183,6 +183,7 @@ def _reconstruct_from_addin_names(components, coordinate_systems, reference_axes
             "name": name,
             "axis_point": line[0].copy(),
             "axis_direction": line[1],
+            "reference_axis": str(_field(axis, "name")),
             "axis_origin_distance": distance,
             "flipped": False,
         })
@@ -424,6 +425,7 @@ def reconstruct_sw2urdf_config(components, coordinate_systems, reference_axes,
             "child": child,
             "axis_point": meta["axis_point"].copy(),
             "axis_direction": axis_dir,
+            "reference_axis": axis_name,
             "axis_origin_distance": meta["axis_origin_distance"],
             "flipped": bool(flipped),
         })
