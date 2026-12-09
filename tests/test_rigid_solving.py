@@ -1,0 +1,104 @@
+"""Synthetic checks for SolidWorks solving and concentric lock rotation."""
+import hashlib
+from types import SimpleNamespace
+
+import pytest
+from test_expand import make_graph
+
+from sw2robot.exporter.model import (
+    build_mate_graph,
+    build_model,
+    extract_components,
+    to_graph_state,
+)
+from sw2robot.exporter.state import GraphState
+from sw2robot.exporter.urdf_writer import write_urdf
+from sw2robot.exporter.variant import build_variant
+
+
+def test_extraction_records_solving_per_instance(monkeypatch, tmp_path):
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _: obj)
+    parts = [SimpleNamespace(Name2=name, GetPathName=path, Solving=mode)
+             for name, path, mode in [
+                 ("rigid", "unit.SLDASM", 0), ("flexible", "unit.SLDASM", 1),
+                 ("unknown", "unit.SLDASM", -1), ("part", "pin.SLDPRT", -1),
+             ]]
+    doc = SimpleNamespace(GetComponents=lambda _: parts)
+    graph = to_graph_state(extract_components(doc), {}, set(), "test", "t.SLDASM")
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    reloaded = GraphState.load(str(path))
+    assert {c.name: c.model_dump().get("solving") for c in reloaded.components} == {
+        "rigid": "rigid", "flexible": "flexible", "unknown": None, "part": None,
+    }
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_extraction_records_concentric_lock(monkeypatch, tmp_path, locked):
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _: obj)
+    a, b = (SimpleNamespace(Name2=name) for name in ("a", "b"))
+    entities = [SimpleNamespace(ReferenceComponent=c, ReferenceType=4,
+                                EntityParams=[0, 0, 0, 0, 0, 1, 0.01])
+                for c in (a, b)]
+    mate = SimpleNamespace(
+        Type=1, GetMateEntityCount=lambda: 2, MateEntity=entities.__getitem__,
+        GetDefinition=lambda: SimpleNamespace(LockRotation=locked),
+    )
+    a.GetMates = b.GetMates = lambda: [mate]
+    adjacency, ground = build_mate_graph(
+        SimpleNamespace(GetComponents=lambda _: [a, b]),
+        [SimpleNamespace(name=name) for name in ("a", "b")],
+    )
+    graph = to_graph_state([], adjacency, ground, "test", "t.SLDASM")
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    edge, = GraphState.load(str(path)).edges
+    assert [m.model_dump().get("lock_rotation") for m in edge.mates] == [locked] * 2
+
+
+def _graph(solving=None, locked=None):
+    data = make_graph().model_dump()
+    if solving:
+        data["components"][1]["solving"] = solving
+    if locked is not None:
+        sub, = data["subassemblies"].values()
+        for mate in sub["edges"][0]["mates"]:
+            if mate["type"] == "CONCENTRIC":
+                mate["lock_rotation"] = locked
+    return GraphState.model_validate(data)
+
+
+@pytest.mark.parametrize(("solving", "locked", "movable"), [
+    ("rigid", None, False), ("flexible", None, True), ("flexible", True, False),
+    ("flexible", False, True), (None, None, True),
+])
+def test_native_and_variant_auto(solving, locked, movable):
+    graph = _graph(solving, locked)
+    model = build_model(graph, config={"base": "plate-1"})
+    assert any(j.jtype == "revolute" for j in model.joints) is movable
+    assert any(c.name == "servo-1/horn-1" for c in model.components) is movable
+
+    model, _ = build_variant(graph, {
+        "base": "plate-1", "variants": {"v": {"default": "auto"}},
+    }, "v")
+    assert any(j.jtype == "revolute" for j in model.joints) is movable
+    assert bool(model.lumped_links) is not movable
+
+
+@pytest.mark.parametrize(("solving", "locked"), [("rigid", None), ("flexible", True)])
+def test_explicit_expansion_keeps_internal_joint_fixed(solving, locked):
+    graph = _graph(solving, locked)
+    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"]})
+    assert any(c.name == "servo-1/horn-1" for c in model.components)
+    joint, = [j for j in model.joints if j.child == "servo_1__horn_1"]
+    assert joint.jtype == "fixed"
+
+
+def test_legacy_urdf_matches_main_bytes(tmp_path):
+    model = build_model(_graph(), config={"base": "plate-1"})
+    path = tmp_path / "legacy.urdf"
+    write_urdf(model, str(path))
+    # Captured from origin/main ae081ae2be2ed101033c2f399b90f41ba80ef6c2.
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == (
+        "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
+    )
