@@ -29,7 +29,7 @@ import {
 } from './lists.js';
 import { cancelMimic } from './mimic.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
-import { refreshRootBox } from './root-frame.js';
+import { refreshCadRoot, refreshRootBox } from './root-frame.js';
 import { refreshMassHeat } from './mass-heatmap.js';
 import { mimicFollowers } from './selection.js';
 import { _cancelTweens, _resetSessionLogs, op } from './session-log.js';
@@ -231,6 +231,7 @@ function clearViewer() {
   hideLoadbar();
   document.getElementById('emptyprompt').style.display = '';
   packageState.currentInfo = null;
+  refreshCadRoot();
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
   document.getElementById('title').textContent = t('ui.title');
@@ -318,6 +319,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
     refreshRootBox({ resetBaseline: true });
     if (!previewOnly) { refreshCompMeta(); }
   }
+  refreshCadRoot({ previewOnly });
   statusEl.textContent = t('status.loadingUrdf');
   log(t('urdf.loading', { urdf: info.urdf }));
   // centre bar only when the load is actually noticeable (300 ms grace:

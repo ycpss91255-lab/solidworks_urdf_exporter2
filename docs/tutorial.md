@@ -416,3 +416,30 @@ when multiple occurrences are links in the reconstructed tree. The explicit
 table takes precedence over built-in name and geometric reconstruction.
 Invalid mappings raise a configuration error. `sw2urdf_config: off` disables
 the table as well as automatic reconstruction.
+
+## CAD root frame API
+
+With a CAD package open in the editor, use **Root frame from CAD** to select
+an authored coordinate system or return to **Model origin**, which restores the
+package's default root. The optional root link name controls the generated
+URDF link name.
+
+`GET /api/root_cad_frame` reads the current `world_link` and `world_link_name`
+from `joints.yaml`. It also returns `groups`, an array of objects with
+`instance` (a CAD instance path or `null` for the top-level assembly) and
+`frames` (objects with a display `name` and an exact `ref`).
+
+`POST /api/root_cad_frame` takes a JSON object with one or both settings and
+returns the same payload as GET after a successful rebuild. Omitted fields
+retain their value unless the world link is cleared.
+
+```json
+{"world_link": "Mount <arm-1/bracket-2>", "world_link_name": "fixture_root"}
+```
+
+Use a `ref` from GET for an authored frame. Set `world_link` to `true` to
+create a world link at the CAD assembly origin, or to `null` or `false` to
+remove both keys and restore the model origin. A custom name requires a world
+link. Set `world_link_name` to `null` to use the exporter's default link name.
+Invalid settings return HTTP
+400 with an `error` string and leave the config unchanged.

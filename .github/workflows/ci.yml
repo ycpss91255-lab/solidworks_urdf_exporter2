@@ -370,6 +370,14 @@ jobs:
           cp -a "$ros_source/package.xml" "$ros_source/meshes" "$ros_fixture/"
           run_joint_endpoints "$ros_fixture" 8092 '' ros
 
+      - name: Verify the CAD root-frame picker
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+        run: |
+          E2E_PORT=8094 sh tests/e2e/verify_root_cad_frame.sh
+          E2E_PORT=8095 E2E_ROOT_WITHOUT_FRAMES=1 sh tests/e2e/verify_root_cad_frame.sh
+
       - name: Server log (on failure)
         if: failure()
         run: |

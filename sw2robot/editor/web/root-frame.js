@@ -1,4 +1,4 @@
-import { viewer } from './dom.js';
+import { originBtn, viewer } from './dom.js';
 import { originTriad } from './frames.js';
 import { typePersistChain } from './joint-type.js';
 import { loadRobot } from './load.js';
@@ -14,6 +14,84 @@ import { THREE } from './three-setup.js';
 const D2R = Math.PI / 180;
 let rootAtLoad = new THREE.Matrix4();   // yaml root offset when URDF loaded
 export let rootDelta = new THREE.Matrix4();    // load frame -> CURRENT root frame
+const cadControls = document.getElementById('root-cad-controls');
+const cadSelect = document.getElementById('root-cad-frame');
+const cadName = document.getElementById('root-cad-name');
+let cadRoot;
+let cadRequest = 0;
+let cadSaving = false;
+
+export function renderCadRoot() {
+  cadControls.hidden = !cadRoot;
+  if (cadControls.hidden) { return; }
+  const option = (ref, name) => new Option(name, JSON.stringify(ref));
+  const selected = cadRoot.world_link || null;
+  const options = [option(null, t('root.cadDefault')), option(true, t('root.cadAssemblyOrigin'))];
+  for (const { instance, frames } of cadRoot.groups) {
+    const group = document.createElement('optgroup');
+    group.label = instance ?? t('root.cadAssembly');
+    group.append(...frames.map(({ name, ref }) => option(ref, name)));
+    options.push(group);
+  }
+  cadSelect.replaceChildren(...options);
+  cadSelect.value = JSON.stringify(selected);
+  if (cadSelect.selectedIndex === -1) {
+    const current = option(selected, selected);
+    current.disabled = true;
+    cadSelect.append(current);
+    current.selected = true;
+  }
+  cadName.value = cadRoot.world_link_name ?? '';
+  cadSelect.disabled = cadSaving;
+  cadName.disabled = cadSaving || selected === null;
+}
+
+export async function refreshCadRoot({ previewOnly = false } = {}) {
+  const request = ++cadRequest;
+  const info = packageState.currentInfo;
+  let root;
+  if (info?.mode === 'cad' && !previewOnly) {
+    try {
+      const response = await fetch('/api/root_cad_frame');
+      if (response.ok) { root = await response.json(); }
+    } catch { /* The picker is available only with a readable CAD config. */ }
+  }
+  if (request !== cadRequest || info !== packageState.currentInfo) { return; }
+  cadRoot = root;
+  renderCadRoot();
+  if (cadRoot?.world_link && !originBtn.classList.contains('active')) {
+    originBtn.click();
+  }
+}
+
+async function saveCadRoot(body) {
+  const info = packageState.currentInfo;
+  const request = ++cadRequest;
+  cadSaving = cadSelect.disabled = cadName.disabled = true;
+  try {
+    await typePersistChain.catch(() => {});
+    if (request !== cadRequest || info !== packageState.currentInfo) { return; }
+    const response = await fetch('/api/root_cad_frame', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const root = await response.json();
+    if (!response.ok) { throw new Error(root.error ?? response.status); }
+    if (request !== cadRequest || info !== packageState.currentInfo) { return; }
+    cadRoot = root;
+    loadRobot(info, { keepPose: true, followCamera: true });
+    refreshHistory();
+  } catch (e) {
+    log(t('root.fail', { e: e.message }), 'err');
+  } finally {
+    cadSaving = false;
+    renderCadRoot();
+  }
+}
+
+cadSelect.addEventListener('change', () => saveCadRoot({ world_link: JSON.parse(cadSelect.value) }));
+cadName.addEventListener('change', () => saveCadRoot({ world_link_name: cadName.value.trim() || null }));
 
 function rootMat(rpy, xyz) {
   // URDF semantics: rotate, then translate in the rotated frame
@@ -40,7 +118,7 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
     if (r.error) { return; }
     setRootFields(r.rpy, r.xyz);
     document.getElementById('root-frame-mapping').textContent = r.mapping ?? '';
-    for (const control of document.querySelectorAll('#rootbox button, #rootbox input')) {
+    for (const control of document.querySelectorAll('#rootbox .rot, #rootbox .rnum')) {
       control.disabled = r.editable === false;
     }
     packageState.rootBaseName = r.base ?? null;

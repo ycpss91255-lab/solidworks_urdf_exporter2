@@ -821,6 +821,11 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'urdf.loading': { en: a => `loading URDF ${a.urdf} …`, ja: a => `URDF ${a.urdf} を読み込み中 …` },
     'urdf.loadingBar': { en: a => `loading ${a.name} …`, ja: a => `${a.name} を読み込み中 …` },
     // root frame box
+    'root.cadFrame': { en: 'Root frame from CAD', ja: 'CAD のルート座標系' },
+    'root.cadName': { en: 'Root link name (optional)', ja: 'ルートリンク名（任意）' },
+    'root.cadDefault': { en: 'Model origin', ja: 'モデル原点' },
+    'root.cadAssemblyOrigin': { en: 'CAD assembly origin (world link)', ja: 'CAD アセンブリ原点（ワールドリンク）' },
+    'root.cadAssembly': { en: 'Top-level assembly', ja: '最上位アセンブリ' },
     'root.needPkg': { en: 'root frame editing needs a server-side package', ja: 'ルートフレーム編集にはサーバー側パッケージが必要です' },
     'root.doing': { en: a => `${a.what} …`, ja: a => `${a.what} …` },
     'root.rotating': { en: a => `rotating root ${a.dir}`, ja: a => `ルートを回転 ${a.dir}` },
