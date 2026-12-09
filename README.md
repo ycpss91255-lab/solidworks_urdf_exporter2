@@ -653,7 +653,9 @@ The editor HTTP API uses JSON on an open CAD package:
 Omit `prefix` to use the automatic prefix or send `"prefix":""` to use
 no prefix. Send `{"name":"gripper-1","package":""}` to clear the mapping.
 A new selection must come from the installed list. An existing missing
-selection can still be edited or cleared. Invalid edits return HTTP 400
+selection can still be edited or cleared. A stale instance can be cleared.
+Each successful POST rebuilds, including when `changed` is false.
+Invalid edits return HTTP 400
 with a JSON `error`. A rebuild failure returns HTTP 500 and restores the
 previous YAML.
 

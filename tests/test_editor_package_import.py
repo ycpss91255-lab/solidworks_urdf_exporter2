@@ -1,4 +1,4 @@
-"""Edit ROS 2 package mounts without rebuilding the local CAD URDF."""
+"""Rebuild after editing ROS 2 package mounts while preserving the CAD URDF."""
 
 import yaml
 from test_expand import _get_json, _post_json, _server, make_graph
@@ -57,6 +57,12 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert code == 200, data
         assert data["instances"][0]["mount"]["prefix"] == ""
         assert data["instances"][0]["mount"]["automatic_prefix"] is False
+        exported.unlink()
+        code, data = _post_json(base, path, {**body, "prefix": ""})
+        assert code == 200, data
+        assert data["changed"] is False
+        assert data["rebuilt"] is True
+        assert exported.read_bytes() == original
         marker.unlink()
         _, data = _get_json(base, path)
         assert data["installed"] == []
@@ -71,3 +77,16 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert data["instances"][0]["mount"] is None
         assert config.read_text() == "# Keep this\nbase: plate-1\n"
         assert exported.read_bytes() == original
+
+
+def test_clear_stale_package_mount(tmp_path, monkeypatch):
+    monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
+    text = "base: plate-1\npackages: {removed-1: missing_description}\n"
+    with _server(tmp_path, make_graph(), text) as (base, config):
+        path = "/api/subassembly_packages"
+        _, data = _get_json(base, path)
+        assert "unknown subassembly instance" in data["instances"][0]["mount"]["diagnostic"]
+        code, data = _post_json(base, path, {"name": "removed-1", "package": ""})
+        assert code == 200, data
+        assert data["instances"] == [{"name": "servo-1", "mount": None}]
+        assert config.read_text() == "base: plate-1\n"

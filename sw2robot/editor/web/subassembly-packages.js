@@ -25,7 +25,8 @@ export async function addPackageMountEditor(section) {
   }
 
   function renderEditor(data, name) {
-    const instance = data.instances.find(instance => instance.name === name);
+    const instance = data.instances.find(instance => instance.name === name) ?? data.instances[0];
+    if (!instance) { section.replaceChildren(); return; }
     const mount = instance.mount;
     const packages = [...data.installed];
     if (mount && !packages.includes(mount.package)) { packages.unshift(mount.package); }
@@ -61,7 +62,7 @@ export async function addPackageMountEditor(section) {
     automatic.addEventListener('change', syncControls);
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      const body = { name, package: packageSelect.value };
+      const body = { name: instance.name, package: packageSelect.value };
       if (body.package && !automatic.checked) { body.prefix = prefix.value; }
       for (const control of form.elements) { control.disabled = true; }
       try {

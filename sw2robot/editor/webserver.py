@@ -2021,7 +2021,9 @@ def _edit_package_mount(body, instances, installed, packages):
     if not isinstance(body, dict):
         raise ValueError("body must be a JSON object")
     name, package = body.get("name"), body.get("package")
-    if not isinstance(name, str) or name not in instances:
+    if not isinstance(name, str) or (
+        name not in instances and (package != "" or name not in packages)
+    ):
         raise ValueError("name must be a CAD subassembly instance")
     if not isinstance(package, str):
         raise ValueError("package must be a string (empty to clear)")
@@ -4841,9 +4843,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         from sw2robot.exporter.export import build
         from sw2robot.exporter.package_mounts import (
             package_instances,
+            package_mount_settings,
             validated_package_mounts,
         )
         from sw2robot.exporter.package_revision import (
+            PACKAGE_NAME,
             installed_module_packages,
             package_revision_diagnostic,
         )
@@ -4854,7 +4858,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             try:
                 graph, yml, txt = self._variant_inputs()
                 config = _yaml_config(txt)
-                packages = config.get("packages", {})
+                packages = config.get("packages")
+                if packages is None:
+                    packages = {}
                 if not isinstance(packages, dict):
                     raise ValueError("packages: expected a mapping from CAD instances to ROS packages")
                 instances = package_instances(graph)
@@ -4865,17 +4871,29 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     n = int(self.headers.get("Content-Length", 0))
                     body = json.loads(self.rfile.read(n) if n > 0 else b"{}")
                     packages = _edit_package_mount(body, instances, installed, packages)
+                    if body["package"]:
+                        # Validate the resulting mapping with the exporter's rules.
+                        list(validated_package_mounts(instances, parent, packages))
                 mounts = {}
-                for name, package, prefix in validated_package_mounts(instances, parent, packages):
-                    spec = packages[name]
+                for name, spec in packages.items():
+                    if not isinstance(name, str):
+                        raise ValueError("packages: expected CAD instance names as keys")
+                    package, prefix = package_mount_settings(name, spec)
+                    diagnostic = None
+                    if name not in instances:
+                        diagnostic = f"packages: unknown subassembly instance {name!r}"
+                    elif isinstance(package, str) and PACKAGE_NAME.fullmatch(package):
+                        diagnostic = package_revision_diagnostic(
+                            graph, instances[name], name, package)
                     mounts[name] = {
-                        "package": package, "prefix": prefix,
+                        "package": package if isinstance(package, str) else "",
+                        "prefix": prefix if isinstance(prefix, str) else "",
                         "automatic_prefix": not isinstance(spec, dict) or "prefix" not in spec,
-                        "diagnostic": package_revision_diagnostic(
-                            graph, instances[name], name, package),
+                        "diagnostic": diagnostic,
                     }
                 payload = {"installed": installed, "instances": [
-                    {"name": name, "mount": mounts.get(name)} for name in sorted(instances)
+                    {"name": name, "mount": mounts.get(name)}
+                    for name in sorted(instances.keys() | mounts.keys())
                 ]}
                 if not edit:
                     return self._send_json(payload)
@@ -4897,14 +4915,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, "rb") as f:
                     original = f.read()
                 _atomic_write(yml, new_txt.encode("utf-8"))
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
+            try:
+                build(cls.pkg_dir, config_path=yml, check_geometry=False)
+            except Exception as e:
+                if changed:
                     _atomic_write(yml, original)
-                    return self._send_json({"error": f"rebuild failed: {e}"}, 500)
+                return self._send_json({"error": f"rebuild failed: {e}"}, 500)
+            if changed:
                 _snapshot(cls.pkg_dir, yml, "subassembly package", text=txt)
-            return self._send_json({**payload, "ok": True, "changed": changed,
-                                    "rebuilt": changed})
+            return self._send_json({**payload, "ok": True, "changed": changed, "rebuilt": True})
 
     def _variant_get(self, path, variant):
         from sw2robot.exporter.variant import (
