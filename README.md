@@ -612,9 +612,12 @@ The default prefix is the sanitized instance name followed by `_`. The mapped
 instance must have one fixed attachment in the parent. That attachment places
 the child package's exported root frame relative to the parent link. Use a
 child export whose root frame matches the attachment, and whose link names
-match any parent joints or ports that reference the child. The parent package
-declares the dependency and uses xacro for display and control. Its import is
-resolved from the sourced ROS workspace at xacro expansion time.
+match any parent joints or ports that reference the child. For an occurrence
+without an authored mount, parent references to the imported root use
+`base_link`. The parent package declares the dependency and uses xacro for
+display and control. Its import is resolved from the sourced ROS workspace at
+xacro expansion time. The parent generates controllers for its own joints.
+Imported geometry is unavailable when estimating the Gazebo spawn height.
 
 **Reusing a ROS 2 description package in xacro.** Install the module's
 description package in the ROS workspace and declare it as a runtime

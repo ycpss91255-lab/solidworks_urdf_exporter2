@@ -2585,8 +2585,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     new_urdf = '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")
     if not new_urdf.endswith("\n"):
         new_urdf += "\n"
+    urdf_arc = f"{pkg}/urdf/{urdf_stem}.urdf"
+    urdf_file = (urdf_arc, new_urdf.encode("utf-8"))
     if not package_mounts:
-        files.append((f"{pkg}/urdf/{urdf_stem}.urdf", new_urdf.encode("utf-8")))
+        files.append(urdf_file)
 
     if ros_version == 2:
         # the root (first) link is the natural RViz fixed frame
@@ -2611,10 +2613,15 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         control_depends.extend(dict.fromkeys(mount.package for mount in package_mounts))
         if package_mounts:
             launch = launch.replace("import os", "import os\n\nimport xacro", 1)
-            launch = launch.replace(
+            plain_urdf_loader = (
                 '    urdf = os.path.join(pkg, "urdf", "{robot}.urdf")\n'
                 '    with open(urdf) as f:\n'
-                '        robot_description = f.read()',
+                '        robot_description = f.read()'
+            )
+            if plain_urdf_loader not in launch:
+                raise ValueError("ROS 2 display template is missing the URDF loader")
+            launch = launch.replace(
+                plain_urdf_loader,
                 '    urdf = os.path.join(pkg, "urdf", "{robot}.display.xacro")\n'
                 '    robot_description = xacro.process_file(urdf).toxml()')
         files.append((f"{pkg}/package.xml",
@@ -2629,8 +2636,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       RVIZ_CONFIG_ROS2.format(fixed_frame=fixed_frame,
                                               tf_scale=tf_scale, **rviz_view)
                       .encode("utf-8")))
-        spawn_z = 0.0 if package_mounts else _gz_spawn_z(
-            files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
+        # Imported mesh bounds are resolved only when ROS expands the xacro.
+        spawn_files = [*files, urdf_file] if package_mounts else files
+        spawn_z = _gz_spawn_z(spawn_files, urdf_arc, pkg)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
                                          spawn_z=spawn_z, gz_sensors=gz_sensors,
                                          gz_placements=gz_placements,
