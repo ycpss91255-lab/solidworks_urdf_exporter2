@@ -3,7 +3,8 @@ import hashlib
 from types import SimpleNamespace
 
 import pytest
-from test_expand import make_graph
+from test_classify_geo import O, Z, coinc_planes, conc, dup
+from test_expand import _comp, _edge, make_graph
 
 from sw2robot.exporter.model import (
     build_mate_graph,
@@ -12,7 +13,7 @@ from sw2robot.exporter.model import (
     extract_components,
     to_graph_state,
 )
-from sw2robot.exporter.state import GraphState
+from sw2robot.exporter.state import GraphState, SubGraph
 from sw2robot.exporter.urdf_writer import write_urdf
 from sw2robot.exporter.variant import build_variant
 
@@ -119,8 +120,44 @@ def test_explicit_expansion_keeps_internal_joint_fixed(solving, locked):
     assert joint.jtype == "fixed"
 
 
+def test_auto_uses_each_nested_occurrences_solving_mode():
+    graph = make_graph()
+    plate, servo = graph.components
+    wrapper_path = "wrapper.SLDASM"
+    graph.subassemblies[wrapper_path] = SubGraph(
+        components=[servo], edges=[], ground=[servo.name],
+    )
+    graph.components = [plate,
+                        _comp("wrapper-1", "wrapper_1", sub=True, path=wrapper_path),
+                        _comp("wrapper-2", "wrapper_2", sub=True, path=wrapper_path)]
+    graph.edges = []
+    graph.deep_solving = {
+        "wrapper-1/servo-1": "rigid",
+        "wrapper-2/servo-1": "flexible",
+    }
+    model = build_model(graph, config={"base": "plate-1"})
+    assert {c.name for c in model.components} == {
+        "plate-1", "wrapper-1", "wrapper-2/servo-1/case-1", "wrapper-2/servo-1/horn-1",
+    }
+    assert [j.child for j in model.joints if j.jtype == "revolute"] == [
+        "wrapper_2__servo_1__horn_1",
+    ]
+
+
+def test_expanded_rigid_unit_can_rotate_at_its_external_mate():
+    graph = _graph(solving="rigid")
+    graph.edges = [_edge("plate-1", "servo-1", dup(conc(O, Z), coinc_planes(O, Z)),
+                         owners_of={0: "plate-1", 1: "servo-1/case-1"})]
+    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"]})
+    assert {j.child: j.jtype for j in model.joints} == {
+        "servo_1__case_1": "revolute", "servo_1__horn_1": "fixed",
+    }
+
+
 def test_legacy_urdf_matches_main_bytes(tmp_path):
-    model = build_model(_graph(), config={"base": "plate-1"})
+    legacy_json = make_graph().model_dump_json(exclude_none=True, exclude={"deep_solving"})
+    graph = GraphState.model_validate_json(legacy_json)
+    model = build_model(graph, config={"base": "plate-1"})
     path = tmp_path / "legacy.urdf"
     write_urdf(model, str(path))
     # Captured from origin/main ae081ae2be2ed101033c2f399b90f41ba80ef6c2.
