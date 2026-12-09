@@ -310,6 +310,13 @@
   .subasm-card .subasm-name { overflow-wrap: anywhere; }
   .subasm-card .subasm-grid > * { min-width: 0; overflow-wrap: anywhere; }
   .subasm-card select { max-width: 100%; }
+  .subasm-packages:has(form) { border-bottom: 1px solid #2a323a; margin-bottom: 12px; }
+  .subasm-packages h3 { font-size: var(--text-label); margin: 0 0 6px; }
+  .subasm-packages p { margin: 6px 0; overflow-wrap: anywhere; }
+  .subasm-packages [role="status"] { color: #d6b36b; }
+  .subasm-packages [role="status"]:empty { display: none; }
+  .subasm-package-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .subasm-package-form label { min-width: 0; }
   .subasm-card .rntable { max-width: 100%; }
   .subasm-card .rntable td { white-space: normal; overflow-wrap: anywhere; }
   .subasm-card .subasm-details { color: #6b7480; margin-top: 2px; }

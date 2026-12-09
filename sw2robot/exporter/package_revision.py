@@ -7,11 +7,13 @@ import json
 import logging
 import ntpath
 import os
+import re
 from pathlib import Path
 
 from .state import GraphState
 
 REVISION_FILE = "sw2robot_revision.json"
+PACKAGE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 _REVISION_VERSION = 1
 _LOG = logging.getLogger(__name__)
 
@@ -76,26 +78,46 @@ def revision_metadata(pkg_dir):
             + "\n").encode("utf-8")
 
 
-def _installed_urdf_dir(package):
+def _ament_shares():
     for prefix in os.environ.get("AMENT_PREFIX_PATH", "").split(os.pathsep):
         if prefix:
-            share = Path(prefix, "share")
-            marker = share / "ament_index/resource_index/packages" / package
-            if marker.is_file():
-                return share / package / "urdf"
+            yield Path(prefix, "share")
+
+
+def _installed_urdf_dir(package):
+    for share in _ament_shares():
+        marker = share / "ament_index/resource_index/packages" / package
+        if marker.is_file():
+            return share / package / "urdf"
     return None
 
 
-def diagnose_package_revision(graph, path, instance, package):
-    """Warn about unresolved dependencies or stale metadata without blocking export."""
+def installed_module_packages():
+    """List installed packages with the module entry point, in index precedence."""
+    seen = set()
+    modules = []
+    for share in _ament_shares():
+        markers = share / "ament_index/resource_index/packages"
+        if not markers.is_dir():
+            continue
+        for marker in markers.iterdir():
+            package = marker.name
+            if package in seen or not PACKAGE_NAME.fullmatch(package) or not marker.is_file():
+                continue
+            seen.add(package)
+            if (share / package / "urdf" / f"{package}.module.xacro").is_file():
+                modules.append(package)
+    return sorted(modules)
+
+
+def package_revision_diagnostic(graph, path, instance, package):
+    """Return the export warning for an unresolved or stale module, if any."""
     urdf = _installed_urdf_dir(package)
     label = f"packages: {instance!r} uses {package!r}"
     if urdf is None:
-        _LOG.warning("%s, which is not installed in the sourced ROS workspace", label)
-        return
+        return f"{label}, which is not installed in the sourced ROS workspace"
     if not (urdf / f"{package}.module.xacro").is_file():
-        _LOG.warning("%s, but its installed xacro entry point is missing", label)
-        return
+        return f"{label}, but its installed xacro entry point is missing"
     try:
         metadata = json.loads((urdf / REVISION_FILE).read_text(encoding="utf-8"))
         digest = metadata.get("graph_sha256") if isinstance(metadata, dict) else None
@@ -103,15 +125,20 @@ def diagnose_package_revision(graph, path, instance, package):
                 or metadata.get("version") != _REVISION_VERSION):
             raise ValueError("unsupported revision metadata")
     except (OSError, ValueError):
-        _LOG.warning("%s, but installed revision metadata is missing or unsupported; "
-                     "re-export the child with --package-revision or package_revision: true "
-                     "and reinstall it to verify its CAD revision", label)
-        return
+        return (f"{label}, but installed revision metadata is missing or unsupported; "
+                "re-export the child with --package-revision or package_revision: true "
+                "and reinstall it to verify its CAD revision")
     assembly = graph.subassemblies.get(path)
     if assembly is None or not assembly.components:
-        _LOG.warning("%s, but the saved parent CAD graph has no subassembly revision to compare",
-                     label)
-    elif digest != _revision(graph, assembly, frozenset({path})):
-        _LOG.warning("%s, but the installed package revision does not match the saved CAD "
-                     "subassembly graph; check the exported configuration and reinstall the child",
-                     label)
+        return f"{label}, but the saved parent CAD graph has no subassembly revision to compare"
+    if digest != _revision(graph, assembly, frozenset({path})):
+        return (f"{label}, but the installed package revision does not match the saved CAD "
+                "subassembly graph; check the exported configuration and reinstall the child")
+    return None
+
+
+def diagnose_package_revision(graph, path, instance, package):
+    """Warn about unresolved dependencies or stale metadata without blocking export."""
+    diagnostic = package_revision_diagnostic(graph, path, instance, package)
+    if diagnostic:
+        _LOG.warning("%s", diagnostic)

@@ -72,6 +72,7 @@ _DATA_DIR = _app_data_dir()
 
 _VARIANT_PREVIEW_CACHE = {}
 _VARIANT_PREVIEW_CACHE_LOCK = threading.Lock()
+_PACKAGE_MOUNT_EDIT_LOCK = threading.Lock()
 _VARIANT_PREVIEW_CACHE_MAX = 8
 # (pkg_dir, served path) -> a variant preview URDF rendered in memory
 _VARIANT_PREVIEW_URDF = {}
@@ -2016,6 +2017,32 @@ def _yaml_config(txt):
     return cfg
 
 
+def _edit_package_mount(body, instances, installed, packages):
+    if not isinstance(body, dict):
+        raise ValueError("body must be a JSON object")
+    name, package = body.get("name"), body.get("package")
+    if not isinstance(name, str) or name not in instances:
+        raise ValueError("name must be a CAD subassembly instance")
+    if not isinstance(package, str):
+        raise ValueError("package must be a string (empty to clear)")
+    if set(body) - {"name", "package", "prefix"}:
+        raise ValueError("expected name, package and optional prefix")
+    mounts = dict(packages)
+    if not package:
+        if "prefix" in body:
+            raise ValueError("prefix requires a package")
+        mounts.pop(name, None)
+        return mounts
+    previous = mounts.get(name)
+    if isinstance(previous, dict):
+        previous = previous.get("package")
+    if package not in installed and package != previous:
+        raise ValueError("choose an installed ROS 2 module package")
+    mounts[name] = ({"package": package, "prefix": body["prefix"]}
+                    if "prefix" in body else package)
+    return mounts
+
+
 def _variant_name(cfg, requested=""):
     """The variant the editor works on: the requested one, else the first
     the config defines, else the default name for a new one."""
@@ -3871,14 +3898,15 @@ def _hist(pkg_dir):
     return _history.setdefault(pkg_dir, {"undo": [], "redo": []})
 
 
-def _snapshot(pkg_dir, yml, label):
-    try:
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-    except OSError:
-        return
+def _snapshot(pkg_dir, yml, label, text=None):
+    if text is None:
+        try:
+            with open(yml, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            return
     h = _hist(pkg_dir)
-    h["undo"].append((label, txt))
+    h["undo"].append((label, text))
     del h["undo"][:-50]
     h["redo"].clear()
 
@@ -4807,6 +4835,77 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = f.read()
         return graph, yml, txt
 
+    def _subassembly_packages(self, edit=False):
+        import yaml
+
+        from sw2robot.exporter.export import build
+        from sw2robot.exporter.package_mounts import (
+            package_instances,
+            validated_package_mounts,
+        )
+        from sw2robot.exporter.package_revision import (
+            installed_module_packages,
+            package_revision_diagnostic,
+        )
+        from sw2robot.exporter.ros_export import _atomic_write, ros_pkg_name
+
+        cls = type(self)
+        with _PACKAGE_MOUNT_EDIT_LOCK:
+            try:
+                graph, yml, txt = self._variant_inputs()
+                config = _yaml_config(txt)
+                packages = config.get("packages", {})
+                if not isinstance(packages, dict):
+                    raise ValueError("packages: expected a mapping from CAD instances to ROS packages")
+                instances = package_instances(graph)
+                parent = ros_pkg_name(graph.robot_name)
+                installed = [package for package in installed_module_packages()
+                             if package != parent]
+                if edit:
+                    n = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(n) if n > 0 else b"{}")
+                    packages = _edit_package_mount(body, instances, installed, packages)
+                mounts = {}
+                for name, package, prefix in validated_package_mounts(instances, parent, packages):
+                    spec = packages[name]
+                    mounts[name] = {
+                        "package": package, "prefix": prefix,
+                        "automatic_prefix": not isinstance(spec, dict) or "prefix" not in spec,
+                        "diagnostic": package_revision_diagnostic(
+                            graph, instances[name], name, package),
+                    }
+                payload = {"installed": installed, "instances": [
+                    {"name": name, "mount": mounts.get(name)} for name in sorted(instances)
+                ]}
+                if not edit:
+                    return self._send_json(payload)
+                if not os.path.isfile(yml):
+                    raise ValueError("joints.yaml not found -- re-extract once")
+                block = yaml.safe_dump({"packages": packages}, sort_keys=False,
+                                       allow_unicode=True) if packages else None
+                new_txt = _set_top_level_block(txt, "packages", block)
+                expected = {key: value for key, value in config.items() if key != "packages"}
+                if packages:
+                    expected["packages"] = packages
+                if _yaml_config(new_txt) != expected:
+                    raise ValueError("could not update the packages block in joints.yaml")
+            except (ValueError, OSError) as e:
+                return self._send_json({"error": str(e)}, 400)
+
+            changed = new_txt != txt
+            if changed:
+                with open(yml, "rb") as f:
+                    original = f.read()
+                _atomic_write(yml, new_txt.encode("utf-8"))
+                try:
+                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                except Exception as e:
+                    _atomic_write(yml, original)
+                    return self._send_json({"error": f"rebuild failed: {e}"}, 500)
+                _snapshot(cls.pkg_dir, yml, "subassembly package", text=txt)
+            return self._send_json({**payload, "ok": True, "changed": changed,
+                                    "rebuilt": changed})
+
     def _variant_get(self, path, variant):
         from sw2robot.exporter.variant import (
             VariantError,
@@ -5221,6 +5320,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                         # and offer to undo it
                                         "mirror_limbs": _read_mirror_limbs(
                                             cls.pkg_dir, cls.urdf_rel)})
+            if path == "/api/subassembly_packages":
+                return self._subassembly_packages()
             if path in ("/api/subassemblies", "/api/canonical_tree",
                         "/api/collapse_preview",
                         "/api/collapsed_preview_urdf"):
@@ -6116,6 +6217,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(
                     {"detected": len(applied) + len(missed),
                      "applied": applied, "missed": missed})
+            if parsed.path == "/api/subassembly_packages":
+                return self._subassembly_packages(edit=True)
             if parsed.path in VARIANT_POSTS:
                 return self._variant_post(parsed.path)
             if parsed.path == "/api/set_base":

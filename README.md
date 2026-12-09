@@ -635,6 +635,28 @@ without blocking export. The comparison covers saved assembly data such as
 part poses, mate constraints and CAD mass properties. Re-export and reinstall
 the child after a CAD change to refresh its revision metadata.
 
+In the browser editor, open **CAD Sub-assemblies** and use **ROS 2 package
+imports** to select an occurrence and a module discovered through
+`AMENT_PREFIX_PATH`. Choose **No package** and apply to clear a mapping.
+The editor marks mapped occurrences as imported and shows the export warning
+for the selected occurrence. Applying a change rebuilds the working CAD URDF
+and saves the same top-level `packages` mapping. ROS 2 package export applies
+the mapping when composing its xacro.
+
+The editor HTTP API uses JSON on an open CAD package:
+
+| Request | Body and response |
+| --- | --- |
+| `GET /api/subassembly_packages` | Returns `installed` (module package names) and `instances` (exact CAD names and their `mount` data, or `null`). A mount contains `package`, the effective `prefix`, `automatic_prefix`, and `diagnostic` (export warning or `null`). |
+| `POST /api/subassembly_packages` | Accepts `{"name":"gripper-1","package":"gripper_description","prefix":"right_"}`. Returns the same data plus `ok`, `changed`, and `rebuilt`. |
+
+Omit `prefix` to use the automatic prefix or send `"prefix":""` to use
+no prefix. Send `{"name":"gripper-1","package":""}` to clear the mapping.
+A new selection must come from the installed list. An existing missing
+selection can still be edited or cleared. Invalid edits return HTTP 400
+with a JSON `error`. A rebuild failure returns HTTP 500 and restores the
+previous YAML.
+
 **Reusing a ROS 2 description package in xacro.** Install the module's
 description package in the ROS workspace and declare it as a runtime
 dependency of the parent package. Include its exported module entry point
