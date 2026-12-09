@@ -38,6 +38,7 @@ from .state import (
     MateEdge,
     MateGeo,
     ReferenceAxisState,
+    SolvingMode,
     SourceInfo,
     SubGraph,
 )
@@ -927,6 +928,7 @@ class Component:
     # (a sw2robot.exporter.collision.LinkCollision); None = the CAD mesh, as
     # the visual.  It never feeds the inertial.
     collision: object | None = None
+    solving: SolvingMode | None = None
 
 
 @dataclass
@@ -1941,6 +1943,7 @@ def extract_components(doc, exclude=None, progress=None,
                                sw_inertia=sw.get("inertia"),
                                sw_mass_overridden=sw.get("overridden", False),
                                configuration=cfg,
+                               solving=_component_solving(ct) if is_asm else None,
                                color=component_appearance_color(ct)))
     if n_skipped or n_excluded:
         print(f"      (skipped {n_skipped} suppressed/unnamed, "
@@ -1970,6 +1973,11 @@ def _entity_axis_world(me):
     if n < 1e-9:
         return None
     return (p, d / n)
+
+
+def _component_solving(component):
+    """Return the occurrence's swComponentSolvingOption_e, if available."""
+    return {0: "rigid", 1: "flexible"}.get(_com_int(safe_prop(component, "Solving")))
 
 
 def _com_int(v):
@@ -2149,6 +2157,13 @@ def build_mate_graph(doc, comps):
             axis = None
             geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
                    "radii": [], "owners": []}
+            if mtype == CONCENTRIC:
+                feature = as_iface(m, "IFeature", query=True)
+                definition = as_iface(safe_call(feature, "GetDefinition"),
+                                      "IConcentricMateFeatureData")
+                locked = _com_int(safe_prop(definition, "LockRotation"))
+                if locked is not None:
+                    geo["lock_rotation"] = bool(locked)
             for i in range(ne):
                 me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
                 rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
@@ -2608,7 +2623,7 @@ def _dedup_geo(mates):
     """Drop the duplicate mate records from per-component GetMates iteration."""
     seen = {}
     for m in mates:
-        key = (m["type"], tuple(sorted(
+        key = (m["type"], bool(m.get("lock_rotation")), tuple(sorted(
             tuple(round(float(v), 9) for v in (list(p) + list(d)))
             for p, d in zip(m["points"], m["dirs"]))))
         seen.setdefault(key, m)
@@ -2642,7 +2657,7 @@ def _mate_rows(m, axes_out, flags):
     if t in _COUPLING_MATES:
         flags.add("coupling")
         return []
-    if t == "LOCK":
+    if t == "LOCK" or (t == "CONCENTRIC" and m.get("lock_rotation")):
         return [_row_rot(e) for e in np.eye(3)] + \
                [_row_trans(e, np.zeros(3)) for e in np.eye(3)]
 
@@ -5756,7 +5771,8 @@ def _component_states(comps):
             sw_mass_overridden=c.sw_mass_overridden,
             mass_inherited_from=getattr(c, "mass_inherited_from", None),
             mass_target=c.mass_target,
-            configuration=getattr(c, "configuration", None))
+            configuration=getattr(c, "configuration", None),
+            solving=c.solving)
             for c in comps]
 
 
@@ -5783,7 +5799,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    configurations=None, subassembly_limit_joints=None,
                    subassembly_reference_axes=None, part_reference_axes=None,
                    deep_colors=None, subassembly_sw2urdf=None,
-                   part_sw2urdf_config_xml=None):
+                   part_sw2urdf_config_xml=None, deep_solving=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         annotation = (subassembly_sw2urdf or {}).get(path, {})
@@ -5820,6 +5836,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                       subassemblies=subs,
                       deep_worlds=deep_worlds or {},
                       deep_colors=deep_colors or {}, hidden=hidden or [],
+                      deep_solving=deep_solving or {},
                       limit_joints=[LimitJoint(**j) for j in
                                     (limit_joints or [])],
                       configuration=configuration,
@@ -5832,13 +5849,15 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc, colors_out=None):
+def capture_deep_worlds(doc, colors_out=None, solving_out=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
     the AS-POSED state, so flexible sub-assembly instances keep their own
     internal poses. If provided, colors_out receives each nested occurrence's
-    component-level RGBA or None. Hidden components are omitted by default, like
+    component-level RGBA or None. When provided, solving_out captures known
+    solving modes for nested sub-assemblies in the root context. Hidden
+    components are omitted by default, like
     SolidWorks omits them from rendering, except a hidden part a visible
     part's only joint hangs on: that one is kept as a frame-only link (see
     :func:`_hidden_anchors`)."""
@@ -5848,8 +5867,13 @@ def capture_deep_worlds(doc, colors_out=None):
         name = safe_prop(ct, "Name2")
         if not name:
             continue
-        if colors_out is not None and "/" in name:
-            colors_out[name] = component_appearance_color(ct)
+        if "/" in name:
+            if colors_out is not None:
+                colors_out[name] = component_appearance_color(ct)
+            if solving_out is not None:
+                mode = _component_solving(ct)
+                if mode is not None:
+                    solving_out[name] = mode
         if not safe_prop(ct, "Visible"):
             hidden.append(name)
         td = safe_prop(ct, "Transform2")
@@ -6567,7 +6591,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             mass_target=getattr(cs, "mass_target", None),
             mass_only=getattr(cs, "mass_only", False),
             frame_only=cs.name in anchors,
-            configuration=getattr(cs, "configuration", None)))
+            configuration=getattr(cs, "configuration", None),
+            solving=cs.solving))
     names = {c.name for c in comps}
     adjacency = {}
     # edges of excluded parts: a limit mate on one is carried to the kept part
@@ -6853,18 +6878,20 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
 
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
-                         part_path=None, fasteners=None):
+                         part_path=None, fasteners=None, *,
+                         instance="", deep_solving=None):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
-    movable joint?  Internal edges are judged in strict mode (sub-assembly
-    fastener heuristics).  Recurses so a rigid wrapper around a moving unit
-    still expands.  A limit mate inside counts as movable: its plain
+    movable joint? Internal edges are judged in strict mode (sub-assembly
+    fastener heuristics). Recurse through children whose motion is enabled
+    in the parent.  A limit mate inside counts as movable: its plain
     DISTANCE/ANGLE edge alone classifies fixed.
 
     ``turning`` is :func:`observed_turning_pairs`' result and ``part_path``
     the key of ``sub`` in it; ``fasteners`` is the ``(extra, keep)`` fastener
     rule (None: off).  Together they decide which small bosses are exempt
     from the fastener radius cut-off (see :func:`classify_edge_auto`)."""
-    _seen = _seen if _seen is not None else set()
+    _seen = _seen if _seen is not None else {part_path}
+    deep_solving = deep_solving or {}
     turning = turning or {}
     if use_limit_joints and getattr(sub, "limit_joints", None):
         return True
@@ -6880,11 +6907,13 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
             return True
     for cs in sub.components:
         p = cs.part_path
-        if cs.is_subassembly and p and p in subs and p not in _seen:
-            _seen.add(p)
-            if _subgraph_is_movable(subs[p], subs, _seen, min_radius,
-                                    use_limit_joints, turning, p,
-                                    fasteners):
+        child = f"{instance}/{cs.name}"
+        if (cs.is_subassembly and p in subs and p not in _seen
+                and deep_solving.get(child, cs.solving) != "rigid"):
+            if _subgraph_is_movable(
+                    subs[p], subs, _seen | {p}, min_radius,
+                    use_limit_joints, turning, p, fasteners,
+                    instance=child, deep_solving=deep_solving):
                 return True
     return False
 
@@ -6892,19 +6921,23 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
 def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 min_radius=None, use_limit_joints=True, limit_specs=None,
                 turning=None, fasteners=None, deep_colors=None,
-                *, weld_fasteners=True, keep_hidden=False):
+                *, weld_fasteners=True, keep_hidden=False, deep_solving=None):
     T = inst.world
+    rigid = inst.solving == "rigid"
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
     deep = deep or {}
     deep_colors = deep_colors or {}
+    deep_solving = deep_solving or {}
     hidden = hidden or set()
     names = {cs.name for cs in sub.components}
     local_hidden = {name for name in names if f"{inst.name}/{name}" in hidden}
-    anchors = local_hidden if keep_hidden else _hidden_anchors(
-        sub, names, local_hidden, use_limit_joints, strict=True,
-        min_radius=min_radius, hardware=hardware, fasteners=fasteners,
-        turning=turning, weld_fasteners=weld_fasteners)
+    anchors = local_hidden if keep_hidden else set()
+    if not keep_hidden and not rigid:
+        anchors = _hidden_anchors(
+            sub, names, local_hidden, use_limit_joints, strict=True,
+            min_radius=min_radius, hardware=hardware, fasteners=fasteners,
+            turning=turning, weld_fasteners=weld_fasteners)
     print(f"      expanding sub-assembly '{inst.name}' "
           f"({len(sub.components)} children)")
     used_links = {c.link_name for c in comps}
@@ -6936,6 +6969,9 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
         color = inst.color
         if color is None:
             color = deep_colors.get(gname, getattr(cs, "color", None))
+        solving = deep_solving.get(gname, cs.solving)
+        if rigid and cs.is_subassembly:
+            solving = "rigid"
         children.append(Component(
             name=gname, link_name=ln, part_path=cs.part_path,
             is_subassembly=cs.is_subassembly, world=world,
@@ -6948,6 +6984,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
             frame_only=cs.name in anchors or inst.frame_only,
+            solving=solving,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
         if children[-1].sub_anchor:
             children[-1].frame_anchor_of = (inst.name,) + (
@@ -6973,7 +7010,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 continue
         return T
 
-    for e in sub.edges:
+    for e in (() if rigid else sub.edges):
         if e.a not in name_map or e.b not in name_map:
             continue
         rec = _transform_rec(_edge_rec(e), sub_to_world(e.a, e.b))
@@ -6992,7 +7029,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     # is expanded later (see from_graph)
     n_lim = 0
     sub_limits = getattr(sub, "limit_joints", None) or []
-    for lj in (sub_limits if use_limit_joints else []):
+    for lj in (sub_limits if use_limit_joints and not rigid else []):
         if lj.a not in name_map or lj.b not in name_map:
             continue
         if limit_specs is not None:
@@ -7008,6 +7045,10 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     # global twist solve sees its rows -- otherwise grounded electronics
     # (RasPi PCB + headers) stay "free" globally despite being grounded.
     grounded = [name_map[g] for g in sub.ground if g in name_map]
+    if rigid and children:
+        # Weld every child at its saved pose, including disconnected parts.
+        anchor = next((c for c in children if c.sub_anchor), children[0])
+        grounded = [anchor.name] + [c.name for c in children if c is not anchor]
     for i in range(1, len(grounded)):
         key = frozenset((grounded[0], grounded[i]))
         adjacency.setdefault(key, {
@@ -7101,6 +7142,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     force_no_expand = {s.lower() for s in (force_no_expand or [])}
     force_expand = {s.lower() for s in (force_expand or [])}
     movable = {}
+    deep_solving = graph.deep_solving
     turning = observed_turning_pairs(graph, fasteners)
     hidden = set(getattr(graph, "hidden", None) or [])
     empty_noted = set()
@@ -7127,12 +7169,17 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             return False
         if any(s in nm for s in expand):
             return True
-        if inst.part_path not in movable:
-            movable[inst.part_path] = _subgraph_is_movable(
+        if inst.solving == "rigid":
+            return False
+        # Instances of the same document may have different nested settings.
+        key = inst.name if deep_solving else inst.part_path
+        if key not in movable:
+            movable[key] = _subgraph_is_movable(
                 sub, subs, min_radius=min_radius,
                 use_limit_joints=use_limit_joints, turning=turning,
-                part_path=inst.part_path, fasteners=fasteners)
-        return movable[inst.part_path]
+                part_path=inst.part_path, fasteners=fasteners,
+                instance=inst.name, deep_solving=deep_solving)
+        return movable[key]
 
     deep = getattr(graph, "deep_worlds", None) or {}
     deep_colors = getattr(graph, "deep_colors", None) or {}
@@ -7146,7 +7193,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
             deep_colors=deep_colors, weld_fasteners=weld_fasteners,
-            keep_hidden=keep_hidden)
+            keep_hidden=keep_hidden, deep_solving=deep_solving)
 
 
 # ====================================================================
