@@ -160,9 +160,7 @@ def test_legacy_urdf_matches_main_bytes(tmp_path):
     model = build_model(graph, config={"base": "plate-1"})
     path = tmp_path / "legacy.urdf"
     write_urdf(model, str(path))
-    # The writer uses native line endings. The baseline from origin/main
-    # ae081ae2be2ed101033c2f399b90f41ba80ef6c2 uses LF.
-    urdf = path.read_bytes().replace(b"\r\n", b"\n")
+    urdf = path.read_bytes()
     assert hashlib.sha256(urdf).hexdigest() == (
         "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
     )
