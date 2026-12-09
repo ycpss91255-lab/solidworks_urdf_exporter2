@@ -3,6 +3,8 @@ section (a tube bent 240 degrees round a centre).  A robot hangs from the
 inside of that arc, so a fit must keep it open: the hook's centre stays
 outside every fitted primitive, while the primitives cover the hook's
 surface and reach out of it by a bounded amount."""
+import xml.etree.ElementTree as ET
+
 import numpy as np
 import pytest
 import trimesh
@@ -13,7 +15,9 @@ from sw2robot.exporter.collision_fit import (
     crop_to_box,
     fit_capsule_chain,
     fit_report,
+    fit_single_primitive,
     fit_spheres,
+    link_mesh,
     union_signed_distance,
 )
 
@@ -24,6 +28,30 @@ HOOK_CENTRE = np.zeros((1, 3))
 # a surface point may sit this far outside the fitted primitives (the fits
 # enclose: only sampling noise)
 MAX_UNCOVERED = 1e-6
+
+
+def test_box_fit_uses_stl_scale_before_visual_origin(tmp_path):
+    mesh = trimesh.creation.box(extents=(100, 200, 300))
+    mesh.apply_translation((50, -100, 150))
+    (tmp_path / "urdf").mkdir()
+    mesh.export(tmp_path / "urdf" / "box.stl")
+    root = ET.fromstring("""
+        <robot name="synthetic">
+          <link name="base">
+            <visual>
+              <origin xyz="1 2 3" rpy="0 0 1.5707963267948966"/>
+              <geometry><mesh filename="box.stl" scale="0.001 0.002 0.003"/></geometry>
+            </visual>
+          </link>
+        </robot>
+    """)
+
+    fitted = fit_single_primitive(link_mesh(root, str(tmp_path), "base"), "box")
+    assert sorted(fitted.size) == pytest.approx([0.1, 0.4, 0.9])
+
+    # The scaled box occupies x=[1, 1.4], y=[2, 2.1], z=[3, 3.9] in the link frame.
+    corners = trimesh.bounds.corners([[1, 2, 3], [1.4, 2.1, 3.9]])
+    assert np.max(union_signed_distance([fitted], corners)) <= MAX_UNCOVERED
 
 
 @pytest.mark.parametrize(("kind", "dimensions", "volume"), [
