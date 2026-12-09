@@ -42,9 +42,16 @@ def package_instances(graph):
             for name, _ in matches}
 
 
+def _package_mount_stems(instance):
+    legacy_stem = safe_name(instance_prefix(instance))
+    stem = legacy_stem if instance.isascii() else safe_name(instance.replace("/", "__"))
+    return stem, legacy_stem
+
+
 def package_mount_settings(instance, spec):
     """Read both the shorthand and the expanded package mapping syntax."""
-    default_prefix = safe_name(instance_prefix(instance)) + "_"
+    stem, _ = _package_mount_stems(instance)
+    default_prefix = stem + "_"
     if isinstance(spec, dict):
         return spec.get("package"), spec.get("prefix", default_prefix)
     return spec, default_prefix
@@ -84,11 +91,16 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
     for instance, package, prefix in validated_package_mounts(
         instances, parent_package, packages,
     ):
-        stem = safe_name(instance_prefix(instance))
+        stem, legacy_stem = _package_mount_stems(instance)
         links = {link.get("name"): link for link in root.findall("link")}
         joints = root.findall("joint")
         namespace = stem + "__"
         members = {name for name in links if name.startswith(namespace)}
+        if stem != legacy_stem and stem not in links and not members:
+            # Nested SW2URDF annotations can use the older ASCII-only namespace.
+            stem = legacy_stem
+            namespace = stem + "__"
+            members = {name for name in links if name.startswith(namespace)}
         # Parent-generated datum ports stay with the parent and follow the imported link.
         members.difference_update(
             _joint_link(joint, "child") for joint in joints

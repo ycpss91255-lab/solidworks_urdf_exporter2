@@ -416,3 +416,55 @@ when multiple occurrences are links in the reconstructed tree. The explicit
 table takes precedence over built-in name and geometric reconstruction.
 Invalid mappings raise a configuration error. `sw2urdf_config: off` disables
 the table as well as automatic reconstruction.
+
+## CAD frame links in the editor
+
+Open **CAD frame links** in a CAD package to search coordinate systems by name
+or instance. Use **Highlight** to show a frame in the viewer and **Apply and
+rebuild** to save the selection. When several instances share the same CAD
+frame name, they share one selection because `coordinate_system_links` is a
+list of names. **None** keeps frames required by other settings.
+
+The editor also exposes this setting through JSON:
+
+- `GET /api/frame_links` returns `names` (currently exported CAD frame names),
+  `required` (names that must be included on save), and `frames`, with each
+  entry's `name`, `instance`, `parent` URDF link, and parent-relative
+  `xyz` (metres) and `rpy` (radians).
+- `POST /api/frame_links` accepts `{"names":["MountA","MountB"]}` with
+  `Content-Type: application/json`. Send the complete selection, including
+  required names. An empty list clears optional frames when there are no
+  required names. The editor validates the list, writes it to
+  `coordinate_system_links` in the open package's `joints.yaml`, rebuilds
+  the URDF, and returns the updated selection. Invalid input returns HTTP 400
+  with an `error` message.
+
+Opening the picker or reading the endpoint leaves the existing export settings
+in effect.
+
+## CAD root frame API
+
+With a CAD package open in the editor, use **Root frame from CAD** to select
+an authored coordinate system or return to **Model origin**, which restores the
+package's default root. The optional root link name controls the generated
+URDF link name.
+
+`GET /api/root_cad_frame` reads the current `world_link` and `world_link_name`
+from `joints.yaml`. It also returns `groups`, an array of objects with
+`instance` (a CAD instance path or `null` for the top-level assembly) and
+`frames` (objects with a display `name` and an exact `ref`).
+
+`POST /api/root_cad_frame` takes a JSON object with one or both settings and
+returns the same payload as GET after a successful rebuild. Omitted fields
+retain their value unless the world link is cleared.
+
+```json
+{"world_link": "Mount <arm-1/bracket-2>", "world_link_name": "fixture_root"}
+```
+
+Use a `ref` from GET for an authored frame. Set `world_link` to `true` to
+create a world link at the CAD assembly origin, or to `null` or `false` to
+remove both keys and restore the model origin. A custom name requires a world
+link. Set `world_link_name` to `null` to use the exporter's default link name.
+Invalid settings return HTTP
+400 with an `error` string and leave the config unchanged.
