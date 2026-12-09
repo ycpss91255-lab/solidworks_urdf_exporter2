@@ -1113,7 +1113,7 @@ def test_legacy_names_keep_repeated_instances_with_distinct_frames():
 
 def test_explicit_frame_axis_mapping_reports_unknown_frame():
     graph = _two_segment_arm()
-    with pytest.raises(ValueError, match="sw2urdf_mapping.*missing_frame"):
+    with pytest.raises(ValueError, match=r"sw2urdf_mapping.*missing_frame"):
         build_model(graph, config={"sw2urdf_mapping": {
             "root": {"component": "base-1", "frame": "missing_frame"},
             "joints": {
