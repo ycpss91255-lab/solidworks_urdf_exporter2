@@ -1,0 +1,149 @@
+"""CAD marker metadata through the build and export paths."""
+import json
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pytest
+from test_expand import make_graph
+from test_reference_axis_override import _welded_graph
+from test_sw2urdf_config import _graph as sw2urdf_graph
+
+from sw2robot.exporter.model import build_model
+from sw2robot.exporter.state import ReferenceAxisState
+from sw2robot.exporter.urdf_writer import render_urdf
+from sw2robot.exporter.variant import (
+    JointSpec,
+    LinkSpec,
+    VariantSpec,
+    expanded_model,
+    plan_variant,
+    variant_model,
+)
+
+
+def _axis(name, point, direction):
+    return ReferenceAxisState(name=name, document_point=point,
+                              document_direction=direction)
+
+
+def _urdf(model, tmp_path):
+    text, _ = render_urdf(model, tmp_path / "urdf" / "robot.urdf")
+    return ET.fromstring(text, parser=ET.XMLParser(
+        target=ET.TreeBuilder(insert_comments=True)))
+
+
+def _comments(node, key):
+    prefix = f"sw2robot-{key}: "
+    return [json.loads(child.text.strip()[len(prefix):]) for child in node
+            if child.tag is ET.Comment and child.text.strip().startswith(prefix)]
+
+
+@pytest.fixture
+def nested_graph():
+    graph = make_graph()
+    instance = graph.components[1]
+    rotate = np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])
+    pose = instance.world_matrix()
+    pose[:3, :3] = rotate
+    instance.world = pose.ravel().tolist()
+    sub = graph.subassemblies[instance.part_path]
+    sub.reference_axes = [_axis("housing", [0, 0.025, 0], [1, 0, 0])]
+    part = sub.components[0]
+    part.part_path = "housing.SLDPRT"
+    pose = part.world_matrix()
+    pose[:3, :3] = rotate
+    part.world = pose.ravel().tolist()
+    graph.part_reference_axes[part.part_path] = [
+        _axis("bearing--guide", [0.01, 0, 0], [1, 0, 0])]
+    return graph
+
+
+def test_nested_part_and_subassembly_axes_follow_their_instance(nested_graph):
+    model = expanded_model(nested_graph)
+    axes = {label: (link, point, direction)
+            for link, label, point, direction in model.reference_axes}
+    component = next(c for c in model.components if c.name == "servo-1/case-1")
+    for label, point, direction in [
+            ("housing <servo-1>", [0.075, 0, 0], [0, 1, 0]),
+            ("bearing--guide <servo-1/case-1>", [0.09, 0, 0], [-1, 0, 0])]:
+        link, local_point, local_direction = axes[label]
+        assert link == component.link_name
+        # With no authored frame, the fixed child's anchor follows its CAD pose.
+        origin = component.world
+        np.testing.assert_allclose(origin[:3, :3] @ local_point + origin[:3, 3],
+                                   point, atol=1e-8)
+        np.testing.assert_allclose(origin[:3, :3] @ local_direction,
+                                   direction, atol=1e-8)
+
+
+def test_lumped_link_axes_keep_their_world_pose(nested_graph, tmp_path):
+    model = expanded_model(nested_graph)
+    before = _urdf(model, tmp_path)
+    carrier, label, point, direction = next(
+        axis for axis in _comments(before, "cad-axis") if axis[1].startswith("bearing"))
+    assert carrier != model.root_link_name
+    component = next(c for c in model.components if c.link_name == carrier)
+    model.lumped_links = [carrier]
+    after = _urdf(model, tmp_path)
+    assert after.find(f"link[@name='{carrier}']") is None
+    owner, _, new_point, new_direction = next(
+        axis for axis in _comments(after, "cad-axis") if axis[1] == label)
+    assert owner == model.root_link_name
+    np.testing.assert_allclose(new_point, component.world[:3, :3] @ point
+                               + component.world[:3, 3], atol=1e-8)
+    np.testing.assert_allclose(new_direction, component.world[:3, :3] @ direction,
+                               atol=1e-8)
+
+
+def test_variant_axis_labels_move_to_the_collapsed_link(nested_graph, tmp_path):
+    model = expanded_model(nested_graph)
+    spec = VariantSpec(name="compact", subassemblies={"servo-1": "collapse"})
+    plan = plan_variant(model, nested_graph, spec)
+    variant = variant_model(model, plan)
+    axes = _comments(_urdf(variant, tmp_path), "cad-axis")
+    assert {(owner, label) for owner, label, *_ in axes} == {
+        ("servo_1", "housing <servo-1>"),
+        ("servo_1", "bearing--guide <servo-1/case-1>"),
+    }
+    frame = plan.frames["servo_1"]
+    _, _, point, direction = next(axis for axis in axes if axis[1].startswith("bearing"))
+    np.testing.assert_allclose(frame[:3, :3] @ point + frame[:3, 3],
+                               [0.09, 0, 0], atol=1e-8)
+    np.testing.assert_allclose(frame[:3, :3] @ direction, [-1, 0, 0], atol=1e-8)
+
+
+@pytest.mark.parametrize("axis_dir", [None, [0, 0, 1]])
+def test_sw2urdf_joint_row_only_identifies_the_axis_it_uses(axis_dir, tmp_path):
+    row = {"parent": "base_link-1", "child": "hip_link-1", "type": "revolute"}
+    if axis_dir is not None:
+        row["axis_dir"] = axis_dir
+    model = build_model(sw2urdf_graph(), config={"joints": [row]})
+    joint = _urdf(model, tmp_path).find("joint[@name='hip_y']")
+    assert _comments(joint, "joint-axis") == (["hip_y"] if axis_dir is None else [])
+    if axis_dir is not None:
+        assert joint.find("axis").get("xyz") == "0 0 1"
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_variant_joint_source_matches_the_selected_axis(explicit, tmp_path):
+    graph = _welded_graph()
+    graph.reference_axes = [_axis("elbow", [0, 0, 0], [0, 0, 1])]
+    config = {"axis_joints": [{"axis": "elbow", "parent": "frame-1", "child": "arm-1"}]}
+    model = build_model(graph, config=config)
+    joint = JointSpec(axis=[1, 0, 0]) if explicit else JointSpec(axis_reference="elbow")
+    spec = VariantSpec(name="checked", links={"arm_1": LinkSpec(joint=joint)})
+    variant = variant_model(model, plan_variant(model, graph, spec))
+    result = _urdf(variant, tmp_path).find("joint[child]")
+    assert _comments(result, "joint-axis") == ([] if explicit else ["elbow"])
+
+
+def test_marker_provenance_leaves_configured_mate_axis_unchanged(tmp_path):
+    graph = _welded_graph()
+    graph.reference_axes = [_axis("unused", [0, 0, 0], [1, 0, 0])]
+    row = {"parent": "frame-1", "child": "arm-1", "type": "revolute"}
+    config = {"joints": [row]}
+    original = _urdf(build_model(graph, config=config), tmp_path).find("joint[child]")
+    config["axis_joints"] = [{"axis": "unused", "parent": "frame-1", "child": "arm-1"}]
+    annotated = _urdf(build_model(graph, config=config), tmp_path).find("joint[child]")
+    assert annotated.find("axis").attrib == original.find("axis").attrib
+    assert _comments(annotated, "joint-axis") == []
