@@ -6,6 +6,8 @@ reads back ``Default``.  Only the feature-tree folder is named ``URDF Export
 Configuration``.  The attribute still carries the add-in's parameters:
 ``data`` (the link XML), ``name``, ``date`` and ``exporterVersion``.
 """
+from types import SimpleNamespace
+
 import pytest
 
 from sw2robot.exporter import model
@@ -134,3 +136,52 @@ def test_attribute_matched_by_name_wins_over_parameters():
         _add_in_attribute(V14),
         named,
     ]) == ("URDF Export Configuration (v1.3)", V13)
+
+class _ConfigurationFolder:
+    def __init__(self, children):
+        self._children = children
+
+    def GetFeatures(self):
+        return self._children
+
+
+class _ConfigurationAttribute(_Attribute):
+    def GetDefinition(self):
+        return _Attribute("URDF Export Configuration Data", {})
+
+
+@pytest.mark.parametrize(("active", "shared", "expected"), [
+    ("Default", True, ("URDF Export Configuration (v1.3)", V13)),
+    ("Folded", True, ("URDF Export Configuration (v1.4)", V14)),
+    ("Missing", True, ("URDF Export Configuration (v1.4)", V14)),
+    ("Missing", False, (None, None)),
+    ("Empty", False, (None, None)),
+    ("Broken", True, ("URDF Export Configuration (v1.4)", V14)),
+    ("Outside", False, (None, None)),
+])
+def test_active_configuration_uses_only_its_own_export_attribute(active, shared, expected):
+    def config_attribute(name, payload, version):
+        return _Feature("renamed feature", "Attribute", _ConfigurationAttribute(
+            name, {"data": payload, "exporterVersion": version}))
+
+    children = [
+        config_attribute("Folded", V14, "1.4"),
+        config_attribute("Default", V13, "1.3"),
+        config_attribute("Empty", "", "1.4"),
+        config_attribute("Broken", "", "1.4"),
+    ]
+    features = [
+        _Feature("URDF Export Configuration", "FtrFolder", _ConfigurationFolder(children)),
+        *children,
+        config_attribute("Outside", V14, "1.4"),
+    ]
+    if shared:
+        features.append(_add_in_attribute(V14, name="URDF Export Configuration (v1.4)"))
+    doc = _Document(features)
+    doc.ConfigurationManager = SimpleNamespace(ActiveConfiguration=SimpleNamespace(Name=active))
+
+    assert extract_sw2urdf_attribute(doc) == expected
+    assert extract_reference_geometry(doc)[2:] == expected
+    annotations = {"synthetic.sldprt": "stale"}
+    model.extract_part_reference_geometry(doc, sw2urdf_out=annotations, part_path="synthetic.sldprt")
+    assert annotations.get("synthetic.sldprt") == expected[1]
