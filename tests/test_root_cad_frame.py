@@ -13,7 +13,7 @@ from sw2robot.editor import webserver
 from sw2robot.exporter.export import build
 
 
-def test_root_cad_frame_picker(tmp_path):
+def test_root_cad_frame_picker(tmp_path, monkeypatch):
     pkg = tmp_path / "fingertip"
     shutil.copytree(Path(__file__).resolve().parents[1] / "examples/fingertip", pkg)
     graph_path = pkg / "graph.json"
@@ -67,6 +67,20 @@ def test_root_cad_frame_picker(tmp_path):
         assert _get(base, urdf_path) == default
         assert _get_json(base, "/api/root_cad_frame")["world_link"] is None
         assert config.read_text(encoding="utf-8") == original
+
+        # Simulate a failure after the build has already written the new URDF.
+        from sw2robot.exporter import export
+
+        def fail_after_write(*args, **kwargs):
+            result = build(*args, **kwargs)
+            if yaml.safe_load(config.read_text(encoding="utf-8")).get("world_link"):
+                raise OSError("simulated late write failure")
+            return result
+
+        monkeypatch.setattr(export, "build", fail_after_write)
+        assert _post(base, "/api/root_cad_frame", {"world_link": ref})[0] == 500
+        assert config.read_text(encoding="utf-8") == original
+        assert _get(base, urdf_path) == default
     finally:
         httpd.shutdown()
         httpd.server_close()

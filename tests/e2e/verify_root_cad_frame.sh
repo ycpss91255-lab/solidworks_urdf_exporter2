@@ -6,6 +6,7 @@ port=${E2E_PORT:-8090}
 url="http://127.0.0.1:$port"
 cp -a examples/fingertip "$work"
 pkg="$work/fingertip"
+if [ "${E2E_ROOT_WITHOUT_FRAMES:-0}" != 1 ]; then
 python - "$pkg" <<'PY'
 import json
 import sys
@@ -20,6 +21,7 @@ graph["part_coordinate_systems"] = {part["part_path"]: [{
 }]}
 path.write_text(json.dumps(graph), encoding="utf-8")
 PY
+fi
 python -m sw2robot.exporter.build "$pkg" --config "$pkg/fingertip.joints.yaml"
 python -m sw2robot.editor.webserver "$pkg" --port "$port" --no-browser > "$work/editor.log" 2>&1 &
 server=$!
