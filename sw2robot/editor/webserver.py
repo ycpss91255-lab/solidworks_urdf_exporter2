@@ -97,6 +97,7 @@ _PRELOAD_MODULES = (
     "sw2robot.editor.autoinit",
     "sw2robot.editor.package_uri",
     "sw2robot.editor.update",
+    "sw2robot.exporter.cad_motion",
     "sw2robot.exporter.collision",
     "sw2robot.exporter.collision_fit",
     "sw2robot.exporter.export",

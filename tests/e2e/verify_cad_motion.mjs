@@ -49,13 +49,19 @@ try {
   assert.equal(await page.$eval(rotation, e => e.value), 'true');
   await choose(rotation, '', 'cad');
   await choose(solving, '', 'cad');
-  for (const lang of ['zh-TW', 'zh-CN']) {
+  for (const [lang, expected] of Object.entries({
+    'zh-TW': ['沿用 CAD', '剛性', '彈性', '已鎖定', '自由旋轉'],
+    'zh-CN': ['沿用 CAD', '刚性', '柔性', '已锁定', '自由旋转'],
+  })) {
     await page.goto(base + '?lang=' + lang, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#cadmotionbtn:enabled');
     await page.click('#cadmotionbtn');
     await page.waitForSelector(solving);
-    assert.match(await page.$eval(solving, e => e.options[0].text), /CAD/);
-    assert.notEqual(await page.$eval(solving, e => e.options[1].text), 'Rigid');
+    const options = selector => page.$eval(selector, e => Array.from(e.options, o => o.text));
+    const solveOptions = await options(solving);
+    const lockOptions = await options(rotation);
+    assert.equal(lockOptions[0], solveOptions[0]);
+    assert.deepEqual([...solveOptions, ...lockOptions.slice(1)], expected);
   }
   console.log('PASS CAD motion controls, persistence, reset, zh-TW and zh-CN');
 } finally {

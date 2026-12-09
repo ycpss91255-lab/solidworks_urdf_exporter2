@@ -160,6 +160,38 @@ def test_cad_motion_override_api(server):
     assert _get(base, urdf) == before
 
 
+def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch):
+    from sw2robot.exporter import export
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    cfg_path = pkg / "fingertip.joints.yaml"
+    build = export.build
+    build(str(pkg), config_path=str(cfg_path))
+    urdf = _get_json(base, "/api/info")["urdf"]
+    before_urdf = _get(base, urdf)
+    before_config = cfg_path.read_bytes()
+    before_history = _get_json(base, "/api/history")
+    row = _get_json(base, path)["lock_rotation"][0]
+    attempts = []
+
+    def fail_once(*args, **kwargs):
+        attempts.append(cfg_path.read_bytes())
+        if len(attempts) == 1:
+            raise RuntimeError("test rebuild error")
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(export, "build", fail_once)
+    code, result = _post(base, path, {
+        "kind": "lock_rotation", "key": row["key"], "value": True,
+    })
+    assert code == 400 and "test rebuild error" in result["error"]
+    assert len(attempts) == 2 and attempts[0] != attempts[1] == before_config
+    assert cfg_path.read_bytes() == before_config
+    assert _get(base, urdf) == before_urdf
+    assert _get_json(base, "/api/history") == before_history
+
+
 # --------------------------------------------------------------- set_mass_only
 def test_set_mass_only_drops_geometry_in_working_urdf(server):
     """Toggling mass-only on a fixed child strips its visual/collision from the

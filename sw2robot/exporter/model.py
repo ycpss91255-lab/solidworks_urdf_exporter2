@@ -6567,7 +6567,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     hidden fastener can anchor a joint (see :func:`_hidden_anchors`).
     ``keep_hidden`` retains all hidden components as frame-only links.
     ``base_held_out`` collects limit mates whose excluded side no mate holds
-    (see :func:`_attach_limit_joints`)."""
+    (see :func:`_attach_limit_joints`). ``motion_config`` can override CAD
+    solving modes and concentric lock rotation for individual occurrences."""
     from .cad_motion import apply_locks, locks_by_instance, read_overrides
 
     overrides = read_overrides(motion_config or {})

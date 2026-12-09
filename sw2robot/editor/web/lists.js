@@ -78,9 +78,10 @@ export function syncSubassemblyAccessButton() {
   button.disabled = !available;
   button.style.display = hasPackage && !available ? 'none' : '';
   const motion = document.getElementById('cadmotionbtn');
-  motion.disabled = !available;
-  motion.hidden = hasPackage && !available;
-  if (!available) { document.getElementById('cadmotionpanel')?.remove(); }
+  const cad = packageState.currentInfo?.mode === 'cad';
+  motion.disabled = !cad;
+  motion.style.display = hasPackage && !cad ? 'none' : '';
+  if (!cad) { document.getElementById('cadmotionpanel')?.remove(); }
 }
 
 document.getElementById('subassemblybtn')
