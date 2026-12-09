@@ -48,7 +48,17 @@ def _revision(graph, assembly, seen=frozenset()):
     data = {"components": sorted(components, key=lambda item: item["name"]),
             "ground": sorted(assembly.ground),
             "sw2urdf_config_xml": assembly.sw2urdf_config_xml}
-    for name in ("edges", "limit_joints", "coordinate_systems", "reference_axes"):
+    edges = []
+    for edge in assembly.edges:
+        item = _rounded(edge.model_dump(mode="json"))
+        # Extraction iterates a frozenset to label the undirected endpoints.
+        item["a"], item["b"] = sorted((edge.a, edge.b))
+        item["types"] = sorted(edge.types)
+        if item["mates"]:
+            item["mates"] = sorted(item["mates"], key=_json)
+        edges.append(item)
+    data["edges"] = sorted(edges, key=_json)
+    for name in ("limit_joints", "coordinate_systems", "reference_axes"):
         items = [_rounded(item.model_dump(mode="json")) for item in getattr(assembly, name)]
         data[name] = sorted(items, key=_json)
     return hashlib.sha256(_json(_rounded(data)).encode("utf-8")).hexdigest()

@@ -577,8 +577,12 @@ packages:
 
 def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import MateEdge
 
     graph = _graph(_parent_payload())
+    graph.subassemblies[CART].edges = [
+        MateEdge(a="chassis-1", b="wheel-1", types=["COINCIDENT", "CONCENTRIC"]),
+    ]
     _ros2_package(tmp_path, graph)
     prefix = tmp_path / "install"
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(prefix))
@@ -610,6 +614,10 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     GraphState(robot_name="child", source_assembly=CART, **sub.model_dump()).save(
         source / "graph.json")
     files = dict(build_ros_description(source, "child", ros_version=2))
+    edge = sub.edges[0]
+    edge.a, edge.b = edge.b, edge.a
+    edge.types.reverse()
+    graph.save(tmp_path / "graph.json")
     (child / "urdf/sw2robot_revision.json").write_bytes(
         files["child_description/urdf/sw2robot_revision.json"])
     export_parent()
