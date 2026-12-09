@@ -1077,12 +1077,17 @@ def test_explicit_frame_axis_mapping_uses_scoped_authored_root(capsys):
     graph.coordinate_systems[0].name = "mount_link"
     graph.coordinate_systems[1].name = "sensing_link"
     graph.reference_axes[0].name = "axis"
-    graph.reference_axes[1].name = "secondary"
+    graph.reference_axes.pop()
+    graph.components[2].part_path = "segment.SLDPRT"
+    graph.part_reference_axes = {
+        "segment.SLDPRT": [_axis("axis", [0, 0, 0], [1, 0, 0])],
+    }
     mapping = {
         "root": {"component": "base-1", "frame": "base_link <base-1>"},
         "joints": {
             "shoulder": {"child": "segment-1", "frame": "mount_link", "axis": "axis"},
-            "elbow": {"child": "segment-2", "frame": "sensing_link", "axis": "secondary"},
+            "elbow": {"child": "segment-2", "frame": "sensing_link",
+                      "axis": "axis <segment-2>"},
         },
     }
     model = build_model(graph, config={"sw2urdf_mapping": mapping, "up_axis": "z"})
@@ -1092,6 +1097,18 @@ def test_explicit_frame_axis_mapping_uses_scoped_authored_root(capsys):
     assert joints["elbow"].child == "segment_2"
     assert joints["shoulder"].xyz == pytest.approx([-0.01, 0.0, 0.1])
     assert "authored base frame 'base_link <base-1>'" in capsys.readouterr().out
+
+
+def test_legacy_names_keep_repeated_instances_with_distinct_frames():
+    graph = _two_segment_arm()
+    for frame, name in zip(graph.coordinate_systems,
+                           ("base_origin", "segment-1_origin", "segment-2_origin")):
+        frame.name = name
+    mapping = _reconstruct(graph)
+    assert mapping is not None
+    assert {name: link["link_name"] for name, link in mapping["links"].items()} == {
+        "base-1": "base", "segment-1": "segment-1", "segment-2": "segment-2",
+    }
 
 
 def test_explicit_frame_axis_mapping_reports_unknown_frame():
@@ -1104,3 +1121,30 @@ def test_explicit_frame_axis_mapping_reports_unknown_frame():
                              "axis": "Axis_prox_joint"},
             },
         }})
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ("off_axis", "is off axis"),
+    ("ambiguous", "one on-axis mate neighbor"),
+    ("cycle", "unreachable"),
+])
+def test_explicit_frame_axis_mapping_rejects_invalid_tree(change, message):
+    graph = _two_segment_arm()
+    mapping = {
+        "root": {"component": "base-1", "frame": "Origin_global"},
+        "joints": {
+            "prox": {"child": "segment-1", "frame": "Origin_prox_joint",
+                     "axis": "Axis_prox_joint"},
+            "dist": {"child": "segment-2", "frame": "Origin_dist_joint",
+                     "axis": "Axis_dist_joint"},
+        },
+    }
+    if change == "off_axis":
+        graph.coordinate_systems[1] = _coord("Origin_prox_joint", [0, 1, 0.1])
+    else:
+        # A second line through the proximal datum connects the two segments.
+        graph.edges.append(_edge("segment-1", "segment-2", [0, 0, 0.1], [1, 0, 0]))
+        if change == "cycle":
+            mapping["joints"]["prox"]["parent"] = "segment-2"
+    with pytest.raises(ValueError, match=f"sw2urdf_mapping.*{message}"):
+        build_model(graph, config={"sw2urdf_mapping": mapping})
