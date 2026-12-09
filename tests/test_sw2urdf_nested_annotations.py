@@ -653,3 +653,42 @@ def test_package_mapping_and_loop_closures(tmp_path):
         build_ros_description(tmp_path, "line", ros_version=2,
                               packages={"carts-2": "installed_description"},
                               loop_closures=closures)
+
+
+def test_ros2_revision_metadata_is_opt_in(tmp_path):
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    defaults = _ros2_package(tmp_path, _graph(_parent_payload()))
+    pkg = "line_description"
+    # Exact output inventory from fork main at 3eb69df for this fixture.
+    assert defaults.keys() == {
+        f"{pkg}/CMakeLists.txt",
+        f"{pkg}/package.xml",
+        f"{pkg}/config/ros2_controllers.yaml",
+        f"{pkg}/config/ros_gz_bridge.yaml",
+        f"{pkg}/launch/control.launch.py",
+        f"{pkg}/launch/display.launch.py",
+        f"{pkg}/launch/gz_sim.launch.py",
+        f"{pkg}/rviz/{pkg}.rviz",
+        f"{pkg}/urdf/{pkg}.module.xacro",
+        f"{pkg}/urdf/{pkg}.ros2_control.xacro",
+        f"{pkg}/urdf/{pkg}.urdf",
+        f"{pkg}/urdf/{pkg}.urdf.xacro",
+        f"{pkg}/urdf/{pkg}_control.urdf.xacro",
+        f"{pkg}/urdf/cart_module.urdf.xacro",
+    }
+    config = tmp_path / "line.joints.yaml"
+    config.write_text("package_revision: false\n", encoding="utf-8")
+    assert dict(build_ros_description(tmp_path, "line", ros_version=2)) == defaults
+
+    metadata = f"{pkg}/urdf/sw2robot_revision.json"
+    from_option = dict(build_ros_description(tmp_path, "line", ros_version=2,
+                                              package_revision=True))
+    revision = from_option.pop(metadata)
+    assert revision and from_option == defaults
+    config.write_text("package_revision: true\n", encoding="utf-8")
+    from_yaml = dict(build_ros_description(tmp_path, "line", ros_version=2))
+    assert from_yaml.pop(metadata) == revision
+    assert from_yaml == defaults
+    assert dict(build_ros_description(tmp_path, "line", ros_version=2,
+                                      package_revision=False)) == defaults
