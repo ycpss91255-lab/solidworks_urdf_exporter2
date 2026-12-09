@@ -4426,8 +4426,6 @@ def _row_axis(rec, jtype, child, parent):
         # falls back to the world +Z default), oriented parent -> child
         ax, _lo, _hi = _oriented_limit(lj, child, parent)
         return ax
-    if rec.get("reference_axis"):
-        return rec["reference_axis"]["axis"]
     ax = rec.get("axis")
     if ax is None and rec.get("mates"):
         # No CONCENTRIC mate axis -- e.g. a MIRRORED part whose hinge is
@@ -4496,15 +4494,17 @@ def _config_parent_map(comps, adjacency, base, directed):
         jtype = d.get("type", "fixed")
         rec = adjacency.get(frozenset((child, parent)), {})
         lj = rec.get("limit_joint")
+        reference = rec.get("reference_axis")
         ax = None
         if d.get("axis_dir"):
             # explicit direction wins; a point is optional (default: child origin)
             pt = (np.asarray(d["axis_point"], float) if d.get("axis_point")
                   else by_name[child].world[:3, 3].copy())
             ax = (pt, np.asarray(d["axis_dir"], float))
+        elif reference and not (lj and jtype == lj["type"]):
+            ax = reference["axis"]
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
-        reference = rec.get("reference_axis")
         reference_name = d.get("reference_axis")
         if reference and ax is reference["axis"]:
             reference_name = reference["name"]

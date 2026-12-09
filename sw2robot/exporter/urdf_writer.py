@@ -418,10 +418,14 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
     ])
 
 
-def _cad_comment(kind, value):
+def _cad_comment_text(kind, value):
     # Preserve arbitrary CAD names without allowing an XML comment delimiter.
     data = json.dumps(value, allow_nan=False).replace("--", r"\u002d\u002d")
-    return f"<!-- sw2robot-{kind}: {data} -->"
+    return f" sw2robot-{kind}: {data} "
+
+
+def _cad_comment(kind, value):
+    return f"<!--{_cad_comment_text(kind, value)}-->"
 
 
 def _cad_frame_link(xml, label):
@@ -446,11 +450,7 @@ def remap_folded_cad_axes(root, fold):
         parent, child = joint.find("parent"), joint.find("child")
         if parent is None or child is None:
             continue
-        origin = joint.find("origin")
-        xyz, rpy = ([0, 0, 0], [0, 0, 0]) if origin is None else (
-            [float(x) for x in origin.get("xyz", "0 0 0").split()],
-            [float(x) for x in origin.get("rpy", "0 0 0").split()])
-        fixed[child.get("link")] = (parent.get("link"), _pose_matrix(xyz, rpy))
+        fixed[child.get("link")] = (parent.get("link"), joint.find("origin"))
     fold()
     surviving = {link.get("name") for link in root.findall("link")}
     for node in axes:
@@ -459,10 +459,15 @@ def remap_folded_cad_axes(root, fold):
             visited = set()
             while name not in surviving and name in fixed and name not in visited:
                 visited.add(name)
-                name, T = fixed[name]
+                name, origin = fixed[name]
+                if origin is None:
+                    continue
+                xyz = [float(x) for x in origin.get("xyz", "0 0 0").split()]
+                rpy = [float(x) for x in origin.get("rpy", "0 0 0").split()]
+                T = _pose_matrix(xyz, rpy)
                 point = (T[:3, :3] @ point + T[:3, 3]).tolist()
                 direction = (T[:3, :3] @ direction).tolist()
-            node.text = " " + _cad_comment("cad-axis", [name, label, point, direction])[4:-3]
+            node.text = _cad_comment_text("cad-axis", [name, label, point, direction])
         except (TypeError, ValueError):
             continue
 
