@@ -2082,6 +2082,44 @@ def _set_top_level_block(txt, key, block):
     return txt[:start] + block + rest
 
 
+_frame_links_lock = threading.Lock()
+
+
+def _frame_links_payload(graph, cfg):
+    from sw2robot.exporter.model import _SCOPED_FRAME_REF, build_model
+    from sw2robot.exporter.urdf_writer import emitted_link_names
+
+    current = build_model(graph, config=cfg)
+    complete = build_model(graph, config={**cfg, "coordinate_system_links": "all"})
+    overrides = cfg.get("link_names")
+    emitted = emitted_link_names(complete, overrides)
+    current_emitted = emitted_link_names(current, overrides)
+    frames = [p for p in complete.ports if p.cad_owner is not None]
+    available = {p.cad_frame for p in frames}
+    active = {p.cad_frame for p in current.ports if p.cad_owner is not None}
+    references = {row.get("link") for row in cfg.get("gazebo_sensors") or []}
+    required = {p.cad_frame for p in current.ports
+                if p.cad_owner is not None and current_emitted[p.name] in references}
+    required.update(p.cad_frame for p in frames if emitted[p.name] in references)
+    datums = [c.cad_frame for c in complete.components if c.cad_frame]
+    required.update(name for name in available
+                    if current.root_frame.startswith(f"authored base frame {name!r} "))
+    if isinstance(cfg.get("world_link"), str):
+        datums.append(cfg["world_link"])
+    for datum in datums:
+        ref = _SCOPED_FRAME_REF.match(datum.strip())
+        required.add(ref.group(1) if ref else datum.strip())
+    return {
+        "names": sorted(active),
+        "required": sorted(required & available),
+        "frames": [
+            {"name": p.cad_frame, "instance": p.cad_owner,
+             "parent": emitted[p.parent_link], "xyz": p.xyz, "rpy": p.rpy}
+            for p in sorted(frames, key=lambda p: (p.cad_owner, p.cad_frame))
+        ],
+    }
+
+
 # ---- per-link collision geometry (`collision:`, see exporter.collision) ----
 def _collision_block_yaml(raw):
     """The top-level ``collision:`` block for the mapping ``raw`` (None when
@@ -4807,6 +4845,50 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = f.read()
         return graph, yml, txt
 
+    def _frame_links(self, *, save=False):
+        import yaml
+
+        from sw2robot.exporter.export import build
+
+        with _frame_links_lock:
+            try:
+                graph, yml, txt = self._variant_inputs()
+                if not os.path.isfile(yml):
+                    raise ValueError("joints.yaml not found")
+                payload = _frame_links_payload(graph, _yaml_config(txt))
+                if not save:
+                    return self._send_json(payload)
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n))
+                names = body.get("names") if isinstance(body, dict) else None
+                if (not isinstance(names, list)
+                        or not all(isinstance(name, str) for name in names)
+                        or len(set(names)) != len(names)):
+                    raise ValueError("names must be a list of unique frame names")
+                unknown = set(names) - {frame["name"] for frame in payload["frames"]}
+                if unknown:
+                    raise ValueError("unknown CAD frames: " + ", ".join(sorted(unknown)))
+                missing = set(payload["required"]) - set(names)
+                if missing:
+                    raise ValueError("required CAD frames: " + ", ".join(sorted(missing)))
+            except ValueError as e:
+                return self._send_json({"error": str(e)}, 400)
+
+            block = yaml.safe_dump({"coordinate_system_links": sorted(names)},
+                                   allow_unicode=True)
+            pkg = os.path.dirname(yml)
+            _snapshot(pkg, yml, "CAD frame links")
+            with open_lf(yml, "w") as f:
+                f.write(_set_top_level_block(txt, "coordinate_system_links", block))
+            try:
+                build(pkg, config_path=yml, check_geometry=False)
+            except Exception as e:
+                with open_lf(yml, "w") as f:
+                    f.write(txt)
+                return self._send_json({"error": f"rebuild failed: {e}"}, 500)
+            payload["names"] = sorted(names)
+            return self._send_json(payload)
+
     def _variant_get(self, path, variant):
         from sw2robot.exporter.variant import (
             VariantError,
@@ -5002,6 +5084,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/recent":
                 from . import core
                 return self._send_json(core.sw_recent_assemblies())
+            if path == "/api/frame_links":
+                return self._frame_links()
             if path == "/api/collision_config":
                 # per-link collision geometry (`collision:`) for the panel
                 if not cls.pkg_dir or not _cad_mode(cls.pkg_dir):
@@ -5760,6 +5844,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         try:
+            if parsed.path == "/api/frame_links":
+                return self._frame_links(save=True)
             if parsed.path == "/api/collision":
                 _t0 = time.time()
                 n = int(self.headers.get("Content-Length", 0))

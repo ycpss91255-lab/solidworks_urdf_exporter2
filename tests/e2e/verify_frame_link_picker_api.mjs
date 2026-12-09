@@ -21,6 +21,17 @@ const frames = async () => {
     .map(match => JSON.parse(match[1])).sort();
 };
 
+if (process.argv.includes('--required')) {
+  assert.deepEqual((await get()).required, ['MountC']);
+  assert.equal((await post(selection)).status, 400);
+  assert.deepEqual(await frames(), ['MountC']);
+  assert.equal((await post([...selection, 'MountC'])).status, 200);
+  assert.deepEqual(await frames(), [...selection, 'MountC']);
+  assert.equal((await post(['MountC'])).status, 200);
+  console.log('PASS: the API protects a CAD frame referenced by a sensor');
+  process.exit(0);
+}
+
 assert.deepEqual((await get()).names, []);
 for (const invalid of ['all', ['Unknown'], ['MountA', 'MountA']]) {
   assert.equal((await post(invalid)).status, 400);

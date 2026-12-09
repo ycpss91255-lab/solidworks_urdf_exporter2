@@ -381,3 +381,27 @@ when multiple occurrences are links in the reconstructed tree. The explicit
 table takes precedence over built-in name and geometric reconstruction.
 Invalid mappings raise a configuration error. `sw2urdf_config: off` disables
 the table as well as automatic reconstruction.
+## CAD frame links in the editor
+
+Open **CAD frame links** in a CAD package to search coordinate systems by name
+or instance. Use **Highlight** to show a frame in the viewer and **Apply and
+rebuild** to save the selection. When several instances share the same CAD
+frame name, they share one selection because `coordinate_system_links` is a
+list of names. **None** keeps frames required by other settings.
+
+The editor also exposes this setting through JSON:
+
+- `GET /api/frame_links` returns `names` (currently exported CAD frame names),
+  `required` (names that must be included on save), and `frames`, with each
+  entry's `name`, `instance`, `parent` URDF link, and parent-relative
+  `xyz` (metres) and `rpy` (radians).
+- `POST /api/frame_links` accepts `{"names":["MountA","MountB"]}` with
+  `Content-Type: application/json`. Send the complete selection, including
+  required names. An empty list clears optional frames when there are no
+  required names. The editor validates the list, writes it to
+  `coordinate_system_links` in the open package's `joints.yaml`, rebuilds
+  the URDF, and returns the updated selection. Invalid input returns HTTP 400
+  with an `error` message.
+
+Opening the picker or reading the endpoint leaves the existing export settings
+in effect.

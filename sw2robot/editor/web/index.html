@@ -363,6 +363,18 @@
         </label>
       </div>
     </div>
+    <details id="frame-link-picker" hidden>
+      <summary data-i18n="frameLinks.title">CAD frame links</summary>
+      <input id="frame-link-search" type="search" aria-label="Search frames or instances"
+             data-i18n-ph="frameLinks.search">
+      <div>
+        <button id="frame-link-none" data-i18n="frameLinks.none">None</button>
+        <button id="frame-link-all" data-i18n="frameLinks.all">All</button>
+        <button id="frame-link-apply" data-i18n="frameLinks.apply" disabled>Apply and rebuild</button>
+      </div>
+      <div id="frame-link-rows"></div>
+      <div id="frame-link-status" role="status"></div>
+    </details>
     <div id="rootbox" style="border:1px solid #333;border-radius:4px;
          padding:6px 8px;margin:6px 0;background:#1e2126;font-size: var(--text-label)">
       <div style="color:#8a93a3;font-size: var(--text-compact);margin-bottom:4px"

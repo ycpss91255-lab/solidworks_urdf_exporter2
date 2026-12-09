@@ -577,3 +577,22 @@
   #linkinfo .cl-note { color: #7f8a96; font-size: var(--text-compact); }
   #linkinfo .cl-edit, #linkinfo .cl-fit { border: 1px solid #2f3b46; border-radius: 4px;
                                           padding: 3px 4px; margin: 4px 0; }
+#frame-link-picker {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid #333;
+  border-radius: 4px;
+  background: #1e2126;
+  font-size: var(--text-label);
+}
+#frame-link-picker summary { cursor: pointer; }
+#frame-link-picker input[type="search"] { width: 100%; margin: 6px 0; }
+#frame-link-rows { max-height: 210px; overflow: auto; }
+#frame-link-rows fieldset { min-inline-size: 0; margin: 4px 0; }
+#frame-link-rows fieldset > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+#frame-link-rows button[aria-pressed="true"] { outline: 2px solid #70c7ff; }

@@ -6,6 +6,17 @@
 // package, visual, collision, mimic). Examples: 組合件 (assembly),
 // 次組合件 (sub-assembly), 連桿 (link), 關節 (joint), and 檔案 (file).
 (window.SW2_I18N = window.SW2_I18N || {})['zh-TW'] = {
+  'frameLinks.title': 'CAD 座標系連桿',
+  'frameLinks.search': '搜尋座標系或實例',
+  'frameLinks.none': '全不選',
+  'frameLinks.all': '全選',
+  'frameLinks.apply': '套用並重建',
+  'frameLinks.required': '必要',
+  'frameLinks.highlight': '醒目顯示',
+  'frameLinks.loading': '正在載入 CAD 座標系…',
+  'frameLinks.empty': '此模型沒有可匯出的 CAD 座標系。',
+  'frameLinks.rebuilding': '正在重建…',
+  'frameLinks.saved': '已儲存座標系連桿。',
   'boot.pageLoaded': '頁面已載入；正在載入內附的 three.js + urdf-loader …',
   'boot.jsError': a => `JS 錯誤：${a.msg} (${a.file}:${a.line})`,
   'boot.promiseRejected': a => `Promise 遭拒絕：${a.reason}`,

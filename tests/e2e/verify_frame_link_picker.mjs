@@ -19,6 +19,15 @@ try {
   assert.ok(await page.$('#frame-link-picker'), 'the CAD frame link picker is available');
   await page.click('#frame-link-picker summary');
   await page.waitForSelector('[data-frame-name="MountA"]');
+  await page.click('#frame-link-all');
+  assert.equal(await page.$$eval('#frame-link-rows input:checked', boxes => boxes.length), 3);
+  await page.type('#frame-link-search', 'mountb');
+  assert.deepEqual(await page.$$eval('[data-frame-name]', rows =>
+    rows.map(row => row.dataset.frameName)), ['MountB']);
+  await page.$eval('#frame-link-search', input => {
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+  });
   await page.click('#frame-link-none');
   await page.click('[data-frame-name="MountA"] input');
   await page.click('[data-frame-name="MountB"] input');
@@ -44,7 +53,10 @@ try {
   }
 
   await apply(['MountA', 'MountB']);
+  await page.waitForFunction(() => !!document.querySelector('urdf-manipulator')?.robot?.links.MountB);
   await page.click('[data-frame-name="MountB"] button');
+  assert.equal(await page.$eval('[data-frame-name="MountB"] button', button =>
+    button.getAttribute('aria-pressed')), 'true');
   if (screenshot) await page.screenshot({ path: screenshot });
   await page.click('[data-frame-name="MountA"] input');
   await page.click('[data-frame-name="MountB"] input');
