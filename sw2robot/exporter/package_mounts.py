@@ -152,6 +152,8 @@ def compose_package_mounts(xacro_root, mounts):
         call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
         robot.replace(joint, call)
         for element in list(robot):
+            if not isinstance(element.tag, str):
+                continue
             name = element.get("name", "").removeprefix(_PREFIX)
             reference = element.get("reference", "").removeprefix(_PREFIX)
             if ((element.tag == "link" and name in mount.links)

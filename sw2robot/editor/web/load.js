@@ -249,6 +249,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
   // fresh package -> drop the old actions/camera so they can't replay onto it
   if (!keepPose) { _resetSessionLogs(); }
+  if (!keepPose && !previewOnly) { document.getElementById('cadmotionpanel')?.remove(); }
   // a fresh package must not inherit another robot's collision overlay (it
   // would be reattached by link name); only keepPose reloads reattach it
   if (!keepPose) { collPreviewClearOverlay(); }

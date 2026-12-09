@@ -6,6 +6,18 @@
 // 装配体 assembly, 零部件 component) and ROS usage otherwise (连杆 link,
 // 关节 joint, 功能包 package).
 (window.SW2_I18N = window.SW2_I18N || {})['zh-CN'] = {
+  'cadMotion.title': 'CAD 运动设置',
+  'cadMotion.solving': '求解方式',
+  'cadMotion.lock_rotation': '锁定旋转',
+  'cadMotion.fromCad': '沿用 CAD',
+  'cadMotion.cad': 'CAD',
+  'cadMotion.override': '覆盖',
+  'cadMotion.rigid': '刚性',
+  'cadMotion.flexible': '柔性',
+  'cadMotion.locked': '已锁定',
+  'cadMotion.free': '自由旋转',
+  'cadMotion.unknown': '未指定',
+  'cadMotion.empty': '没有可用的设置。',
   'boot.pageLoaded': '页面已加载；正在加载随附的 three.js + urdf-loader …',
   'boot.jsError': a => `JS 错误：${a.msg} (${a.file}:${a.line})`,
   'boot.promiseRejected': a => `Promise 被拒绝：${a.reason}`,

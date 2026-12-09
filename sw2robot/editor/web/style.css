@@ -297,10 +297,10 @@
     color: #fff; border-radius: 3px; padding: 0 2px; cursor: text; }
   /* a right-docked panel, NOT a full-screen modal: the viewer stays
      interactive (orbit/select) while you rename */
-  #renamelist { position: absolute; top: 8px; right: 8px; bottom: 8px;
+  #renamelist, #cadmotionpanel { position: absolute; top: 8px; right: 8px; bottom: 8px;
     z-index: 12; display: flex; align-items: flex-start;
     pointer-events: none; }
-  #renamelist .card { pointer-events: auto; background: #1c2228f2;
+  #renamelist .card, #cadmotionpanel .card { pointer-events: auto; background: #1c2228f2;
     border: 1px solid #456; border-radius: 8px; padding: 14px 16px;
     max-height: 100%; max-width: 46vw; overflow: auto; color: #dde;
     box-shadow: 0 8px 30px #000a; }
@@ -329,6 +329,17 @@
   .rn-input { background: #15171a; color: #cfe3ff; border: 1px solid #3a4750;
     border-radius: 3px; font: inherit; padding: 1px 4px; width: 15em; }
   .rn-input:focus { border-color: #6cf; outline: none; }
+  #cadmotionpanel .card { width: min(530px, 85vw); box-sizing: border-box; }
+  #cadmotionpanel h3 { margin: 0 0 8px; }
+  #cadmotionpanel fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  #cadmotionpanel summary { cursor: pointer; margin: 8px 0; font-weight: 600; }
+  #cadmotionpanel [role="alert"]:empty { display: none; }
+  .cadmotion-row { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 12px; align-items: center; padding: 5px 0;
+    border-bottom: 1px solid var(--line, #3a414a); }
+  .cadmotion-row span { overflow-wrap: anywhere; }
+  .cadmotion-row small { grid-column: 1 / -1; color: #a9bfd5; }
+  #cadmotionpanel .card > button { margin-top: 8px; }
   /* mass editor: shares #renamelist's docked-card + .rntable styling */
   #masslist { position: absolute; top: 8px; right: 8px; bottom: 8px;
     z-index: 12; display: flex; align-items: flex-start;

@@ -239,6 +239,41 @@ than like a robot:
     `quadruped.joints.yaml`. After editing it, re-extract with
     `--config examples/quadruped/quadruped.joints.yaml`.
 
+### Override CAD motion for an export
+
+Open **CAD motion** in the editor for a CAD package. Under **Solve as**, choose
+**Rigid** or **Flexible** for a sub-assembly instance. Under **Lock rotation**,
+choose **Locked** or **Free** for a concentric mate. Each row shows its effective
+value and whether it came from CAD or an override. **From CAD** clears the
+override. The editor rebuilds after each change and saves the choices in
+`joints.yaml`.
+
+The overrides affect mate inference, including automatic sub-assembly expansion.
+Independently authored motion, such as a joint type explicitly set in
+`joints:`, still follows its own settings.
+
+Scripts can call `GET /api/cad_motion` for the open CAD package. It returns
+`solving` and `lock_rotation` lists. Every row has a `key`, `cad` (which
+may be `null` on older graphs), `effective`, and `source` (`"cad"` or
+`"override"`). A solving key is the SolidWorks instance path. Copy the mate key
+from the response for rotation edits. The mate key contains the owning instance,
+the two connected components and the mate's ordinal in the extracted graph.
+Fetch the list again after re-extracting CAD.
+
+Send a JSON body with `POST /api/cad_motion` and `Content-Type: application/json`.
+The following body sets an instance to rigid.
+
+```json
+{"kind": "solving", "key": "servo-1", "value": "rigid"}
+```
+
+The solving values are `"rigid"` and `"flexible"`. For `"kind": "lock_rotation"`,
+send `true` for locked and `false` for free. Send `null` for either kind to use
+CAD again. The endpoint returns the updated row or HTTP 400 with an `error`
+message for an invalid edit. When editing the YAML directly, use the same keys
+and values in the top-level `solving:` and `lock_rotation:` mappings and
+remove the corresponding entry to use CAD.
+
 ### Where the joint origin ends up {#joint-origin}
 
 A revolute joint's origin is placed **on its axis, where the coincident mate's

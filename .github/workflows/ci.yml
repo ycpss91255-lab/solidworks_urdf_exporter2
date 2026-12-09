@@ -239,7 +239,7 @@ jobs:
           done
           echo "server did not come up"; cat server-jefy.log; exit 1
 
-      - name: Run the option-label, sub-assembly view and package import e2e
+      - name: Run the option-label, sub-assembly, CAD motion and package import e2e
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
@@ -247,6 +247,7 @@ jobs:
         run: |
           node verify_option_labels.mjs http://localhost:8093
           node verify_subassembly_ui.mjs http://localhost:8093
+          node verify_cad_motion.mjs http://localhost:8093
           node verify_package_import.mjs http://localhost:8093 jefy_module_description
 
       - name: Server log (on failure)
