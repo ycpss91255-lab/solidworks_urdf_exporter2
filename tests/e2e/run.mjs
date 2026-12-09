@@ -245,7 +245,8 @@ check('root X+90 undo: rpy restored',
 
 // ---- 6. 📁 server-side file browser ---------------------------------------
 await page.click('#fsbrowse');
-await page.waitForSelector('#fslist > div', {visible: true});
+await page.waitForFunction(() =>
+  [...document.querySelectorAll('#fslist > div')].some(row => row.getClientRects().length));
 const fs1 = await page.evaluate(() => ({
   modal: document.getElementById('fsmodal').style.display,
   rows: document.querySelectorAll('#fslist div').length,
