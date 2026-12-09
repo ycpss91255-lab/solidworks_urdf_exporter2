@@ -489,3 +489,58 @@ def test_ros2_module_fallback_keeps_joints_in_parent(
     assert split_subassembly_macros(root, instances, "parent", "parent") == []
     assert etree.tostring(root) == original
     assert any("module__" in message and reason in message for message in caplog.messages)
+
+
+def test_ros2_parent_reuses_installed_packages(tmp_path, monkeypatch):
+    from lxml import etree
+    from xacro import substitution_args
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    baseline = _ros2_package(tmp_path, _graph(_parent_payload()))
+    child = tmp_path / "installed_description"
+    child_urdf = child / "urdf"
+    child_urdf.mkdir(parents=True)
+    module = etree.fromstring(baseline[_ROS_URDF_DIR + "cart_module.urdf.xacro"])
+    module.find("x:macro", _XACRO_NS).set("name", "installed_description_module")
+    (child_urdf / "installed_description.module.xacro").write_bytes(etree.tostring(module))
+    monkeypatch.setattr(substitution_args, "_eval_find", lambda package: str(child))
+    files = dict(build_ros_description(
+        tmp_path, "line", ros_version=2, packages={
+            "carts-1": "installed_description",
+            "carts-2": {"package": "installed_description", "prefix": "second_"},
+        },
+    ))
+    assert dict(build_ros_description(tmp_path, "line", ros_version=2)) == baseline
+    manifest = etree.fromstring(files["line_description/package.xml"])
+    assert [dep.text for dep in manifest.findall("exec_depend")].count(
+        "installed_description") == 1
+    parent_path = tmp_path / "parent.urdf.xacro"
+    parent_path.write_bytes(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
+    parent = etree.parse(str(parent_path)).getroot()
+    assert parent.find("x:include", _XACRO_NS).get("filename") == (
+        "$(find installed_description)/urdf/installed_description.module.xacro"
+    )
+    actual = _expand_xacro(tmp_path / "composed.xacro", """
+        <robot name="line" xmlns:xacro="http://ros.org/wiki/xacro">
+          <xacro:include filename="parent.urdf.xacro"/>
+          <link name="world"/>
+          <xacro:line_description parent_link="world" prefix=""/>
+        </robot>
+    """)
+    expected = etree.fromstring(baseline[_ROS_URDF_DIR + "line_description.urdf"])
+
+    def renamed(name):
+        return name.replace("carts_1__", "carts_1_").replace("carts_2__", "second_")
+
+    links = [link.get("name") for link in actual.findall("link")]
+    assert sorted(links) == sorted(["world", *(renamed(link.get("name"))
+                                               for link in expected.findall("link"))])
+    joints = {joint.get("name"): joint for joint in actual.findall("joint")}
+    assert len(joints) == len(actual.findall("joint")) == len(expected.findall("joint")) + 1
+    for joint in expected.findall("joint"):
+        expanded = joints[renamed(joint.get("name"))]
+        assert expanded.get("type") == joint.get("type")
+        _assert_joint_origin(expanded, joint)
+        for end in ("parent", "child"):
+            assert expanded.find(end).get("link") == renamed(joint.find(end).get("link"))
