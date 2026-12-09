@@ -1,0 +1,105 @@
+"""Per-occurrence CAD motion settings stored in the joint config."""
+
+import json
+from collections import defaultdict
+
+KINDS = ("solving", "lock_rotation")
+
+
+def validate_value(kind, value):
+    if kind == "solving" and value in ("rigid", "flexible"):
+        return
+    if kind == "lock_rotation" and isinstance(value, bool):
+        return
+    raise ValueError(f"invalid {kind} value: {value!r}")
+
+
+def read_overrides(config):
+    result = {}
+    for kind in KINDS:
+        block = config.get(kind, {})
+        if not isinstance(block, dict):
+            raise ValueError(f"{kind} must be a mapping")
+        for key, value in block.items():
+            if not isinstance(key, str) or not key:
+                raise ValueError(f"{kind} keys must be nonempty strings")
+            validate_value(kind, value)
+        result[kind] = block
+    return result
+
+
+def concentric_mates(edge, instance):
+    """Yield a key and duplicate record indices for each concentric mate."""
+    groups = {}
+    for index, mate in enumerate(edge.mates or ()):
+        if mate.type != "CONCENTRIC":
+            continue
+        # The extractor visits the same mate from both participating parts.
+        # Use the classifier's geometry identity to group those records.
+        signature = (bool(mate.lock_rotation), tuple(sorted(
+            tuple(round(v, 9) for v in (*p, *d))
+            for p, d in zip(mate.points, mate.dirs)
+        )))
+        groups.setdefault(signature, []).append(index)
+    for ordinal, indices in enumerate(groups.values(), 1):
+        key = json.dumps([instance, *sorted((edge.a, edge.b)), ordinal],
+                         ensure_ascii=False, separators=(",", ":"))
+        yield key, ordinal, indices
+
+
+def locks_by_instance(overrides):
+    result = defaultdict(dict)
+    for key, value in overrides.items():
+        try:
+            identity = json.loads(key)
+        except ValueError:
+            continue
+        if isinstance(identity, list) and len(identity) == 4 and isinstance(identity[0], str):
+            result[identity[0]][key] = value
+    return result
+
+
+def apply_locks(level, instance, overrides):
+    if not overrides:
+        return level
+    edges = []
+    for edge in level.edges:
+        mates = None
+        for key, _, indices in concentric_mates(edge, instance):
+            if key in overrides:
+                if mates is None:
+                    mates = list(edge.mates)
+                for i in indices:
+                    mates[i] = mates[i].model_copy(update={"lock_rotation": overrides[key]})
+        edges.append(edge if mates is None else edge.model_copy(update={"mates": mates}))
+    return level.model_copy(update={"edges": edges})
+
+
+def inventory(graph, overrides):
+    """List settings from the extracted graph, even for collapsed instances."""
+    result = {kind: [] for kind in KINDS}
+
+    def add(kind, key, cad, **fields):
+        block = overrides[kind]
+        result[kind].append({
+            "key": key, "cad": cad, "effective": block.get(key, cad),
+            "source": "override" if key in block else "cad", **fields,
+        })
+
+    def walk(level, instance, ancestors):
+        for edge in level.edges:
+            for key, ordinal, indices in concentric_mates(edge, instance):
+                add("lock_rotation", key, edge.mates[indices[0]].lock_rotation,
+                    instance=instance, a=edge.a, b=edge.b, ordinal=ordinal)
+        for component in level.components:
+            if not component.is_subassembly:
+                continue
+            path = f"{instance}/{component.name}" if instance else component.name
+            cad = graph.deep_solving.get(path, component.solving) if instance else component.solving
+            add("solving", path, cad)
+            part = component.part_path
+            if part in graph.subassemblies and part not in ancestors:
+                walk(graph.subassemblies[part], path, ancestors | {part})
+
+    walk(graph, "", set())
+    return result

@@ -143,6 +143,10 @@ export async function doHistory(which) {
     refreshHistory();
     // the open sub-assembly card shows yaml state the undo just changed
     treeState.refreshSubasmCard?.();
+    if (document.getElementById('cadmotionpanel')) {
+      const { openCadMotion } = await import('./cad-motion.js');
+      openCadMotion();
+    }
   } catch (e) {
     log(t('hist.fail', { which, e: e.message ?? e }), 'wrn');
   }

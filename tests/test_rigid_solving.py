@@ -6,6 +6,7 @@ import pytest
 from test_classify_geo import O, Z, coinc_planes, conc, dup
 from test_expand import _comp, _edge, make_graph
 
+from sw2robot.exporter.cad_motion import inventory, read_overrides
 from sw2robot.exporter.model import (
     build_mate_graph,
     build_model,
@@ -164,3 +165,62 @@ def test_legacy_urdf_matches_main_bytes(tmp_path):
     assert hashlib.sha256(urdf).hexdigest() == (
         "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
     )
+
+
+@pytest.mark.parametrize(("block", "key", "value"), [
+    ("solving", "servo-1", "rigid"),
+    ("lock_rotation", '["servo-1","case-1","horn-1",1]', True),
+])
+def test_motion_override_removes_inferred_rotation(block, key, value, tmp_path):
+    graph = _graph("flexible", False)
+    source = graph.model_dump_json()
+    cfg = {"base": "plate-1"}
+
+    def urdf(config):
+        model = build_model(graph, config=config)
+        path = tmp_path / "t.urdf"
+        write_urdf(model, str(path))
+        return path.read_bytes()
+
+    before = urdf(cfg)
+    assert b'type="revolute"' in before
+    assert b'type="revolute"' not in urdf({**cfg, block: {key: value}})
+    assert urdf({**cfg, block: {}}) == before
+    assert graph.model_dump_json() == source
+
+
+def test_motion_overrides_can_enable_rotation():
+    graph = _graph("rigid", True)
+    cfg = {"base": "plate-1", "solving": {"servo-1": "flexible"},
+           "lock_rotation": {'["servo-1","case-1","horn-1",1]': False}}
+    assert not any(j.jtype == "revolute" for j in build_model(graph).joints)
+    model, _ = build_variant(graph, {
+        **cfg, "variants": {"v": {"default": "auto"}},
+    }, "v")
+    assert [j.child for j in model.joints if j.jtype == "revolute"] == [
+        "servo_1__horn_1",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["solving", "lock_rotation"])
+def test_motion_overrides_are_per_nested_instance(kind):
+    graph = _graph("flexible", False)
+    plate, servo = graph.components
+    wrapper = "wrapper.SLDASM"
+    graph.subassemblies[wrapper] = SubGraph(
+        components=[servo], edges=[], ground=[servo.name],
+    )
+    graph.components = [
+        plate, _comp("left-1", "left_1", sub=True, path=wrapper),
+        _comp("right-1", "right_1", sub=True, path=wrapper),
+    ]
+    graph.edges[0].mates = None
+    graph.edges[0].b = "left-1"
+    rows = inventory(graph, read_overrides({}))[kind]
+    key = next(row["key"] for row in rows
+               if row["key"] == "left-1/servo-1" or row.get("instance") == "left-1/servo-1")
+    value = "rigid" if kind == "solving" else True
+    model = build_model(graph, config={"base": "plate-1", kind: {key: value}})
+    assert [j.child for j in model.joints if j.jtype == "revolute"] == [
+        "right_1__servo_1__horn_1",
+    ]

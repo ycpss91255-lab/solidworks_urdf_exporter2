@@ -97,6 +97,7 @@ _PRELOAD_MODULES = (
     "sw2robot.editor.autoinit",
     "sw2robot.editor.package_uri",
     "sw2robot.editor.update",
+    "sw2robot.exporter.cad_motion",
     "sw2robot.exporter.collision",
     "sw2robot.exporter.collision_fit",
     "sw2robot.exporter.export",
@@ -3877,10 +3878,17 @@ def _snapshot(pkg_dir, yml, label):
             txt = f.read()
     except OSError:
         return
+    _remember_snapshot(pkg_dir, label, txt)
+
+
+def _remember_snapshot(pkg_dir, label, txt):
     h = _hist(pkg_dir)
     h["undo"].append((label, txt))
     del h["undo"][:-50]
     h["redo"].clear()
+
+
+_cad_motion_lock = threading.Lock()
 
 
 # one extraction job at a time (SolidWorks is a singleton resource anyway)
@@ -4978,6 +4986,76 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             _um["redo"].clear()
         return self._send_json(result)
 
+    def _cad_motion(self, *, write=False):
+        from pathlib import Path
+
+        import yaml
+
+        from sw2robot.exporter.cad_motion import (
+            inventory,
+            read_overrides,
+            validate_value,
+        )
+        from sw2robot.exporter.export import build
+        from sw2robot.exporter.ros_export import _atomic_write
+        from sw2robot.exporter.state import GraphState
+
+        try:
+            body = None
+            if write:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                if not isinstance(body, dict) or set(body) != {"kind", "key", "value"}:
+                    raise ValueError("expected kind, key and value")
+            with _cad_motion_lock:
+                cls = type(self)
+                pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
+                if not pkg_dir or not urdf_rel or not _cad_mode(pkg_dir):
+                    raise ValueError("CAD motion settings require an open CAD package")
+                yml = Path(pkg_dir) / (Path(urdf_rel).stem + ".joints.yaml")
+                if not yml.is_file():
+                    raise ValueError("joints.yaml not found")
+                graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+                original = yml.read_bytes()
+                txt = original.decode("utf-8").replace("\r\n", "\n")
+                overrides = read_overrides(_yaml_config(txt))
+                rows = inventory(graph, overrides)
+                if not write:
+                    return self._send_json(rows)
+                kind, key, value = body["kind"], body["key"], body["value"]
+                if kind not in ("solving", "lock_rotation") or not isinstance(key, str):
+                    raise ValueError("expected a supported kind and string key")
+                row = next((row for row in rows[kind] if row["key"] == key), None)
+                if row is None:
+                    raise ValueError(f"unknown {kind} key: {key!r}")
+                block = overrides[kind]
+                if value is not None:
+                    validate_value(kind, value)
+                    if key in block and block[key] == value:
+                        return self._send_json(row)
+                    block[key] = value
+                else:
+                    if key not in block:
+                        return self._send_json(row)
+                    del block[key]
+                section = yaml.safe_dump({kind: block}, allow_unicode=True) if block else None
+                updated = _set_top_level_block(txt, kind, section)
+                _atomic_write(yml, updated.encode("utf-8"))
+                try:
+                    build(pkg_dir, config_path=str(yml), check_geometry=False)
+                except Exception as error:
+                    _atomic_write(yml, original)
+                    try:
+                        build(pkg_dir, config_path=str(yml), check_geometry=False)
+                    except Exception as restore_error:
+                        print(f"[sw2robot.web] restoring CAD motion build failed: {restore_error!r}")
+                    raise ValueError(f"CAD motion rebuild failed: {error}") from error
+                _remember_snapshot(pkg_dir, f"{kind}: {key}", txt)
+                row["source"] = "cad" if value is None else "override"
+                row["effective"] = row["cad"] if value is None else value
+                return self._send_json(row)
+        except ValueError as error:
+            return self._send_json({"error": str(error)}, 400)
+
     # -- routes -----------------------------------------------------------
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -4988,6 +5066,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_file(os.path.join(WEB_DIR, "index.html"))
             if path == "/api/info":
                 return self._send_json(self._info())
+            if path == "/api/cad_motion":
+                return self._cad_motion()
             if path == "/api/list":
                 return self._send_json(_list_packages(cls.root_dir))
             if path == "/api/version":
@@ -5760,6 +5840,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         try:
+            if parsed.path == "/api/cad_motion":
+                return self._cad_motion(write=True)
             if parsed.path == "/api/collision":
                 _t0 = time.time()
                 n = int(self.headers.get("Content-Length", 0))
@@ -6073,7 +6155,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 comps, adjacency, _gnd = _M.from_graph(
                     graph, exclude=list(cfg.get("exclude") or []),
                     expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
-                    keep_hidden=bool(cfg.get("keep_hidden", False)))
+                    keep_hidden=bool(cfg.get("keep_hidden", False)),
+                    motion_config=cfg)
                 base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
                 joints = _M.build_tree(comps, adjacency, base)
                 by_name = {j.name: j for j in joints}
