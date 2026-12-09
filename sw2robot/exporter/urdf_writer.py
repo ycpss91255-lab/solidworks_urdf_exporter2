@@ -16,6 +16,7 @@ locally with no ROS environment.  ROS users can switch these to
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -382,6 +383,8 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
         # `--` cannot appear inside an XML comment
         note = str(joint.geo_note).replace("--", "- -")
         lines.append(f'    <!-- sw2robot-note: {note} -->')
+    if joint.jtype != "fixed" and getattr(joint, "reference_axis", None):
+        lines.append("    " + _cad_comment("joint-axis", joint.reference_axis))
     # how likely a motor turns this joint (model.review_joint_drives); the
     # editor lists movable joints by it.  Same reason as the note above for
     # living in the URDF.
@@ -405,13 +408,63 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None):
                 if port.name.startswith("dummy_link") else "_" + port.name
             joint_name = safe_name("dummy_joint" + suffix)
     return "\n".join([
-        f'  <link name="{link_name}"/>',
+        _cad_frame_link(f'  <link name="{link_name}"/>',
+                        getattr(port, "cad_frame", None)),
         f'  <joint name="{joint_name}" type="fixed">',
         f'    <origin xyz="{fmt_urdf_vec(port.xyz)}" rpy="{fmt_urdf_vec(port.rpy)}"/>',
         f'    <parent link="{rn(port.parent_link)}"/>',
         f'    <child link="{link_name}"/>',
         "  </joint>",
     ])
+
+
+def _cad_comment(kind, value):
+    # Preserve arbitrary CAD names without allowing an XML comment delimiter.
+    data = json.dumps(value, allow_nan=False).replace("--", r"\u002d\u002d")
+    return f"<!-- sw2robot-{kind}: {data} -->"
+
+
+def _cad_frame_link(xml, label):
+    if not label:
+        return xml
+    marker = _cad_comment("cad-frame", label)
+    if xml.endswith("/>"):
+        return xml[:-2] + f">{marker}</link>"
+    return xml.replace("</link>", f"  {marker}\n  </link>", 1)
+
+
+def remap_folded_cad_axes(root, fold):
+    """Keep CAD reference lines on the surviving links when fixed links fold."""
+    prefix = "sw2robot-cad-axis: "
+    axes = [node for node in root if not isinstance(node.tag, str)
+            and (node.text or "").strip().startswith(prefix)]
+    if not axes:
+        fold()
+        return
+    fixed = {}
+    for joint in root.findall("joint[@type='fixed']"):
+        parent, child = joint.find("parent"), joint.find("child")
+        if parent is None or child is None:
+            continue
+        origin = joint.find("origin")
+        xyz, rpy = ([0, 0, 0], [0, 0, 0]) if origin is None else (
+            [float(x) for x in origin.get("xyz", "0 0 0").split()],
+            [float(x) for x in origin.get("rpy", "0 0 0").split()])
+        fixed[child.get("link")] = (parent.get("link"), _pose_matrix(xyz, rpy))
+    fold()
+    surviving = {link.get("name") for link in root.findall("link")}
+    for node in axes:
+        try:
+            name, label, point, direction = json.loads(node.text.strip()[len(prefix):])
+            visited = set()
+            while name not in surviving and name in fixed and name not in visited:
+                visited.add(name)
+                name, T = fixed[name]
+                point = (T[:3, :3] @ point + T[:3, 3]).tolist()
+                direction = (T[:3, :3] @ direction).tolist()
+            node.text = " " + _cad_comment("cad-axis", [name, label, point, direction])[4:-3]
+        except (TypeError, ValueError):
+            continue
 
 
 def _name_maps(model, ports, link_overrides, joint_overrides):
@@ -619,7 +672,7 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
                                           density=density,
                                           mesh_file=renamed.get(comp.link_name),
                                           source_component=comp.name in configured)
-        parts.append(xml)
+        parts.append(_cad_frame_link(xml, getattr(comp, "cad_frame", None)))
         if method is not None:      # a frame-only link has no <inertial> to report
             methods[method] = methods.get(method, 0) + 1
         if problems:
@@ -633,6 +686,8 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     for i, port in enumerate(ports):
         parts.append(_port_xml(port, rn, link_names[("port", i)],
                                joint_names[("port", i)]))
+    for link, label, point, direction in getattr(model, "reference_axes", ()):
+        parts.append("  " + _cad_comment("cad-axis", [rn(link), label, point, direction]))
     parts.append("</robot>\n")
     text = "\n".join(parts)
     lumped = [rn(n) for n in getattr(model, "lumped_links", None) or []]
@@ -682,7 +737,8 @@ def _fold_lumped_links(text, lumped, part_names=None):
 
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
     root = ET.fromstring(text, parser=parser)
-    fold_keeping_parts(root, part_names, keep_frames=False, only=lumped)
+    remap_folded_cad_axes(
+        root, lambda: fold_keeping_parts(root, part_names, keep_frames=False, only=lumped))
     ET.indent(root, space="  ")
     return ('<?xml version="1.0"?>\n'
             + ET.tostring(root, encoding="unicode") + "\n")

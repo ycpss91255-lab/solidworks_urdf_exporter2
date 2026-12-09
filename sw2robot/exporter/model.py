@@ -918,6 +918,7 @@ class Component:
     # part is not real, so there is no honest mass to keep.
     # (config `frame_only:` / the editor's per-link checkbox)
     frame_only: bool = False
+    cad_frame: str | None = None
     # a ``name`` for this link's <collision> elements: set on the parts of a
     # build variant's link, so each folded collision still says which part it
     # came from (a Gazebo contact sensor on that part selects them by it)
@@ -968,6 +969,7 @@ class Joint:
     # motor / authored / shaft / hardware / free / unknown, and why
     drive: str | None = None
     drive_note: str | None = None
+    reference_axis: str | None = None
 
 
 @dataclass
@@ -986,6 +988,7 @@ class Port:
     # optional explicit fixed-joint name; the URDF writer auto-derives one from
     # ``name`` when this is empty.
     joint_name: str = ""
+    cad_frame: str | None = None
 
 
 @dataclass
@@ -1011,6 +1014,8 @@ class RobotModel:
     authored_root: bool = False
     # Graph instance paths bound to configured SW2URDF visuals.
     configured_components: set[str] = field(default_factory=set)
+    # CAD reference lines expressed in the owning URDF link frame.
+    reference_axes: list = field(default_factory=list)
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
@@ -1555,7 +1560,7 @@ def config_frame_links(graph, comps, frames_cfg):
                              f"{entry['frame']!r} is not in the graph")
         taken.add(link_name)
         key = frame_link_key(name)
-        out.append(frame_link_component(key, link_name, world))
+        out.append(frame_link_component(key, link_name, world, str(entry["frame"])))
         if entry.get("parent"):
             rows.append({"name": entry.get("joint_name"),
                          "parent": entry["parent"], "child": key,
@@ -1713,7 +1718,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         xyz, rpy = matrix_to_xyz_rpy(matrix_relative(anchors[link_owner],
                                                      world))
         out.append((by_name[link_owner].link_name, _frame_link_name(cs.name),
-                    list(xyz), list(rpy)))
+                    list(xyz), list(rpy), cs.name))
     if skipped:
         print(f"      WARN: {len(skipped)} coordinate system(s) hang off a "
               f"component that is not in the model; skipped: "
@@ -1723,18 +1728,64 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     # its link, so every dummy_link keeps a name that says where it sits
     out.sort(key=lambda r: (r[0], r[1]))
     counts = {}
-    for _link, name, _xyz, _rpy in out:
+    for _link, name, _xyz, _rpy, _label in out:
         counts[name] = counts.get(name, 0) + 1
     ports, used = [], set()
-    for link, name, xyz, rpy in out:
+    for link, name, xyz, rpy, label in out:
         final = name if counts[name] == 1 else safe_name(f"{link}_{name}")
         stem, i = final, 1
         while final in used:
             i += 1
             final = f"{stem}_{i}"
         used.add(final)
-        ports.append(Port(name=final, parent_link=link, xyz=xyz, rpy=rpy))
+        ports.append(Port(name=final, parent_link=link, xyz=xyz, rpy=rpy,
+                          cad_frame=label))
     return ports
+
+
+def model_reference_axes(graph, comps, joints, anchors, base):
+    """Place captured RefAxis features on the links that carry their documents."""
+    part_axes = graph.part_reference_axes
+    subgraphs = graph.subassemblies
+    if not (graph.reference_axes or part_axes or
+            any(sub.reference_axes for sub in subgraphs.values())):
+        return []
+    sub_instances, nested_parts = _instances(graph)
+    docs = [("", np.eye(4), graph.reference_axes)]
+    for path, axes in part_axes.items():
+        instances = [(c.name, c.world) for c in comps if c.part_path == path]
+        named = {name for name, _world in instances}
+        instances.extend((name, world) for name, world in nested_parts.get(path, [])
+                         if name not in named)
+        docs.extend((name, world, axes) for name, world in instances)
+    for path, sub in subgraphs.items():
+        if sub.reference_axes:
+            docs.extend((name, world, sub.reference_axes)
+                        for name, world in sub_instances.get(path, []))
+    by_name = {c.name: c for c in comps}
+    depth = _link_depths(joints, base.link_name)
+    ordered = sorted(comps, key=lambda c: (depth.get(c.link_name, len(comps)), c.name))
+    result = []
+    for instance, world, axes in docs:
+        owner = base if not instance else None
+        name = instance
+        while name and owner is None:
+            owner = by_name.get(name) or next(
+                (c for c in ordered if c.name.startswith(name + "/")), None)
+            name = name.rpartition("/")[0]
+        if owner is None:
+            continue
+        local = matrix_relative(anchors[owner.name], world)
+        for axis in axes:
+            line = _axis_line(axis)
+            if line is None or not all(np.isfinite(vector).all() for vector in line):
+                continue
+            point, direction = line
+            label = f"{axis.name} <{instance}>" if instance else axis.name
+            result.append((owner.link_name, label,
+                           (local[:3, :3] @ point + local[:3, 3]).tolist(),
+                           (local[:3, :3] @ direction).tolist()))
+    return result
 
 
 def extract_components(doc, exclude=None, progress=None,
@@ -3794,6 +3845,9 @@ def _auto_parent_map(comps, adjacency, base):
             hi = hi if lhi is None else lhi
         edge_info[(child, parent)] = {"type": jt, "axis": ax, "note": note,
                                       "lower": lo, "upper": hi}
+        reference = rec.get("reference_axis")
+        if reference and ax is reference["axis"]:
+            edge_info[(child, parent)]["reference_axis"] = reference["name"]
         if declared and lj.get("name"):
             edge_info[(child, parent)]["name"] = safe_name(lj["name"])
         # a declared joint (movable, or welded by declaration) is the source's
@@ -4372,6 +4426,8 @@ def _row_axis(rec, jtype, child, parent):
         # falls back to the world +Z default), oriented parent -> child
         ax, _lo, _hi = _oriented_limit(lj, child, parent)
         return ax
+    if rec.get("reference_axis"):
+        return rec["reference_axis"]["axis"]
     ax = rec.get("axis")
     if ax is None and rec.get("mates"):
         # No CONCENTRIC mate axis -- e.g. a MIRRORED part whose hinge is
@@ -4448,6 +4504,10 @@ def _config_parent_map(comps, adjacency, base, directed):
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
+        reference = rec.get("reference_axis")
+        reference_name = d.get("reference_axis")
+        if reference and ax is reference["axis"]:
+            reference_name = reference["name"]
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
         limit_source = ("joint config" if lo is not None or up is not None
@@ -4479,6 +4539,7 @@ def _config_parent_map(comps, adjacency, base, directed):
         edge_info[(child, parent)] = {
             "name": d.get("name"),
             "type": jtype, "axis": ax, "note": note,
+            "reference_axis": reference_name,
             # a point the user wrote is where the frame goes, verbatim
             "axis_point_given": bool(d.get("axis_dir") and d.get("axis_point")),
             "flip_axis": bool(d.get("flip_axis")),
@@ -4968,7 +5029,8 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
             config_axis_point=([round(float(x), 9)
                                 for x in anchor[child][:3, 3]]
                                if axis_for_config else None),
-            geo_note=info.get("note")))
+            geo_note=info.get("note"),
+            reference_axis=info.get("reference_axis") if movable else None))
     return joints
 
 
@@ -5911,7 +5973,7 @@ def _excluded(name, link_name, exclude):
     return any(e in n or (ln and e in ln) for e in exclude)
 
 
-def frame_link_component(name, link_name, world):
+def frame_link_component(name, link_name, world, cad_frame=None):
     """A link with no geometry and no mass: only a coordinate frame.
 
     Unlike a port it is a link of the tree, so it can be the root or have
@@ -5921,7 +5983,7 @@ def frame_link_component(name, link_name, world):
         name=name, link_name=link_name, part_path=None,
         is_subassembly=False,
         world=np.array(world, float).reshape(4, 4),
-        fixed=False, dof=0, frame_only=True)
+        fixed=False, dof=0, frame_only=True, cad_frame=cad_frame)
 
 
 def _sw2urdf_frame_components(sw2cfg, link_names):
@@ -5931,7 +5993,7 @@ def _sw2urdf_frame_components(sw2cfg, link_names):
         rec = sw2cfg["links"][key]
         out.append(frame_link_component(
             key, link_names.get(key) or safe_name(rec["link_name"]),
-            rec["origin"]))
+            rec["origin"], cad_frame=rec.get("origin_name")))
     return out
 
 
@@ -6090,6 +6152,7 @@ def _sw2urdf_directed_joints(swcfg):
             "upper": j.get("upper"),
             "axis_point": [float(x) for x in child_origin],
             "axis_dir": axis_dir,
+            "reference_axis": j.get("reference_axis"),
             "mimic": j.get("mimic"),
             "effort": j.get("effort"),
             "velocity": j.get("velocity"),
@@ -6281,6 +6344,8 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
             extra.append(u)
             continue
         if u["parent"] == s["parent"] and u.get("type") == s.get("type"):
+            if u.get("axis_dir") is not None:
+                s.pop("reference_axis", None)
             for k, v in u.items():
                 if k in ("parent", "child", "type") or v is None:
                     continue
@@ -7470,7 +7535,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             ports.append(Port(name=safe_name(fl["link_name"]),
                               parent_link=parent_link,
                               xyz=list(xyz), rpy=list(rpy),
-                              joint_name=safe_name(fl["joint_name"] or "")))
+                              joint_name=safe_name(fl["joint_name"] or ""),
+                              cad_frame=fl.get("origin_name")))
         base_hint = sw2_bound.get(sw2cfg["root_link"], sw2cfg["root_link"])
         directed, replaced = _sw2urdf_merge_directed(
             sw2_directed, directed or [])
@@ -7641,7 +7707,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        loop_closures=closures_out[0] if closures_out else None,
                        lumped_links=lumped, up_axis=up_axis, root_frame=root_frame,
                        authored_root=authored_name is not None,
-                       configured_components=configured_components)
+                       configured_components=configured_components,
+                       reference_axes=model_reference_axes(
+                           graph, comps, joints, anchors, base))
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
     # after the tree exists, because reflecting a limb needs its link frames --
     # and its output then goes back through the per-link overrides, so a mass or

@@ -699,6 +699,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             joint_rec.update({
                 "axis_point": np.asarray(axis_point, float).copy(),
                 "axis_direction": axis_direction,
+                "reference_axis": axis_name if not axis_from_payload else None,
                 "axis_origin_distance": _point_line_distance(
                     child_origin, axis_point, axis_direction),
                 "flipped": bool(flipped),
@@ -821,13 +822,14 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             return None
         joint = rec.get("joint") or {}
         coordsys_name = str(joint.get("coordsys_name") or "").strip() or None
-        origin, _origin_name = origin_from_coordsys(
+        origin, origin_name = origin_from_coordsys(
             parent_component, coordsys_name, axis_point=None,
             context=f"frame link {name!r}")
         frame_out.append({
             "link_name": name,
             "parent_component": parent_component,
             "origin": origin,
+            "origin_name": origin_name,
             "joint_name": unique_joint_name(
                 str(joint.get("name") or "").strip(), name)
             if str(joint.get("name") or "").strip() else "",

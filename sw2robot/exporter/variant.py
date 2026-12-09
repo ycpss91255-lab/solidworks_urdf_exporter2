@@ -1606,6 +1606,7 @@ def variant_model(model, plan, name=None, joint_names=None):
                   f"{mimic.get('joint')!r}, which this variant freezes")
             mimic = None
         movable_src = src.jtype in MOVABLE and spec["type"] in MOVABLE
+        source, axis_name = spec["axis_source"] or (None, None)
         joints.append(replace(
             src, parent=p, child=g, jtype=spec["type"],
             xyz=list(xyz), rpy=list(rpy), axis=spec["axis"],
@@ -1614,7 +1615,8 @@ def variant_model(model, plan, name=None, joint_names=None):
             dynamics=src.dynamics if movable_src else None,
             safety=src.safety if movable_src else None,
             calibration=src.calibration if movable_src else None,
-            mimic=mimic, sw_axis_point=None, sw_axis_dir=None))
+            mimic=mimic, sw_axis_point=None, sw_axis_dir=None,
+            reference_axis=src.reference_axis if source == "joint" else axis_name))
     ports = []
     for p in model.ports:
         g = plan.group_of.get(p.parent_link, p.parent_link)
@@ -1632,12 +1634,20 @@ def variant_model(model, plan, name=None, joint_names=None):
     root_link_name = model.root_link_name
     if root_link_name == model.base_link:
         root_link_name = plan.base_link
+    reference_axes = []
+    for link, label, point, direction in model.reference_axes:
+        group = plan.group_of[link]
+        T = np.linalg.inv(plan.frames[group]) @ W[link]
+        reference_axes.append((group, label,
+                               (T[:3, :3] @ point + T[:3, 3]).tolist(),
+                               (T[:3, :3] @ direction).tolist()))
     return RobotModel(
         name=name or model.name, components=comps, joints=joints,
         base_link=plan.base_link, detected_edges=[], ports=ports,
         root_link_name=root_link_name, loop_closures=closures,
         lumped_links=lumped, up_axis=model.up_axis,
-        configured_components=model.configured_components)
+        configured_components=model.configured_components,
+        reference_axes=reference_axes)
 
 
 def _variant_loop_closures(model, plan, movable):
