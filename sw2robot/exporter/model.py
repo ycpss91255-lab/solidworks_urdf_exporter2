@@ -5125,27 +5125,44 @@ _SW2URDF_ATTRIBUTE_NAMES = (
 )
 
 
-def _find_sw2urdf_attribute(features, *, attributes_only=False):
-    """Return ``(marker, payload_xml)`` for the attribute the add-in reads.
+def _find_sw2urdf_attribute(doc, features):
+    """Prefer the active configuration's folder entry, then shared attributes."""
+    scoped_features = []
+    attribute_features = []
+    for fi in features:
+        kind = safe_call(fi, "GetTypeName2")
+        if kind == "Attribute":
+            attribute_features.append(fi)
+        elif kind == "FtrFolder" and safe_prop(fi, "Name") == _SW2URDF_ATTRIBUTE_NAMES[-1]:
+            folder = as_iface(safe_call(fi, "GetSpecificFeature2"), "IFeatureFolder")
+            for feature in safe_call(folder, "GetFeatures") or ():
+                child = as_iface(feature, "IFeature")
+                if safe_call(child, "GetTypeName2") == "Attribute":
+                    scoped_features.append(child)
 
-    Like the add-in, only ``Attribute`` features are looked at and they are
-    matched by the attribute's own name, not the feature's: the add-in's
-    feature-tree folder carries the attribute name, and the attribute feature
-    itself need not.  An assembly can keep several of these attributes (the
-    add-in leaves the old entry when it saves in a newer format); the first
-    name found in ``_SW2URDF_ATTRIBUTE_NAMES`` order wins.
-    """
+    scoped_names = set()
+    if scoped_features:
+        manager = safe_prop(doc, "ConfigurationManager")
+        active = safe_prop(safe_prop(manager, "ActiveConfiguration"), "Name")
+        for fi in scoped_features:
+            scoped_names.add(safe_prop(fi, "Name"))
+            attribute = as_iface(safe_call(fi, "GetSpecificFeature2"), "IAttribute")
+            if active and safe_call(attribute, "GetName") == active:
+                marker, payload = _find_sw2urdf_attribute_by_parameters([attribute])
+                if payload:
+                    return marker, payload
+
     found = {}
     unnamed = []
-    for fi in features:
-        if not attributes_only and safe_call(fi, "GetTypeName2") != "Attribute":
-            continue
+    for fi in attribute_features:
         attribute = as_iface(
             safe_call(fi, "GetSpecificFeature2"), "IAttribute")
         name = str(safe_call(attribute, "GetName") or "")
         if name in _SW2URDF_ATTRIBUTE_NAMES:
             found.setdefault(name, attribute)
-        else:
+        elif not scoped_names or safe_prop(fi, "Name") not in scoped_names:
+            # GetFeatures(False) also returns folder members. An inactive
+            # configuration must never win the legacy parameter fallback.
             unnamed.append(attribute)
     for name in _SW2URDF_ATTRIBUTE_NAMES:
         if name in found:
@@ -5194,7 +5211,7 @@ def extract_sw2urdf_attribute(doc):
     Configuration`` attribute.  Kept separate from the frame readers so the
     frame-refresh path can update the marker without going through them.
     """
-    return _find_sw2urdf_attribute(_document_features(doc))
+    return _find_sw2urdf_attribute(doc, _document_features(doc))
 
 
 def resolve_sw2urdf_pids(doc, payload_xml):
@@ -5269,7 +5286,7 @@ def extract_reference_geometry(doc):
     coordinate_systems = []
     reference_axes = []
     features = _document_features(doc)
-    sw2urdf_marker, sw2urdf_config_xml = _find_sw2urdf_attribute(features)
+    sw2urdf_marker, sw2urdf_config_xml = _find_sw2urdf_attribute(doc, features)
 
     extension = as_iface(
         safe_prop(doc, "Extension"), "IModelDocExtension")
@@ -5500,11 +5517,11 @@ def extract_part_reference_geometry(doc, *, sw2urdf_out=None, part_path=None):
     frames, axes = [], []
     extension = as_iface(
         safe_prop(doc, "Extension"), "IModelDocExtension")
-    attributes = []
+    annotation_features = []
     for fi in _document_features(doc):
         kind = safe_call(fi, "GetTypeName2")
-        if kind == "Attribute" and sw2urdf_out is not None:
-            attributes.append(fi)
+        if sw2urdf_out is not None and kind in ("Attribute", "FtrFolder"):
+            annotation_features.append(fi)
         if kind == "CoordSys":
             frame = _coordinate_system_state(fi, doc, extension)
             if frame is not None:
@@ -5514,7 +5531,7 @@ def extract_part_reference_geometry(doc, *, sw2urdf_out=None, part_path=None):
             if axis is not None:
                 axes.append(axis)
     if sw2urdf_out is not None:
-        _, xml = _find_sw2urdf_attribute(attributes, attributes_only=True)
+        _, xml = _find_sw2urdf_attribute(doc, annotation_features)
         if xml:
             sw2urdf_out[part_path] = xml
         else:

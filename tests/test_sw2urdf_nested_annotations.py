@@ -430,6 +430,28 @@ def test_ros2_subassembly_xacro_expands_to_packaged_urdf(tmp_path):
         packaged.find("joint[@name='carts_1__wheel_joint']"),
     )
 
+    reused = _expand_xacro(tmp_path / "consumer.xacro", """
+        <robot name="consumer" xmlns:xacro="http://ros.org/wiki/xacro">
+          <xacro:include filename="line_description/urdf/line_description.module.xacro"
+                         ns="external"/>
+          <link name="world"/>
+          <xacro:external.line_description_module parent="world" prefix="test__">
+            <origin xyz="1 2 3" rpy="0 0 0"/>
+          </xacro:external.line_description_module>
+        </robot>
+    """)
+    assert {link.get("name") for link in reused.findall("link")} == {
+        link.get("name") for link in expanded.findall("link")
+    }
+    reused_joints = {joint.get("name"): joint for joint in reused.findall("joint")}
+    mount = reused_joints.pop("test__mount_joint")
+    assert mount.find("parent").get("link") == "world"
+    assert mount.find("child").get("link") == "test__base_link"
+    assert mount.find("origin").get("xyz") == "1 2 3"
+    assert set(reused_joints) == set(joints)
+    for name, expected in joints.items():
+        _assert_joint_origin(reused_joints[name], expected)
+
 
 @pytest.mark.parametrize(("mimic_xml", "wheel_parent", "reason"), [
     ('<mimic joint="${prefix}drive"/>', "${prefix}module__base", "outside the module"),
