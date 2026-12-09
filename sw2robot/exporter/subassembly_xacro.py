@@ -28,6 +28,28 @@ def _include(root, name):
                                 filename=f"{name}.urdf.xacro"))
 
 
+def package_module(robot_xacro, package_name):
+    """Expose the standalone robot with the same mount interface as a subassembly."""
+    entry = copy.deepcopy(robot_xacro)
+    macro = entry.find(_XACRO + "macro")
+    macro.set("name", f"{package_name}_module")
+    macro.set("params", "parent prefix *origin")
+    # skrobot puts the fixed connector before all of the URDF elements.
+    connector = macro[0]
+    joint_names = {joint.get("name") for joint in macro.findall("joint")}
+    name = _PREFIX + "mount_joint"
+    suffix = 2
+    while name in joint_names:
+        name = f"{_PREFIX}mount_joint_{suffix}"
+        suffix += 1
+    connector.set("name", name)
+    connector.find("parent").set("link", "${parent}")
+    connector.replace(connector.find("origin"),
+                      etree.Element(_XACRO + "insert_block", name="origin"))
+    return etree.tostring(entry, pretty_print=True, xml_declaration=True,
+                          encoding="utf-8")
+
+
 def annotated_instances(pkg_dir):
     try:
         graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))

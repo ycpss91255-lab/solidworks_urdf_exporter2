@@ -59,8 +59,9 @@ def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
 
     directory = "rb_description/urdf/"
     entry = "rb_description.module.xacro"
+    pkg_dir = _make_fixed_pkg(tmp_path)
     files = dict(build_ros_description(
-        _make_fixed_pkg(tmp_path), "rb", ros_version=2))
+        pkg_dir, "rb", ros_version=2, zero_origins=False))
     assert directory + entry in files
     xacro = pytest.importorskip("xacro")
     for name, data in files.items():
@@ -70,14 +71,14 @@ def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
     parent = tmp_path / "urdf" / "parent.xacro"
     parent.write_text(
         '<robot xmlns:xacro="http://ros.org/wiki/xacro" name="parent">'
-        f'<xacro:include filename="{entry}"/>'
+        f'<xacro:include filename="{entry}" ns="module"/>'
         '<link name="host"/>'
-        '<xacro:rb_description_module parent="host" prefix="left__">'
+        '<xacro:module.rb_description_module parent="host" prefix="left__">'
         '<origin xyz="1 2 3" rpy="0 0 1.57"/>'
-        '</xacro:rb_description_module>'
-        '<xacro:rb_description_module parent="host" prefix="right__">'
+        '</xacro:module.rb_description_module>'
+        '<xacro:module.rb_description_module parent="host" prefix="right__">'
         '<origin xyz="4 5 6" rpy="0 0 0"/>'
-        '</xacro:rb_description_module>'
+        '</xacro:module.rb_description_module>'
         '</robot>', encoding="utf-8")
     robot = ET.fromstring(xacro.process_file(str(parent)).toxml())
     assert {link.get("name") for link in robot.findall("link")} == {
@@ -95,8 +96,24 @@ def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
         joint = robot.find(f"joint[@name='{prefix}a__b']")
         assert joint.find("parent").get("link") == prefix + "a"
         assert joint.find("child").get("link") == prefix + "b"
-    assert all(mesh.get("filename").startswith("package://rb_description/")
-               for mesh in robot.findall(".//mesh"))
+    mesh_uris = [mesh.get("filename") for mesh in robot.findall(".//mesh")]
+    assert mesh_uris
+    assert all(uri.removeprefix("package://") in files for uri in mesh_uris)
+
+    # Re-export the child alone. Both instances in the saved parent take the update.
+    source = tmp_path / "urdf" / "rb.urdf"
+    source.write_text(
+        source.read_text(encoding="utf-8").replace("0.1 0 0", "0.2 0 0"),
+        encoding="utf-8")
+    updated = dict(build_ros_description(
+        pkg_dir, "rb", ros_version=2, zero_origins=False))
+    (tmp_path / "urdf" / entry).write_bytes(updated[directory + entry])
+    robot = ET.fromstring(xacro.process_file(str(parent)).toxml())
+    for prefix in ("left__", "right__"):
+        joint = robot.find(f"joint[@name='{prefix}a__b']")
+        assert [float(axis) for axis in joint.find("origin").get("xyz").split()] == [
+            0.2, 0, 0,
+        ]
 
 
 def test_export_merge_fixed_lumps_child_into_parent(tmp_path):

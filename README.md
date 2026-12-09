@@ -596,6 +596,31 @@ convert the package with scikit-robot's `urdf_to_usd` instead (it binds a
 as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
+**Reusing a ROS 2 description package in xacro.** Install the module's
+description package in the ROS workspace and declare it as a runtime
+dependency of the parent package. Include its exported module entry point
+and pass a distinct prefix and a mount pose for each occurrence.
+
+```xml
+<robot name="parent" xmlns:xacro="http://ros.org/wiki/xacro">
+  <xacro:include filename="$(find gripper_description)/urdf/gripper_description.module.xacro"
+                 ns="gripper"/>
+  <link name="base_link"/>
+  <xacro:gripper.gripper_description_module parent="base_link" prefix="left__">
+    <origin xyz="0.1 0.2 0" rpy="0 0 0"/>
+  </xacro:gripper.gripper_description_module>
+  <xacro:gripper.gripper_description_module parent="base_link" prefix="right__">
+    <origin xyz="0.1 -0.2 0" rpy="0 0 3.14159265"/>
+  </xacro:gripper.gripper_description_module>
+</robot>
+```
+
+The supplied origin places the module's exported root frame relative to the
+parent link. Meshes stay in the module package. After rebuilding and reinstalling
+the module under the same package name, the next xacro expansion of the parent
+picks up the new description. This entry point exposes the geometry and
+kinematic tree. Controller configuration is separate.
+
 **Per-joint actuator profiles.** Put `<robot>.actuators.yaml` at the
 source package root beside `urdf/`, using the filename stem of the source
 URDF. The MuJoCo, ROS 2/Gazebo and Isaac exports read the same file. For a
