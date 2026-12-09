@@ -45,6 +45,8 @@ from .actuators import read_actuators
 from .collision import (
     CAPSULE,
     Primitive,
+    capsule_collision_alias,
+    capsule_collision_comment,
     capsule_collision_names,
     is_configured_collision,
     urdf_shapes,
@@ -330,7 +332,8 @@ def _gz_sensor_elements(urdf_text, sensors, placements=None):
     collisions of the link whose URDF ``name`` it lists."""
     from skrobot.urdf.ros_config import build_gz_sensor_elements
 
-    src = ET.fromstring(urdf_text)
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    src = ET.fromstring(urdf_text, parser=parser)
     links = [el.get("name") for el in src.findall("link")]
     for sensor in sensors:
         if sensor.link not in links:
@@ -431,11 +434,13 @@ def _place_gz_sensor(element, sensor, robot, link, placement):
     if not wanted:
         return
     link_el = next(el for el in robot.findall("link") if el.get("name") == link)
-    named = [c.get("name") for c in link_el.findall("collision")]
+    collisions = link_el.findall("collision")
+    named = [c.get("name") for c in collisions]
     target = gz_lumped_link(robot, link)
     gz_names = [_gz_collision_name(target, name)
                 for name in gz_collision_names(robot, link)]
-    chosen = [gz for gz, given in zip(gz_names, named) if given in wanted]
+    chosen = [gz for gz, col in zip(gz_names, collisions)
+              if col.get("name") in wanted or capsule_collision_alias(col) in wanted]
     if not chosen:
         raise ValueError(
             f"gazebo_sensors: contact sensor {sensor.name!r} reports the "
@@ -2301,6 +2306,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         zip(names, urdf_shapes(local_capsule), strict=True)):
                     part = copy.deepcopy(block)
                     part.set("name", part_name)
+                    part.append(ET.Comment(capsule_collision_comment(name)))
                     geometry = part.find("geometry")
                     geometry.clear()
                     ET.SubElement(geometry, tag, attrs)

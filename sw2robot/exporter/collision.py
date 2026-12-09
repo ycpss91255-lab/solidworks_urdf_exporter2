@@ -63,6 +63,7 @@ import math
 import os
 import re
 import threading
+from urllib.parse import quote, unquote
 
 import numpy as np
 
@@ -112,6 +113,7 @@ COLLISION_CACHE_DIR = "meshes/.coacd_cache"
 
 # the comment a configured (hull / coacd / file) <collision> carries
 CONFIG_MARKER = "sw2robot: collision from joints.yaml"
+_CAPSULE_NAME_MARKER = "sw2robot: capsule collision "
 
 # mesh formats a ``file`` collision may use (the ones every export converts)
 FILE_MESH_EXTENSIONS = (".stl", ".obj", ".dae", ".glb", ".3dxml")
@@ -787,6 +789,24 @@ def capsule_collision_names(name, used):
     return names
 
 
+def capsule_collision_comment(name):
+    """Store the original capsule name for contact selectors in ROS export."""
+    # XML comments cannot contain a double hyphen.
+    return _CAPSULE_NAME_MARKER + quote(name, safe="").replace("-", "%2D")
+
+
+def capsule_collision_alias(block):
+    """Read the original capsule name from a collision part, if present."""
+    import xml.etree.ElementTree as ET
+
+    for child in block:
+        if child.tag is ET.Comment and child.text:
+            comment = child.text.strip()
+            if comment.startswith(_CAPSULE_NAME_MARKER):
+                return unquote(comment.removeprefix(_CAPSULE_NAME_MARKER))
+    return None
+
+
 def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root, mesh_file=None):
     """The ``<collision>`` lines of one link.
 
@@ -849,11 +869,13 @@ def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root, mesh_file=None):
         prim.name for prim in spec.primitives if prim.type != CAPSULE
     }
     for prim in spec.primitives:
-        name = forced or prim.name
-        names = (capsule_collision_names(name, used_names)
-                 if prim.type == CAPSULE else [name])
+        base_name = forced or prim.name
+        names = (capsule_collision_names(base_name, used_names)
+                 if prim.type == CAPSULE else [base_name])
         for name, (tag, xyz, rpy, attrs) in zip(names, urdf_shapes(prim), strict=True):
             open_tag(name)
+            if prim.type == CAPSULE:
+                lines.append(f"      <!-- {capsule_collision_comment(base_name)} -->")
             lines.append(_origin_line(xyz, rpy, "      "))
             lines.append("      <geometry>")
             attr_text = " ".join(f'{k}="{v}"' for k, v in attrs.items())
