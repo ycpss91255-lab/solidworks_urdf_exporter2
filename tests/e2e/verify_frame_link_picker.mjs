@@ -64,6 +64,19 @@ try {
   assert.equal(await page.$eval('[data-frame-name="MountB"] button', button =>
     button.getAttribute('aria-pressed')), 'true');
   if (screenshot) await page.screenshot({ path: screenshot });
+  const duringReload = await page.evaluate(() => new Promise(resolve => {
+    const viewer = document.querySelector('urdf-manipulator');
+    viewer.addEventListener('urdf-change', () => {
+      const preview = document.querySelector('[data-frame-name="MountB"] button');
+      resolve(preview.getAttribute('aria-pressed'));
+    }, { once: true });
+    viewer.urdf = viewer.urdf + '&preview-regression=1';
+  }));
+  assert.equal(duringReload, 'false', 'the highlight clears when a viewer reload starts');
+  await page.waitForFunction(() => !!document.querySelector('urdf-manipulator')?.robot?.links.MountB);
+  assert.equal(await page.$eval('[data-frame-name="MountB"] button', button =>
+    button.getAttribute('aria-pressed')), 'false', 'the replacement robot has no stale highlight');
+  console.log('PASS: the CAD frame highlight clears at viewer reload and stays clear');
   await page.click('[data-frame-name="MountA"] input');
   await page.click('[data-frame-name="MountB"] input');
   await apply([]);
