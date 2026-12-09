@@ -5502,6 +5502,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/export/zip/download":
                 with _export_lock:
                     data, fname = _export_out["data"], _export_out["fname"]
+                    # Claim the single-use archive before sending any bytes.
+                    _export_out.update(data=None, fname=None)
                 if data is None:
                     return self._send_json(
                         {"error": "no finished export to download"}, 404)
@@ -5512,8 +5514,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-                with _export_lock:               # single-shot: free the bytes
-                    _export_out.update(data=None, fname=None)
                 return None
             if path == "/api/launch_it.sh":
                 # one-liner build+launch (robot-compiler style):
