@@ -58,8 +58,10 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
             raise ValueError(f"packages: invalid ROS package for {instance!r}: {package!r}")
         if package == parent_package:
             raise ValueError(f"packages: {instance!r} cannot include its parent package")
-        stem = safe_name(instance_prefix(instance))
-        prefix = spec.get("prefix", stem + "_") if isinstance(spec, dict) else stem + "_"
+        legacy_stem = safe_name(instance_prefix(instance))
+        stem = legacy_stem if instance.isascii() else safe_name(instance.replace("/", "__"))
+        default_prefix = stem + "_"
+        prefix = spec.get("prefix", default_prefix) if isinstance(spec, dict) else default_prefix
         if not isinstance(prefix, str) or not re.fullmatch(r"[a-zA-Z0-9_]*", prefix):
             raise ValueError(f"packages: invalid prefix for {instance!r}: {prefix!r}")
         if prefix in prefixes:
@@ -69,6 +71,11 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
         joints = root.findall("joint")
         namespace = stem + "__"
         members = {name for name in links if name.startswith(namespace)}
+        if stem != legacy_stem and stem not in links and not members:
+            # Nested SW2URDF annotations can use the older ASCII-only namespace.
+            stem = legacy_stem
+            namespace = stem + "__"
+            members = {name for name in links if name.startswith(namespace)}
         # Parent-generated datum ports stay with the parent and follow the imported link.
         members.difference_update(
             _joint_link(joint, "child") for joint in joints
