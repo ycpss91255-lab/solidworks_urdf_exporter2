@@ -315,6 +315,13 @@ Measured on WSL 2 with ROS 2 Jazzy, the build took 3.4 s.
 
 ## Reuse a SW2URDF annotation in another assembly
 
+For documents saved by the fork of the SolidWorks add-in that stores one
+annotation per configuration, extraction reads the entry for the document's
+active configuration from the `URDF Export Configuration` folder. If that
+entry is missing or has no readable payload, extraction tries the shared
+annotation. Select the desired configuration before extracting or refreshing
+the document.
+
 Annotate a sub-assembly or part in its own SolidWorks document with the SW2URDF
 add-in. When you extract and build a parent assembly, each instance can reuse
 those links and joints. Names include the instance path, for example
