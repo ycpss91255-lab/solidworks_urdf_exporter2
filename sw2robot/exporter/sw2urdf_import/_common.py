@@ -48,6 +48,16 @@ def _component_stem(name):
     return _INSTANCE_SUFFIX_RE.sub("", str(name or ""))
 
 
+def _component_link_names(components):
+    """Use a part stem only when it identifies one link in this tree."""
+    stems = {name: _component_stem(name) for name in components}
+    counts = {}
+    for stem in stems.values():
+        counts[stem] = counts.get(stem, 0) + 1
+    return {name: stem if counts[stem] == 1 else name
+            for name, stem in stems.items()}
+
+
 def _origin_name_candidates(stem):
     names = [f"{stem}_origin"]
     if stem.endswith("_link"):
@@ -183,7 +193,9 @@ def _link_component_candidates(components, coordinate_systems):
     for comp in components or []:
         cname = str(_field(comp, "name"))
         stem = _component_stem(cname)
-        matches = [n for n in _origin_name_candidates(stem) if n in coord_names]
+        matches = [n for n in _origin_name_candidates(cname) if n in coord_names]
+        if not matches:
+            matches = [n for n in _origin_name_candidates(stem) if n in coord_names]
         if matches:
             out[cname] = {"stem": stem, "origin_names": matches}
     return out

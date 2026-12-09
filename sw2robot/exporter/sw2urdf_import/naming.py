@@ -1,21 +1,22 @@
-"""Reconstruction from two built-in SW2URDF naming conventions.
+"""Reconstruction from built-in and explicit SW2URDF naming conventions.
 
 The naming route recognizes the add-in's ``Origin_global`` root frame and
 ``Origin_<joint>`` / ``Axis_<joint>`` pairs, plus the older
-``<link>_origin`` / ``base_origin`` convention. Other names require the
-add-in payload to recover the authored names.
+``<link>_origin`` / ``base_origin`` convention. The joint config can also
+bind custom names to their CAD instances.
 """
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict, deque
+from collections import defaultdict, deque
+from collections.abc import Mapping
 
 import numpy as np
 
 from ._common import (
     _addin_joint_frames,
     _axis_line,
-    _component_stem,
+    _component_link_names,
     _coord_matrix,
     _edge_line_candidates,
     _edge_supports_axis,
@@ -26,6 +27,100 @@ from ._common import (
     _point_line_distance,
     _warn,
 )
+
+
+def reconstruct_explicit_mapping(mapping, components, edges, resolve_frame,
+                                 resolve_axis, tolerance=1e-5):
+    """Bind named datums to instances and verify the mate-supported tree."""
+    def invalid(message):
+        raise ValueError(f"sw2urdf_mapping: {message}")
+
+    def fields(record, keys, label, optional=()):
+        if not isinstance(record, Mapping):
+            invalid(f"{label} must be a mapping")
+        if not set(keys) <= record.keys() <= set(keys + optional):
+            invalid(f"{label} requires {', '.join(keys)}"
+                    + (f" and allows optional {', '.join(optional)}" if optional else ""))
+        if any(not isinstance(value, str) or not value.strip()
+               for value in record.values()):
+            invalid(f"{label} values must be nonempty strings")
+        return tuple(record.get(key) for key in keys + optional)
+
+    if not isinstance(mapping, Mapping) or mapping.keys() != {"root", "joints"}:
+        invalid("expected root and joints mappings")
+    root, root_frame = fields(mapping["root"], ("component", "frame"), "root")
+    joint_specs = mapping["joints"]
+    if not isinstance(joint_specs, Mapping):
+        invalid("joints must map joint names to child, frame and axis records")
+
+    frames = {root: root_frame}
+    specs = {}
+    for name, spec in joint_specs.items():
+        if not isinstance(name, str) or not name.strip():
+            invalid("joint names must be nonempty strings")
+        child, frame, axis, parent = fields(
+            spec, ("child", "frame", "axis"), repr(name), ("parent",))
+        if child in frames:
+            invalid(f"component {child!r} has multiple frame assignments")
+        frames[child] = frame
+        specs[name] = child, axis, parent
+
+    component_names = {str(_field(comp, "name")) for comp in components}
+    link_names = _component_link_names(frames)
+    links = {}
+    for component, frame in frames.items():
+        if component not in component_names:
+            invalid(f"unknown top-level component {component!r}")
+        origin = resolve_frame(frame)
+        if origin is None:
+            invalid(f"coordinate system {frame!r} was not found")
+        links[component] = {
+            "link_name": link_names[component], "origin_name": frame, "origin": origin,
+        }
+
+    neighbors = defaultdict(lambda: defaultdict(list))
+    for edge in edges:
+        a, b = _field(edge, "a"), _field(edge, "b")
+        if a != b and a in links and b in links:
+            neighbors[a][b].append(edge)
+            neighbors[b][a].append(edge)
+
+    joints = []
+    parents = {}
+    for name, (child, axis, parent_hint) in specs.items():
+        line = resolve_axis(axis)
+        if line is None:
+            invalid(f"axis {axis!r} was not found or has a degenerate direction")
+        distance = _point_line_distance(links[child]["origin"][:3, 3], *line)
+        if distance > tolerance:
+            invalid(f"frame {frames[child]!r} is off axis {axis!r}")
+        matches = sorted(parent for parent, mates in neighbors[child].items()
+                         if (parent_hint is None or parent == parent_hint)
+                         and any(_edge_supports_axis(edge, line, tolerance)
+                                 for edge in mates))
+        if len(matches) != 1:
+            detail = f" for parent {parent_hint!r}" if parent_hint is not None else ""
+            invalid(f"joint {name!r} needs one on-axis mate neighbor{detail}, got {matches!r}")
+        parent = parents[child] = matches[0]
+        joints.append({
+            "name": name, "parent": parent, "child": child,
+            "axis_point": line[0], "axis_direction": line[1],
+            "axis_origin_distance": distance, "flipped": False,
+        })
+
+    # Each non-root link has one parent. Reachability also rules out cycles.
+    children = defaultdict(list)
+    for child, parent in parents.items():
+        children[parent].append(child)
+    pending = [root]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        seen.add(current)
+        pending.extend(children[current])
+    if seen != links.keys():
+        invalid(f"components unreachable from {root!r}: {sorted(links.keys() - seen)!r}")
+    return {"links": links, "root_link": root, "joints": joints}
 
 
 def _reconstruct_from_addin_names(components, coordinate_systems, reference_axes,
@@ -101,10 +196,7 @@ def _reconstruct_from_addin_names(components, coordinate_systems, reference_axes
         return None
     root = roots[0]
 
-    stems = {name: _component_stem(name) for name in neighbors}
-    counts = Counter(stems.values())
-    link_names = {name: stem if counts[stem] == 1 else name
-                  for name, stem in stems.items()}
+    link_names = _component_link_names(neighbors)
     if len(set(link_names.values())) != len(link_names):
         _warn("add-in frames produced duplicate link names")
         return None
@@ -202,22 +294,21 @@ def reconstruct_sw2urdf_config(components, coordinate_systems, reference_axes,
     coord_by_name = {str(_field(cs, "name")): cs for cs in coordinate_systems or []}
 
     links = {}
-    stems = {}
+    link_names_by_component = _component_link_names(link_candidates)
+    claimed_origins = set()
     for comp_name, rec in sorted(link_candidates.items()):
         origin_names = rec["origin_names"]
         if len(origin_names) != 1:
             _warn("step 1 failed: ambiguous origin mapping for component "
                   f"{comp_name!r}: {origin_names!r}")
             return None
-        stem = rec["stem"]
-        if stem in stems and stems[stem] != comp_name:
-            _warn("step 1 failed: non-unique link stem "
-                  f"{stem!r} for {stems[stem]!r} and {comp_name!r}")
-            return None
-        stems[stem] = comp_name
         origin_name = origin_names[0]
+        if origin_name in claimed_origins:
+            _warn(f"step 1 failed: origin {origin_name!r} matches multiple components")
+            return None
+        claimed_origins.add(origin_name)
         links[comp_name] = {
-            "link_name": stem,
+            "link_name": link_names_by_component[comp_name],
             "origin_name": origin_name,
             "origin": _coord_matrix(coord_by_name[origin_name]),
         }

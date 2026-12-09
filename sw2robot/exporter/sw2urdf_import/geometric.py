@@ -14,7 +14,7 @@ import numpy as np
 
 from ._common import (
     _axis_line,
-    _component_stem,
+    _component_link_names,
     _component_translation,
     _coord_matrix,
     _edge_line_candidates,
@@ -239,15 +239,7 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
               f"{len(link_set) - 1} edges, got {len(axis_for_child)}")
         return None
 
-    # A part keeps its instance number only when another copy is also a link of this
-    # tree; a copy that stays out of the tree does not make the names collide.
-    links_by_stem = {}
-    for name in link_set:
-        links_by_stem.setdefault(_component_stem(name), []).append(name)
-
-    def _link_name(name):
-        stem = _component_stem(name)
-        return stem if len(links_by_stem[stem]) == 1 else name
+    link_names = _component_link_names(link_set)
 
     coord_entries = []
     for coord in coordinate_systems or []:
@@ -295,7 +287,7 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
             origin[:3, 3] = axis_point
 
         links[child] = {
-            "link_name": _link_name(child),
+            "link_name": link_names[child],
             "origin_name": origin_name,
             "origin": origin,
         }
@@ -310,7 +302,7 @@ def reconstruct_sw2urdf_config_geometric(components, coordinate_systems,
         root_origin[:3, 3] = _component_translation(component_by_name[root])
 
     links[root] = {
-        "link_name": _link_name(root),
+        "link_name": link_names[root],
         "origin_name": root_origin_name,
         "origin": root_origin,
     }

@@ -1206,13 +1206,16 @@ def test_coacd_cancel_stops_at_link_boundary(server, monkeypatch):
     assert 0 < s.get("done") < total         # stopped early, after some progress
 
 
-def test_async_export_progress_and_download(server):
+def test_async_export_progress_and_download(server, monkeypatch):
     """The async export (issue #21): /start runs a background build reporting
     into /api/progress, /download returns the finished zip once, and its file
     list matches the synchronous /api/export/zip endpoint."""
     import io
     import time
     import zipfile
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sw2robot.editor.webserver import _Handler
 
     r = _get_json(server, "/api/export/zip/start?ros=1&meshes=stl&colfmt=stl")
     assert r.get("started") is True
@@ -1231,13 +1234,34 @@ def test_async_export_progress_and_download(server):
     assert all(s["state"] == "done" for s in st["stages"])
     assert st["frac"] == 1.0
 
-    code, data = _get_status(server, "/api/export/zip/download")
+    # Pause the first handler before it writes the ZIP so the second request
+    # reaches the server while the first download is still in flight.
+    first_download = threading.Event()
+    resume_download = threading.Event()
+    download_path = "/api/export/zip/download"
+    end_headers = _Handler.end_headers
+
+    def pause_first_download(handler):
+        if handler.path == download_path and not first_download.is_set():
+            first_download.set()
+            assert resume_download.wait(timeout=10)
+        end_headers(handler)
+
+    monkeypatch.setattr(_Handler, "end_headers", pause_first_download)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        download = executor.submit(_get_status, server, download_path)
+        try:
+            assert first_download.wait(timeout=10)
+            code2, _ = _get_status(server, download_path)
+        finally:
+            resume_download.set()
+        code, data = download.result(timeout=10)
+
     assert code == 200
     assert data[:2] == b"PK"                      # a real zip
     async_names = set(zipfile.ZipFile(io.BytesIO(data)).namelist())
 
-    # single-shot: the bytes are freed after one download
-    code2, _ = _get_status(server, "/api/export/zip/download")
+    # Single-shot even when the first handler is still sending the archive.
     assert code2 == 404
 
     # same package contents as the synchronous endpoint

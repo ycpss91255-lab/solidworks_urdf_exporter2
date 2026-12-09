@@ -348,3 +348,36 @@ Include `--part-frames` in the initial extraction to collect part annotations.
 Use `sw2urdf-extract <pkg_dir> --refresh frames` to reread annotations from
 loaded documents. Set `sw2urdf_config: off` in the joint configuration to
 disable SW2URDF annotation import.
+
+### Map custom frame and axis names
+
+When no embedded annotation can be reconstructed, set `sw2urdf_mapping`
+in the joint config to use the assembly's own datum names:
+
+```yaml
+sw2urdf_mapping:
+  root: {component: base-1, frame: 'base_link <base-1>'}
+  joints:
+    hinge: {child: sensor-1, frame: 'mount_link <sensor-1>', axis: 'axis <sensor-1>'}
+```
+
+Use top-level CAD instance names for `component` and `child`. Each joint
+entry names the exported revolute joint and maps its child frame and axis. The
+frame origin must lie on the axis, and exactly one mapped neighbor must have a
+mate on that axis. The entries must form a tree rooted at the specified
+component. Unlisted CAD features do not participate in this reconstruction.
+If several mapped neighbors share the axis, add `parent` with the intended
+CAD instance name. The exported joint follows the reference axis direction.
+
+An unqualified frame or axis name refers to the assembly document. The
+`datum <instance/path>` syntax refers to a datum in a component document.
+Collect those datums with `--part-frames` so the same datum can be reused
+across occurrences. A sensing datum intended as an extra fixed output frame
+can be declared separately under `frames`.
+
+The mapped root uses the entire authored pose, following the same root-frame
+rule as embedded annotations. A repeated part stem keeps the CAD instance name
+when multiple occurrences are links in the reconstructed tree. The explicit
+table takes precedence over built-in name and geometric reconstruction.
+Invalid mappings raise a configuration error. `sw2urdf_config: off` disables
+the table as well as automatic reconstruction.
