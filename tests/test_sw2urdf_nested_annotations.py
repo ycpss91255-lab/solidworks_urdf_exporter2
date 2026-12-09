@@ -489,3 +489,87 @@ def test_ros2_module_fallback_keeps_joints_in_parent(
     assert split_subassembly_macros(root, instances, "parent", "parent") == []
     assert etree.tostring(root) == original
     assert any("module__" in message and reason in message for message in caplog.messages)
+
+
+def test_ros2_parent_reuses_installed_packages(tmp_path, monkeypatch):
+    import trimesh
+    from lxml import etree
+    from xacro import substitution_args
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    graph = _graph(_parent_payload())
+    meshes = tmp_path / "meshes"
+    meshes.mkdir()
+    trimesh.creation.box().export(meshes / "module.stl")
+    graph.subassemblies[CART].components[0].mesh_file = "meshes/module.stl"
+    baseline = _ros2_package(tmp_path, graph)
+    child_source = tmp_path / "child_source"
+    child_urdf = child_source / "urdf" / "installed.urdf"
+    child_urdf.parent.mkdir(parents=True)
+    child_robot = etree.Element("robot", name="installed")
+    module = etree.fromstring(baseline[_ROS_URDF_DIR + "cart_module.urdf.xacro"])
+    for element in module.find("x:macro", _XACRO_NS):
+        if element.get("name") == "${prefix}mount_joint":
+            continue
+        for node in element.iter():
+            for key, value in node.attrib.items():
+                node.set(key, value.removeprefix("${prefix}"))
+        child_robot.append(element)
+    for mesh in child_robot.findall(".//mesh"):
+        arc = mesh.get("filename").removeprefix("package://")
+        relative = arc.split("/", 1)[1]
+        child_mesh = child_source / relative
+        child_mesh.parent.mkdir(parents=True, exist_ok=True)
+        child_mesh.write_bytes(baseline[arc])
+        mesh.set("filename", f"../{relative}")
+    child_urdf.write_bytes(etree.tostring(child_robot))
+    installed = tmp_path / "installed"
+    for arc, data in build_ros_description(child_source, "installed", ros_version=2,
+                                            zero_origins=False):
+        path = installed / arc
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    child = installed / "installed_description"
+    monkeypatch.setattr(substitution_args, "_eval_find", lambda package: str(child))
+    config = tmp_path / "line.joints.yaml"
+    config.write_text("""
+packages:
+  carts-1: installed_description
+  carts-2:
+    package: installed_description
+    prefix: second_
+""", encoding="utf-8")
+    files = dict(build_ros_description(tmp_path, "line", ros_version=2))
+    assert dict(build_ros_description(tmp_path, "line", ros_version=2, packages={})) == baseline
+    manifest = etree.fromstring(files["line_description/package.xml"])
+    assert [dep.text for dep in manifest.findall("exec_depend")].count(
+        "installed_description") == 1
+    assert any("/meshes/" in name for name in baseline)
+    assert not any("/meshes/" in name for name in files)
+    parent_path = tmp_path / "line_description.urdf.xacro"
+    parent_path.write_bytes(files[_ROS_URDF_DIR + parent_path.name])
+    parent = etree.parse(str(parent_path)).getroot()
+    assert parent.find("x:include", _XACRO_NS).get("filename") == (
+        "$(find installed_description)/urdf/installed_description.module.xacro"
+    )
+    display = files[_ROS_URDF_DIR + "line_description.display.xacro"]
+    actual = _expand_xacro(tmp_path / "composed.xacro", display.decode("utf-8"))
+    expected = etree.fromstring(baseline[_ROS_URDF_DIR + "line_description.urdf"])
+
+    def renamed(name):
+        if name.endswith(("_mount_link_1", "_wheel_frame")):
+            return name  # Parent-owned datum ports retain their published names.
+        return name.replace("carts_1__", "carts_1_").replace("carts_2__", "second_")
+
+    links = [link.get("name") for link in actual.findall("link")]
+    assert sorted(links) == sorted(["world", *(renamed(link.get("name"))
+                                               for link in expected.findall("link"))])
+    joints = {joint.get("name"): joint for joint in actual.findall("joint")}
+    assert len(joints) == len(actual.findall("joint")) == len(expected.findall("joint")) + 1
+    for joint in expected.findall("joint"):
+        expanded = joints[renamed(joint.get("name"))]
+        assert expanded.get("type") == joint.get("type")
+        _assert_joint_origin(expanded, joint)
+        for end in ("parent", "child"):
+            assert expanded.find(end).get("link") == renamed(joint.find(end).get("link"))
