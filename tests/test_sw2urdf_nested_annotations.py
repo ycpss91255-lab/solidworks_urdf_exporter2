@@ -575,6 +575,32 @@ packages:
             assert expanded.find(end).get("link") == renamed(joint.find(end).get("link"))
 
 
+def test_ros2_package_mount_uses_exported_non_ascii_instance_name(tmp_path):
+    from lxml import etree
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    instance = "測試-1"
+    child = _link(instance, [f"{instance}@line"], root=False,
+                  joint=("module_attachment", "fixed", None, None))
+    graph = _graph(_parent_payload(child))
+    graph.components[1].name = instance
+    graph.subassemblies[CART].sw2urdf_config_xml = None
+    baseline = _ros2_package(tmp_path, graph)
+    urdf = etree.fromstring(baseline[_ROS_URDF_DIR + "line_description.urdf"])
+    exported_name = urdf.find("joint[@name='module_attachment']/child").get("link")
+    assert exported_name == "CeShi_1"
+
+    files = dict(build_ros_description(
+        tmp_path, "line", ros_version=2, packages={instance: "installed_description"}))
+    parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
+    macro = parent.find("x:macro", _XACRO_NS)
+    call = macro.find(
+        "x:sw2robot_import_installed_description.installed_description_module", _XACRO_NS)
+    assert call.get("prefix") == "${prefix}" + exported_name + "_"
+    assert macro.find(f"link[@name='${{prefix}}{exported_name}']") is None
+
+
 def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.state import MateEdge
