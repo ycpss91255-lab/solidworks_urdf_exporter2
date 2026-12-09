@@ -5,20 +5,17 @@ Chromium browser, and run python tests/e2e/frame_link_picker.py [after.png].
 """
 
 import json
-import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 import yaml
 
 SCRIPTS = Path(__file__).resolve().parent
-URL = "http://127.0.0.1:" + os.environ.get("E2E_PORT", "8198")
+EDITOR_URL_PREFIX = b"[sw2robot.web] open "
 
 
 def prepare(pkg, required):
@@ -42,14 +39,13 @@ def prepare(pkg, required):
     return config
 
 
-def wait_for_editor(server):
+def wait_for_editor(server, log_path):
     deadline = time.monotonic() + 60
     while server.poll() is None and time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(URL + "/api/info", timeout=2):
-                return
-        except (urllib.error.URLError, TimeoutError):
-            time.sleep(0.25)
+        for line in log_path.read_bytes().splitlines(keepends=True):
+            if line.endswith(b"\n") and line.startswith(EDITOR_URL_PREFIX):
+                return line.removeprefix(EDITOR_URL_PREFIX).strip().decode("ascii")
+        time.sleep(0.25)
     raise RuntimeError("frame-link test editor did not start")
 
 
@@ -57,22 +53,32 @@ def run(required, screenshot):
     with tempfile.TemporaryDirectory(prefix="frame-link-picker-") as temp:
         pkg = Path(temp) / "fingertip"
         config = prepare(pkg, required)
-        server = subprocess.Popen([
-            sys.executable, "-m", "sw2robot.editor.webserver", str(pkg),
-            "--port", URL.rsplit(":", 1)[1], "--no-browser",
-        ])
+        log_path = Path(temp) / "editor.log"
+        with log_path.open("wb") as log:
+            server = subprocess.Popen([
+                sys.executable, "-u", "-m", "sw2robot.editor.webserver", str(pkg),
+                "--no-browser",
+            ], stdout=log, stderr=subprocess.STDOUT)
         try:
-            wait_for_editor(server)
+            url = wait_for_editor(server, log_path)
+            print(f"Frame-link test editor listening at {url}", flush=True)
             if not required:
                 subprocess.run(["node", str(SCRIPTS / "verify_frame_link_picker.mjs"),
-                                URL, *screenshot], check=True)
+                                url, *screenshot], check=True)
             subprocess.run(["node", str(SCRIPTS / "verify_frame_link_picker_api.mjs"),
-                            URL, *(["--required"] if required else [])], check=True)
+                            url, *(["--required"] if required else [])], check=True)
             saved = yaml.safe_load(config.read_text(encoding="utf-8"))
             assert saved["coordinate_system_links"] == (["MountC"] if required else [])
+        except Exception:
+            print(log_path.read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
+            raise
         finally:
             server.terminate()
-            server.wait()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
 
 
 if __name__ == "__main__":
