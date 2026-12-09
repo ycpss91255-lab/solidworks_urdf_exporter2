@@ -481,6 +481,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     )
     from skrobot.urdf.ros_config.gazebo_generator import build_ros2_control_elements
 
+    from .subassembly_xacro import package_module, split_subassembly_macros
+
     # the macro name becomes an XML tag (<xacro:NAME>), which cannot start
     # with a digit the way a URDF file stem may
     macro = re.sub(r"\W", "_", urdf_stem)
@@ -490,16 +492,16 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(urdf_text)
+        root_link = find_root_link(tmp)
         xacro_root, _name = transform_urdf_to_macro(
-            tmp, find_root_link(tmp), no_prefix=False, macro_name=macro)
+            tmp, root_link, no_prefix=False, macro_name=macro)
     finally:
         os.remove(tmp)
     module_files = []
     if subassembly_instances:
-        from .subassembly_xacro import split_subassembly_macros
-
         module_files = split_subassembly_macros(
-            xacro_root, subassembly_instances, macro, urdf_stem)
+            xacro_root, subassembly_instances, macro, urdf_stem,
+            reserved_names=(f"{pkg}_module",))
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
@@ -542,6 +544,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         rviz_config=f"rviz/{urdf_stem}.rviz")
     return [
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
+        (f"{pkg}/urdf/{pkg}.module.xacro", package_module(xacro_root, pkg, root_link)),
         *((f"{pkg}/urdf/{name}", data) for name, data in module_files),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
