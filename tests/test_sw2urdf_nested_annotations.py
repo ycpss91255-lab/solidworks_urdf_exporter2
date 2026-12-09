@@ -489,3 +489,25 @@ def test_ros2_module_fallback_keeps_joints_in_parent(
     assert split_subassembly_macros(root, instances, "parent", "parent") == []
     assert etree.tostring(root) == original
     assert any("module__" in message and reason in message for message in caplog.messages)
+
+def test_ros2_exports_reusable_subassembly_description_package(tmp_path):
+    from lxml import etree
+
+    files = _ros2_package(tmp_path, _graph(_parent_payload()))
+    child = "cart_module_description"
+    manifest = etree.fromstring(files[f"{child}/package.xml"])
+    assert manifest.findtext("name") == child
+    assert f"{child}/launch/display.launch.py" in files
+    standalone = etree.fromstring(files[f"{child}/urdf/{child}.urdf"])
+    assert {"cart_base", "wheel"} <= {link.get("name") for link in standalone.findall("link")}
+    assert standalone.find("joint[@name='wheel_joint']").get("type") == "continuous"
+    parent_manifest = etree.fromstring(files["line_description/package.xml"])
+    assert child in {dep.text for dep in parent_manifest.findall("exec_depend")}
+    parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
+    assert parent.find("x:include", _XACRO_NS).get("filename") == (
+        f"$(find {child})/urdf/{child}.module.xacro"
+    )
+    calls = parent.findall(f"x:macro/x:{child}_module", _XACRO_NS)
+    assert [call.get("prefix") for call in calls] == [
+        "${prefix}carts_1_", "${prefix}carts_2_",
+    ]
