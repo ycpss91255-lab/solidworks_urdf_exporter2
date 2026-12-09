@@ -45,8 +45,7 @@ for attempt in $(seq 1 60); do
     sleep 1
 done
 curl -fsS "$url/api/info" >/dev/null || { cat "$artifacts/cad-frames-editor.log"; exit 1; }
-cd tests/e2e
-if [ ! -e node_modules ] && [ -n "${E2E_NODE_MODULES:-}" ]; then
-    ln -s "$E2E_NODE_MODULES" node_modules
+if [ ! -e tests/e2e/node_modules ] && [ -n "${E2E_NODE_MODULES:-}" ]; then
+    ln -s "$E2E_NODE_MODULES" tests/e2e/node_modules
 fi
-node verify_cad_frames.mjs "$url" "$screenshot"
+node tests/e2e/verify_cad_frames.mjs "$url" "$screenshot"
