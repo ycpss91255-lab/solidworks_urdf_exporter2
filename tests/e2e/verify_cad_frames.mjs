@@ -11,7 +11,7 @@ try {
   await page.setViewport({ width: 1500, height: 900 });
   await page.goto(url + '?lang=en', { waitUntil: 'networkidle2' });
   await page.waitForFunction(() => {
-    const robot = document.querySelector('urdf-viewer')?.robot;
+    const robot = document.getElementById('viewer')?.robot;
     return Object.keys(robot?.links ?? {}).some(name => /inspectionmount/i.test(name))
       && document.querySelector('#loadbackdrop').style.display === 'none';
   });
