@@ -38,6 +38,7 @@ from .state import (
     MateEdge,
     MateGeo,
     ReferenceAxisState,
+    SolvingMode,
     SourceInfo,
     SubGraph,
 )
@@ -927,6 +928,7 @@ class Component:
     # (a sw2robot.exporter.collision.LinkCollision); None = the CAD mesh, as
     # the visual.  It never feeds the inertial.
     collision: object | None = None
+    solving: SolvingMode | None = None
 
 
 @dataclass
@@ -1941,6 +1943,7 @@ def extract_components(doc, exclude=None, progress=None,
                                sw_inertia=sw.get("inertia"),
                                sw_mass_overridden=sw.get("overridden", False),
                                configuration=cfg,
+                               solving=_component_solving(ct) if is_asm else None,
                                color=component_appearance_color(ct)))
     if n_skipped or n_excluded:
         print(f"      (skipped {n_skipped} suppressed/unnamed, "
@@ -1970,6 +1973,11 @@ def _entity_axis_world(me):
     if n < 1e-9:
         return None
     return (p, d / n)
+
+
+def _component_solving(component):
+    """Return the occurrence's swComponentSolvingOption_e, if available."""
+    return {0: "rigid", 1: "flexible"}.get(_com_int(safe_prop(component, "Solving")))
 
 
 def _com_int(v):
@@ -2149,6 +2157,13 @@ def build_mate_graph(doc, comps):
             axis = None
             geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
                    "radii": [], "owners": []}
+            if mtype == CONCENTRIC:
+                feature = as_iface(m, "IFeature", query=True)
+                definition = as_iface(safe_call(feature, "GetDefinition"),
+                                      "IConcentricMateFeatureData")
+                locked = _com_int(safe_prop(definition, "LockRotation"))
+                if locked is not None:
+                    geo["lock_rotation"] = bool(locked)
             for i in range(ne):
                 me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
                 rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
@@ -5756,7 +5771,8 @@ def _component_states(comps):
             sw_mass_overridden=c.sw_mass_overridden,
             mass_inherited_from=getattr(c, "mass_inherited_from", None),
             mass_target=c.mass_target,
-            configuration=getattr(c, "configuration", None))
+            configuration=getattr(c, "configuration", None),
+            solving=c.solving)
             for c in comps]
 
 
@@ -5783,7 +5799,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    configurations=None, subassembly_limit_joints=None,
                    subassembly_reference_axes=None, part_reference_axes=None,
                    deep_colors=None, subassembly_sw2urdf=None,
-                   part_sw2urdf_config_xml=None):
+                   part_sw2urdf_config_xml=None, deep_solving=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         annotation = (subassembly_sw2urdf or {}).get(path, {})
@@ -5820,6 +5836,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                       subassemblies=subs,
                       deep_worlds=deep_worlds or {},
                       deep_colors=deep_colors or {}, hidden=hidden or [],
+                      deep_solving=deep_solving or {},
                       limit_joints=[LimitJoint(**j) for j in
                                     (limit_joints or [])],
                       configuration=configuration,
@@ -5832,13 +5849,15 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc, colors_out=None):
+def capture_deep_worlds(doc, colors_out=None, solving_out=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
     the AS-POSED state, so flexible sub-assembly instances keep their own
     internal poses. If provided, colors_out receives each nested occurrence's
-    component-level RGBA or None. Hidden components are omitted by default, like
+    component-level RGBA or None. When provided, solving_out captures known
+    solving modes for nested sub-assemblies in the root context. Hidden
+    components are omitted by default, like
     SolidWorks omits them from rendering, except a hidden part a visible
     part's only joint hangs on: that one is kept as a frame-only link (see
     :func:`_hidden_anchors`)."""
@@ -5848,8 +5867,13 @@ def capture_deep_worlds(doc, colors_out=None):
         name = safe_prop(ct, "Name2")
         if not name:
             continue
-        if colors_out is not None and "/" in name:
-            colors_out[name] = component_appearance_color(ct)
+        if "/" in name:
+            if colors_out is not None:
+                colors_out[name] = component_appearance_color(ct)
+            if solving_out is not None:
+                mode = _component_solving(ct)
+                if mode is not None:
+                    solving_out[name] = mode
         if not safe_prop(ct, "Visible"):
             hidden.append(name)
         td = safe_prop(ct, "Transform2")

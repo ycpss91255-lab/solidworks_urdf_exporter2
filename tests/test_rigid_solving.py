@@ -8,6 +8,7 @@ from test_expand import make_graph
 from sw2robot.exporter.model import (
     build_mate_graph,
     build_model,
+    capture_deep_worlds,
     extract_components,
     to_graph_state,
 )
@@ -33,15 +34,39 @@ def test_extraction_records_solving_per_instance(monkeypatch, tmp_path):
     }
 
 
+def test_extraction_records_solving_in_root_context(monkeypatch, tmp_path):
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _: obj)
+    parts = [SimpleNamespace(Name2=name, Solving=mode, Visible=True)
+             for name, mode in [("a-1/inner-1", 0), ("a-2/inner-1", 1),
+                                ("a-1/inner-1/part-1", -1)]]
+    solving = {}
+    capture_deep_worlds(SimpleNamespace(GetComponents=lambda _: parts),
+                        solving_out=solving)
+    graph = to_graph_state([], {}, set(), "test", "t.SLDASM", deep_solving=solving)
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    assert GraphState.load(str(path)).deep_solving == {
+        "a-1/inner-1": "rigid", "a-2/inner-1": "flexible",
+    }
+
+
 @pytest.mark.parametrize("locked", [True, False])
 def test_extraction_records_concentric_lock(monkeypatch, tmp_path, locked):
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _: obj)
+    def as_iface(obj, iface, *, query=False):
+        if iface == "IFeature":
+            assert obj is mate and query
+            return feature
+        return obj
+
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", as_iface)
     a, b = (SimpleNamespace(Name2=name) for name in ("a", "b"))
     entities = [SimpleNamespace(ReferenceComponent=c, ReferenceType=4,
                                 EntityParams=[0, 0, 0, 0, 0, 1, 0.01])
                 for c in (a, b)]
     mate = SimpleNamespace(
         Type=1, GetMateEntityCount=lambda: 2, MateEntity=entities.__getitem__,
+    )
+    feature = SimpleNamespace(
         GetDefinition=lambda: SimpleNamespace(LockRotation=locked),
     )
     a.GetMates = b.GetMates = lambda: [mate]
