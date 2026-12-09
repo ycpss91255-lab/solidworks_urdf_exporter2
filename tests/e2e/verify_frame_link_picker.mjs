@@ -1,0 +1,56 @@
+// Run against a --no-browser editor serving a temporary copy of
+// examples/fingertip with coordinate systems MountA, MountB and MountC.
+import assert from 'node:assert/strict';
+import puppeteer from 'puppeteer-core';
+
+const [url, screenshot] = process.argv.slice(2);
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME_PATH,
+  args: ['--no-sandbox'],
+});
+try {
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1500, height: 950 });
+  await page.goto(url + '?lang=en', { waitUntil: 'networkidle2' });
+  await page.waitForFunction(() => !!document.querySelector('urdf-manipulator')?.robot);
+  if (process.env.FRAME_PICKER_BEFORE) {
+    await page.screenshot({ path: process.env.FRAME_PICKER_BEFORE });
+  }
+  assert.ok(await page.$('#frame-link-picker'), 'the CAD frame link picker is available');
+  await page.click('#frame-link-picker summary');
+  await page.waitForSelector('[data-frame-name="MountA"]');
+  await page.click('#frame-link-none');
+  await page.click('[data-frame-name="MountA"] input');
+  await page.click('[data-frame-name="MountB"] input');
+
+  async function apply(expected) {
+    const response = page.waitForResponse(res =>
+      new URL(res.url()).pathname === '/api/frame_links' && res.request().method() === 'POST');
+    await page.click('#frame-link-apply');
+    const result = await response;
+    assert.ok(result.ok(), await result.text());
+    const frames = await page.evaluate(async () => {
+      const info = await (await fetch('/api/info')).json();
+      const urdf = await (await fetch(info.urdf, { cache: 'no-store' })).text();
+      const doc = new DOMParser().parseFromString(urdf, 'application/xml');
+      return [...doc.querySelectorAll('link')].flatMap(link =>
+        [...link.childNodes].filter(node => node.nodeType === Node.COMMENT_NODE)
+          .map(node => node.data.trim())
+          .filter(comment => comment.startsWith('sw2robot-cad-frame: '))
+          .map(comment => JSON.parse(comment.slice('sw2robot-cad-frame: '.length)))).sort();
+    });
+    assert.deepEqual(frames, expected);
+    await page.waitForFunction(() => !document.querySelector('#frame-link-apply').disabled);
+  }
+
+  await apply(['MountA', 'MountB']);
+  await page.click('[data-frame-name="MountB"] button');
+  if (screenshot) await page.screenshot({ path: screenshot });
+  await page.click('[data-frame-name="MountA"] input');
+  await page.click('[data-frame-name="MountB"] input');
+  await apply([]);
+  console.log('PASS: selecting two CAD frames exports exactly those two links and clearing them removes both');
+} finally {
+  await browser.close();
+}
+
