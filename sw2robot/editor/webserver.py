@@ -5073,11 +5073,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json({"error": str(e)}, 400)
             if path == "/api/root_cad_frame":
                 cls = type(self)
-                if not cls.pkg_dir or not _cad_mode(cls.pkg_dir):
+                pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
+                if not pkg_dir or not urdf_rel or not _cad_mode(pkg_dir):
                     return self._send_json({"error": "open a CAD package first"}, 400)
                 from sw2robot.exporter.state import GraphState
 
-                pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
                 yml = Path(pkg_dir) / (Path(urdf_rel).stem + ".joints.yaml")
                 if not yml.is_file():
                     return self._send_json({"error": "joints.yaml not found"}, 400)
@@ -6277,31 +6277,40 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if parsed.path == "/api/root_cad_frame":
                 cls = type(self)
                 pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
-                if not pkg_dir or not _cad_mode(pkg_dir):
+                if not pkg_dir or not urdf_rel or not _cad_mode(pkg_dir):
                     return self._send_json({"error": "open a CAD package first"}, 400)
                 from sw2robot.exporter.export import build
+                from sw2robot.exporter.ros_export import _atomic_write
                 from sw2robot.exporter.state import GraphState
 
                 yml = Path(pkg_dir) / (Path(urdf_rel).stem + ".joints.yaml")
                 if not yml.is_file():
                     return self._send_json({"error": "joints.yaml not found"}, 400)
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
                 with _root_cad_frame_lock:
-                    original = yml.read_bytes()
+                    original = yml.read_bytes().decode("utf-8")
                     try:
-                        n = int(self.headers.get("Content-Length", 0))
-                        body = json.loads(self.rfile.read(n) or b"{}")
                         graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
-                        updated = _update_root_cad_frame(graph, original.decode("utf-8"), body)
+                        updated = _update_root_cad_frame(graph, original, body)
                     except ValueError as e:
                         return self._send_json({"error": str(e)}, 400)
-                    if updated != original.decode("utf-8"):
-                        yml.write_text(updated, encoding="utf-8", newline="\n")
+                    if updated != original:
+                        _atomic_write(yml, updated.encode("utf-8"))
                         try:
                             build(pkg_dir, config_path=str(yml), check_geometry=False)
                         except Exception as e:
-                            yml.write_bytes(original)
+                            _atomic_write(yml, original.encode("utf-8"))
+                            try:
+                                build(pkg_dir, config_path=str(yml), check_geometry=False)
+                            except Exception as rollback_error:
+                                return self._send_json({"error": f"rebuild failed: {e}; "
+                                                        f"restoring export failed: {rollback_error}"}, 500)
                             return self._send_json({"error": f"rebuild failed: {e}"}, 500)
-                        _remember_snapshot(pkg_dir, "CAD root frame change", original.decode("utf-8"))
+                        _remember_snapshot(pkg_dir, "CAD root frame change", original)
                     return self._send_json(_root_cad_frame_payload(graph, _yaml_config(updated)))
             if parsed.path == "/api/set_root_pose":
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in

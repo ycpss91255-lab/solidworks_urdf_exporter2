@@ -35,6 +35,12 @@ export function renderCadRoot() {
   }
   cadSelect.replaceChildren(...options);
   cadSelect.value = JSON.stringify(selected);
+  if (cadSelect.selectedIndex === -1) {
+    const current = option(selected, selected);
+    current.disabled = true;
+    cadSelect.append(current);
+    current.selected = true;
+  }
   cadName.value = cadRoot.world_link_name ?? '';
   cadSelect.disabled = cadSaving;
   cadName.disabled = cadSaving || selected === null;
