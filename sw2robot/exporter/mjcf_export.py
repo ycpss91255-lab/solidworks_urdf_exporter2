@@ -36,6 +36,8 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from sw2robot._text_io import open_lf
+
 from .actuators import read_actuators
 from .ros_export import write_ros_description_package
 
@@ -219,7 +221,8 @@ def _merge_capsules_file(mjcf_path):
     made = merge_capsules(tree.getroot())
     if made:
         ET.indent(tree, space="  ")
-        tree.write(mjcf_path, encoding="unicode", xml_declaration=False)
+        with open(mjcf_path, "wb") as stream:
+            tree.write(stream, encoding="utf-8", xml_declaration=False)
     return made
 
 
@@ -476,7 +479,8 @@ def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
         report["imu"] = _add_imu(root, _base_body(worldbody))
 
     ET.indent(tree, space="  ")
-    tree.write(mjcf_path, encoding="unicode", xml_declaration=False)
+    with open(mjcf_path, "wb") as stream:
+        tree.write(stream, encoding="utf-8", xml_declaration=False)
     return report
 
 
@@ -491,7 +495,8 @@ def _set_model_name(mjcf_path, robot_name):
     """Name the MJCF after the assembly, not after the staging URDF's stem."""
     tree = ET.parse(mjcf_path)
     tree.getroot().set("model", robot_name)
-    tree.write(mjcf_path, encoding="unicode", xml_declaration=False)
+    with open(mjcf_path, "wb") as stream:
+        tree.write(stream, encoding="utf-8", xml_declaration=False)
 
 
 # ------------------------------------------------------------------- the export
@@ -705,7 +710,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         mjcf_path, home=home, foot_contacts=foot_contacts,
         foot_links=foot_links, imu_sensors=imu_sensors)
 
-    with open(os.path.join(out_root, "README.md"), "w", encoding="utf-8") as f:
+    with open_lf(os.path.join(out_root, "README.md")) as f:
         f.write(_README.format(pkg=pkg, robot=robot_name, stem=stem,
                                notes=_readme_notes(report, configured=profile is not None)))
     return report
@@ -745,7 +750,8 @@ def _write_actuators(path, profile):
             if spec.mode == "effort":
                 element.set("ctrlrange", f"{-spec.effort} {spec.effort}")
     ET.indent(tree, space="  ")
-    tree.write(path, encoding="utf-8", xml_declaration=True)
+    with open(path, "wb") as stream:
+        tree.write(stream, encoding="utf-8", xml_declaration=True)
 
 
 def _readme_notes(report, *, configured=False):
