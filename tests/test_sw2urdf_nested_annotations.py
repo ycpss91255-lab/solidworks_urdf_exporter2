@@ -608,6 +608,7 @@ def test_ros2_package_mount_keeps_existing_ascii_annotation_prefix(tmp_path):
 
     graph = _graph(_parent_payload())
     graph.components[1].name = "carts--1"
+    graph.components[2].name = "carts-1"
     _ros2_package(tmp_path, graph)
     files = dict(build_ros_description(
         tmp_path, "line", ros_version=2, packages={"carts--1": "installed_description"}))
@@ -615,6 +616,8 @@ def test_ros2_package_mount_keeps_existing_ascii_annotation_prefix(tmp_path):
     call = parent.find(
         "x:macro/x:sw2robot_import_installed_description.installed_description_module", _XACRO_NS)
     assert call.get("prefix") == "${prefix}carts__1_"
+    assert parent.find("x:macro/link[@name='${prefix}carts__1__cart_base']", _XACRO_NS) is None
+    assert parent.find("x:include[@filename='cart_module.urdf.xacro']", _XACRO_NS) is not None
 
 
 def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
