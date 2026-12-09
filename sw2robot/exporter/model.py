@@ -3660,11 +3660,10 @@ def _auto_parent_map(comps, adjacency, base):
         # A fixed edge can still ride a movable ancestor. Prefer a host
         # known to be fixed to the base when the geometry is tied.
         current = name
-        while current in parent_of:
+        # A mate-less link may inherit a movable joint during finalization.
+        while current in parent_of and current not in mate_less:
             parent = parent_of[current]
-            joint_type, _, _ = edge.get(frozenset((current, parent)),
-                                        ("fixed", None, None))
-            if joint_type in _MOVABLE_TYPES:
+            if tree_edge(current, parent)[0] in _MOVABLE_TYPES:
                 break
             current = parent
         return float(np.sum(offset ** 2)), current != base.name, name
@@ -3707,6 +3706,15 @@ def _auto_parent_map(comps, adjacency, base):
               and c.name in visited and c.name not in mate_less
               and (c.name in parent_of or c.name == base.name)]
         return min(ds) if ds else (1 << 30)
+
+    def tree_edge(child, parent):
+        key = frozenset((child, parent))
+        jt, ax, note = edge.get(key, ("fixed", None, None))
+        limit = adjacency.get(key, {}).get("limit_joint")
+        if (by_name[child].is_fastener or by_name[parent].is_fastener) \
+                and not (limit and limit.get("declared")):
+            return "fixed", None, "fastener welded fixed"
+        return jt, ax, note
 
     while True:
         bfs_within(0, [base.name, *sorted(parent_of)])
@@ -3776,17 +3784,13 @@ def _auto_parent_map(comps, adjacency, base):
 
     edge_info = {}
     for child, parent in parent_of.items():
-        jt, ax, note = edge.get(frozenset((child, parent)),
-                                ("fixed", None, None))
         # a fastener welds rigidly to its host -- never a hinge, even when it was
         # attached mate-less (nearest/twin) and would otherwise default-then-
         # inherit a movable axis from the mirror fallback below
+        jt, ax, note = tree_edge(child, parent)
         rec = adjacency.get(frozenset((child, parent)), {})
         lj = rec.get("limit_joint")
         declared = bool(lj and lj.get("declared"))
-        if (by_name[child].is_fastener or by_name[parent].is_fastener) \
-                and not declared:
-            jt, ax, note = "fixed", None, "fastener welded fixed"
         lo, hi = (-0.05, 0.05) if jt == "prismatic" else (-3.141592, 3.141592)
         # a SolidWorks limit mate carries the real axis + travel range; orient it
         # parent -> child so the slider moves the way it does in SolidWorks

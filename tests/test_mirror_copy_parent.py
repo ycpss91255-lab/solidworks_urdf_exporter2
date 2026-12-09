@@ -15,6 +15,7 @@ onto a left base).
 """
 
 import numpy as np
+import pytest
 
 from sw2robot.exporter.model import Component, _auto_parent_map
 
@@ -174,12 +175,15 @@ def test_unmated_island_welds_to_base_not_the_nearest_moving_link():
     assert edge_info[("island", "base")]["type"] == "fixed"
 
 
-def test_equal_distance_mirror_hosts_prefer_the_fixed_instance():
+@pytest.mark.parametrize("copy_part", ["bracket.SLDPRT", "base.SLDPRT"])
+def test_equal_distance_mirror_hosts_prefer_the_fixed_instance(copy_part):
     base = _c("base", "base.SLDPRT", (0, 0, 0))
     moving = _c("a_moving", "mount.SLDPRT", (2, 0, 0))
     fixed = _c("z_fixed", "mount.SLDPRT", (4, 0, 0))
-    original = _c("original", "bracket.SLDPRT", (4, 0, 1))
-    copy = _c("copy", "bracket.SLDPRT", (3, 0, 1))
+    original = _c("original", "bracket.SLDPRT", (4, 0, 3))
+    # A copy of the base has a placed twin without a parent. It exercises
+    # the nearest placed host fallback instead of reusing a twin's parent.
+    copy = _c("copy", copy_part, (3, 0, 1))
     adjacency = {
         frozenset(("base", moving.name)): {
             "types": ["CONCENTRIC"],
