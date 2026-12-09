@@ -1476,29 +1476,34 @@ def resolve_cad_frame(graph, ref):
     component instance at any depth (``"mount <rack-1/upright-2>"``): one
     drawn in that sub-assembly's document or in that part's document.
     """
+    return _resolve_cad_datum(
+        graph, ref, "coordinate_systems", "part_coordinate_systems",
+        lambda frame, world: world @ frame.document_from_frame_matrix())
+
+
+def _resolve_cad_datum(graph, ref, field, part_field, to_world):
     ref = str(ref or "").strip()
     match = _SCOPED_FRAME_REF.match(ref)
     if match is None:
-        for cs in getattr(graph, "coordinate_systems", None) or []:
+        for cs in getattr(graph, field, None) or []:
             if cs.name == ref:
-                return cs.document_from_frame_matrix()
+                return to_world(cs, np.eye(4))
         return None
     name, owner = match.group(1), match.group(2).strip()
 
     def find(frames, world):
         for cs in frames or []:
             if cs.name == name:
-                return np.asarray(world, float) @ cs.document_from_frame_matrix()
+                return to_world(cs, np.asarray(world, float))
         return None
 
     sub_instances, nested_parts = _instances(graph)
     subs = getattr(graph, "subassemblies", None) or {}
-    part_frames = getattr(graph, "part_coordinate_systems", None) or {}
+    part_frames = getattr(graph, part_field, None) or {}
     for path, instances in sub_instances.items():
         for inst_name, world in instances:
             if inst_name == owner:
-                hit = find(getattr(subs.get(path), "coordinate_systems", None),
-                           world)
+                hit = find(getattr(subs.get(path), field, None), world)
                 if hit is not None:
                     return hit
     for cs in getattr(graph, "components", None) or []:
@@ -1513,6 +1518,21 @@ def resolve_cad_frame(graph, ref):
                 if hit is not None:
                     return hit
     return None
+
+
+def _resolve_cad_axis(graph, ref):
+    from .sw2urdf_import._common import _axis_line
+
+    def to_world(axis, world):
+        line = _axis_line(axis)
+        if line is None:
+            return None
+        point, direction = line
+        rotation = world[:3, :3]
+        return rotation @ point + world[:3, 3], rotation @ direction
+
+    return _resolve_cad_datum(
+        graph, ref, "reference_axes", "part_reference_axes", to_world)
 
 
 def config_frame_links(graph, comps, frames_cfg):
@@ -7237,6 +7257,16 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             else:
                 print("      !!! SW2URDF payload route failed; "
                       "trying other routes")
+    explicit_mapping = (config or {}).get("sw2urdf_mapping")
+    if sw2_mode != "off" and sw2cfg is None and explicit_mapping is not None:
+        from .sw2urdf_import.naming import reconstruct_explicit_mapping
+
+        sw2cfg = reconstruct_explicit_mapping(
+            explicit_mapping, graph.components, graph.edges,
+            lambda ref: resolve_cad_frame(graph, ref),
+            lambda ref: _resolve_cad_axis(graph, ref),
+        )
+        sw2_route = "explicit mapping"
     if sw2_mode != "off" and sw2cfg is None:
         sw2cfg = reconstruct_sw2urdf_config(
             graph.components,
@@ -7282,6 +7312,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 sw2_link_names = _sw2urdf_sanitized_link_names(
                     sw2cfg, graph.components)
             except ValueError as e:
+                if sw2_route == "explicit mapping":
+                    raise ValueError(f"sw2urdf_mapping: {e}") from e
                 if sw2_mode in ("require", "sw2urdf_compat"):
                     raise RuntimeError(
                         f"sw2urdf_config={sw2_mode} but " + str(e)) from e
