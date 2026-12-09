@@ -333,17 +333,24 @@ def test_merge_capsules_needs_both_matching_caps():
     assert types == ["capsule", "cylinder", "sphere", "sphere"]
 
 
-def test_contact_sensor_reports_a_named_primitive(pkg):
+@pytest.mark.parametrize(("name", "reported_names"), [
+    ("arc_0", ["arc_0_collision_1"]),
+    ("grip", ["grip_cyl_collision_2", "grip_s0_collision_3", "grip_s1_collision_4"]),
+    ("grip_s0", ["grip_s0_collision_3"]),
+])
+def test_contact_sensor_reports_a_named_primitive(pkg, name, reported_names):
     _build(pkg, {BASE: {"combine": "add", "primitives": [ARC, GRIP]}})
     sensors = [{"name": "arc_touch", "type": "contact", "link": ROOT,
-                "collisions": ["arc_0"]}]
+                "collisions": [name]}]
     files, _robot = _ros_files(pkg, gazebo_sensors=sensors)
     control = ET.fromstring(files[
         "fingertip_description/urdf/fingertip_description.ros2_control.xacro"
     ].decode())
     reported = [c.text for c in control.iter("collision")]
-    # the mesh is the link's own first collision; arc_0 the second
-    assert reported == ["${prefix}base_link_fixed_joint_lump__arc_0_collision_1"]
+    assert reported == [
+        f"${{prefix}}base_link_fixed_joint_lump__{collision_name}"
+        for collision_name in reported_names
+    ]
 
 
 def test_variant_folds_keep_each_members_collision(tmp_path):
