@@ -137,17 +137,13 @@ def test_attribute_matched_by_name_wins_over_parameters():
         named,
     ]) == ("URDF Export Configuration (v1.3)", V13)
 
+
 class _ConfigurationFolder:
     def __init__(self, children):
         self._children = children
 
     def GetFeatures(self):
         return self._children
-
-
-class _ConfigurationAttribute(_Attribute):
-    def GetDefinition(self):
-        return _Attribute("URDF Export Configuration Data", {})
 
 
 @pytest.mark.parametrize(("active", "shared", "expected"), [
@@ -161,7 +157,7 @@ class _ConfigurationAttribute(_Attribute):
 ])
 def test_active_configuration_uses_only_its_own_export_attribute(active, shared, expected):
     def config_attribute(name, payload, version):
-        return _Feature("renamed feature", "Attribute", _ConfigurationAttribute(
+        return _Feature(f"renamed {name}", "Attribute", _Attribute(
             name, {"data": payload, "exporterVersion": version}))
 
     children = [
@@ -173,7 +169,7 @@ def test_active_configuration_uses_only_its_own_export_attribute(active, shared,
     features = [
         _Feature("URDF Export Configuration", "FtrFolder", _ConfigurationFolder(children)),
         *children,
-        config_attribute("Outside", V14, "1.4"),
+        _other_attribute("Outside"),
     ]
     if shared:
         features.append(_add_in_attribute(V14, name="URDF Export Configuration (v1.4)"))
