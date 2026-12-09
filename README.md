@@ -598,7 +598,7 @@ three.js and trimesh read the glb materials directly.
 
 **Reusing installed ROS 2 packages from a parent export.** In the parent's
 `<robot>.joints.yaml`, map each exact CAD sub-assembly instance name to its
-installed ROS 2 description package when exporting with `--ros-pkg --ros-version 2`.
+installed ROS 2 description package when exporting with `--ros2`.
 
 ```yaml
 packages:
@@ -624,8 +624,12 @@ package mesh paths first. The parent generates controllers for its own joints
 and can ship loop closures that reference parent-owned links and joints.
 Imported geometry is unavailable when estimating the Gazebo spawn height.
 
-When the child is installed in the sourced ROS workspace, the exporter
-compares its saved CAD graph revision with the parent's subassembly graph.
+When a ROS 2 package will be imported by another export, enable revision
+metadata on the child export with `--ros2 --package-revision`, or set
+`package_revision: true` in the child's joints YAML. The metadata is optional
+and disabled by default. After installation in the sourced ROS workspace,
+the parent exporter compares the child's saved CAD graph revision with the
+parent's subassembly graph.
 A missing package, missing revision metadata, or a mismatch raises a warning
 without blocking export. The comparison covers saved assembly data such as
 part poses, mate constraints and CAD mass properties. Re-export and reinstall

@@ -31,6 +31,8 @@ def main():
                     help="package-relative mesh directory for --ros-pkg "
                          "(default: 'meshes'); e.g. 'urdf/mesh'")
     _add_ros_mesh_format_args(ap)
+    ap.add_argument("--package-revision", action="store_true", default=None,
+                    help="include CAD graph revision metadata in a reusable ROS 2 package")
     ap.add_argument("--collision",
                     choices=("copy", "hull", "coacd",
                              "primitive", "box", "cylinder", "sphere"),
@@ -88,7 +90,7 @@ def main():
           mujoco_armature=args.mujoco_armature,
           mujoco_self_collision=args.mujoco_self_collision,
           mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-          variant=args.variant)
+          variant=args.variant, package_revision=args.package_revision)
 
 
 if __name__ == "__main__":

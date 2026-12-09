@@ -605,6 +605,7 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     (child / "urdf/child_description.module.xacro").touch()
     export_parent()
     assert "revision metadata" in caplog.text
+    assert "re-export the child with --package-revision" in caplog.text
 
     source = tmp_path / "child"
     (source / "urdf").mkdir(parents=True)
@@ -613,7 +614,7 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     sub = graph.subassemblies[CART]
     GraphState(robot_name="child", source_assembly=CART, **sub.model_dump()).save(
         source / "graph.json")
-    files = dict(build_ros_description(source, "child", ros_version=2))
+    files = dict(build_ros_description(source, "child", ros_version=2, package_revision=True))
     edge = sub.edges[0]
     edge.a, edge.b = edge.b, edge.a
     edge.types.reverse()
@@ -656,7 +657,10 @@ def test_package_mapping_and_loop_closures(tmp_path):
 
 
 def test_ros2_revision_metadata_is_opt_in(tmp_path):
-    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.ros_export import (
+        build_ros_description,
+        write_ros_description_package,
+    )
 
     defaults = _ros2_package(tmp_path, _graph(_parent_payload()))
     pkg = "line_description"
@@ -692,3 +696,12 @@ def test_ros2_revision_metadata_is_opt_in(tmp_path):
     assert from_yaml == defaults
     assert dict(build_ros_description(tmp_path, "line", ros_version=2,
                                       package_revision=False)) == defaults
+
+    output = tmp_path / "export"
+    write_ros_description_package(tmp_path, "line", output, ros_version=2)
+    assert (output / metadata).read_bytes() == revision
+    write_ros_description_package(tmp_path, "line", output, ros_version=2,
+                                  package_revision=False)
+    assert not (output / metadata).exists()
+    assert {path.relative_to(output).as_posix(): path.read_bytes()
+            for path in output.rglob("*") if path.is_file()} == defaults

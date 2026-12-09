@@ -104,7 +104,8 @@ def diagnose_package_revision(graph, path, instance, package):
             raise ValueError("unsupported revision metadata")
     except (OSError, ValueError):
         _LOG.warning("%s, but installed revision metadata is missing or unsupported; "
-                     "re-export and reinstall the child to verify its CAD revision", label)
+                     "re-export the child with --package-revision or package_revision: true "
+                     "and reinstall it to verify its CAD revision", label)
         return
     assembly = graph.subassemblies.get(path)
     if assembly is None or not assembly.components:

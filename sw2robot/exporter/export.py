@@ -851,7 +851,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
-          collision_format="stl"):
+          collision_format="stl", package_revision=None):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -888,6 +888,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
               f"coordinate system {urdf_kwargs['world_frame_ref']!r}")
     package_opts = {
         "ros_pkg": ros_pkg,
+        "package_revision": package_revision,
         "ros_version": ros_version,
         "ros_pkg_name": ros_pkg_name,
         "ros_urdf_name": ros_urdf_name,
@@ -1053,7 +1054,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_actuator, mujoco_kp, mujoco_armature,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
-                    mass_only=None, gazebo_sensors=None, collision_format="stl"):
+                    mass_only=None, gazebo_sensors=None, collision_format="stl",
+                    package_revision=None):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -1069,6 +1071,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         # glb visuals (see exporter.pbr)
         colors = config.get("colors") if isinstance(config, dict) else None
         materials = config.get("materials") if isinstance(config, dict) else None
+        if package_revision is None and isinstance(config, dict):
+            package_revision = config.get("package_revision")
         desc_dir = write_ros_description_package(
             pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
             ros_version=ros_version, pkg_name=ros_pkg_name,
@@ -1078,7 +1082,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             loop_closures=closures,
             ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
-            mass_only=mass_only)
+            mass_only=mass_only, package_revision=package_revision)
 
     isaac_dir = None
     if isaac:
@@ -1188,7 +1192,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
-           collision_format="stl"):
+           collision_format="stl", package_revision=None):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames)
@@ -1208,7 +1212,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  visual_format=visual_format, collision_format=collision_format,
                  isaac=isaac,
                  isaac_pkg_name=isaac_pkg_name, world_link=world_link,
-                 glb_up=glb_up, variant=variant)
+                 glb_up=glb_up, variant=variant, package_revision=package_revision)
 
 
 def _exclude_list(s):
@@ -1282,6 +1286,8 @@ def main():
                          "and that the URDF's package:// refs point at (default: "
                          "'meshes'); e.g. 'urdf/mesh' for a different layout")
     _add_ros_mesh_format_args(ap)
+    ap.add_argument("--package-revision", action="store_true", default=None,
+                    help="include CAD graph revision metadata in a reusable ROS 2 package")
     ap.add_argument("--glb-up", choices=("z", "y"), default="z",
                     help="up axis of the --ros-pkg package's .glb meshes: 'z' "
                          "(default, the link frame as it is, for trimesh-based "
@@ -1400,7 +1406,7 @@ def main():
            visual_format=args.visual_format, collision_format=args.collision_format,
            isaac=args.isaac,
            isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
-           glb_up=args.glb_up, variant=args.variant)
+           glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision)
 
 
 if __name__ == "__main__":

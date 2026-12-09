@@ -2018,7 +2018,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
-                          packages=None):
+                          packages=None, package_revision=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2105,6 +2105,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
     ``packages`` maps CAD subassembly instances to installed ROS 2 description
     packages. None reads the mapping from the saved joints.yaml.
+    ``package_revision=True`` writes CAD graph revision metadata for use by
+    importing packages. None reads ``package_revision`` from the saved YAML,
+    where it defaults to false.
 
     ``mass_only`` is the set of (emitted) mass-only link names to fold into
     their fixed parents; ``None`` reads the list build() left beside the
@@ -2208,10 +2211,15 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         from .package_mounts import (
             check_package_loop_closures,
             extract_package_mounts,
-            package_mapping,
+            read_package_config,
         )
 
-        packages = package_mapping(pkg_dir, robot_name) if packages is None else packages
+        if packages is None or package_revision is None:
+            package_config = read_package_config(pkg_dir, robot_name)
+            if packages is None:
+                packages = package_config.get("packages")
+            if package_revision is None:
+                package_revision = package_config.get("package_revision")
         if packages and merge_fixed:
             raise ValueError("packages: imported assemblies require merge_fixed=False")
         if packages is not None:
@@ -2662,11 +2670,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         files.append(urdf_file)
 
     if ros_version == 2:
-        from .package_revision import REVISION_FILE, revision_metadata
+        if package_revision is True:
+            from .package_revision import REVISION_FILE, revision_metadata
 
-        revision = revision_metadata(pkg_dir)
-        if revision is not None:
-            files.append((f"{pkg}/urdf/{REVISION_FILE}", revision))
+            revision = revision_metadata(pkg_dir)
+            if revision is not None:
+                files.append((f"{pkg}/urdf/{REVISION_FILE}", revision))
         # the root (first) link is the natural RViz fixed frame
         first_link = root.find("link")
         fixed_frame = (first_link.get("name") if first_link is not None
@@ -2744,7 +2753,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   loop_closures=None, zero_origins=True,
                                   ctx_fmt=None, materials=None, glb_up="z",
                                   gazebo_sensors=None, mass_only=None,
-                                  urdf_text=None):
+                                  urdf_text=None, package_revision=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -2757,7 +2766,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     (per-context mesh format, default ``.dae`` visual + ``.stl`` collision)
     ``materials`` (per-link PBR overrides for ``glb`` visuals) and ``glb_up``
     (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``,
-    ``mass_only`` and ``urdf_text`` are passed through to :func:`build_ros_description`."""
+    ``mass_only``, ``urdf_text`` and ``package_revision`` are passed through to
+    :func:`build_ros_description`."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
@@ -2771,8 +2781,16 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   ctx_fmt=ctx_fmt or _CTX_FMT,
                                   materials=materials, glb_up=glb_up,
                                   gazebo_sensors=gazebo_sensors,
-                                  mass_only=mass_only, urdf_text=urdf_text)
+                                  mass_only=mass_only, urdf_text=urdf_text,
+                                  package_revision=package_revision)
     _write_files(dest_dir, files)
+    if ros_version == 2:
+        from .package_revision import REVISION_FILE
+
+        revision_arc = f"{pkg}/urdf/{REVISION_FILE}"
+        if all(arc != revision_arc for arc, _ in files):
+            # Re-exporting into an existing package must not retain a stale digest.
+            Path(dest_dir, revision_arc).unlink(missing_ok=True)
     return os.path.join(os.path.abspath(dest_dir), pkg)
 
 

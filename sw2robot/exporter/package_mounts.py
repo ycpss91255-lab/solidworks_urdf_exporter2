@@ -27,14 +27,14 @@ class PackageMount:
     references: dict[str, str]
 
 
-def package_mapping(pkg_dir, robot_name):
+def read_package_config(pkg_dir, robot_name):
     path = Path(pkg_dir, f"{robot_name}.joints.yaml")
     if path.is_file():
         with path.open(encoding="utf-8-sig") as stream:
             config = yaml.safe_load(stream)
         if isinstance(config, dict):
-            return config.get("packages")
-    return None
+            return config
+    return {}
 
 
 def extract_package_mounts(root, pkg_dir, parent_package, packages):
