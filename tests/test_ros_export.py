@@ -52,16 +52,21 @@ def _make_fixed_pkg(tmp_path, robot="rb"):
     return str(tmp_path)
 
 
-@pytest.mark.parametrize("fmt", ["obj", "dae", "stl", "glb"])
+@pytest.mark.parametrize(("fmt", "glb_up"), [
+    ("obj", "z"), ("dae", "z"), ("stl", "z"), ("glb", "z"), ("glb", "y"),
+])
 @pytest.mark.parametrize("fold", [False, True])
-def test_repeated_cad_part_shares_package_mesh(tmp_path, fmt, fold):
+def test_repeated_cad_part_shares_package_mesh(tmp_path, fmt, glb_up, fold):
     from pathlib import Path
     from xml.etree import ElementTree as ET
 
+    import numpy as np
     import trimesh
+    from scipy.spatial import cKDTree
 
     from sw2robot.exporter.export import build
-    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.geometry import urdf_link_world_poses, urdf_origin_matrix
+    from sw2robot.exporter.ros_export import GLB_Z_TO_Y_UP, build_ros_description
     from sw2robot.exporter.state import ComponentState, DeclaredJoint, GraphState
 
     (tmp_path / "meshes").mkdir()
@@ -80,19 +85,84 @@ def test_repeated_cad_part_shares_package_mesh(tmp_path, fmt, fold):
                components=components,
                joints=[DeclaredJoint(parent="base", child="second", type="fixed")],
                ).save(tmp_path / "graph.json")
-    urdf = Path(build(str(tmp_path)))
+    # Exercise the CAD writer's renamed copy as well as the direct source path.
+    config = None
+    if fmt == "obj":
+        config = tmp_path / "repeat.joints.yaml"
+        config.write_text("link_names:\n  second: renamed\n", encoding="utf-8")
+    urdf = Path(build(str(tmp_path), config_path=str(config) if config else None))
+    source = ET.parse(urdf).getroot()
+    if config:
+        assert source.find(".//mesh[@filename='../meshes/renamed.stl']") is not None
     files = dict(build_ros_description(
         str(tmp_path), urdf.stem, ctx_fmt=(("visual", fmt), ("collision", "stl")),
-        merge_fixed=fold))
+        merge_fixed=fold, glb_up=glb_up))
     root = ET.fromstring(next(data for name, data in files.items()
                               if name.endswith(".urdf")))
     mesh_paths = {name for name in files if "/meshes/" in name and not name.endswith(".mtl")}
     assert len(mesh_paths) == len({fmt, "stl"}), sorted(mesh_paths)
+    for name, data in files.items():
+        if "/meshes/" in name:
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    source_poses = urdf_link_world_poses(source)
+    exported_poses = urdf_link_world_poses(root)
+    for name, pose in exported_poses.items():
+        np.testing.assert_allclose(pose, source_poses[name], atol=1e-7)
+
+    def world_vertices(robot, poses, context, vertices):
+        return np.vstack([
+            trimesh.transform_points(vertices, poses[link.get("name")]
+                                     @ urdf_origin_matrix(block.find("origin")))
+            for link in robot.findall("link") for block in link.findall(context)
+        ])
+
     for context in ("visual", "collision"):
         refs = [el.get("filename").removeprefix("package://")
                 for el in root.findall(f"link/{context}/geometry/mesh")]
         assert len(refs) == 2
         assert refs[0] == refs[1] and refs[0] in mesh_paths
+        exported = trimesh.load(tmp_path / refs[0], force="mesh")
+        if refs[0].endswith(".glb") and glb_up == "y":
+            exported.apply_transform(GLB_Z_TO_Y_UP.T)
+        assert cKDTree(mesh.vertices).query(exported.vertices)[0].max() < 1e-7
+        expected = world_vertices(source, source_poses, context, mesh.vertices)
+        actual = world_vertices(root, exported_poses, context, exported.vertices)
+        assert cKDTree(expected).query(actual)[0].max() < 1e-7
+        assert cKDTree(actual).query(expected)[0].max() < 1e-7
+
+
+@pytest.mark.parametrize("collision", ["copy", "hull"])
+def test_package_keeps_scaled_reflected_and_separate_sources_distinct(tmp_path, collision):
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_fixed_pkg(tmp_path)
+    # A separate extracted configuration can have the same mesh bytes.
+    source = tmp_path / "meshes" / "part.3dxml"
+    shutil.copyfile(source, source.with_name("other_config.3dxml"))
+    urdf = Path(pkg_dir) / "urdf" / "rb.urdf"
+    root = ET.parse(urdf).getroot()
+    link = root.find("link")
+    for filename, scale in [("part", "1 1 1"), ("part", "2 1 1"),
+                            ("part", "-1 1 1"), ("other_config", "1 1 1")]:
+        block = ET.SubElement(link, "collision")
+        ET.SubElement(block, "origin", xyz="0.1 0 0", rpy="0 0 1")
+        ET.SubElement(ET.SubElement(block, "geometry"), "mesh",
+                      filename=f"../meshes/{filename}.3dxml", scale=scale)
+    files = dict(build_ros_description(pkg_dir, "rb", collision=collision,
+                                       urdf_text=ET.tostring(root, encoding="unicode")))
+    exported = ET.fromstring(files["rb_description/urdf/rb_description.urdf"])
+    blocks = exported.findall("link/collision")
+    meshes = [block.find("geometry/mesh") for block in blocks]
+    names = {mesh.get("filename").removeprefix("package://") for mesh in meshes}
+    assert len(names) == 4 and names <= files.keys()
+    for block in blocks[1:3]:
+        assert block.find("origin").attrib == {"xyz": "0.1 0 0", "rpy": "0 0 1"}
+    assert [mesh.get("scale") for mesh in meshes] == ["1 1 1", "2 1 1", "-1 1 1", "1 1 1"]
 
 
 def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
