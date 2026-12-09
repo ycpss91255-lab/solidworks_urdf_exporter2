@@ -114,6 +114,31 @@ def _link(root, name):
     return next(l for l in root.findall("link") if l.get("name") == name)
 
 
+def test_cad_motion_override_api(server):
+    import yaml
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    urdf = _get_json(base, "/api/info")["urdf"]
+    before = _get(base, urdf)
+    rows = _get_json(base, path)["lock_rotation"]
+    assert rows
+    row = rows[0]
+    key = row["key"]
+    assert row["source"] == "cad"
+    edit = {"kind": "lock_rotation", "key": key}
+    assert _post(base, path, {**edit, "value": "true"})[0] == 400
+    assert _post(base, path, {**edit, "key": "invalid", "value": True})[0] == 400
+    assert _post(base, path, {**edit, "value": True})[0] == 200
+    saved = yaml.safe_load(_joints_yaml(pkg))
+    assert saved["lock_rotation"][key] is True
+    row = next(r for r in _get_json(base, path)["lock_rotation"] if r["key"] == key)
+    assert row["source"] == "override" and row["effective"] is True
+    assert _post(base, path, {**edit, "value": None})[0] == 200
+    assert "lock_rotation" not in yaml.safe_load(_joints_yaml(pkg))
+    assert _get(base, urdf) == before
+
+
 # --------------------------------------------------------------- set_mass_only
 def test_set_mass_only_drops_geometry_in_working_urdf(server):
     """Toggling mass-only on a fixed child strips its visual/collision from the

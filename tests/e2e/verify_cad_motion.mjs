@@ -1,0 +1,58 @@
+// Run against a disposable copy of examples/jefy, served with --no-browser.
+import assert from 'node:assert/strict';
+import puppeteer from 'puppeteer-core';
+
+const base = process.argv[2] ?? 'http://127.0.0.1:8093';
+const output = process.argv[3];
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME_PATH,
+  headless: true,
+  args: ['--no-sandbox'],
+  defaultViewport: { width: 1600, height: 1000 },
+});
+try {
+  const page = await browser.newPage();
+  await page.goto(base + '?lang=en', { waitUntil: 'domcontentloaded' });
+  if (output) await page.screenshot({ path: output + '/baseline.png' });
+  await page.waitForSelector('#cadmotionbtn:enabled', { timeout: 10000 });
+  await page.click('#cadmotionbtn');
+  const panel = '#cadmotionpanel';
+  const solving = panel + ' select[data-kind="solving"]';
+  const rotation = panel + ' select[data-kind="lock_rotation"]';
+  await page.waitForSelector(solving);
+  await page.waitForSelector(rotation);
+  if (output) await page.screenshot({ path: output + '/before.png' });
+  async function choose(selector, value, source) {
+    await page.waitForSelector(selector + ':enabled');
+    const response = page.waitForResponse(r => r.url().endsWith('/api/cad_motion')
+      && r.request().method() === 'POST');
+    await page.select(selector, value);
+    assert.equal((await response).status(), 200);
+    await page.waitForFunction((s, v, expected) => {
+      const input = document.querySelector(s);
+      return input?.value === v && input.dataset.source === expected && !input.disabled;
+    }, {}, selector, value, source);
+  }
+  await choose(solving, 'rigid', 'override');
+  await choose(rotation, 'true', 'override');
+  if (output) await page.screenshot({ path: output + '/after.png' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#cadmotionbtn:enabled');
+  await page.click('#cadmotionbtn');
+  await page.waitForSelector(solving);
+  assert.equal(await page.$eval(solving, e => e.value), 'rigid');
+  assert.equal(await page.$eval(rotation, e => e.value), 'true');
+  await choose(rotation, '', 'cad');
+  await choose(solving, '', 'cad');
+  for (const lang of ['zh-TW', 'zh-CN']) {
+    await page.goto(base + '?lang=' + lang, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#cadmotionbtn:enabled');
+    await page.click('#cadmotionbtn');
+    await page.waitForSelector(solving);
+    assert.match(await page.$eval(solving, e => e.options[0].text), /CAD/);
+    assert.notEqual(await page.$eval(solving, e => e.options[1].text), 'Rigid');
+  }
+  console.log('PASS CAD motion controls, persistence, reset, zh-TW and zh-CN');
+} finally {
+  await browser.close();
+}

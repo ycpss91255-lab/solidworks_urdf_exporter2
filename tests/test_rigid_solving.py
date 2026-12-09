@@ -164,3 +164,38 @@ def test_legacy_urdf_matches_main_bytes(tmp_path):
     assert hashlib.sha256(urdf).hexdigest() == (
         "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
     )
+
+
+@pytest.mark.parametrize(("block", "key", "value"), [
+    ("solving", "servo-1", "rigid"),
+    ("lock_rotation", '["servo-1","case-1","horn-1",1]', True),
+])
+def test_motion_override_removes_inferred_rotation(block, key, value, tmp_path):
+    graph = _graph("flexible", False)
+    source = graph.model_dump_json()
+    cfg = {"base": "plate-1"}
+
+    def urdf(config):
+        model = build_model(graph, config=config)
+        path = tmp_path / "t.urdf"
+        write_urdf(model, str(path))
+        return path.read_bytes()
+
+    before = urdf(cfg)
+    assert b'type="revolute"' in before
+    assert b'type="revolute"' not in urdf({**cfg, block: {key: value}})
+    assert urdf({**cfg, block: {}}) == before
+    assert graph.model_dump_json() == source
+
+
+def test_motion_overrides_can_enable_rotation():
+    graph = _graph("rigid", True)
+    cfg = {"base": "plate-1", "solving": {"servo-1": "flexible"},
+           "lock_rotation": {'["servo-1","case-1","horn-1",1]': False}}
+    assert not any(j.jtype == "revolute" for j in build_model(graph).joints)
+    model, _ = build_variant(graph, {
+        **cfg, "variants": {"v": {"default": "auto"}},
+    }, "v")
+    assert [j.child for j in model.joints if j.jtype == "revolute"] == [
+        "servo_1__horn_1",
+    ]
