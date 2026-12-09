@@ -84,9 +84,7 @@ export function addPortMarkers(robot) {
   const len = Math.max(diag * 0.1, 0.02);
   const r = Math.max(diag * 0.0035, 0.0008);
   for (const [name, link] of Object.entries(robot.links)) {
-    if (!/^dummy_link/.test(name) || cadMetadata(link.urdfNode, 'cad-frame').length) {
-      continue;
-    }
+    if (!/^dummy_link/.test(name)) { continue; }
     const { group, sphere } = frameMarker(len, r, Math.max(diag * 0.012, 0.003));
     sphere.userData.portName = name;
     link.add(group);
@@ -172,6 +170,10 @@ function buildTF(robot) {
     const [label] = cadMetadata(link.urdfNode, 'cad-frame');
     let t;
     if (typeof label === 'string') {
+      if (/^dummy_link/.test(name)) {
+        addCadLabel(link, new THREE.Vector3(), label, 'cad-frame');
+        continue;
+      }
       t = frameMarker(Math.max(diag * 0.1, 0.02), Math.max(diag * 0.0035, 0.0008),
                       Math.max(diag * 0.012, 0.003)).group;
       addCadLabel(t, new THREE.Vector3(), label, 'cad-frame');
