@@ -596,6 +596,26 @@ convert the package with scikit-robot's `urdf_to_usd` instead (it binds a
 as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
+**Reusing installed ROS 2 packages from a parent export.** In the parent's
+`<robot>.joints.yaml`, map each exact CAD sub-assembly instance name to its
+installed ROS 2 description package when exporting with `--ros-pkg --ros-version 2`.
+
+```yaml
+packages:
+  gripper-1: gripper_description
+  gripper-2:
+    package: gripper_description
+    prefix: right_
+```
+
+The default prefix is the sanitized instance name followed by `_`. The mapped
+instance must have one fixed attachment in the parent. That attachment places
+the child package's exported root frame relative to the parent link. Use a
+child export whose root frame matches the attachment, and whose link names
+match any parent joints or ports that reference the child. The parent package
+declares the dependency and uses xacro for display and control. Its import is
+resolved from the sourced ROS workspace at xacro expansion time.
+
 **Reusing a ROS 2 description package in xacro.** Install the module's
 description package in the ROS workspace and declare it as a runtime
 dependency of the parent package. Include its exported module entry point

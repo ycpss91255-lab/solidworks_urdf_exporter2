@@ -461,7 +461,7 @@ def _place_gz_sensor(element, sensor, robot, link, placement):
 
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                         gz_sensors=(), gz_placements=None, actuator_profile=None,
-                        subassembly_instances=()):
+                        subassembly_instances=(), package_mounts=()):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -513,6 +513,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         module_files = split_subassembly_macros(
             xacro_root, subassembly_instances, macro, urdf_stem,
             reserved_names=(f"{pkg}_module",))
+    if package_mounts:
+        from .package_mounts import compose_package_mounts
+
+        compose_package_mounts(xacro_root, package_mounts)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
@@ -520,6 +524,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
               if j["type"] in ("revolute", "continuous", "prismatic")
               and not j["is_mimic"]
               and (actuator_profile is None or j["name"] in actuator_profile)]
+    if package_mounts:
+        imported_joints = set().union(*(mount.joints for mount in package_mounts))
+        driven = [joint for joint in driven if joint["name"] not in imported_joints]
     joints = [j["name"] for j in driven]
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
     # macro can be instantiated twice and pointed at real hardware
@@ -553,7 +560,18 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         controllers=["joint_state_broadcaster", *controller_names],
         bridge_config=_GZ_BRIDGE_YAML,
         rviz_config=f"rviz/{urdf_stem}.rviz")
+    display_files = []
+    if package_mounts:
+        display = (
+            f'<robot name="{pkg}" xmlns:xacro="http://ros.org/wiki/xacro">\n'
+            f'  <xacro:include filename="{urdf_stem}.urdf.xacro"/>\n'
+            '  <link name="world"/>\n'
+            f'  <xacro:{macro} parent_link="world" prefix=""/>\n'
+            '</robot>\n'
+        )
+        display_files.append((f"{pkg}/urdf/{urdf_stem}.display.xacro", display.encode("utf-8")))
     return [
+        *display_files,
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
         (f"{pkg}/urdf/{pkg}.module.xacro", package_module(xacro_root, pkg, root_link)),
         *((f"{pkg}/urdf/{name}", data) for name, data in module_files),
@@ -1934,7 +1952,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           mesh_dir=None, loop_closures=None,
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
-                          gazebo_sensors=None, mass_only=None, urdf_text=None):
+                          gazebo_sensors=None, mass_only=None, urdf_text=None,
+                          packages=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2018,6 +2037,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     ``urdf_text``, when given, is the URDF to package instead of the on-disk
     ``urdf/<robot_name>.urdf`` (a model rendered in memory, written as if at
     that path, so its mesh references resolve the same way).
+
+    ``packages`` maps CAD subassembly instances to installed ROS 2 description
+    packages. None reads the mapping from the saved joints.yaml.
 
     ``mass_only`` is the set of (emitted) mass-only link names to fold into
     their fixed parents; ``None`` reads the list build() left beside the
@@ -2131,6 +2153,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     elif mass_only:
         # fold ONLY the mass-only links, leaving the rest of the fixed tree intact
         merge_fixed_links(root, only=mass_only)
+    package_mounts = ()
+    if ros_version == 2:
+        from .package_mounts import extract_package_mounts, package_mapping
+
+        packages = package_mapping(pkg_dir, robot_name) if packages is None else packages
+        if packages:
+            package_mounts = extract_package_mounts(root, pkg_dir, pkg, packages)
     colors = colors or {}
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +
     # collision .stl all share one load); disk-cache converted bytes + the size
@@ -2145,7 +2174,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if ros_version == 2:
         from .subassembly_xacro import annotated_instances
 
-        subassembly_instances = annotated_instances(pkg_dir)
+        imported_links = set().union(*(mount.links for mount in package_mounts))
+        subassembly_instances = [
+            entry for entry in annotated_instances(pkg_dir)
+            if not imported_links.intersection(entry[2])
+        ]
     if zero_origins:
         shifts = {}
         # Keep the authored attachment frame when baking a module's geometry.
@@ -2542,7 +2575,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     new_urdf = '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")
     if not new_urdf.endswith("\n"):
         new_urdf += "\n"
-    files.append((f"{pkg}/urdf/{urdf_stem}.urdf", new_urdf.encode("utf-8")))
+    if not package_mounts:
+        files.append((f"{pkg}/urdf/{urdf_stem}.urdf", new_urdf.encode("utf-8")))
 
     if ros_version == 2:
         # the root (first) link is the natural RViz fixed frame
@@ -2564,6 +2598,15 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 control_depends.append("pid_controller")
             if "effort" in modes:
                 control_depends.append("forward_command_controller")
+        control_depends.extend(dict.fromkeys(mount.package for mount in package_mounts))
+        if package_mounts:
+            launch = launch.replace("import os", "import os\n\nimport xacro", 1)
+            launch = launch.replace(
+                '    urdf = os.path.join(pkg, "urdf", "{robot}.urdf")\n'
+                '    with open(urdf) as f:\n'
+                '        robot_description = f.read()',
+                '    urdf = os.path.join(pkg, "urdf", "{robot}.display.xacro")\n'
+                '    robot_description = xacro.process_file(urdf).toxml()')
         files.append((f"{pkg}/package.xml",
                       _with_exec_depends(pkg_xml.format(name=pkg, email=email),
                                          control_depends)
@@ -2576,12 +2619,14 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       RVIZ_CONFIG_ROS2.format(fixed_frame=fixed_frame,
                                               tf_scale=tf_scale, **rviz_view)
                       .encode("utf-8")))
-        spawn_z = _gz_spawn_z(files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
+        spawn_z = 0.0 if package_mounts else _gz_spawn_z(
+            files, f"{pkg}/urdf/{urdf_stem}.urdf", pkg)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
                                          spawn_z=spawn_z, gz_sensors=gz_sensors,
                                          gz_placements=gz_placements,
                                          actuator_profile=actuator_profile,
-                                         subassembly_instances=subassembly_instances))
+                                         subassembly_instances=subassembly_instances,
+                                         package_mounts=package_mounts))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))
