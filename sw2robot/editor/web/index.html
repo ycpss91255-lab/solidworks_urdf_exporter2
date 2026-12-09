@@ -309,6 +309,7 @@
               data-i18n-title="subasm.directBtnTitle"
               title="CADサブアセンブリmodeを開く"><span class="ico">▦</span><span
               data-i18n="subasm.directBtn">サブアセンブリ</span></button>
+      <button id="cadmotionbtn" data-i18n="cadMotion.title" disabled>CAD motion</button>
       <button id="masslistbtn" data-i18n="ui.masslist"
               data-i18n-title="t.masslist"
               title="質量を一覧で編集">⚖ 質量</button>
@@ -381,6 +382,12 @@
            data-i18n="ui.rootframe">
         root frame (rotate about current axes / set numbers)</div>
       <div id="root-frame-mapping" style="color:#8a93a3;font-size: var(--text-compact);margin-bottom:4px"></div>
+      <div id="root-cad-controls" hidden>
+        <label for="root-cad-frame" data-i18n="root.cadFrame">Root frame from CAD</label>
+        <select id="root-cad-frame"></select>
+        <label for="root-cad-name" data-i18n="root.cadName">Root link name (optional)</label>
+        <input id="root-cad-name" type="text">
+      </div>
       <div style="display:flex;gap:3px;flex-wrap:wrap">
         <button class="rot" data-ax="0" data-s="1"
                 style="color:#ff9d9d">X+90</button>

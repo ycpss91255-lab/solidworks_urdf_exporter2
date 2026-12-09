@@ -38,6 +38,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from pathlib import Path
 
 from sw2robot._text_io import open_lf
 
@@ -97,6 +98,7 @@ _PRELOAD_MODULES = (
     "sw2robot.editor.autoinit",
     "sw2robot.editor.package_uri",
     "sw2robot.editor.update",
+    "sw2robot.exporter.cad_motion",
     "sw2robot.exporter.collision",
     "sw2robot.exporter.collision_fit",
     "sw2robot.exporter.export",
@@ -2016,6 +2018,56 @@ def _yaml_config(txt):
     return cfg
 
 
+_cad_frame_config_lock = threading.Lock()
+_ROOT_CAD_FRAME_KEYS = ("world_link", "world_link_name")
+
+
+def _root_cad_frame_payload(graph, cfg):
+    from sw2robot.exporter.model import cad_frame_groups
+
+    return {**{key: cfg.get(key) for key in _ROOT_CAD_FRAME_KEYS},
+            "groups": cad_frame_groups(graph)}
+
+
+def _update_root_cad_frame(graph, txt, body):
+    import yaml
+
+    from sw2robot.exporter.export import world_link_kwargs
+
+    if not isinstance(body, dict) or not body or body.keys() - set(_ROOT_CAD_FRAME_KEYS):
+        raise ValueError("expected world_link and/or world_link_name")
+    cfg = _yaml_config(txt)
+    cfg.update(body)
+    ref = cfg.get("world_link")
+    name = cfg.get("world_link_name")
+    if ref is not None and not isinstance(ref, (str, bool)):
+        raise ValueError("world_link must be a coordinate system reference, boolean or null")
+    if name is not None and (not isinstance(name, str) or not name.strip()):
+        raise ValueError("world_link_name must be a nonempty string or null")
+    if ref == "":
+        raise ValueError("world_link must name a coordinate system")
+    if not ref and body.get("world_link_name") is not None:
+        raise ValueError("world_link_name requires a world link")
+    world_link_kwargs(graph, cfg)
+
+    # Keep comments and formatting in ordinary block-style configs.
+    settings = {}
+    for key in _ROOT_CAD_FRAME_KEYS:
+        value = cfg.pop(key, None)
+        if ref and value is not None:
+            settings[key] = value
+        txt = re.sub(r"(?m)^" + _yaml_key_re(key) + r"[ \t]*:.*\n?", "", txt)
+    updated = yaml.safe_dump(settings, allow_unicode=True) + txt if settings else txt
+    expected = cfg | settings
+    try:
+        if _yaml_config(updated) == expected:
+            return updated
+    except ValueError:
+        pass
+    # Flow mappings and multiline scalars can require reserializing the mapping.
+    return yaml.safe_dump(expected, sort_keys=False, allow_unicode=True)
+
+
 def _variant_name(cfg, requested=""):
     """The variant the editor works on: the requested one, else the first
     the config defines, else the default name for a new one."""
@@ -2080,9 +2132,6 @@ def _set_top_level_block(txt, key, block):
     if rest and not block.endswith("\n"):
         block += "\n"
     return txt[:start] + block + rest
-
-
-_frame_links_lock = threading.Lock()
 
 
 def _frame_links_payload(graph, cfg):
@@ -3915,10 +3964,17 @@ def _snapshot(pkg_dir, yml, label):
             txt = f.read()
     except OSError:
         return
+    _remember_snapshot(pkg_dir, label, txt)
+
+
+def _remember_snapshot(pkg_dir, label, txt):
     h = _hist(pkg_dir)
     h["undo"].append((label, txt))
     del h["undo"][:-50]
     h["redo"].clear()
+
+
+_cad_motion_lock = threading.Lock()
 
 
 # one extraction job at a time (SolidWorks is a singleton resource anyway)
@@ -4850,7 +4906,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
         from sw2robot.exporter.export import build
 
-        with _frame_links_lock:
+        with _cad_frame_config_lock:
             try:
                 graph, yml, txt = self._variant_inputs()
                 if not os.path.isfile(yml):
@@ -5069,6 +5125,76 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             _um["redo"].clear()
         return self._send_json(result)
 
+    def _cad_motion(self, *, write=False):
+        from pathlib import Path
+
+        import yaml
+
+        from sw2robot.exporter.cad_motion import (
+            inventory,
+            read_overrides,
+            validate_value,
+        )
+        from sw2robot.exporter.export import build
+        from sw2robot.exporter.ros_export import _atomic_write
+        from sw2robot.exporter.state import GraphState
+
+        try:
+            body = None
+            if write:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                if not isinstance(body, dict) or set(body) != {"kind", "key", "value"}:
+                    raise ValueError("expected kind, key and value")
+            with _cad_motion_lock:
+                cls = type(self)
+                pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
+                if not pkg_dir or not urdf_rel or not _cad_mode(pkg_dir):
+                    raise ValueError("CAD motion settings require an open CAD package")
+                yml = Path(pkg_dir) / (Path(urdf_rel).stem + ".joints.yaml")
+                if not yml.is_file():
+                    raise ValueError("joints.yaml not found")
+                graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+                original = yml.read_bytes()
+                txt = original.decode("utf-8").replace("\r\n", "\n")
+                overrides = read_overrides(_yaml_config(txt))
+                rows = inventory(graph, overrides)
+                if not write:
+                    return self._send_json(rows)
+                kind, key, value = body["kind"], body["key"], body["value"]
+                if kind not in ("solving", "lock_rotation") or not isinstance(key, str):
+                    raise ValueError("expected a supported kind and string key")
+                row = next((row for row in rows[kind] if row["key"] == key), None)
+                if row is None:
+                    raise ValueError(f"unknown {kind} key: {key!r}")
+                block = overrides[kind]
+                if value is not None:
+                    validate_value(kind, value)
+                    if key in block and block[key] == value:
+                        return self._send_json(row)
+                    block[key] = value
+                else:
+                    if key not in block:
+                        return self._send_json(row)
+                    del block[key]
+                section = yaml.safe_dump({kind: block}, allow_unicode=True) if block else None
+                updated = _set_top_level_block(txt, kind, section)
+                _atomic_write(yml, updated.encode("utf-8"))
+                try:
+                    build(pkg_dir, config_path=str(yml), check_geometry=False)
+                except Exception as error:
+                    _atomic_write(yml, original)
+                    try:
+                        build(pkg_dir, config_path=str(yml), check_geometry=False)
+                    except Exception as restore_error:
+                        print(f"[sw2robot.web] restoring CAD motion build failed: {restore_error!r}")
+                    raise ValueError(f"CAD motion rebuild failed: {error}") from error
+                _remember_snapshot(pkg_dir, f"{kind}: {key}", txt)
+                row["source"] = "cad" if value is None else "override"
+                row["effective"] = row["cad"] if value is None else value
+                return self._send_json(row)
+        except ValueError as error:
+            return self._send_json({"error": str(error)}, 400)
+
     # -- routes -----------------------------------------------------------
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -5079,6 +5205,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_file(os.path.join(WEB_DIR, "index.html"))
             if path == "/api/info":
                 return self._send_json(self._info())
+            if path == "/api/cad_motion":
+                return self._cad_motion()
             if path == "/api/list":
                 return self._send_json(_list_packages(cls.root_dir))
             if path == "/api/version":
@@ -5107,6 +5235,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     if os.path.exists(yml) else ""
                 try:
                     return self._send_json(_collision_payload(txt))
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
+            if path == "/api/root_cad_frame":
+                cls = type(self)
+                pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
+                if not pkg_dir or not urdf_rel or not _cad_mode(pkg_dir):
+                    return self._send_json({"error": "open a CAD package first"}, 400)
+                from sw2robot.exporter.state import GraphState
+
+                yml = Path(pkg_dir) / (Path(urdf_rel).stem + ".joints.yaml")
+                if not yml.is_file():
+                    return self._send_json({"error": "joints.yaml not found"}, 400)
+                try:
+                    with _cad_frame_config_lock:
+                        cfg = _yaml_config(yml.read_text(encoding="utf-8"))
+                    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+                    return self._send_json(_root_cad_frame_payload(graph, cfg))
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
             if path == "/api/root_pose":
@@ -5855,6 +6000,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             if parsed.path == "/api/frame_links":
                 return self._frame_links(save=True)
+            if parsed.path == "/api/cad_motion":
+                return self._cad_motion(write=True)
             if parsed.path == "/api/collision":
                 _t0 = time.time()
                 n = int(self.headers.get("Content-Length", 0))
@@ -6168,7 +6315,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 comps, adjacency, _gnd = _M.from_graph(
                     graph, exclude=list(cfg.get("exclude") or []),
                     expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
-                    keep_hidden=bool(cfg.get("keep_hidden", False)))
+                    keep_hidden=bool(cfg.get("keep_hidden", False)),
+                    motion_config=cfg)
                 base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
                 joints = _M.build_tree(comps, adjacency, base)
                 by_name = {j.name: j for j in joints}
@@ -6297,6 +6445,44 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json({"base": new_root, "flipped": flips,
                                         "variant_root_settings_dropped":
                                         dropped})
+            if parsed.path == "/api/root_cad_frame":
+                cls = type(self)
+                pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
+                if not pkg_dir or not urdf_rel or not _cad_mode(pkg_dir):
+                    return self._send_json({"error": "open a CAD package first"}, 400)
+                from sw2robot.exporter.export import build
+                from sw2robot.exporter.ros_export import _atomic_write
+                from sw2robot.exporter.state import GraphState
+
+                yml = Path(pkg_dir) / (Path(urdf_rel).stem + ".joints.yaml")
+                if not yml.is_file():
+                    return self._send_json({"error": "joints.yaml not found"}, 400)
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except ValueError as e:
+                    return self._send_json({"error": str(e)}, 400)
+                with _cad_frame_config_lock:
+                    original = yml.read_bytes().decode("utf-8")
+                    try:
+                        graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+                        updated = _update_root_cad_frame(graph, original, body)
+                    except ValueError as e:
+                        return self._send_json({"error": str(e)}, 400)
+                    if updated != original:
+                        _atomic_write(yml, updated.encode("utf-8"))
+                        try:
+                            build(pkg_dir, config_path=str(yml), check_geometry=False)
+                        except Exception as e:
+                            _atomic_write(yml, original.encode("utf-8"))
+                            try:
+                                build(pkg_dir, config_path=str(yml), check_geometry=False)
+                            except Exception as rollback_error:
+                                return self._send_json({"error": f"rebuild failed: {e}; "
+                                                        f"restoring export failed: {rollback_error}"}, 500)
+                            return self._send_json({"error": f"rebuild failed: {e}"}, 500)
+                        _remember_snapshot(pkg_dir, "CAD root frame change", original)
+                    return self._send_json(_root_cad_frame_payload(graph, _yaml_config(updated)))
             if parsed.path == "/api/set_root_pose":
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in
                 # the CURRENT root frame).  Compose with the existing

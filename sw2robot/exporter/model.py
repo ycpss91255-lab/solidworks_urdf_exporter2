@@ -1482,6 +1482,35 @@ def _instances(graph):
 _SCOPED_FRAME_REF = re.compile(r"^(.*\S) <([^<>]+)>$")
 
 
+def cad_frame_groups(graph):
+    """Author-drawn coordinate systems grouped by their CAD instance path."""
+    groups = {}
+
+    def add(instance, frames):
+        for frame in frames or ():
+            ref = f"{frame.name} <{instance}>" if instance else frame.name
+            groups.setdefault(instance, {})[ref] = frame.name
+
+    add(None, graph.coordinate_systems)
+    sub_instances, nested_parts = _instances(graph)
+    subassemblies = graph.subassemblies or {}
+    parts = graph.part_coordinate_systems or {}
+    for path, instances in sub_instances.items():
+        for instance, _ in instances:
+            add(instance, getattr(subassemblies.get(path), "coordinate_systems", None))
+    for component in graph.components:
+        add(component.name, parts.get(component.part_path))
+    for path, instances in nested_parts.items():
+        for instance, _ in instances:
+            add(instance, parts.get(path))
+    return [
+        {"instance": instance, "frames": [
+            {"name": name, "ref": ref} for ref, name in sorted(frames.items())
+        ]}
+        for instance, frames in sorted(groups.items(), key=lambda item: item[0] or "")
+    ]
+
+
 def resolve_cad_frame(graph, ref):
     """Assembly-frame 4x4 of the coordinate system ``ref`` names, or None.
 
@@ -6557,7 +6586,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
                fasteners=(None, None), force_expand=None, base_held_out=None,
-               *, weld_fasteners=True, keep_hidden=False):
+               *, weld_fasteners=True, keep_hidden=False, motion_config=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`; ``force_expand`` names instances, by
@@ -6569,7 +6598,14 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     hidden fastener can anchor a joint (see :func:`_hidden_anchors`).
     ``keep_hidden`` retains all hidden components as frame-only links.
     ``base_held_out`` collects limit mates whose excluded side no mate holds
-    (see :func:`_attach_limit_joints`)."""
+    (see :func:`_attach_limit_joints`). ``motion_config`` can override CAD
+    solving modes and concentric lock rotation for individual occurrences."""
+    from .cad_motion import apply_locks, locks_by_instance, read_overrides
+
+    overrides = read_overrides(motion_config or {})
+    solving = overrides["solving"]
+    locks = locks_by_instance(overrides["lock_rotation"])
+    graph = apply_locks(graph, "", locks.get(""))
     exclude = [e.lower() for e in (exclude or [])]
     included = [cs for cs in graph.components
                 if not _excluded(cs.name, cs.link_name, exclude)]
@@ -6599,7 +6635,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             mass_only=getattr(cs, "mass_only", False),
             frame_only=cs.name in anchors,
             configuration=getattr(cs, "configuration", None),
-            solving=cs.solving))
+            solving=solving.get(cs.name, cs.solving)))
     names = {c.name for c in comps}
     adjacency = {}
     # edges of excluded parts: a limit mate on one is carried to the kept part
@@ -6619,7 +6655,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         force_no_expand=force_no_expand, min_radius=strict_min_radius_cfg,
         use_limit_joints=use_limit_joints, limit_specs=limit_specs,
         fasteners=fasteners, force_expand=force_expand,
-        weld_fasteners=weld_fasteners, keep_hidden=keep_hidden)
+        weld_fasteners=weld_fasteners, keep_hidden=keep_hidden,
+        solving=solving, locks=locks)
     if exclude:
         # Apply `exclude` AGAIN after expansion: the filter at the top of this
         # function only sees top-level graph.components, so a part excluded from
@@ -6886,7 +6923,7 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
                          part_path=None, fasteners=None, *,
-                         instance="", deep_solving=None):
+                         instance="", deep_solving=None, instance_subgraphs=None):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
     movable joint? Internal edges are judged in strict mode (sub-assembly
     fastener heuristics). Recurse through children whose motion is enabled
@@ -6899,6 +6936,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     from the fastener radius cut-off (see :func:`classify_edge_auto`)."""
     _seen = _seen if _seen is not None else {part_path}
     deep_solving = deep_solving or {}
+    instance_subgraphs = instance_subgraphs or {}
     turning = turning or {}
     if use_limit_joints and getattr(sub, "limit_joints", None):
         return True
@@ -6918,9 +6956,11 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
         if (cs.is_subassembly and p in subs and p not in _seen
                 and deep_solving.get(child, cs.solving) != "rigid"):
             if _subgraph_is_movable(
-                    subs[p], subs, _seen | {p}, min_radius,
+                    instance_subgraphs.get(child, subs[p]), subs,
+                    _seen | {p}, min_radius,
                     use_limit_joints, turning, p, fasteners,
-                    instance=child, deep_solving=deep_solving):
+                    instance=child, deep_solving=deep_solving,
+                    instance_subgraphs=instance_subgraphs):
                 return True
     return False
 
@@ -7130,7 +7170,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                           force_no_expand=None, min_radius=None,
                           use_limit_joints=True, limit_specs=None,
                           fasteners=(None, None), force_expand=None,
-                          *, weld_fasteners=True, keep_hidden=False):
+                          *, weld_fasteners=True, keep_hidden=False,
+                          solving=None, locks=None):
     """Expand instances whose internals move.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
 
@@ -7149,7 +7190,18 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     force_no_expand = {s.lower() for s in (force_no_expand or [])}
     force_expand = {s.lower() for s in (force_expand or [])}
     movable = {}
-    deep_solving = graph.deep_solving
+    from .cad_motion import apply_locks
+
+    deep_solving = {**graph.deep_solving, **(solving or {})}
+    instance_subgraphs = {}
+    if locks:
+        for part, instances in _subassembly_instances(graph).items():
+            if part not in subs:
+                continue
+            for instance, _ in instances:
+                if instance in locks:
+                    instance_subgraphs[instance] = apply_locks(
+                        subs[part], instance, locks[instance])
     turning = observed_turning_pairs(graph, fasteners)
     hidden = set(getattr(graph, "hidden", None) or [])
     empty_noted = set()
@@ -7179,13 +7231,14 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         if inst.solving == "rigid":
             return False
         # Instances of the same document may have different nested settings.
-        key = inst.name if deep_solving else inst.part_path
+        key = inst.name if deep_solving or instance_subgraphs else inst.part_path
         if key not in movable:
             movable[key] = _subgraph_is_movable(
-                sub, subs, min_radius=min_radius,
+                instance_subgraphs.get(inst.name, sub), subs, min_radius=min_radius,
                 use_limit_joints=use_limit_joints, turning=turning,
                 part_path=inst.part_path, fasteners=fasteners,
-                instance=inst.name, deep_solving=deep_solving)
+                instance=inst.name, deep_solving=deep_solving,
+                instance_subgraphs=instance_subgraphs)
         return movable[key]
 
     deep = getattr(graph, "deep_worlds", None) or {}
@@ -7195,7 +7248,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
         if inst is None:
             return comps, adjacency, ground
         comps, adjacency, ground = _expand_one(
-            inst, subs[inst.part_path], comps, adjacency, ground,
+            inst, instance_subgraphs.get(inst.name, subs[inst.part_path]),
+            comps, adjacency, ground,
             deep=deep, hidden=hidden, min_radius=min_radius,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
@@ -7548,7 +7602,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         force_no_expand=sw2_force_no_expand,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
         force_expand=sw2_force_expand, base_held_out=base_held,
-        weld_fasteners=weld, keep_hidden=bool((config or {}).get("keep_hidden", False)))
+        weld_fasteners=weld, keep_hidden=bool((config or {}).get("keep_hidden", False)),
+        motion_config=config)
 
     if sw2cfg is not None and sw2_link_names is not None:
         # links the configuration defines by a coordinate system alone
