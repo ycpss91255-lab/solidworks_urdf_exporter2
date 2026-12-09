@@ -596,6 +596,8 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     marker.touch()
     child = prefix / "share/child_description"
     (child / "urdf").mkdir(parents=True)
+    export_parent()
+    assert "xacro entry point is missing" in caplog.text
     (child / "urdf/child_description.module.xacro").touch()
     export_parent()
     assert "revision metadata" in caplog.text
@@ -639,7 +641,7 @@ def test_package_mapping_and_loop_closures(tmp_path):
     assert "xacro.process_file" in launch and "loop_closure_relay.py" in launch
     assert yaml.safe_load(files["line_description/config/loop_closures.yaml"]) == closures
 
-    with pytest.raises(ValueError, match="loop_closures.*carts_2__wheel"):
+    with pytest.raises(ValueError, match=r"loop_closures.*carts_2__wheel"):
         build_ros_description(tmp_path, "line", ros_version=2,
                               packages={"carts-2": "installed_description"},
                               loop_closures=closures)

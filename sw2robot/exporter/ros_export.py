@@ -2150,13 +2150,19 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         raise ExportCancelled()
     package_mounts = ()
     if ros_version == 2:
-        from .package_mounts import extract_package_mounts, package_mapping
+        from .package_mounts import (
+            check_package_loop_closures,
+            extract_package_mounts,
+            package_mapping,
+        )
 
         packages = package_mapping(pkg_dir, robot_name) if packages is None else packages
         if packages and merge_fixed:
             raise ValueError("packages: imported assemblies require merge_fixed=False")
         if packages is not None:
             package_mounts = extract_package_mounts(root, pkg_dir, pkg, packages)
+            if package_mounts:
+                check_package_loop_closures(loop_closures, package_mounts)
     if package_mounts:
         imported_links = set().union(*(mount.links for mount in package_mounts))
         if any(sensor.link in imported_links for sensor in gz_sensors):
@@ -2598,6 +2604,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         files.append(urdf_file)
 
     if ros_version == 2:
+        from .package_revision import REVISION_FILE, revision_metadata
+
+        revision = revision_metadata(pkg_dir)
+        if revision is not None:
+            files.append((f"{pkg}/urdf/{REVISION_FILE}", revision))
         # the root (first) link is the natural RViz fixed frame
         first_link = root.find("link")
         fixed_frame = (first_link.get("name") if first_link is not None
