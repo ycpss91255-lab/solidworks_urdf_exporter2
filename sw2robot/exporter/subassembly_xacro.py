@@ -28,15 +28,21 @@ def _include(root, name):
                                 filename=f"{name}.urdf.xacro"))
 
 
-def package_module(robot_xacro, package_name):
+def package_module(robot_xacro, package_name, root_link):
     """Expose the standalone robot with the same mount interface as a subassembly."""
-    entry = copy.deepcopy(robot_xacro)
-    macro = entry.find(_XACRO + "macro")
+    entry = etree.Element("robot", nsmap=robot_xacro.nsmap, name=package_name)
+    entry.extend(copy.deepcopy(include) for include in robot_xacro.findall(_XACRO + "include"))
+    macro = copy.deepcopy(robot_xacro.find(_XACRO + "macro"))
+    entry.append(macro)
     macro.set("name", f"{package_name}_module")
     macro.set("params", "parent prefix *origin")
-    # skrobot puts the fixed connector before all of the URDF elements.
-    connector = macro[0]
-    joint_names = {joint.get("name") for joint in macro.findall("joint")}
+    joints = macro.findall("joint")
+    connector = next((joint for joint in joints
+                      if _joint_link(joint, "parent") == "${parent_link}"
+                      and _joint_link(joint, "child") == _PREFIX + root_link), None)
+    if connector is None or connector.find("origin") is None:
+        raise ValueError("ROS 2 robot xacro is missing its root connector")
+    joint_names = {joint.get("name") for joint in joints}
     name = _PREFIX + "mount_joint"
     suffix = 2
     while name in joint_names:
@@ -171,7 +177,8 @@ def _module_body(elements, instance_prefix, parent, block_joint):
     return body
 
 
-def split_subassembly_macros(xacro_root, instances, robot_macro, urdf_stem):
+def split_subassembly_macros(xacro_root, instances, robot_macro, urdf_stem,
+                             reserved_names=()):
     """Replace equivalent emitted instances with calls to one document macro.
 
     The already-exported URDF owns every pose and mesh reference, including
@@ -183,6 +190,7 @@ def split_subassembly_macros(xacro_root, instances, robot_macro, urdf_stem):
     robot = xacro_root.find(_XACRO + "macro")
     used = {name.casefold() for name in (
         robot_macro, f"{robot_macro}_ros2_control", urdf_stem, f"{urdf_stem}_control",
+        *reserved_names,
     )}
     counts = Counter(prefix for _, prefix, _ in instances)
     definitions = {}
