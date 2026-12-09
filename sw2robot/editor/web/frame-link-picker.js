@@ -140,6 +140,7 @@ picker.addEventListener('toggle', async () => {
   }
 });
 
+viewer.addEventListener('urdf-change', clearPreview);
 viewer.addEventListener('urdf-processed', clearPreview);
 search.addEventListener('input', render);
 none.addEventListener('click', () => { selected = new Set(data.required); render(); });

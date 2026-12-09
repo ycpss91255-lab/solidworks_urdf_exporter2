@@ -4879,14 +4879,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             block = yaml.safe_dump({"coordinate_system_links": sorted(names)},
                                    allow_unicode=True)
             pkg = os.path.dirname(yml)
+            with open(yml, "rb") as f:
+                original = f.read()
             _snapshot(pkg, yml, "CAD frame links")
             with open_lf(yml, "w") as f:
                 f.write(_set_top_level_block(txt, "coordinate_system_links", block))
             try:
                 build(pkg, config_path=yml, check_geometry=False)
             except Exception as e:
-                with open_lf(yml, "w") as f:
-                    f.write(txt)
+                with open(yml, "wb") as f:
+                    f.write(original)
                 message = f"rebuild failed: {e}"
                 try:
                     build(pkg, config_path=yml, check_geometry=False)

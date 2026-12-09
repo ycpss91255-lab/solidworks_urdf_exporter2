@@ -4,9 +4,13 @@ import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
 const [url, screenshot] = process.argv.slice(2);
+const chromePath = process.env.CHROME_PATH;
+assert.ok(chromePath, 'Set CHROME_PATH to a Chromium executable');
+const chromeArgs = (process.env.CHROME_ARGS ?? '').split(',')
+  .map(arg => arg.trim()).filter(Boolean);
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME_PATH,
-  args: ['--no-sandbox'],
+  executablePath: chromePath,
+  args: ['--no-sandbox', ...chromeArgs],
 });
 try {
   const page = await browser.newPage();
