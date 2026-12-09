@@ -30,6 +30,7 @@ from skrobot.coordinates.math import (
 )
 
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
+from .inertia import solidworks_solid_volume
 from .state import (
     ComponentState,
     CoordinateSystemState,
@@ -886,8 +887,12 @@ class Component:
     # behind them, so nothing downstream should treat them as extracted parts.
     mirrored_from: str | None = None
     # set when a per-link density override (config / web editor) should drive
-    # the inertial from the mesh, overriding the SolidWorks-native values
+    # the inertial, overriding the SolidWorks-native values
     density_override: bool = False
+    # volume (m^3) of the solid behind sw_mass, taken from the SolidWorks
+    # mass and material density before a density override replaces the latter
+    # (see inertia.solidworks_solid_volume); None when it cannot be derived
+    sw_volume: float | None = None
     # per-link target mass (kg): the inertial is rescaled to this exact weight
     # (config `masses:` / the web editor), mutually exclusive with a density
     # override -- see skrobot.utils.inertia.rescale_inertial_to_mass
@@ -7231,9 +7236,15 @@ def apply_link_overrides(comps, config, warn=True):
         for k, v in config["densities"].items():
             c = component(k)
             if c is not None:
+                # the solid's volume is SolidWorks mass / SolidWorks density,
+                # so take it while ``density`` is still the CAD material's
+                # (once: a second pass sees the overridden density)
+                if not c.density_override and c.sw_volume is None:
+                    c.sw_volume = solidworks_solid_volume(c)
                 c.density = float(v)
-                # explicit density => drive mass from the mesh, not the
-                # SolidWorks-native value computed with the CAD material
+                # explicit density => mass is this density x the solid's
+                # volume, not the SolidWorks value computed with the CAD
+                # material (see urdf_writer._inertial_xml)
                 c.density_override = True
             else:
                 warn_(f"      WARN: densities: '{k}' matched no link")
@@ -7290,6 +7301,56 @@ def apply_link_overrides(comps, config, warn=True):
     # per-link collision geometry (`collision:`); a malformed entry raises
     from .collision import apply_collision_config
     apply_collision_config(comps, config, warn=warn)
+
+
+def resolve_mimic_masters(joints, joint_names=None):
+    """Point every ``mimic`` at its master's joint key.
+
+    A joint config names a mimic's master by joint key (``parent__child``, the
+    key ``joint_names:`` uses), and the URDF writer maps that key to the
+    emitted name, so the reference follows the master through a rename.  A
+    config written by an older editor holds the master's URDF name instead;
+    when that is a ``joint_names:`` display name of exactly one joint, it is
+    mapped back to that joint's key here.  A master that is neither a joint
+    of the model nor such a display name is reported, not dropped.
+
+    Parameters
+    ----------
+    joints : list of Joint
+        The model's joints; a resolved ``mimic`` dict is replaced, not
+        mutated in place.
+    joint_names : dict, optional
+        The config's ``joint_names:`` renames (joint key -> display name).
+
+    Returns
+    -------
+    list of tuple of str
+        ``(follower, master)`` for each mimic whose master names no joint.
+    """
+    keys = {j.name for j in joints}
+    owners = {}
+    for key, display in (joint_names or {}).items():
+        if display:
+            owners.setdefault(str(display), []).append(str(key))
+    dangling = []
+    for j in joints:
+        mimic = getattr(j, "mimic", None)
+        if not mimic or not mimic.get("joint"):
+            continue
+        master = str(mimic["joint"])
+        if master in keys:
+            continue
+        found = [k for k in owners.get(master, []) if k in keys]
+        if len(found) == 1:
+            j.mimic = dict(mimic, joint=found[0])
+            continue
+        dangling.append((j.name, master))
+        print(f"      !!! WARN: joint '{j.name}' mimics '{master}', which "
+              f"names no joint of this model (neither a joint key nor a "
+              f"joint_names: display name); its <mimic> points at a missing "
+              f"joint and simulators will refuse the model -- fix the "
+              f"mimic's `joint:` in the joint config")
+    return dangling
 
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
@@ -7805,4 +7866,5 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         generated = model.components[before:]
         if generated:
             apply_link_overrides(generated, config, warn=False)
+    resolve_mimic_masters(model.joints, (config or {}).get("joint_names"))
     return model
