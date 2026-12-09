@@ -534,19 +534,14 @@ packages:
         "installed_description") == 1
     assert any("/meshes/" in name for name in baseline)
     assert not any("/meshes/" in name for name in files)
-    parent_path = tmp_path / "parent.urdf.xacro"
-    parent_path.write_bytes(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
+    parent_path = tmp_path / "line_description.urdf.xacro"
+    parent_path.write_bytes(files[_ROS_URDF_DIR + parent_path.name])
     parent = etree.parse(str(parent_path)).getroot()
     assert parent.find("x:include", _XACRO_NS).get("filename") == (
         "$(find installed_description)/urdf/installed_description.module.xacro"
     )
-    actual = _expand_xacro(tmp_path / "composed.xacro", """
-        <robot name="line" xmlns:xacro="http://ros.org/wiki/xacro">
-          <xacro:include filename="parent.urdf.xacro"/>
-          <link name="world"/>
-          <xacro:line_description parent_link="world" prefix=""/>
-        </robot>
-    """)
+    display = files[_ROS_URDF_DIR + "line_description.display.xacro"]
+    actual = _expand_xacro(tmp_path / "composed.xacro", display.decode("utf-8"))
     expected = etree.fromstring(baseline[_ROS_URDF_DIR + "line_description.urdf"])
 
     def renamed(name):

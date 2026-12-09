@@ -561,12 +561,23 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         bridge_config=_GZ_BRIDGE_YAML,
         rviz_config=f"rviz/{urdf_stem}.rviz")
     display_files = []
+    control_entry = ROS2_CONTROL_URDF_XACRO.format(name=pkg, robot=urdf_stem, macro=macro)
     if package_mounts:
+        link_names = {link.get("name") for link in root.findall("link")}
+        for mount in package_mounts:
+            link_names.update(mount.references.values())
+        display_root = "world"
+        while display_root in link_names:
+            display_root += "_parent"
+        control_entry = control_entry.replace('<link name="world"/>',
+                                              f'<link name="{display_root}"/>')
+        control_entry = control_entry.replace('parent_link="world"',
+                                              f'parent_link="{display_root}"')
         display = (
             f'<robot name="{pkg}" xmlns:xacro="http://ros.org/wiki/xacro">\n'
             f'  <xacro:include filename="{urdf_stem}.urdf.xacro"/>\n'
-            '  <link name="world"/>\n'
-            f'  <xacro:{macro} parent_link="world" prefix=""/>\n'
+            f'  <link name="{display_root}"/>\n'
+            f'  <xacro:{macro} parent_link="{display_root}" prefix=""/>\n'
             '</robot>\n'
         )
         display_files.append((f"{pkg}/urdf/{urdf_stem}.display.xacro", display.encode("utf-8")))
@@ -582,8 +593,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
              gazebo=ET.tostring(gazebo, encoding="unicode"))
          .encode("utf-8")),
         (f"{pkg}/urdf/{urdf_stem}_control.urdf.xacro",
-         ROS2_CONTROL_URDF_XACRO.format(name=pkg, robot=urdf_stem, macro=macro)
-         .encode("utf-8")),
+         control_entry.encode("utf-8")),
         (f"{pkg}/{_CONTROLLERS_YAML}", controllers.encode("utf-8")),
         (f"{pkg}/launch/control.launch.py",
          CONTROL_LAUNCH_ROS2.format(name=pkg, robot=urdf_stem, spawn=spawn)
@@ -2158,7 +2168,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         from .package_mounts import extract_package_mounts, package_mapping
 
         packages = package_mapping(pkg_dir, robot_name) if packages is None else packages
-        if packages:
+        if packages is not None:
             package_mounts = extract_package_mounts(root, pkg_dir, pkg, packages)
     colors = colors or {}
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +

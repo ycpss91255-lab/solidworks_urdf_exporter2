@@ -40,6 +40,8 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
     """Leave a geometry-free attachment stub until the parent frames are baked."""
     if not isinstance(packages, dict):
         raise ValueError("packages: expected a mapping from CAD instances to ROS packages")
+    if not packages:
+        return []
     graph = GraphState.load(Path(pkg_dir, "graph.json"))
     instances = {name for matches in _subassembly_instances(graph).values()
                  for name, _ in matches}
@@ -99,13 +101,16 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
 
 def compose_package_mounts(xacro_root, mounts):
     robot = xacro_root.find(_XACRO + "macro")
-    for package in dict.fromkeys(mount.package for mount in mounts):
+    namespaces = {mount.package: f"sw2robot_import_{mount.package}" for mount in mounts}
+    for package, namespace in reversed(namespaces.items()):
         xacro_root.insert(0, etree.Element(
-            _XACRO + "include", filename=f"$(find {package})/urdf/{package}.module.xacro"))
+            _XACRO + "include", filename=f"$(find {package})/urdf/{package}.module.xacro",
+            ns=namespace))
     references = {}
     for mount in mounts:
         joint = robot.find(f"joint[@name='{_PREFIX}{mount.boundary}']")
-        call = etree.Element(_XACRO + f"{mount.package}_module",
+        name = f"{namespaces[mount.package]}.{mount.package}_module"
+        call = etree.Element(_XACRO + name,
                              parent=_joint_link(joint, "parent"), prefix=_PREFIX + mount.prefix)
         origin = joint.find("origin")
         call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
