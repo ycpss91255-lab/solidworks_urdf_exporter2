@@ -13,7 +13,7 @@ import { hiddenLinks } from './link-look.js';
 import { syncSw2urdfButton } from './lists.js';
 import { renderSwStatus } from './main.js';
 import { bulkSetType } from './mimic.js';
-import { doHistory, refreshHistory } from './root-frame.js';
+import { doHistory, refreshHistory, renderCadRoot } from './root-frame.js';
 import {
   actionLogText, camlog, downloadActionLog, fullTimeline, oplog,
   replayCancel, replayLog,
@@ -133,6 +133,7 @@ document.getElementById('record').addEventListener('click', async e => {
 // re-render the dynamic (JS-built) UI in the new language when toggled.
 // data-i18n static chrome is handled by applyStaticI18n in the loader script.
 window.onLangChange = () => {
+  renderCadRoot();
   refreshHistory();              // undo/redo titles
   renderSwStatus();             // SolidWorks status line
   refreshCompMeta();            // 🗑 excluded chip text

@@ -1480,6 +1480,35 @@ def _instances(graph):
 _SCOPED_FRAME_REF = re.compile(r"^(.*\S) <([^<>]+)>$")
 
 
+def cad_frame_groups(graph):
+    """Author-drawn coordinate systems grouped by their CAD instance path."""
+    groups = {}
+
+    def add(instance, frames):
+        for frame in frames or ():
+            ref = f"{frame.name} <{instance}>" if instance else frame.name
+            groups.setdefault(instance, {})[ref] = frame.name
+
+    add(None, graph.coordinate_systems)
+    sub_instances, nested_parts = _instances(graph)
+    subassemblies = graph.subassemblies or {}
+    parts = graph.part_coordinate_systems or {}
+    for path, instances in sub_instances.items():
+        for instance, _ in instances:
+            add(instance, getattr(subassemblies.get(path), "coordinate_systems", None))
+    for component in graph.components:
+        add(component.name, parts.get(component.part_path))
+    for path, instances in nested_parts.items():
+        for instance, _ in instances:
+            add(instance, parts.get(path))
+    return [
+        {"instance": instance, "frames": [
+            {"name": name, "ref": ref} for ref, name in sorted(frames.items())
+        ]}
+        for instance, frames in sorted(groups.items(), key=lambda item: item[0] or "")
+    ]
+
+
 def resolve_cad_frame(graph, ref):
     """Assembly-frame 4x4 of the coordinate system ``ref`` names, or None.
 

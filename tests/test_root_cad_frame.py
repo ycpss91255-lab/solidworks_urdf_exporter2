@@ -7,8 +7,8 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import yaml
-
 from test_up_axis_webserver import _free_port, _get, _get_json, _post, _xlate
+
 from sw2robot.editor import webserver
 from sw2robot.exporter.export import build
 
@@ -40,6 +40,8 @@ def test_root_cad_frame_picker(tmp_path):
                         "frames": [{"name": "InspectionMount", "ref": ref}]}],
         }
         assert _post(base, "/api/root_cad_frame", {"world_link": "missing"})[0] == 400
+        assert _post(base, "/api/root_cad_frame", {"world_link": 1})[0] == 400
+        assert _post(base, "/api/root_cad_frame", {"world_link_name": "orphan"})[0] == 400
         assert config.read_text(encoding="utf-8") == original
         assert _post(base, "/api/root_cad_frame", {
             "world_link": ref, "world_link_name": "inspection_root",
@@ -56,9 +58,15 @@ def test_root_cad_frame_picker(tmp_path):
         }), encoding="utf-8")
         build(str(pkg), config_path=str(config), check_geometry=False)
         assert _get(base, urdf_path) == chosen
+        assert _post(base, "/api/root_cad_frame", {"world_link_name": " "})[0] == 400
+        assert _get(base, urdf_path) == chosen
+        assert _post(base, "/api/root_cad_frame", {"world_link_name": None})[0] == 200
+        assert _get_json(base, "/api/root_cad_frame")["world_link"] == ref
+        assert "world_link_name" not in yaml.safe_load(config.read_text(encoding="utf-8"))
         assert _post(base, "/api/root_cad_frame", {"world_link": None})[0] == 200
         assert _get(base, urdf_path) == default
         assert _get_json(base, "/api/root_cad_frame")["world_link"] is None
+        assert config.read_text(encoding="utf-8") == original
     finally:
         httpd.shutdown()
         httpd.server_close()
