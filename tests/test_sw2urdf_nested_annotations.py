@@ -504,20 +504,33 @@ def test_ros2_parent_reuses_installed_packages(tmp_path, monkeypatch):
     trimesh.creation.box().export(meshes / "module.stl")
     graph.subassemblies[CART].components[0].mesh_file = "meshes/module.stl"
     baseline = _ros2_package(tmp_path, graph)
-    child = tmp_path / "installed_description"
-    child_urdf = child / "urdf"
-    child_urdf.mkdir(parents=True)
+    child_source = tmp_path / "child_source"
+    child_urdf = child_source / "urdf" / "installed.urdf"
+    child_urdf.parent.mkdir(parents=True)
+    child_robot = etree.Element("robot", name="installed")
     module = etree.fromstring(baseline[_ROS_URDF_DIR + "cart_module.urdf.xacro"])
-    module.find("x:macro", _XACRO_NS).set("name", "installed_description_module")
-    for mesh in module.findall(".//mesh"):
-        ref = mesh.get("filename")
-        arc = ref.removeprefix("package://")
+    for element in module.find("x:macro", _XACRO_NS):
+        if element.get("name") == "${prefix}mount_joint":
+            continue
+        for node in element.iter():
+            for key, value in node.attrib.items():
+                node.set(key, value.removeprefix("${prefix}"))
+        child_robot.append(element)
+    for mesh in child_robot.findall(".//mesh"):
+        arc = mesh.get("filename").removeprefix("package://")
         relative = arc.split("/", 1)[1]
-        child_mesh = child / relative
+        child_mesh = child_source / relative
         child_mesh.parent.mkdir(parents=True, exist_ok=True)
         child_mesh.write_bytes(baseline[arc])
-        mesh.set("filename", f"package://installed_description/{relative}")
-    (child_urdf / "installed_description.module.xacro").write_bytes(etree.tostring(module))
+        mesh.set("filename", f"../{relative}")
+    child_urdf.write_bytes(etree.tostring(child_robot))
+    installed = tmp_path / "installed"
+    for arc, data in build_ros_description(child_source, "installed", ros_version=2,
+                                            zero_origins=False):
+        path = installed / arc
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    child = installed / "installed_description"
     monkeypatch.setattr(substitution_args, "_eval_find", lambda package: str(child))
     config = tmp_path / "line.joints.yaml"
     config.write_text("""

@@ -2148,6 +2148,19 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     root.set("name", robot_tag_name)
     if should_cancel and should_cancel():     # cancelled before any heavy work
         raise ExportCancelled()
+    package_mounts = ()
+    if ros_version == 2:
+        from .package_mounts import extract_package_mounts, package_mapping
+
+        packages = package_mapping(pkg_dir, robot_name) if packages is None else packages
+        if packages and merge_fixed:
+            raise ValueError("packages: imported assemblies require merge_fixed=False")
+        if packages is not None:
+            package_mounts = extract_package_mounts(root, pkg_dir, pkg, packages)
+    if package_mounts:
+        imported_links = set().union(*(mount.links for mount in package_mounts))
+        if any(sensor.link in imported_links for sensor in gz_sensors):
+            raise ValueError("gazebo_sensors: parent sensors must target parent-owned links")
     # Mass-only links (weight kept, geometry dropped) are folded into their fixed
     # parent on every export, independent of merge_fixed; build() persisted their
     # (final) names beside the package so this detached step knows them.
@@ -2162,14 +2175,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         _pbr.fold_keeping_parts(root, force_merge=mass_only)
     elif mass_only:
         # fold ONLY the mass-only links, leaving the rest of the fixed tree intact
-        merge_fixed_links(root, only=mass_only)
-    package_mounts = ()
-    if ros_version == 2:
-        from .package_mounts import extract_package_mounts, package_mapping
-
-        packages = package_mapping(pkg_dir, robot_name) if packages is None else packages
-        if packages is not None:
-            package_mounts = extract_package_mounts(root, pkg_dir, pkg, packages)
+        imported_links = set().union(*(mount.links for mount in package_mounts))
+        merge_fixed_links(root, only=mass_only - imported_links)
     colors = colors or {}
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +
     # collision .stl all share one load); disk-cache converted bytes + the size

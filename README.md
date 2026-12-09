@@ -609,7 +609,7 @@ packages:
 ```
 
 The default prefix is the sanitized instance name followed by `_`. The mapped
-instance must have one fixed attachment in the parent. That attachment places
+instance must have one fixed attachment in the parent. Leave `--merge-fixed` off. That attachment places
 the child package's exported root frame relative to the parent link. Use a
 child export whose root frame matches the attachment, and whose link names
 match any parent joints or ports that reference the child. For an occurrence
