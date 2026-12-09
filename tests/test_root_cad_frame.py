@@ -11,6 +11,28 @@ from test_up_axis_webserver import _free_port, _get, _get_json, _post, _xlate
 
 from sw2robot.editor import webserver
 from sw2robot.exporter.export import build
+from sw2robot.exporter.state import ComponentState, CoordinateSystemState, GraphState
+
+
+def test_default_root_export_matches_main(tmp_path):
+    # Keep the byte comparison independent of mesh loading and inertia fitters.
+    GraphState(
+        robot_name="cad_root_default",
+        source_assembly="cad_root_default.SLDASM",
+        components=[ComponentState(
+            name="body", link_name="body", world=_xlate(), fixed=True,
+            sw_mass=1, sw_com=[0, 0, 0], sw_inertia=[1, 0, 0, 1, 0, 1],
+        )],
+        coordinate_systems=[CoordinateSystemState(
+            name="Mount", document_from_frame=_xlate(0.125, 0, 0.25),
+        )],
+    ).save(str(tmp_path / "graph.json"))
+    config = tmp_path / "cad_root_default.joints.yaml"
+    config.write_text("base: body\nup_axis: y\n", encoding="utf-8")
+    build(str(tmp_path), config_path=str(config), check_geometry=False)
+    # Reference generated on origin/main at eefee9f2302d52c2f1803edd0e6df86eb21776a7.
+    reference = Path(__file__).with_name("fixtures") / "cad_root_default_main.urdf"
+    assert (tmp_path / "urdf/cad_root_default.urdf").read_bytes() == reference.read_bytes()
 
 
 def test_root_cad_frame_picker(tmp_path, monkeypatch):
