@@ -245,26 +245,31 @@ check('root X+90 undo: rpy restored',
 
 // ---- 6. 📁 server-side file browser ---------------------------------------
 await page.click('#fsbrowse');
-await sleep(1200);
+await page.waitForSelector('#fslist > div', {visible: true});
 const fs1 = await page.evaluate(() => ({
   modal: document.getElementById('fsmodal').style.display,
   rows: document.querySelectorAll('#fslist div').length,
-  path: document.getElementById('fspath').textContent,
+  path: document.getElementById('fspath').value,
 }));
 check('fs: modal opens with entries', fs1.modal === 'flex' && fs1.rows > 0,
       `rows=${fs1.rows} at "${fs1.path}"`);
-const descended = await page.evaluate(async () => {
+const clickedDirectory = await page.evaluate(() => {
   const dir = [...document.querySelectorAll('#fslist div')]
     .find(d => d.textContent.startsWith('📁'));
-  if (!dir) { return null; }
+  if (!dir) { return false; }
   dir.click();
-  await new Promise(r => setTimeout(r, 1000));
-  return document.getElementById('fspath').textContent;
+  return true;
 });
-if (descended === null) {
+if (!clickedDirectory) {
   console.log('SKIP  fs: descend into a folder (no sub-folder under the browse root)');
 } else {
-  check('fs: descend into a folder', descended !== fs1.path, `-> "${descended}"`);
+  await page.waitForFunction(path => {
+    const current = document.getElementById('fspath').value;
+    return current && current !== path;
+  }, {timeout: 10000}, fs1.path).catch(() => {});
+  const descended = await page.$eval('#fspath', input => input.value);
+  check('fs: descend into a folder', !!descended && descended !== fs1.path,
+    `-> "${descended}"`);
 }
 await page.click('#fsclose');
 const fsClosed = await page.evaluate(
