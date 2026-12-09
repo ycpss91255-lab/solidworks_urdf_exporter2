@@ -43,7 +43,7 @@ Primitives are in the LINK frame (metres, radians, URDF ``xyz`` + extrinsic
 XYZ ``rpy``).  ``cylinder`` and ``capsule`` run along their local Z axis;
 a capsule's ``length`` is its straight part, between the centres of its two
 end spheres (MuJoCo's convention).  URDF has no capsule, so a capsule is
-written as a cylinder plus two spheres that share its name; the MuJoCo export
+written as a cylinder plus two spheres with distinct names; the MuJoCo export
 turns those back into one native capsule geom.
 
 The ``hull`` / ``coacd`` / ``file`` collisions carry a marker comment
@@ -772,6 +772,21 @@ def _origin_line(xyz, rpy, indent):
             f'rpy="{fmt_urdf_vec(rpy)}"/>')
 
 
+def capsule_collision_names(name, used):
+    """Reserve distinct names for the cylinder and the two end spheres."""
+    names = []
+    for suffix in ("cyl", "s0", "s1"):
+        stem = f"{name}_{suffix}"
+        candidate = stem
+        index = 2
+        while candidate in used:
+            candidate = f"{stem}_{index}"
+            index += 1
+        used.add(candidate)
+        names.append(candidate)
+    return names
+
+
 def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root, mesh_file=None):
     """The ``<collision>`` lines of one link.
 
@@ -830,9 +845,15 @@ def collision_xml_lines(comp, mesh_ref, vorigin, pkg_root, mesh_file=None):
         else:
             for rel in source_mesh_refs(comp, pkg_root):
                 mesh_block(rel, marked=True)
+    used_names = {forced} if forced else {
+        prim.name for prim in spec.primitives if prim.type != CAPSULE
+    }
     for prim in spec.primitives:
-        for tag, xyz, rpy, attrs in urdf_shapes(prim):
-            open_tag(forced or prim.name)
+        name = forced or prim.name
+        names = (capsule_collision_names(name, used_names)
+                 if prim.type == CAPSULE else [name])
+        for name, (tag, xyz, rpy, attrs) in zip(names, urdf_shapes(prim), strict=True):
+            open_tag(name)
             lines.append(_origin_line(xyz, rpy, "      "))
             lines.append("      <geometry>")
             attr_text = " ".join(f'{k}="{v}"' for k, v in attrs.items())

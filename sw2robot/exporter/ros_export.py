@@ -42,7 +42,13 @@ from skrobot.utils.convex_decomposition import (
 
 from . import pbr as _pbr
 from .actuators import read_actuators
-from .collision import is_configured_collision
+from .collision import (
+    CAPSULE,
+    Primitive,
+    capsule_collision_names,
+    is_configured_collision,
+    urdf_shapes,
+)
 from .geometry import (
     fmt_urdf_num,
     fmt_urdf_vec,
@@ -1305,13 +1311,10 @@ def _primitive_geometry_el(params):
         ET.SubElement(geo, "box").set("size", fmt_urdf_vec(params["extents"]))
     elif t == "sphere":
         ET.SubElement(geo, "sphere").set("radius", fmt_urdf_num(params["radius"]))
-    elif t in ("cylinder", "capsule"):
+    elif t == "cylinder":
         cyl = ET.SubElement(geo, "cylinder")
         cyl.set("radius", fmt_urdf_num(params["radius"]))
-        length = float(params["height"])
-        if t == "capsule":            # URDF has no capsule; fold the caps in
-            length += 2 * float(params["radius"])
-        cyl.set("length", fmt_urdf_num(length))
+        cyl.set("length", fmt_urdf_num(params["height"]))
     else:
         raise ValueError(f"unsupported primitive type: {t!r}")
     return geo
@@ -2260,7 +2263,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # Blocks we can't fit (multi-mesh, external/missing, primitive already)
         # and the ones the joint config's `collision:` set are left untouched.
         import numpy as np
-        for block in list(link.findall("collision")):
+        collisions = link.findall("collision")
+        used_names = {block.get("name") for block in collisions}
+        for block in collisions:
             if is_configured_collision(block):
                 continue
             meshes = list(block.iter("mesh"))
@@ -2283,7 +2288,27 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             m_bake = bake.get(id(meshes[0]))
             base_M = m_bake if m_bake is not None \
                 else urdf_origin_matrix(block.find("origin"))
+            pose = np.asarray(base_M, float) @ M
             geo = block.find("geometry")
+            if params["type"] == CAPSULE:
+                name = block.get("name") or f'{link.get("name")}_collision'
+                local_capsule = Primitive(name=name, type=CAPSULE,
+                                          radius=params["radius"], length=params["height"])
+                names = capsule_collision_names(name, used_names)
+                index = list(link).index(block)
+                link.remove(block)
+                for offset, (part_name, (tag, xyz, _, attrs)) in enumerate(
+                        zip(names, urdf_shapes(local_capsule), strict=True)):
+                    part = copy.deepcopy(block)
+                    part.set("name", part_name)
+                    geometry = part.find("geometry")
+                    geometry.clear()
+                    ET.SubElement(geometry, tag, attrs)
+                    part_pose = pose.copy()
+                    part_pose[:3, 3] += pose[:3, :3] @ xyz
+                    set_urdf_origin(part, part_pose)
+                    link.insert(index + offset, part)
+                continue
             new_geo = _primitive_geometry_el(params)
             if geo is not None:                # stdlib ElementTree: no .replace()
                 gi = list(block).index(geo)
@@ -2291,7 +2316,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 block.insert(gi, new_geo)
             else:
                 block.append(new_geo)
-            set_urdf_origin(block, np.asarray(base_M, float) @ M)
+            set_urdf_origin(block, pose)
 
     _warm_lock = threading.Lock()
     _warm_state = {"n": 0}

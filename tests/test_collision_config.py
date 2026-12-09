@@ -195,6 +195,12 @@ def test_primitives_replace_or_add(pkg):
                                                                   "cylinder"]
 
 
+def test_capsule_names_avoid_existing_collision_names(pkg):
+    root = _build(pkg, {BACK: {"primitives": [GRIP, {**ARC, "name": "grip_cyl"}]}})
+    cols = _link(root, BACK).findall("collision")
+    assert [c.get("name") for c in cols] == ["grip_cyl_2", "grip_s0", "grip_s1", "grip_cyl"]
+
+
 def test_none_and_missing_file(pkg):
     root = _build(pkg, {BACK: {"mode": "none"}})
     assert _link(root, BACK).find("collision") is None
