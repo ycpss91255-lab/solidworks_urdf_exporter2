@@ -601,6 +601,22 @@ def test_ros2_package_mount_uses_exported_non_ascii_instance_name(tmp_path):
     assert macro.find(f"link[@name='${{prefix}}{exported_name}']") is None
 
 
+def test_ros2_package_mount_keeps_existing_ascii_annotation_prefix(tmp_path):
+    from lxml import etree
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    graph = _graph(_parent_payload())
+    graph.components[1].name = "carts--1"
+    _ros2_package(tmp_path, graph)
+    files = dict(build_ros_description(
+        tmp_path, "line", ros_version=2, packages={"carts--1": "installed_description"}))
+    parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
+    call = parent.find(
+        "x:macro/x:sw2robot_import_installed_description.installed_description_module", _XACRO_NS)
+    assert call.get("prefix") == "${prefix}carts__1_"
+
+
 def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.state import MateEdge

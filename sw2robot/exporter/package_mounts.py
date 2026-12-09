@@ -59,7 +59,9 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
         if package == parent_package:
             raise ValueError(f"packages: {instance!r} cannot include its parent package")
         stem = safe_name(instance.replace("/", "__"))
-        prefix = spec.get("prefix", stem + "_") if isinstance(spec, dict) else stem + "_"
+        legacy_stem = safe_name(instance_prefix(instance))
+        default_prefix = (legacy_stem if instance.isascii() else stem) + "_"
+        prefix = spec.get("prefix", default_prefix) if isinstance(spec, dict) else default_prefix
         if not isinstance(prefix, str) or not re.fullmatch(r"[a-zA-Z0-9_]*", prefix):
             raise ValueError(f"packages: invalid prefix for {instance!r}: {prefix!r}")
         if prefix in prefixes:
@@ -71,7 +73,7 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
         members = {name for name in links if name.startswith(namespace)}
         if stem not in links and not members:
             # Nested SW2URDF annotations can use the older ASCII-only namespace.
-            stem = safe_name(instance_prefix(instance))
+            stem = legacy_stem
             namespace = stem + "__"
             members = {name for name in links if name.startswith(namespace)}
         # Parent-generated datum ports stay with the parent and follow the imported link.
