@@ -73,6 +73,7 @@ from .urdf_writer import (
     ROS2_CONTROL_URDF_XACRO,
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
+    SOURCE_MESH_VISUAL_PREFIX,
 )
 
 # fallback <material> colour for an STL <visual> with no per-link override (STL
@@ -1438,10 +1439,60 @@ def _rviz_view(root, pkg_dir, own_pkgs, cache):
             "fz": fmt_urdf_num(round(float(focal[2]), 4))}
 
 
-def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=()):
+def _is_scaled(mesh):
+    try:
+        return tuple(map(float, mesh.get("scale", "1 1 1").split())) != (1, 1, 1)
+    except ValueError:
+        return True
+
+
+def _mesh_aliases(root, pkg_dir, own_pkgs, cache):
+    """Recover original sources for unchanged copies made by the CAD writer."""
+    aliases = {}
+    for block in root.findall("link/visual"):
+        name = block.get("name", "")
+        mesh = block.find("geometry/mesh")
+        if mesh is None or not name.startswith(SOURCE_MESH_VISUAL_PREFIX):
+            continue
+        original = name.removeprefix(SOURCE_MESH_VISUAL_PREFIX)
+        _, src, _ = _resolve_mesh(pkg_dir, mesh.get("filename"), own_pkgs=own_pkgs)
+        if src is None or original != os.path.basename(original):
+            continue
+        target = os.path.join(os.path.dirname(src), original)
+        if (target != src and os.path.isfile(target)
+                and os.path.splitext(src)[1].lower() == os.path.splitext(target)[1].lower()
+                and cache.sha(src) == cache.sha(target)):
+            aliases[src] = target
+    return aliases
+
+
+def _part_frame_blocks(root, resolve):
+    """Find repeated part sources, counting visual and collision uses separately."""
+    keep = set()
+    for context in ("visual", "collision"):
+        uses = {}
+        for block in root.findall(f"link/{context}"):
+            meshes = list(block.iter("mesh"))
+            if any(_is_scaled(mesh) for mesh in meshes):
+                # URDF scales local vertices before applying the origin.
+                keep.add(block)
+                continue
+            if len(meshes) != 1:
+                continue
+            _, src, _ = resolve(meshes[0].get("filename"))
+            if src is not None:
+                uses.setdefault(os.path.normcase(os.path.abspath(src)), []).append(block)
+        for blocks in uses.values():
+            if len(blocks) > 1:
+                keep.update(blocks)
+    return keep
+
+
+def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=(),
+                  part_frames=()):
     """Normalise link origins for the portable package (MuJoCo-friendly):
 
-    * bake every ``<visual>``/``<collision>`` ``<origin>`` into its mesh and set
+    * bake each unshared, unscaled mesh's ``<origin>`` into its vertices and set
       the origin to exactly ``0 0 0`` (skrobot ``--force-zero-origin``), which
       also clears the floating-point noise tools dislike, and
     * RE-CENTRE each FIXED link's frame on its visual geometry, so a sub-assembly
@@ -1457,6 +1508,7 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=()):
     link (its new frame is the old one translated by ``d``, in that frame).
     ``keep_frames`` preserves authored module attachment frames while still
     baking visual and collision origins into the meshes on those links.
+    ``part_frames`` preserves local mesh vertices and keeps their origins in URDF.
     Best effort: a link whose mesh cannot be loaded keeps its (zeroed) origin and
     is not re-centred."""
     import numpy as np
@@ -1471,7 +1523,8 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=()):
     for link in root.findall("link"):
         name = link.get("name")
         pj = child_joint.get(name)
-        recenter = pj is not None and pj.get("type") == "fixed" and name not in keep_frames
+        recenter = (pj is not None and pj.get("type") == "fixed" and name not in keep_frames
+                    and not any(block in part_frames for block in link))
         vis = link.find("visual")
         v_mat = urdf_origin_matrix(vis.find("origin")) if vis is not None \
             else np.eye(4)
@@ -1507,9 +1560,11 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=()):
             for block in link.findall(ctx):
                 vb = urdf_origin_matrix(block.find("origin"))
                 mb = t_neg @ vb                # bake into the mesh
+                if block in part_frames:
+                    if moved:
+                        set_urdf_origin(block, mb)
+                    continue
                 if next(block.iter("mesh"), None) is None:
-                    # a primitive has no vertices to bake: its <origin> IS
-                    # its pose, so it only follows the re-centred frame
                     set_urdf_origin(block, mb)
                     continue
                 # only bake when it actually moves vertices; an identity (or pure
@@ -2188,10 +2243,14 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # collision .stl all share one load); disk-cache converted bytes + the size
     # measurement so a re-export of an unchanged model touches no trimesh at all
     cache = _MeshCache(os.path.join(pkg_dir, "meshes", ".mesh_cache"))
-    # bake visual/collision origins into meshes (-> origin 0 0 0, MuJoCo-ready)
-    # and re-centre fixed links on their geometry; {id(mesh_el): 4x4 transform}
-    # framed before the baking below moves any link frame (world poses do not
-    # change, but the visual origins it reads are zeroed)
+    aliases = _mesh_aliases(root, pkg_dir, own_pkgs, cache)
+
+    def _resolve_source(ref):
+        base, src, ext = _resolve_mesh(pkg_dir, ref, own_pkgs=own_pkgs)
+        return base, aliases.get(src, src), ext
+
+    # Frame RViz on the placed geometry before normalising unshared meshes
+    # and their fixed link frames.
     rviz_view = _rviz_view(root, pkg_dir, own_pkgs, cache)
     subassembly_instances = ()
     if ros_version == 2:
@@ -2209,7 +2268,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         keep_frames = {joint.find("child").get("link") for joint in root.findall("joint")
                        if joint.get("name") in mounts and joint.find("child") is not None}
         bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache,
-                                       shifts=shifts, keep_frames=keep_frames)
+                                       shifts=shifts, keep_frames=keep_frames,
+                                       part_frames=_part_frame_blocks(root, _resolve_source))
         gz_placements = _shift_gz_placements(gz_placements, gazebo_sensors,
                                              shifts)
     else:
@@ -2241,11 +2301,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # source + mode so a source shared by several links is fitted once
     prim_done = {}
 
-    def _emit_collision(base, src):
+    def _emit_collision(base, src, mesh):
         # build the convex collision part STL(s) for a source mesh per the
         # selected `collision` mode; returns the emitted mesh names (one per
         # part -- a single hull, or N CoACD parts), or None on error.
-        key = (os.path.abspath(src), collision, coacd_quality)
+        key = (os.path.normcase(os.path.abspath(src)), id(mesh) if _is_scaled(mesh) else None)
         if key in coll_done:
             return coll_done[key]
         try:
@@ -2283,14 +2343,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             meshes = list(block.iter("mesh"))
             if len(meshes) != 1:
                 continue                   # primitive or multi-mesh -- leave it
-            base, src, _ext = _resolve_mesh(pkg_dir, meshes[0].get("filename"),
-                                            own_pkgs=own_pkgs)
+            base, src, _ext = _resolve_source(meshes[0].get("filename"))
             if base is None:
                 continue                   # external ref -- leave as-is
             if src is None:
                 errors.append(f"no source mesh for '{base}'")
                 continue
-            names = _emit_collision(base, src)
+            names = _emit_collision(base, src, meshes[0])
             if not names:
                 continue
             m_bake = bake.get(id(meshes[0]))
@@ -2440,9 +2499,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 and not job.get("pbr"))
 
     # ---- phase 1: plan conversions, allocating names in tree order -----------
-    from .urdf_writer import SOURCE_MESH_VISUAL_PREFIX
-
-    # one job per unique (src, fmt, colour, bake) key; mesh elements sharing a key
+    # Mesh elements sharing a key (source, format, appearance and transform)
     # share its single conversion + output name (so a source reused by N links is
     # loaded + converted once).  Names are allocated here in deterministic tree
     # order; phase 2 then produces each job's bytes exactly once.
@@ -2468,8 +2525,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         and not is_configured_collision(block)):
                     continue               # handled by the collision expanders
                 for mesh in block.iter("mesh"):
-                    base, src, _ext = _resolve_mesh(pkg_dir, mesh.get("filename"),
-                                                    own_pkgs=own_pkgs)
+                    base, src, _ext = _resolve_source(mesh.get("filename"))
                     if base is None:
                         continue           # not a convertible ref -- leave as-is
                     if src is None:
@@ -2502,7 +2558,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                             override=_first_entry(materials, lookup))
                     pkey = None if pbr is None else (
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
-                    key = (os.path.abspath(src), fmt, color, tkey, pkey)
+                    # Scaled and reflected instances keep their own mesh file.
+                    scale_key = id(mesh) if _is_scaled(mesh) else None
+                    key = (os.path.normcase(os.path.abspath(src)), fmt, color, tkey, pkey, scale_key)
                     job = jobs.get(key)
                     if job is None:
                         name, i = f"{base}.{fmt}", 1
