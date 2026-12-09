@@ -678,9 +678,13 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             "child": child_component,
         }
         if axis_direction is not None and axis_point is not None:
-            if nested_instance and axis_from_payload:
+            if axis_from_payload:
+                # The saved axis is in the joint frame. The build consumes
+                # document-frame directions, just as for a resolved RefAxis.
                 axis_direction = origin[:3, :3] @ axis_direction
                 flipped = False
+                if not (compat or nested_instance):
+                    axis_direction, flipped = _normalize_axis_direction(axis_direction)
             elif nested_instance and axis_xyz is None:
                 instance = component_by_name[nested_instance]
                 rotation = np.asarray(_field(instance, "world"), float).reshape(4, 4)[:3, :3]
