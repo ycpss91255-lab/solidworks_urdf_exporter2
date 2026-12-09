@@ -116,14 +116,34 @@ def _link(root, name):
 
 def test_cad_motion_override_api(server):
     import yaml
+    from test_classify_geo import O, Z, coinc_planes, conc, dup
+    from test_expand import _edge
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import GraphState
 
     base, pkg = server
     path = "/api/cad_motion"
+    # Give the fingertip hinge a synthetic concentric mate in the disposable
+    # package so the HTTP round trip also exercises actual motion inference.
+    graph_path = pkg / "graph.json"
+    graph = GraphState.load(str(graph_path))
+    for index, edge in enumerate(graph.edges):
+        if {edge.a, edge.b} == {"fingertip_back-1", "fingertip_front-2"}:
+            graph.edges[index] = _edge(edge.a, edge.b, dup(conc(O, Z), coinc_planes(O, Z)))
+            break
+    graph.save(str(graph_path))
+    cfg_path = pkg / "fingertip.joints.yaml"
+    cfg = yaml.safe_load(_joints_yaml(pkg))
+    del cfg["joints"]
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
+    build(str(pkg), config_path=str(cfg_path))
     urdf = _get_json(base, "/api/info")["urdf"]
     before = _get(base, urdf)
+    assert _joint(ET.fromstring(before), REV_JOINT).get("type") == "revolute"
     rows = _get_json(base, path)["lock_rotation"]
-    assert rows
-    row = rows[0]
+    row = next(r for r in rows if {r["a"], r["b"]} ==
+               {"fingertip_back-1", "fingertip_front-2"})
     key = row["key"]
     assert row["source"] == "cad"
     edit = {"kind": "lock_rotation", "key": key}
@@ -134,6 +154,7 @@ def test_cad_motion_override_api(server):
     assert saved["lock_rotation"][key] is True
     row = next(r for r in _get_json(base, path)["lock_rotation"] if r["key"] == key)
     assert row["source"] == "override" and row["effective"] is True
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
     assert _post(base, path, {**edit, "value": None})[0] == 200
     assert "lock_rotation" not in yaml.safe_load(_joints_yaml(pkg))
     assert _get(base, urdf) == before

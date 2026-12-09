@@ -7,13 +7,17 @@ const output = process.argv[3];
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   headless: true,
-  args: ['--no-sandbox'],
+  args: ['--no-sandbox', ...(process.env.CHROME_ARGS ?? '').split(',').filter(Boolean)],
   defaultViewport: { width: 1600, height: 1000 },
 });
 try {
   const page = await browser.newPage();
+  const settled = () => page.waitForFunction(() => {
+    const viewer = document.querySelector('urdf-manipulator');
+    return !!viewer?.robot && getComputedStyle(document.querySelector('#loadbar')).display === 'none';
+  }, { timeout: 60000 });
   await page.goto(base + '?lang=en', { waitUntil: 'domcontentloaded' });
-  if (output) await page.screenshot({ path: output + '/baseline.png' });
+  await settled();
   await page.waitForSelector('#cadmotionbtn:enabled', { timeout: 10000 });
   await page.click('#cadmotionbtn');
   const panel = '#cadmotionpanel';
@@ -35,6 +39,7 @@ try {
   }
   await choose(solving, 'rigid', 'override');
   await choose(rotation, 'true', 'override');
+  await settled();
   if (output) await page.screenshot({ path: output + '/after.png' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#cadmotionbtn:enabled');

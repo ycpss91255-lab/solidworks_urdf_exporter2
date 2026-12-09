@@ -6,6 +6,18 @@
 // package, visual, collision, mimic). Examples: 組合件 (assembly),
 // 次組合件 (sub-assembly), 連桿 (link), 關節 (joint), and 檔案 (file).
 (window.SW2_I18N = window.SW2_I18N || {})['zh-TW'] = {
+  'cadMotion.title': 'CAD 運動設定',
+  'cadMotion.solving': '求解方式',
+  'cadMotion.lock_rotation': '鎖定旋轉',
+  'cadMotion.fromCad': '沿用 CAD',
+  'cadMotion.cad': 'CAD',
+  'cadMotion.override': '覆寫',
+  'cadMotion.rigid': '剛性',
+  'cadMotion.flexible': '彈性',
+  'cadMotion.locked': '已鎖定',
+  'cadMotion.free': '自由旋轉',
+  'cadMotion.unknown': '未指定',
+  'cadMotion.empty': '沒有可用的設定。',
   'boot.pageLoaded': '頁面已載入；正在載入內附的 three.js + urdf-loader …',
   'boot.jsError': a => `JS 錯誤：${a.msg} (${a.file}:${a.line})`,
   'boot.promiseRejected': a => `Promise 遭拒絕：${a.reason}`,

@@ -6,6 +6,7 @@ import pytest
 from test_classify_geo import O, Z, coinc_planes, conc, dup
 from test_expand import _comp, _edge, make_graph
 
+from sw2robot.exporter.cad_motion import inventory, read_overrides
 from sw2robot.exporter.model import (
     build_mate_graph,
     build_model,
@@ -198,4 +199,28 @@ def test_motion_overrides_can_enable_rotation():
     }, "v")
     assert [j.child for j in model.joints if j.jtype == "revolute"] == [
         "servo_1__horn_1",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["solving", "lock_rotation"])
+def test_motion_overrides_are_per_nested_instance(kind):
+    graph = _graph("flexible", False)
+    plate, servo = graph.components
+    wrapper = "wrapper.SLDASM"
+    graph.subassemblies[wrapper] = SubGraph(
+        components=[servo], edges=[], ground=[servo.name],
+    )
+    graph.components = [
+        plate, _comp("left-1", "left_1", sub=True, path=wrapper),
+        _comp("right-1", "right_1", sub=True, path=wrapper),
+    ]
+    graph.edges[0].mates = None
+    graph.edges[0].b = "left-1"
+    rows = inventory(graph, read_overrides({}))[kind]
+    key = next(row["key"] for row in rows
+               if row["key"] == "left-1/servo-1" or row.get("instance") == "left-1/servo-1")
+    value = "rigid" if kind == "solving" else True
+    model = build_model(graph, config={"base": "plate-1", kind: {key: value}})
+    assert [j.child for j in model.joints if j.jtype == "revolute"] == [
+        "right_1__servo_1__horn_1",
     ]

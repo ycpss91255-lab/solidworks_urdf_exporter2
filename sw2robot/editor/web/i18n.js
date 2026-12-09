@@ -3,6 +3,18 @@
   // name -- those are real on-disk identifiers (they carry the SolidWorks
   // paths) and are resolved server-side; we only translate UI chrome. --------
   const I18N = {
+    'cadMotion.title': { en: 'CAD motion', ja: 'CAD の動作' },
+    'cadMotion.solving': { en: 'Solve as', ja: 'サブアセンブリの解決方法' },
+    'cadMotion.lock_rotation': { en: 'Lock rotation', ja: '回転をロック' },
+    'cadMotion.fromCad': { en: 'From CAD', ja: 'CAD の設定' },
+    'cadMotion.cad': { en: 'CAD', ja: 'CAD' },
+    'cadMotion.override': { en: 'Override', ja: '上書き' },
+    'cadMotion.rigid': { en: 'Rigid', ja: '剛体' },
+    'cadMotion.flexible': { en: 'Flexible', ja: 'フレキシブル' },
+    'cadMotion.locked': { en: 'Locked', ja: 'ロック' },
+    'cadMotion.free': { en: 'Free', ja: '自由' },
+    'cadMotion.unknown': { en: 'Unspecified', ja: '未指定' },
+    'cadMotion.empty': { en: 'No settings available.', ja: '利用できる設定はありません。' },
     // boot / module load
     'boot.pageLoaded': { en: 'page loaded; loading bundled three.js + urdf-loader …',
                          ja: 'ページを読み込みました。同梱の three.js + urdf-loader を読み込み中 …' },
