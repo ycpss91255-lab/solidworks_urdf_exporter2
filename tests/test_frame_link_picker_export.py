@@ -35,6 +35,9 @@ def test_default_frame_link_export_matches_main(tmp_path, with_cad_frame, urdf_s
         graph.write_text(json.dumps(data), encoding="utf-8")
 
     config = pkg / "fingertip.joints.yaml"
+    # Older worktrees can retain CRLF from before .gitattributes pinned LF.
+    # Feed both revisions the committed LF input and compare raw output bytes.
+    config.write_bytes(config.read_bytes().replace(b"\r\n", b"\n"))
     build(pkg, config_path=config)
     urdf = (pkg / "urdf/fingertip.urdf").read_bytes()
     assert hashlib.sha256(urdf).hexdigest() == urdf_sha
