@@ -52,6 +52,53 @@ def _make_fixed_pkg(tmp_path, robot="rb"):
     return str(tmp_path)
 
 
+def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    directory = "rb_description/urdf/"
+    entry = "rb_description.module.xacro"
+    files = dict(build_ros_description(
+        _make_fixed_pkg(tmp_path), "rb", ros_version=2))
+    assert directory + entry in files
+    xacro = pytest.importorskip("xacro")
+    for name, data in files.items():
+        if name.startswith(directory):
+            (tmp_path / "urdf" / name.removeprefix(directory)).write_bytes(data)
+
+    parent = tmp_path / "urdf" / "parent.xacro"
+    parent.write_text(
+        '<robot xmlns:xacro="http://ros.org/wiki/xacro" name="parent">'
+        f'<xacro:include filename="{entry}"/>'
+        '<link name="host"/>'
+        '<xacro:rb_description_module parent="host" prefix="left__">'
+        '<origin xyz="1 2 3" rpy="0 0 1.57"/>'
+        '</xacro:rb_description_module>'
+        '<xacro:rb_description_module parent="host" prefix="right__">'
+        '<origin xyz="4 5 6" rpy="0 0 0"/>'
+        '</xacro:rb_description_module>'
+        '</robot>', encoding="utf-8")
+    robot = ET.fromstring(xacro.process_file(str(parent)).toxml())
+    assert {link.get("name") for link in robot.findall("link")} == {
+        "host", "left__a", "left__b", "right__a", "right__b",
+    }
+    for prefix, xyz, rpy in [
+        ("left__", "1 2 3", "0 0 1.57"),
+        ("right__", "4 5 6", "0 0 0"),
+    ]:
+        mount = robot.find(f"joint[@name='{prefix}mount_joint']")
+        assert mount.get("type") == "fixed"
+        assert mount.find("parent").get("link") == "host"
+        assert mount.find("child").get("link") == prefix + "a"
+        assert mount.find("origin").attrib == {"xyz": xyz, "rpy": rpy}
+        joint = robot.find(f"joint[@name='{prefix}a__b']")
+        assert joint.find("parent").get("link") == prefix + "a"
+        assert joint.find("child").get("link") == prefix + "b"
+    assert all(mesh.get("filename").startswith("package://rb_description/")
+               for mesh in robot.findall(".//mesh"))
+
+
 def test_export_merge_fixed_lumps_child_into_parent(tmp_path):
     import xml.etree.ElementTree as ET
 
