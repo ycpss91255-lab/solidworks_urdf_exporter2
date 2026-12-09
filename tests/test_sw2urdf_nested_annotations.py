@@ -573,3 +573,73 @@ packages:
         _assert_joint_origin(expanded, joint)
         for end in ("parent", "child"):
             assert expanded.find(end).get("link") == renamed(joint.find(end).get("link"))
+
+
+def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    graph = _graph(_parent_payload())
+    _ros2_package(tmp_path, graph)
+    prefix = tmp_path / "install"
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(prefix))
+    packages = {"carts-1": "child_description"}
+
+    def export_parent():
+        caplog.clear()
+        return dict(build_ros_description(tmp_path, "line", ros_version=2, packages=packages))
+
+    assert "child_description" in export_parent()["line_description/package.xml"].decode()
+    assert "child_description" in caplog.text and "not installed" in caplog.text
+
+    marker = prefix / "share/ament_index/resource_index/packages/child_description"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    child = prefix / "share/child_description"
+    (child / "urdf").mkdir(parents=True)
+    (child / "urdf/child_description.module.xacro").touch()
+    export_parent()
+    assert "revision metadata" in caplog.text
+
+    source = tmp_path / "child"
+    (source / "urdf").mkdir(parents=True)
+    (source / "urdf/child.urdf").write_text(
+        '<robot name="child"><link name="base_link"/></robot>', encoding="utf-8")
+    sub = graph.subassemblies[CART]
+    GraphState(robot_name="child", source_assembly=CART, **sub.model_dump()).save(
+        source / "graph.json")
+    files = dict(build_ros_description(source, "child", ros_version=2))
+    (child / "urdf/sw2robot_revision.json").write_bytes(
+        files["child_description/urdf/sw2robot_revision.json"])
+    export_parent()
+    assert "child_description" not in caplog.text
+
+    sub.components[0].sw_mass = 2.7
+    graph.save(tmp_path / "graph.json")
+    export_parent()
+    assert "carts-1" in caplog.text and "does not match" in caplog.text
+
+
+def test_package_mapping_and_loop_closures(tmp_path):
+    import yaml
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    _ros2_package(tmp_path, _graph(_parent_payload()))
+    closures = {
+        "closures": [{"link_a": "carts_2__cart_base", "link_b": "carts_2__wheel",
+                      "p_a": [0, 0, 0], "p_b": [0, 0, 0]}],
+        "independent": ["carts_2__wheel_joint"],
+        "dependent": [],
+    }
+    packages = {"carts-1": "installed_description"}
+    files = dict(build_ros_description(tmp_path, "line", ros_version=2,
+                                       packages=packages, loop_closures=closures))
+    launch = files["line_description/launch/display.launch.py"].decode()
+    compile(launch, "display.launch.py", "exec")
+    assert "xacro.process_file" in launch and "loop_closure_relay.py" in launch
+    assert yaml.safe_load(files["line_description/config/loop_closures.yaml"]) == closures
+
+    with pytest.raises(ValueError, match="loop_closures.*carts_2__wheel"):
+        build_ros_description(tmp_path, "line", ros_version=2,
+                              packages={"carts-2": "installed_description"},
+                              loop_closures=closures)
