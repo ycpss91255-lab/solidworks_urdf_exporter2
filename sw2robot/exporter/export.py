@@ -340,7 +340,9 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     # Capture occurrence appearance in the parent display state before the
     # subgraph walk switches referenced document configurations.
     deep_colors = {}
-    deep_worlds, hidden = capture_deep_worlds(doc, colors_out=deep_colors)
+    deep_solving = {}
+    deep_worlds, hidden = capture_deep_worlds(
+        doc, colors_out=deep_colors, solving_out=deep_solving)
 
     _say("reading sub-assembly internals ...")
     subassembly_coordinate_systems = {}
@@ -420,7 +422,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     graph = to_graph_state(comps, adjacency, ground, robot_name,
                            assembly_path, assembly_mesh=whole_rel,
                            subassemblies=subgraphs, deep_worlds=deep_worlds,
-                           deep_colors=deep_colors,
+                           deep_colors=deep_colors, deep_solving=deep_solving,
                            hidden=hidden, limit_joints=limit_joints,
                            coordinate_systems=coordinate_systems,
                            reference_axes=reference_axes,

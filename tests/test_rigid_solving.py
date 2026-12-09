@@ -1,0 +1,168 @@
+"""Synthetic checks for SolidWorks solving and concentric lock rotation."""
+import hashlib
+from types import SimpleNamespace
+
+import pytest
+from test_classify_geo import O, Z, coinc_planes, conc, dup
+from test_expand import _comp, _edge, make_graph
+
+from sw2robot.exporter.model import (
+    build_mate_graph,
+    build_model,
+    capture_deep_worlds,
+    extract_components,
+    to_graph_state,
+)
+from sw2robot.exporter.state import GraphState, SubGraph
+from sw2robot.exporter.urdf_writer import write_urdf
+from sw2robot.exporter.variant import build_variant
+
+
+def test_extraction_records_solving_per_instance(monkeypatch, tmp_path):
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _: obj)
+    parts = [SimpleNamespace(Name2=name, GetPathName=path, Solving=mode)
+             for name, path, mode in [
+                 ("rigid", "unit.SLDASM", 0), ("flexible", "unit.SLDASM", 1),
+                 ("unknown", "unit.SLDASM", -1), ("part", "pin.SLDPRT", -1),
+             ]]
+    doc = SimpleNamespace(GetComponents=lambda _: parts)
+    graph = to_graph_state(extract_components(doc), {}, set(), "test", "t.SLDASM")
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    reloaded = GraphState.load(str(path))
+    assert {c.name: c.model_dump().get("solving") for c in reloaded.components} == {
+        "rigid": "rigid", "flexible": "flexible", "unknown": None, "part": None,
+    }
+
+
+def test_extraction_records_solving_in_root_context(monkeypatch, tmp_path):
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _: obj)
+    parts = [SimpleNamespace(Name2=name, Solving=mode, Visible=True)
+             for name, mode in [("a-1/inner-1", 0), ("a-2/inner-1", 1),
+                                ("a-1/inner-1/part-1", -1)]]
+    solving = {}
+    capture_deep_worlds(SimpleNamespace(GetComponents=lambda _: parts),
+                        solving_out=solving)
+    graph = to_graph_state([], {}, set(), "test", "t.SLDASM", deep_solving=solving)
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    assert GraphState.load(str(path)).deep_solving == {
+        "a-1/inner-1": "rigid", "a-2/inner-1": "flexible",
+    }
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_extraction_records_concentric_lock(monkeypatch, tmp_path, locked):
+    def as_iface(obj, iface, *, query=False):
+        if iface == "IFeature":
+            assert obj is mate and query
+            return feature
+        return obj
+
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", as_iface)
+    a, b = (SimpleNamespace(Name2=name) for name in ("a", "b"))
+    entities = [SimpleNamespace(ReferenceComponent=c, ReferenceType=4,
+                                EntityParams=[0, 0, 0, 0, 0, 1, 0.01])
+                for c in (a, b)]
+    mate = SimpleNamespace(
+        Type=1, GetMateEntityCount=lambda: 2, MateEntity=entities.__getitem__,
+    )
+    feature = SimpleNamespace(
+        GetDefinition=lambda: SimpleNamespace(LockRotation=locked),
+    )
+    a.GetMates = b.GetMates = lambda: [mate]
+    adjacency, ground = build_mate_graph(
+        SimpleNamespace(GetComponents=lambda _: [a, b]),
+        [SimpleNamespace(name=name) for name in ("a", "b")],
+    )
+    graph = to_graph_state([], adjacency, ground, "test", "t.SLDASM")
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    edge, = GraphState.load(str(path)).edges
+    assert [m.model_dump().get("lock_rotation") for m in edge.mates] == [locked] * 2
+
+
+def _graph(solving=None, locked=None):
+    data = make_graph().model_dump()
+    if solving:
+        data["components"][1]["solving"] = solving
+    if locked is not None:
+        sub, = data["subassemblies"].values()
+        for mate in sub["edges"][0]["mates"]:
+            if mate["type"] == "CONCENTRIC":
+                mate["lock_rotation"] = locked
+    return GraphState.model_validate(data)
+
+
+@pytest.mark.parametrize(("solving", "locked", "movable"), [
+    ("rigid", None, False), ("flexible", None, True), ("flexible", True, False),
+    ("flexible", False, True), (None, None, True),
+])
+def test_native_and_variant_auto(solving, locked, movable):
+    graph = _graph(solving, locked)
+    model = build_model(graph, config={"base": "plate-1"})
+    assert any(j.jtype == "revolute" for j in model.joints) is movable
+    assert any(c.name == "servo-1/horn-1" for c in model.components) is movable
+
+    model, _ = build_variant(graph, {
+        "base": "plate-1", "variants": {"v": {"default": "auto"}},
+    }, "v")
+    assert any(j.jtype == "revolute" for j in model.joints) is movable
+    assert bool(model.lumped_links) is not movable
+
+
+@pytest.mark.parametrize(("solving", "locked"), [("rigid", None), ("flexible", True)])
+def test_explicit_expansion_keeps_internal_joint_fixed(solving, locked):
+    graph = _graph(solving, locked)
+    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"]})
+    assert any(c.name == "servo-1/horn-1" for c in model.components)
+    joint, = [j for j in model.joints if j.child == "servo_1__horn_1"]
+    assert joint.jtype == "fixed"
+
+
+def test_auto_uses_each_nested_occurrences_solving_mode():
+    graph = make_graph()
+    plate, servo = graph.components
+    wrapper_path = "wrapper.SLDASM"
+    graph.subassemblies[wrapper_path] = SubGraph(
+        components=[servo], edges=[], ground=[servo.name],
+    )
+    graph.components = [plate,
+                        _comp("wrapper-1", "wrapper_1", sub=True, path=wrapper_path),
+                        _comp("wrapper-2", "wrapper_2", sub=True, path=wrapper_path)]
+    graph.edges = []
+    graph.deep_solving = {
+        "wrapper-1/servo-1": "rigid",
+        "wrapper-2/servo-1": "flexible",
+    }
+    model = build_model(graph, config={"base": "plate-1"})
+    assert {c.name for c in model.components} == {
+        "plate-1", "wrapper-1", "wrapper-2/servo-1/case-1", "wrapper-2/servo-1/horn-1",
+    }
+    assert [j.child for j in model.joints if j.jtype == "revolute"] == [
+        "wrapper_2__servo_1__horn_1",
+    ]
+
+
+def test_expanded_rigid_unit_can_rotate_at_its_external_mate():
+    graph = _graph(solving="rigid")
+    graph.edges = [_edge("plate-1", "servo-1", dup(conc(O, Z), coinc_planes(O, Z)),
+                         owners_of={0: "plate-1", 1: "servo-1/case-1"})]
+    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"]})
+    assert {j.child: j.jtype for j in model.joints} == {
+        "servo_1__case_1": "revolute", "servo_1__horn_1": "fixed",
+    }
+
+
+def test_legacy_urdf_matches_main_bytes(tmp_path):
+    legacy_json = make_graph().model_dump_json(exclude_none=True, exclude={"deep_solving"})
+    graph = GraphState.model_validate_json(legacy_json)
+    model = build_model(graph, config={"base": "plate-1"})
+    path = tmp_path / "legacy.urdf"
+    write_urdf(model, str(path))
+    # The writer uses native line endings. The baseline from origin/main
+    # ae081ae2be2ed101033c2f399b90f41ba80ef6c2 uses LF.
+    urdf = path.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(urdf).hexdigest() == (
+        "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
+    )

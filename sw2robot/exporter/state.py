@@ -78,11 +78,15 @@ _DECLARED_JOINT_RULES = {
 }
 
 
+SolvingMode = Literal["rigid", "flexible"]
+
+
 class ComponentState(BaseModel):
     name: str                       # SolidWorks Name2 (e.g. "linkB-2")
     link_name: str                  # URDF-safe
     part_path: str | None = None
     is_subassembly: bool = False
+    solving: SolvingMode | None = None
     # 16 floats, row-major 4x4 (local->world)
     world: Annotated[list[float], Field(min_length=16, max_length=16)]
     fixed: bool = False
@@ -185,6 +189,7 @@ class MateGeo(BaseModel):
     # lets a build-time sub-assembly expansion re-attach the mate to the
     # correct CHILD instead of the collapsed instance
     owners: list[str] = []
+    lock_rotation: bool | None = None
 
 
 class MateEdge(BaseModel):
@@ -390,6 +395,8 @@ class GraphState(BaseModel):
     deep_worlds: dict[str, list[float]] = {}
     # Full nested Name2 -> component-level RGBA, or None for no override.
     deep_colors: dict[str, list[float] | None] = {}
+    # Nested Name2 -> solving mode as observed in the root assembly.
+    deep_solving: dict[str, SolvingMode] = {}
     # full nested Name2 of components that are HIDDEN in the assembly --
     # SolidWorks renders (and exports) without them, so the build drops them
     hidden: list[str] = []
