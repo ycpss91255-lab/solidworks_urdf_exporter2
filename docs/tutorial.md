@@ -405,6 +405,6 @@ retain their value unless the world link is cleared.
 Use a `ref` from GET for an authored frame. Set `world_link` to `true` to
 create a world link at the CAD assembly origin, or to `null` or `false` to
 remove both keys and restore the model origin. A custom name requires a world
-link. Set `world_link_name` to
-`null` to use the exporter's default link name. Invalid settings return HTTP
+link. Set `world_link_name` to `null` to use the exporter's default link name.
+Invalid settings return HTTP
 400 with an `error` string and leave the config unchanged.

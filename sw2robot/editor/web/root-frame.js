@@ -22,7 +22,7 @@ let cadRequest = 0;
 let cadSaving = false;
 
 export function renderCadRoot() {
-  cadControls.hidden = !cadRoot || (!cadRoot.groups.length && !cadRoot.world_link);
+  cadControls.hidden = !cadRoot;
   if (cadControls.hidden) { return; }
   const option = (ref, name) => new Option(name, JSON.stringify(ref));
   const selected = cadRoot.world_link || null;

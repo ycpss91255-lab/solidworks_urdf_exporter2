@@ -65,7 +65,11 @@ try {
   assert.equal(await page.$eval(picker, select => select.options[0].text), '模型原点');
   await save(() => page.select(picker, 'null'));
   assert.equal(await urdf(), initial);
-  console.log('PASS: grouped frame selection, origin highlight, naming, reopen, localization and default restore');
+  await save(() => page.select(picker, 'true'));
+  assert.match(await urdf(), /<link name="world"/);
+  await save(() => page.select(picker, 'null'));
+  assert.equal(await urdf(), initial);
+  console.log('PASS: grouped frame selection, origin highlight, naming, reopen, localization, assembly origin and default restore');
 } finally {
   await browser.close();
 }
