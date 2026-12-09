@@ -434,6 +434,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
                     ja: 'リンクごとの質量・密度を編集。SW既定の質量を警告' },
     'ui.masslist': { en: '⚖ mass', ja: '⚖ 質量' },
     // joint rows / tree
+    'row.referenceAxis': { en: a => `CAD reference axis: ${a.name}`,
+                           ja: a => `CAD 参照軸：${a.name}` },
     'row.jnameTitle': { en: a => `joint: ${a.name}\n${a.parent} → ${a.child}`,
                         ja: a => `関節: ${a.name}\n${a.parent} → ${a.child}` },
     'row.eyeTitle': { en: 'show/hide this link', ja: 'このリンクを表示/非表示' },

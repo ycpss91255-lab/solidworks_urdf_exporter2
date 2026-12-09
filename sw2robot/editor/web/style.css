@@ -53,6 +53,14 @@
   urdf-manipulator { position: absolute; inset: 0; display: block;
     /* renderer is alpha:0, so this IS the 3D background (SolidWorks-ish) */
     background: linear-gradient(#f2f4f7 0%, #d6dade 70%, #b9bec6 100%); }
+  .cad-marker-label {
+    position: absolute; transform: translate(8px, calc(-100% - 5px));
+    pointer-events: none; z-index: 1; padding: 3px 6px; border-radius: 4px;
+    background: #532152; color: white; font-size: var(--text-tick);
+    white-space: nowrap; max-width: 40%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .cad-marker-label.cad-axis { background: #674007; }
+  .cad-axis-source { color: #e7be81; font-size: var(--text-tick); overflow-wrap: anywhere; }
   /* the view toolbar WRAPS onto more rows when the viewer is narrow or the
      labels are long (Japanese/Chinese), instead of squeezing every button
      until its label breaks one character per line.  Whatever hangs below the

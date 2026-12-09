@@ -1,6 +1,7 @@
 import { originOn, setAxesVisible } from './axis-markers.js';
 import { markHelper } from './bootstrap.js';
 import { boxSelected } from './box-select.js';
+import { cadMetadata } from './cad-metadata.js';
 import { robotBox } from './camera-reroot.js';
 import { originBtn, tfBtn, viewer } from './dom.js';
 import { _colorTint } from './link-look.js';
@@ -57,7 +58,19 @@ let portPickTargets = [];           // the clickable spheres (raycast to remove)
 const portSphereMat = new THREE.MeshBasicMaterial({
   color: 0xff3df0, depthTest: false, transparent: true, opacity: 0.9 });
 
+function frameMarker(len, r, radius) {
+  const group = new THREE.Group();
+  group.add(makeTriad(len, r));
+  const sphere = new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 12), portSphereMat);
+  sphere.renderOrder = 999;
+  markHelper(sphere);
+  markHelper(group);
+  group.add(sphere);
+  return { group, sphere };
+}
+
 export function clearPortMarkers() {
+  clearCadLabels();
   portNodes.forEach(o => o.removeFromParent());
   portNodes = [];
   portPickTargets = [];
@@ -71,19 +84,11 @@ export function addPortMarkers(robot) {
   const len = Math.max(diag * 0.1, 0.02);
   const r = Math.max(diag * 0.0035, 0.0008);
   for (const [name, link] of Object.entries(robot.links)) {
-    if (!/^dummy_link/.test(name)) { continue; }    // robot-compiler port
-    const g = new THREE.Group();
-    g.add(makeTriad(len, r));       // RGB axes: +Z (blue) = outgoing connector
-    const sphere = new THREE.Mesh(
-      new THREE.SphereGeometry(Math.max(diag * 0.012, 0.003), 16, 12),
-      portSphereMat);
-    sphere.renderOrder = 999;
+    if (!/^dummy_link/.test(name)) { continue; }
+    const { group, sphere } = frameMarker(len, r, Math.max(diag * 0.012, 0.003));
     sphere.userData.portName = name;
-    markHelper(sphere);             // ignored by link raycast / pose-drag
-    g.add(sphere);
-    markHelper(g);
-    link.add(g);
-    portNodes.push(g);
+    link.add(group);
+    portNodes.push(group);
     portPickTargets.push(sphere);
   }
   if (portPickTargets.length) { viewer.redraw(); }
@@ -112,10 +117,43 @@ export function pickPort(ev) {
 // meshes dimmed (rviz-style) so the frame tree is point-at-able ------------
 export function tfOn() { return tfBtn.classList.contains('active'); }
 const dimmedMats = new Map();   // material -> original {transparent,opacity}
+const cadLabels = [];
+let labelFrame = 0;
+
+function addCadLabel(node, point, name, kind) {
+  const element = document.createElement('span');
+  element.className = 'cad-marker-label ' + kind;
+  element.textContent = name;
+  element.hidden = true;
+  viewer.append(element);
+  cadLabels.push({ node, point, element });
+}
+
+function positionCadLabels() {
+  if (!viewer.robot) { return; }
+  const projected = new THREE.Vector3();
+  const width = viewer.clientWidth, height = viewer.clientHeight;
+  viewer.robot.updateMatrixWorld(true);
+  for (const { node, point, element } of cadLabels) {
+    projected.copy(point).applyMatrix4(node.matrixWorld).project(viewer.camera);
+    element.hidden = Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1
+      || Math.abs(projected.z) > 1 || !node.visible;
+    element.style.left = ((projected.x + 1) * width / 2) + 'px';
+    element.style.top = ((1 - projected.y) * height / 2) + 'px';
+  }
+  labelFrame = requestAnimationFrame(positionCadLabels);
+}
+
+function clearCadLabels() {
+  cancelAnimationFrame(labelFrame);
+  labelFrame = 0;
+  cadLabels.splice(0).forEach(({ element }) => element.remove());
+}
 
 function buildTF(robot) {
   viewState.tfNodes.forEach(o => o.removeFromParent());
   viewState.tfNodes = [];
+  clearCadLabels();
   const box = robotBox();
   const diag = box ? box.getSize(new THREE.Vector3()).length() : 0.3;
   const len = Math.max(diag * 0.045, 0.012);
@@ -129,9 +167,43 @@ function buildTF(robot) {
   for (const [name, link] of Object.entries(robot.links)) {
     // the ROOT frame is the origin of the whole TF tree: draw it 2.5x
     const big = name === rootName;
-    const t = makeTriad(len * (big ? 2.5 : 1), r * (big ? 2 : 1));
+    const [label] = cadMetadata(link.urdfNode, 'cad-frame');
+    let t;
+    if (typeof label === 'string') {
+      if (/^dummy_link/.test(name)) {
+        addCadLabel(link, new THREE.Vector3(), label, 'cad-frame');
+        continue;
+      }
+      t = frameMarker(Math.max(diag * 0.1, 0.02), Math.max(diag * 0.0035, 0.0008),
+                      Math.max(diag * 0.012, 0.003)).group;
+      addCadLabel(t, new THREE.Vector3(), label, 'cad-frame');
+    } else {
+      t = makeTriad(len * (big ? 2.5 : 1), r * (big ? 2 : 1));
+    }
     link.add(t);
     viewState.tfNodes.push(t);
+  }
+  const root = robot.links[rootName]?.urdfNode?.parentNode;
+  const axisMat = new THREE.LineBasicMaterial({ color: 0x874900, depthTest: false });
+  for (const axis of cadMetadata(root, 'cad-axis')) {
+    if (!Array.isArray(axis) || axis.length !== 4) { continue; }
+    const [linkName, label, point, direction] = axis;
+    if (typeof linkName !== 'string' || !Object.hasOwn(robot.links, linkName)
+        || typeof label !== 'string' || ![point, direction].every(v =>
+          Array.isArray(v) && v.length === 3 && v.every(Number.isFinite))) { continue; }
+    const center = new THREE.Vector3(...point);
+    const offset = new THREE.Vector3(...direction);
+    if (!offset.lengthSq()) { continue; }
+    offset.setLength(Math.max(diag * 0.18, 0.02));
+    const end = center.clone().add(offset);
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([
+      center.clone().sub(offset), end,
+    ]), axisMat);
+    line.renderOrder = 999;
+    markHelper(line);
+    robot.links[linkName].add(line);
+    viewState.tfNodes.push(line);
+    addCadLabel(line, end, label, 'cad-axis');
   }
   // parent -> child connectors WITH direction (cone at the child end),
   // so the tree visibly flows outward from the root
@@ -179,7 +251,10 @@ export function undimAll() {
 export function setTF(on) {
   if (on && !viewState.tfNodes.length && viewer.robot) { buildTF(viewer.robot); }
   viewState.tfNodes.forEach(o => { o.visible = on; });
+  cancelAnimationFrame(labelFrame);
+  labelFrame = 0;
   if (on) {
+    if (cadLabels.length) { labelFrame = requestAnimationFrame(positionCadLabels); }
     viewer.robot?.traverse(c => {
       if (c.isMesh && !c.userData.sw2robotMarker && c.material
           && !dimmedMats.has(c.material)) {
@@ -190,6 +265,7 @@ export function setTF(on) {
       }
     });
   } else {
+    cadLabels.forEach(({ element }) => { element.hidden = true; });
     undimAll();
   }
   viewer.redraw();
