@@ -114,6 +114,84 @@ def _link(root, name):
     return next(l for l in root.findall("link") if l.get("name") == name)
 
 
+def test_cad_motion_override_api(server):
+    import yaml
+    from test_classify_geo import O, Z, coinc_planes, conc, dup
+    from test_expand import _edge
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import GraphState
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    # Give the fingertip hinge a synthetic concentric mate in the disposable
+    # package so the HTTP round trip also exercises actual motion inference.
+    graph_path = pkg / "graph.json"
+    graph = GraphState.load(str(graph_path))
+    for index, edge in enumerate(graph.edges):
+        if {edge.a, edge.b} == {"fingertip_back-1", "fingertip_front-2"}:
+            graph.edges[index] = _edge(edge.a, edge.b, dup(conc(O, Z), coinc_planes(O, Z)))
+            break
+    graph.save(str(graph_path))
+    cfg_path = pkg / "fingertip.joints.yaml"
+    cfg = yaml.safe_load(_joints_yaml(pkg))
+    del cfg["joints"]
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
+    build(str(pkg), config_path=str(cfg_path))
+    urdf = _get_json(base, "/api/info")["urdf"]
+    before = _get(base, urdf)
+    assert _joint(ET.fromstring(before), REV_JOINT).get("type") == "revolute"
+    rows = _get_json(base, path)["lock_rotation"]
+    row = next(r for r in rows if {r["a"], r["b"]} ==
+               {"fingertip_back-1", "fingertip_front-2"})
+    key = row["key"]
+    assert row["source"] == "cad"
+    edit = {"kind": "lock_rotation", "key": key}
+    assert _post(base, path, {**edit, "value": "true"})[0] == 400
+    assert _post(base, path, {**edit, "key": "invalid", "value": True})[0] == 400
+    assert _post(base, path, {**edit, "value": True})[0] == 200
+    saved = yaml.safe_load(_joints_yaml(pkg))
+    assert saved["lock_rotation"][key] is True
+    row = next(r for r in _get_json(base, path)["lock_rotation"] if r["key"] == key)
+    assert row["source"] == "override" and row["effective"] is True
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
+    assert _post(base, path, {**edit, "value": None})[0] == 200
+    assert "lock_rotation" not in yaml.safe_load(_joints_yaml(pkg))
+    assert _get(base, urdf) == before
+
+
+def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch):
+    from sw2robot.exporter import export
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    cfg_path = pkg / "fingertip.joints.yaml"
+    build = export.build
+    build(str(pkg), config_path=str(cfg_path))
+    urdf = _get_json(base, "/api/info")["urdf"]
+    before_urdf = _get(base, urdf)
+    before_config = cfg_path.read_bytes()
+    before_history = _get_json(base, "/api/history")
+    row = _get_json(base, path)["lock_rotation"][0]
+    attempts = []
+
+    def fail_once(*args, **kwargs):
+        attempts.append(cfg_path.read_bytes())
+        if len(attempts) == 1:
+            raise RuntimeError("test rebuild error")
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(export, "build", fail_once)
+    code, result = _post(base, path, {
+        "kind": "lock_rotation", "key": row["key"], "value": True,
+    })
+    assert code == 400 and "test rebuild error" in result["error"]
+    assert len(attempts) == 2 and attempts[0] != attempts[1] == before_config
+    assert cfg_path.read_bytes() == before_config
+    assert _get(base, urdf) == before_urdf
+    assert _get_json(base, "/api/history") == before_history
+
+
 # --------------------------------------------------------------- set_mass_only
 def test_set_mass_only_drops_geometry_in_working_urdf(server):
     """Toggling mass-only on a fixed child strips its visual/collision from the

@@ -221,7 +221,7 @@ jobs:
           python -m sw2robot.exporter.build "$RUNNER_TEMP/jefy" \
             --config "$RUNNER_TEMP/jefy/jefy.joints.yaml"
           nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/jefy" \
-            --port 8093 > server-jefy.log 2>&1 &
+            --port 8093 --no-browser > server-jefy.log 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://localhost:8093/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
@@ -230,7 +230,7 @@ jobs:
           done
           echo "server did not come up"; cat server-jefy.log; exit 1
 
-      - name: Run the option-label and sub-assembly view e2e
+      - name: Run the option-label, sub-assembly and CAD motion e2e
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
@@ -238,6 +238,7 @@ jobs:
         run: |
           node verify_option_labels.mjs http://localhost:8093
           node verify_subassembly_ui.mjs http://localhost:8093
+          node verify_cad_motion.mjs http://localhost:8093
 
       - name: Server log (on failure)
         if: failure()
@@ -368,6 +369,14 @@ jobs:
           cp "$ros_source/urdf/07-physics.urdf" "$ros_fixture/urdf/"
           cp -a "$ros_source/package.xml" "$ros_source/meshes" "$ros_fixture/"
           run_joint_endpoints "$ros_fixture" 8092 '' ros
+
+      - name: Verify the CAD root-frame picker
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+        run: |
+          E2E_PORT=8094 sh tests/e2e/verify_root_cad_frame.sh
+          E2E_PORT=8095 E2E_ROOT_WITHOUT_FRAMES=1 sh tests/e2e/verify_root_cad_frame.sh
 
       - name: Server log (on failure)
         if: failure()
