@@ -182,7 +182,9 @@ def test_primitives_replace_or_add(pkg):
     # replace: no mesh, the cylinder + the capsule as cylinder + 2 spheres
     assert [next(iter(c.find("geometry"))).tag for c in cols] == [
         "cylinder", "cylinder", "sphere", "sphere"]
-    assert [c.get("name") for c in cols] == ["arc_0", "grip", "grip", "grip"]
+    names = [c.get("name") for c in cols]
+    assert len(set(names)) == len(cols)
+    assert names == ["arc_0", "grip_cyl", "grip_s0", "grip_s1"]
     assert cols[0].find("origin").get("xyz") == "0 0.01 0"
     assert cols[0].find("geometry/cylinder").attrib == {"radius": "0.005",
                                                         "length": "0.02"}
