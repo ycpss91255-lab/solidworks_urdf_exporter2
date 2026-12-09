@@ -573,3 +573,135 @@ packages:
         _assert_joint_origin(expanded, joint)
         for end in ("parent", "child"):
             assert expanded.find(end).get("link") == renamed(joint.find(end).get("link"))
+
+
+def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import MateEdge
+
+    graph = _graph(_parent_payload())
+    graph.subassemblies[CART].edges = [
+        MateEdge(a="chassis-1", b="wheel-1", types=["COINCIDENT", "CONCENTRIC"]),
+    ]
+    _ros2_package(tmp_path, graph)
+    prefix = tmp_path / "install"
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(prefix))
+    packages = {"carts-1": "child_description"}
+
+    def export_parent():
+        caplog.clear()
+        return dict(build_ros_description(tmp_path, "line", ros_version=2, packages=packages))
+
+    assert "child_description" in export_parent()["line_description/package.xml"].decode()
+    assert "child_description" in caplog.text and "not installed" in caplog.text
+
+    marker = prefix / "share/ament_index/resource_index/packages/child_description"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    child = prefix / "share/child_description"
+    (child / "urdf").mkdir(parents=True)
+    export_parent()
+    assert "xacro entry point is missing" in caplog.text
+    (child / "urdf/child_description.module.xacro").touch()
+    export_parent()
+    assert "revision metadata" in caplog.text
+    assert "re-export the child with --package-revision" in caplog.text
+
+    source = tmp_path / "child"
+    (source / "urdf").mkdir(parents=True)
+    (source / "urdf/child.urdf").write_text(
+        '<robot name="child"><link name="base_link"/></robot>', encoding="utf-8")
+    sub = graph.subassemblies[CART]
+    GraphState(robot_name="child", source_assembly=CART, **sub.model_dump()).save(
+        source / "graph.json")
+    files = dict(build_ros_description(source, "child", ros_version=2, package_revision=True))
+    edge = sub.edges[0]
+    edge.a, edge.b = edge.b, edge.a
+    edge.types.reverse()
+    graph.save(tmp_path / "graph.json")
+    (child / "urdf/sw2robot_revision.json").write_bytes(
+        files["child_description/urdf/sw2robot_revision.json"])
+    export_parent()
+    assert "child_description" not in caplog.text
+
+    sub.components[0].sw_mass = 2.7
+    graph.save(tmp_path / "graph.json")
+    export_parent()
+    assert "carts-1" in caplog.text and "does not match" in caplog.text
+
+
+def test_package_mapping_and_loop_closures(tmp_path):
+    import yaml
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    _ros2_package(tmp_path, _graph(_parent_payload()))
+    closures = {
+        "closures": [{"link_a": "carts_2__cart_base", "link_b": "carts_2__wheel",
+                      "p_a": [0, 0, 0], "p_b": [0, 0, 0]}],
+        "independent": ["carts_2__wheel_joint"],
+        "dependent": [],
+    }
+    packages = {"carts-1": "installed_description"}
+    files = dict(build_ros_description(tmp_path, "line", ros_version=2,
+                                       packages=packages, loop_closures=closures))
+    launch = files["line_description/launch/display.launch.py"].decode()
+    compile(launch, "display.launch.py", "exec")
+    assert "xacro.process_file" in launch and "loop_closure_relay.py" in launch
+    assert yaml.safe_load(files["line_description/config/loop_closures.yaml"]) == closures
+
+    with pytest.raises(ValueError, match=r"loop_closures.*carts_2__wheel"):
+        build_ros_description(tmp_path, "line", ros_version=2,
+                              packages={"carts-2": "installed_description"},
+                              loop_closures=closures)
+
+
+def test_ros2_revision_metadata_is_opt_in(tmp_path):
+    from sw2robot.exporter.ros_export import (
+        build_ros_description,
+        write_ros_description_package,
+    )
+
+    defaults = _ros2_package(tmp_path, _graph(_parent_payload()))
+    pkg = "line_description"
+    # Exact output inventory from fork main at 3eb69df for this fixture.
+    assert defaults.keys() == {
+        f"{pkg}/CMakeLists.txt",
+        f"{pkg}/package.xml",
+        f"{pkg}/config/ros2_controllers.yaml",
+        f"{pkg}/config/ros_gz_bridge.yaml",
+        f"{pkg}/launch/control.launch.py",
+        f"{pkg}/launch/display.launch.py",
+        f"{pkg}/launch/gz_sim.launch.py",
+        f"{pkg}/rviz/{pkg}.rviz",
+        f"{pkg}/urdf/{pkg}.module.xacro",
+        f"{pkg}/urdf/{pkg}.ros2_control.xacro",
+        f"{pkg}/urdf/{pkg}.urdf",
+        f"{pkg}/urdf/{pkg}.urdf.xacro",
+        f"{pkg}/urdf/{pkg}_control.urdf.xacro",
+        f"{pkg}/urdf/cart_module.urdf.xacro",
+    }
+    config = tmp_path / "line.joints.yaml"
+    config.write_text("package_revision: false\n", encoding="utf-8")
+    assert dict(build_ros_description(tmp_path, "line", ros_version=2)) == defaults
+
+    metadata = f"{pkg}/urdf/sw2robot_revision.json"
+    from_option = dict(build_ros_description(tmp_path, "line", ros_version=2,
+                                              package_revision=True))
+    revision = from_option.pop(metadata)
+    assert revision and from_option == defaults
+    config.write_text("package_revision: true\n", encoding="utf-8")
+    from_yaml = dict(build_ros_description(tmp_path, "line", ros_version=2))
+    assert from_yaml.pop(metadata) == revision
+    assert from_yaml == defaults
+    assert dict(build_ros_description(tmp_path, "line", ros_version=2,
+                                      package_revision=False)) == defaults
+
+    output = tmp_path / "export"
+    write_ros_description_package(tmp_path, "line", output, ros_version=2)
+    assert (output / metadata).read_bytes() == revision
+    write_ros_description_package(tmp_path, "line", output, ros_version=2,
+                                  package_revision=False)
+    assert not (output / metadata).exists()
+    assert {path.relative_to(output).as_posix(): path.read_bytes()
+            for path in output.rglob("*") if path.is_file()} == defaults

@@ -11,6 +11,7 @@ import yaml
 from lxml import etree
 
 from .model import _subassembly_instances, safe_name
+from .package_revision import diagnose_package_revision
 from .state import GraphState
 from .subassembly_xacro import _PREFIX, _XACRO, _joint_link
 from .sw2urdf_import.nested import instance_prefix
@@ -26,14 +27,14 @@ class PackageMount:
     references: dict[str, str]
 
 
-def package_mapping(pkg_dir, robot_name):
+def read_package_config(pkg_dir, robot_name):
     path = Path(pkg_dir, f"{robot_name}.joints.yaml")
     if path.is_file():
         with path.open(encoding="utf-8-sig") as stream:
             config = yaml.safe_load(stream)
         if isinstance(config, dict):
-            return config.get("packages")
-    return None
+            return config
+    return {}
 
 
 def extract_package_mounts(root, pkg_dir, parent_package, packages):
@@ -43,7 +44,7 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
     if not packages:
         return []
     graph = GraphState.load(Path(pkg_dir, "graph.json"))
-    instances = {name for matches in _subassembly_instances(graph).values()
+    instances = {name: path for path, matches in _subassembly_instances(graph).items()
                  for name, _ in matches}
     mounts = []
     prefixes = set()
@@ -94,9 +95,24 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
         for name in members:
             links[name].clear()
             links[name].set("name", name)
+        diagnose_package_revision(graph, instances[instance], instance, package)
         mounts.append(PackageMount(package, prefix, attachment.get("name"),
                                    members, set(internal_joints), references))
     return mounts
+
+
+def check_package_loop_closures(closures, mounts):
+    """Parent runtime IK can only solve constraints on parent-owned geometry."""
+    if not closures or not closures.get("closures"):
+        return
+    referenced = set(closures.get("independent", ())) | set(closures.get("dependent", ()))
+    for closure in closures["closures"]:
+        referenced.update((closure.get("link_a"), closure.get("link_b")))
+    imported = set().union(*(mount.links | mount.joints | {mount.boundary} for mount in mounts))
+    conflicts = sorted(referenced & imported)
+    if conflicts:
+        names = ", ".join(conflicts)
+        raise ValueError(f"loop_closures: parent constraints reference imported links or joints: {names}")
 
 
 def compose_package_mounts(xacro_root, mounts):
