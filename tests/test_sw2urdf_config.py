@@ -1065,3 +1065,42 @@ def test_pose_check_accepts_renamed_links_with_a_folded_member_and_port(tmp_path
     assert {link.get("name") for link in root.findall("link")} == {
         "base_link", "renamed_hip", "sensor_mount", "Origin_global"}
     assert "WARN: link pose" not in capsys.readouterr().out
+
+
+def test_explicit_frame_axis_mapping_uses_scoped_authored_root(capsys):
+    graph = _two_segment_arm()
+    graph.sw2urdf_marker = None
+    graph.components[0].part_path = "base.SLDPRT"
+    root = _coord("base_link", [0.01, 0.0, 0.0])
+    graph.part_coordinate_systems = {"base.SLDPRT": [root]}
+    del graph.coordinate_systems[0]
+    graph.coordinate_systems[0].name = "mount_link"
+    graph.coordinate_systems[1].name = "sensing_link"
+    graph.reference_axes[0].name = "axis"
+    graph.reference_axes[1].name = "secondary"
+    mapping = {
+        "root": {"component": "base-1", "frame": "base_link <base-1>"},
+        "joints": {
+            "shoulder": {"child": "segment-1", "frame": "mount_link", "axis": "axis"},
+            "elbow": {"child": "segment-2", "frame": "sensing_link", "axis": "secondary"},
+        },
+    }
+    model = build_model(graph, config={"sw2urdf_mapping": mapping, "up_axis": "z"})
+    joints = {joint.name: joint for joint in model.joints}
+    assert joints["shoulder"].child == "segment_1"
+    assert joints["elbow"].parent == "segment_1"
+    assert joints["elbow"].child == "segment_2"
+    assert joints["shoulder"].xyz == pytest.approx([-0.01, 0.0, 0.1])
+    assert "authored base frame 'base_link <base-1>'" in capsys.readouterr().out
+
+
+def test_explicit_frame_axis_mapping_reports_unknown_frame():
+    graph = _two_segment_arm()
+    with pytest.raises(ValueError, match="sw2urdf_mapping.*missing_frame"):
+        build_model(graph, config={"sw2urdf_mapping": {
+            "root": {"component": "base-1", "frame": "missing_frame"},
+            "joints": {
+                "shoulder": {"child": "segment-1", "frame": "Origin_prox_joint",
+                             "axis": "Axis_prox_joint"},
+            },
+        }})
