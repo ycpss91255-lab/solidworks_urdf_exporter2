@@ -4,6 +4,7 @@ import {
 import { buildGrid, fitView } from './batch-look.js';
 import { clearBoxSelection } from './box-select.js';
 import { setView } from './camera-reroot.js';
+import { resetFrameLinkPicker } from './frame-link-picker.js';
 import {
   apply3dxmlVisualColors, hideLoadbar, meshStats, refreshCompMeta, showLoadbar,
 } from './capture-progress.js';
@@ -250,6 +251,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
   // fresh package -> drop the old actions/camera so they can't replay onto it
   if (!keepPose) { _resetSessionLogs(); }
+  if (!keepPose) { resetFrameLinkPicker(drop ? null : info); }
   if (!keepPose && !previewOnly) { document.getElementById('cadmotionpanel')?.remove(); }
   // a fresh package must not inherit another robot's collision overlay (it
   // would be reattached by link name); only keepPose reloads reattach it

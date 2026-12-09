@@ -6,6 +6,17 @@
 // 装配体 assembly, 零部件 component) and ROS usage otherwise (连杆 link,
 // 关节 joint, 功能包 package).
 (window.SW2_I18N = window.SW2_I18N || {})['zh-CN'] = {
+  'frameLinks.title': 'CAD 坐标系连杆',
+  'frameLinks.search': '搜索坐标系或实例',
+  'frameLinks.none': '全不选',
+  'frameLinks.all': '全选',
+  'frameLinks.apply': '应用并重建',
+  'frameLinks.required': '必需',
+  'frameLinks.highlight': '高亮显示',
+  'frameLinks.loading': '正在加载 CAD 坐标系…',
+  'frameLinks.empty': '此模型没有可导出的 CAD 坐标系。',
+  'frameLinks.rebuilding': '正在重建…',
+  'frameLinks.saved': '已保存坐标系连杆。',
   'cadMotion.title': 'CAD 运动设置',
   'cadMotion.solving': '求解方式',
   'cadMotion.lock_rotation': '锁定旋转',

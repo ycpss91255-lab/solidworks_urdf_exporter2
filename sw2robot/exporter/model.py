@@ -996,6 +996,7 @@ class Port:
     # ``name`` when this is empty.
     joint_name: str = ""
     cad_frame: str | None = None
+    cad_owner: str | None = None
 
 
 @dataclass
@@ -1023,6 +1024,7 @@ class RobotModel:
     configured_components: set[str] = field(default_factory=set)
     # CAD reference lines expressed in the owning URDF link frame.
     reference_axes: list = field(default_factory=list)
+    authored_root_frame_name: str | None = None
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
@@ -1774,7 +1776,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         xyz, rpy = matrix_to_xyz_rpy(matrix_relative(anchors[link_owner],
                                                      world))
         out.append((by_name[link_owner].link_name, _frame_link_name(cs.name),
-                    list(xyz), list(rpy), cs.name))
+                    list(xyz), list(rpy), cs.name, owner))
     if skipped:
         print(f"      WARN: {len(skipped)} coordinate system(s) hang off a "
               f"component that is not in the model; skipped: "
@@ -1784,10 +1786,10 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     # its link, so every dummy_link keeps a name that says where it sits
     out.sort(key=lambda r: (r[0], r[1]))
     counts = {}
-    for _link, name, _xyz, _rpy, _label in out:
+    for _link, name, _xyz, _rpy, _label, _owner in out:
         counts[name] = counts.get(name, 0) + 1
     ports, used = [], set()
-    for link, name, xyz, rpy, label in out:
+    for link, name, xyz, rpy, label, owner in out:
         final = name if counts[name] == 1 else safe_name(f"{link}_{name}")
         stem, i = final, 1
         while final in used:
@@ -1795,7 +1797,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
             final = f"{stem}_{i}"
         used.add(final)
         ports.append(Port(name=final, parent_link=link, xyz=xyz, rpy=rpy,
-                          cad_frame=label))
+                          cad_frame=label, cad_owner=owner))
     return ports
 
 
@@ -7903,6 +7905,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        loop_closures=closures_out[0] if closures_out else None,
                        lumped_links=lumped, up_axis=up_axis, root_frame=root_frame,
                        authored_root=authored_name is not None,
+                       authored_root_frame_name=authored_name if base.name != frame_root else None,
                        configured_components=configured_components,
                        reference_axes=model_reference_axes(
                            graph, comps, joints, anchors, base))

@@ -6,6 +6,17 @@
 // package, visual, collision, mimic). Examples: 組合件 (assembly),
 // 次組合件 (sub-assembly), 連桿 (link), 關節 (joint), and 檔案 (file).
 (window.SW2_I18N = window.SW2_I18N || {})['zh-TW'] = {
+  'frameLinks.title': 'CAD 座標系連桿',
+  'frameLinks.search': '搜尋座標系或實例',
+  'frameLinks.none': '全不選',
+  'frameLinks.all': '全選',
+  'frameLinks.apply': '套用並重建',
+  'frameLinks.required': '必要',
+  'frameLinks.highlight': '醒目顯示',
+  'frameLinks.loading': '正在載入 CAD 座標系…',
+  'frameLinks.empty': '此模型沒有可匯出的 CAD 座標系。',
+  'frameLinks.rebuilding': '正在重建…',
+  'frameLinks.saved': '已儲存座標系連桿。',
   'cadMotion.title': 'CAD 運動設定',
   'cadMotion.solving': '求解方式',
   'cadMotion.lock_rotation': '鎖定旋轉',
