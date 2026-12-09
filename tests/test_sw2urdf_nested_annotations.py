@@ -575,6 +575,29 @@ packages:
             assert expanded.find(end).get("link") == renamed(joint.find(end).get("link"))
 
 
+def test_ros2_package_mount_preserves_parent_xacro_comment(tmp_path):
+    from lxml import etree
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    _ros2_package(tmp_path, _graph(_parent_payload()))
+    path = tmp_path / "urdf" / "line.urdf"
+    urdf = etree.parse(str(path))
+    comment = 'sw2robot-cad-axis: ["base_link", "reference", [0, 0, 0], [1, 0, 0]]'
+    urdf.getroot().insert(0, etree.Comment(comment))
+    urdf.write(str(path), encoding="utf-8", xml_declaration=True)
+
+    files = dict(build_ros_description(
+        tmp_path, "line", ros_version=2, packages={"carts-1": "installed_description"}))
+    parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
+    macro = parent.find("x:macro", _XACRO_NS)
+    assert [node.text.strip() for node in macro.xpath("comment()")] == [comment]
+    assert macro.find(
+        "x:sw2robot_import_installed_description.installed_description_module", _XACRO_NS
+    ) is not None
+    assert macro.find("link[@name='${prefix}carts_1__cart_base']") is None
+
+
 def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.state import MateEdge
