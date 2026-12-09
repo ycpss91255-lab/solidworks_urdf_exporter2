@@ -2018,7 +2018,8 @@ def _yaml_config(txt):
     return cfg
 
 
-_cad_frame_config_lock = threading.Lock()
+# These CAD settings replace blocks in the same file and rebuild the same URDF.
+_cad_config_lock = threading.Lock()
 _ROOT_CAD_FRAME_KEYS = ("world_link", "world_link_name")
 
 
@@ -3974,7 +3975,6 @@ def _remember_snapshot(pkg_dir, label, txt):
     h["redo"].clear()
 
 
-_cad_motion_lock = threading.Lock()
 
 
 # one extraction job at a time (SolidWorks is a singleton resource anyway)
@@ -4906,7 +4906,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
         from sw2robot.exporter.export import build
 
-        with _cad_frame_config_lock:
+        with _cad_config_lock:
             try:
                 graph, yml, txt = self._variant_inputs()
                 if not os.path.isfile(yml):
@@ -5145,7 +5145,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 if not isinstance(body, dict) or set(body) != {"kind", "key", "value"}:
                     raise ValueError("expected kind, key and value")
-            with _cad_motion_lock:
+            with _cad_config_lock:
                 cls = type(self)
                 pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
                 if not pkg_dir or not urdf_rel or not _cad_mode(pkg_dir):
@@ -5248,7 +5248,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not yml.is_file():
                     return self._send_json({"error": "joints.yaml not found"}, 400)
                 try:
-                    with _cad_frame_config_lock:
+                    with _cad_config_lock:
                         cfg = _yaml_config(yml.read_text(encoding="utf-8"))
                     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
                     return self._send_json(_root_cad_frame_payload(graph, cfg))
@@ -6462,7 +6462,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     body = json.loads(self.rfile.read(n) or b"{}")
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
-                with _cad_frame_config_lock:
+                with _cad_config_lock:
                     original = yml.read_bytes().decode("utf-8")
                     try:
                         graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
