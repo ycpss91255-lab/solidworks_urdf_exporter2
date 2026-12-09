@@ -21,12 +21,13 @@ const browser = await puppeteer.launch({
 const form = '.subasm-package-form';
 const field = name => `${form} [name="${name}"]`;
 const button = `${form} button[type="submit"]`;
+const robotReady = () => !!document.querySelector('urdf-manipulator')?.robot;
 
 try {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await waitForEditor(page, `${base}?lang=en`);
+  await waitForEditor(page, `${base}?lang=en`, robotReady);
   await page.click('#subassemblybtn');
   await page.waitForSelector(form, { timeout: 15000 }).catch(() => {
     assert.fail('CAD Sub-assemblies did not render the ROS 2 package import form');
@@ -63,7 +64,7 @@ try {
   console.log('PASS: mapped instance is marked Imported and shows its revision mismatch');
   if (screenshot) { await page.screenshot({ path: screenshot }); }
 
-  await waitForEditor(page, `${base}?lang=en`);
+  await waitForEditor(page, `${base}?lang=en`, robotReady);
   await page.click('#subassemblybtn');
   await page.waitForSelector(form);
   assert.equal(await page.$eval(field('package'), el => el.value), modulePackage);
