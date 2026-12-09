@@ -381,6 +381,7 @@ when multiple occurrences are links in the reconstructed tree. The explicit
 table takes precedence over built-in name and geometric reconstruction.
 Invalid mappings raise a configuration error. `sw2urdf_config: off` disables
 the table as well as automatic reconstruction.
+
 ## CAD frame links in the editor
 
 Open **CAD frame links** in a CAD package to search coordinate systems by name

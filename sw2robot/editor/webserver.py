@@ -2102,8 +2102,8 @@ def _frame_links_payload(graph, cfg):
                 if p.cad_owner is not None and current_emitted[p.name] in references}
     required.update(p.cad_frame for p in frames if emitted[p.name] in references)
     datums = [c.cad_frame for c in complete.components if c.cad_frame]
-    required.update(name for name in available
-                    if current.root_frame.startswith(f"authored base frame {name!r} "))
+    if current.authored_root_frame_name:
+        datums.append(current.authored_root_frame_name)
     if isinstance(cfg.get("world_link"), str):
         datums.append(cfg["world_link"])
     for datum in datums:
@@ -4858,6 +4858,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 payload = _frame_links_payload(graph, _yaml_config(txt))
                 if not save:
                     return self._send_json(payload)
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("expected Content-Type: application/json")
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n))
                 names = body.get("names") if isinstance(body, dict) else None
@@ -4885,7 +4887,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 with open_lf(yml, "w") as f:
                     f.write(txt)
-                return self._send_json({"error": f"rebuild failed: {e}"}, 500)
+                message = f"rebuild failed: {e}"
+                try:
+                    build(pkg, config_path=yml, check_geometry=False)
+                except Exception as restore_error:
+                    message += f"; could not regenerate the previous export: {restore_error}"
+                return self._send_json({"error": message}, 500)
             payload["names"] = sorted(names)
             return self._send_json(payload)
 

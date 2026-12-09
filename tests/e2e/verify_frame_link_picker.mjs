@@ -19,6 +19,12 @@ try {
   assert.ok(await page.$('#frame-link-picker'), 'the CAD frame link picker is available');
   await page.click('#frame-link-picker summary');
   await page.waitForSelector('[data-frame-name="MountA"]');
+  for (const [language, expected] of [
+    ['zh-TW', '套用並重建'], ['zh-CN', '应用并重建'], ['en', 'Apply and rebuild'],
+  ]) {
+    await page.evaluate(lang => window.setLang(lang), language);
+    assert.equal(await page.$eval('#frame-link-apply', button => button.textContent), expected);
+  }
   await page.click('#frame-link-all');
   assert.equal(await page.$$eval('#frame-link-rows input:checked', boxes => boxes.length), 3);
   await page.type('#frame-link-search', 'mountb');
@@ -65,4 +71,3 @@ try {
 } finally {
   await browser.close();
 }
-

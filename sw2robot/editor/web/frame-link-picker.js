@@ -93,7 +93,14 @@ function render() {
 }
 
 export function translateFrameLinkPicker() {
-  if (picker.open) render();
+  if (!picker.open) return;
+  render();
+  if (status.dataset.message) status.textContent = t(status.dataset.message);
+}
+
+function showStatus(message = '', error = '') {
+  status.dataset.message = message;
+  status.textContent = message ? t(message) : error;
 }
 
 async function request(options) {
@@ -108,7 +115,7 @@ export function resetFrameLinkPicker(info) {
   picker.hidden = info?.mode !== 'cad';
   picker.open = false;
   search.value = '';
-  status.textContent = '';
+  showStatus();
   data = null;
   busy = false;
   render();
@@ -116,21 +123,24 @@ export function resetFrameLinkPicker(info) {
 
 picker.addEventListener('toggle', async () => {
   clearPreview();
-  if (!picker.open || picker.hidden || busy || data) return;
-  const stamp = generation;
-  status.textContent = t('frameLinks.loading');
+  if (!picker.open || picker.hidden || busy) return;
+  const stamp = ++generation;
+  data = null;
+  render();
+  showStatus('frameLinks.loading');
   try {
     const result = await request();
-    if (stamp !== generation) return;
+    if (stamp !== generation || !picker.open) return;
     data = result;
     selected = new Set([...data.names, ...data.required]);
-    status.textContent = data.frames.length ? '' : t('frameLinks.empty');
+    showStatus(data.frames.length ? '' : 'frameLinks.empty');
     render();
   } catch (error) {
-    if (stamp === generation) status.textContent = error.message;
+    if (stamp === generation) showStatus('', error.message);
   }
 });
 
+viewer.addEventListener('urdf-processed', clearPreview);
 search.addEventListener('input', render);
 none.addEventListener('click', () => { selected = new Set(data.required); render(); });
 all.addEventListener('click', () => {
@@ -141,7 +151,7 @@ all.addEventListener('click', () => {
 apply.addEventListener('click', async () => {
   const stamp = generation;
   busy = true;
-  status.textContent = t('frameLinks.rebuilding');
+  showStatus('frameLinks.rebuilding');
   render();
   try {
     const result = await request({
@@ -151,10 +161,10 @@ apply.addEventListener('click', async () => {
     });
     if (stamp !== generation) return;
     data = result;
-    status.textContent = t('frameLinks.saved');
+    showStatus('frameLinks.saved');
     loadRobot(packageState.currentInfo, { keepPose: true });
   } catch (error) {
-    if (stamp === generation) status.textContent = error.message;
+    if (stamp === generation) showStatus('', error.message);
   } finally {
     if (stamp === generation) {
       busy = false;
