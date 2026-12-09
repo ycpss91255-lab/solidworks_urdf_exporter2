@@ -25,6 +25,8 @@ import os
 import sys
 from pathlib import Path
 
+from sw2robot._text_io import open_lf
+
 from . import jointcfg
 from .mesh import (
     _SAVE_OPTS,
@@ -235,8 +237,7 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None,
             "axes": [ax.model_dump() for ax in ((axes or {}).get(src) or [])],
         }
     try:
-        with open(os.path.join(pkg_dir, PART_FRAMES_CACHE), "w",
-                  encoding="utf-8") as f:
+        with open_lf(os.path.join(pkg_dir, PART_FRAMES_CACHE)) as f:
             json.dump({"version": PART_FRAMES_CACHE_VERSION, "parts": parts},
                       f, indent=1)
     except OSError as e:
@@ -836,7 +837,7 @@ def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
             up_axis = "y"
         editable = False
         print(f"      exported root frame: {mapping}")
-    with open(os.path.join(pkg_dir, ROOT_FRAME_FILE), "w", encoding="utf-8") as stream:
+    with open_lf(os.path.join(pkg_dir, ROOT_FRAME_FILE)) as stream:
         json.dump({"urdf": os.path.basename(urdf_path), "mapping": mapping,
                    "editable": editable, "up_axis": up_axis,
                    "base_component": model.base_link}, stream)
@@ -993,7 +994,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     closures = _loop_closures_cfg(model, joint_overrides)
     cside = os.path.join(pkg_dir, "loop_closures.yaml")
     if closures:
-        with open(cside, "w", encoding="utf-8") as f:
+        with open_lf(cside) as f:
             f.write("# Closed-loop closures for loop_closure_relay (runtime IK).\n")
             _yaml.safe_dump(closures, f, sort_keys=False, default_flow_style=None)
     elif os.path.exists(cside):
@@ -1006,7 +1007,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # (emitted) URDF link names, so they match the on-disk URDF directly.
     mside = os.path.join(pkg_dir, "mass_only.yaml")
     if mass_only_links:
-        with open(mside, "w", encoding="utf-8") as f:
+        with open_lf(mside) as f:
             f.write("# Mass-only links: weight kept, geometry dropped; folded "
                     "into their fixed parent on export.\n")
             _yaml.safe_dump(sorted(mass_only_links), f)
@@ -1019,7 +1020,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # sensor names its frame link (placed above).
     sside = os.path.join(pkg_dir, GZ_SENSORS_SIDECAR)
     if sensors_cfg:
-        with open(sside, "w", encoding="utf-8") as f:
+        with open_lf(sside) as f:
             f.write("# Gazebo sensors for the ROS 2 export (joint config "
                     "`gazebo_sensors:`).\n")
             _yaml.safe_dump(sensors_cfg, f, sort_keys=False)

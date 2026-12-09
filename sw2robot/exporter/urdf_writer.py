@@ -32,6 +32,8 @@ from skrobot.utils.inertia import (
     validate_inertia,
 )
 
+from sw2robot._text_io import open_lf
+
 from .collision import collision_xml_lines
 from .geometry import fmt_urdf_num, fmt_urdf_vec, matrix_to_xyz_rpy
 from .inertia import link_inertial
@@ -577,7 +579,7 @@ def write_urdf(model, urdf_path, **kwargs):
     emitted mass-only link names (see :func:`render_urdf`)."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
     text, mass_only_links = render_urdf(model, urdf_path, copy_renamed_meshes=True, **kwargs)
-    with open(urdf_path, "w", encoding="utf-8") as f:
+    with open_lf(urdf_path) as f:
         f.write(text)
     return mass_only_links
 
@@ -1302,7 +1304,7 @@ if __name__ == "__main__":
 
 
 def write_ros_package(model, pkg_dir, email="auto@example.com"):
-    with open(os.path.join(pkg_dir, "package.xml"), "w", encoding="utf-8") as f:
+    with open_lf(os.path.join(pkg_dir, "package.xml")) as f:
         f.write(PACKAGE_XML.format(name=model.name, email=email))
-    with open(os.path.join(pkg_dir, "CMakeLists.txt"), "w", encoding="utf-8") as f:
+    with open_lf(os.path.join(pkg_dir, "CMakeLists.txt")) as f:
         f.write(CMAKELISTS.format(name=model.name))

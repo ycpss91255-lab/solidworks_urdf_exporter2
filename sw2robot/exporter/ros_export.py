@@ -40,6 +40,8 @@ from skrobot.utils.convex_decomposition import (
     is_coacd_available,
 )
 
+from sw2robot._text_io import open_lf
+
 from . import pbr as _pbr
 from .actuators import read_actuators
 from .collision import (
@@ -502,7 +504,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         macro = "_" + macro
     fd, tmp = tempfile.mkstemp(suffix=".urdf")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with open_lf(fd) as f:
             f.write(urdf_text)
         root_link = find_root_link(tmp)
         xacro_root, _name = transform_urdf_to_macro(
@@ -1263,7 +1265,7 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None):
                 f.write(data)
             out.append(data)
             names.append(name)
-        with open(manifest, "w") as f:
+        with open_lf(manifest) as f:
             json.dump(names, f)
         return out
 
@@ -2795,6 +2797,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
 
 
 def _write_files(dest_dir, files):
+    # Templates and OBJ/MTL payloads are already encoded with LF. Write
+    # them and binary assets verbatim, just as the ZIP download does.
     root = os.path.abspath(dest_dir)
     for arc, data in files:
         dst = os.path.join(root, *arc.split("/"))
