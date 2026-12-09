@@ -102,6 +102,8 @@ import zlib
 from collections import Counter
 from dataclasses import asdict, dataclass
 
+from sw2robot._text_io import open_lf
+
 MARKER = b"\x14\x00\x06\x00\x08\x00"
 LOCAL = struct.Struct("<HHIIIHH")  # time, date, crc, csize, usize, nlen, xlen
 SUFFIXES = (".sldprt", ".sldasm", ".slddrw")
@@ -1257,7 +1259,7 @@ def _clean_command(args) -> int:
                 status = 1
                 continue
             os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
-            with open(target, "w", encoding="utf-8", newline="") as f:
+            with open_lf(target) as f:
                 f.write(text)
             if target != path and args.in_place:
                 os.remove(path)
