@@ -138,7 +138,8 @@ def test_cad_motion_override_api(server, ros2):
     cfg = yaml.safe_load(_joints_yaml(pkg))
     del cfg["joints"]
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
-    build(str(pkg), config_path=str(cfg_path), ros_pkg=ros2, ros_version=2)
+    build(str(pkg), config_path=str(cfg_path), ros_pkg=ros2, ros_version=2,
+          visual_format="obj", collision_format="glb", package_revision=True)
     ros_urdf = pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
     if ros2:
         assert _joint(ET.parse(ros_urdf).getroot(), REV_JOINT).get("type") == "revolute"
@@ -161,6 +162,25 @@ def test_cad_motion_override_api(server, ros2):
     assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
     if ros2:
         assert _joint(ET.parse(ros_urdf).getroot(), REV_JOINT).get("type") == "fixed"
+        status_path = "/api/ros2_package"
+        current = {"enabled": True, "up_to_date": True}
+        assert _get_json(base, "/api/info")["ros2_package"] == current
+        packaged = ET.parse(ros_urdf).getroot()
+        for tag, suffix in (("visual", ".obj"), ("collision", ".glb")):
+            meshes = [m.get("filename") for m in packaged.findall(f".//{tag}/geometry/mesh")]
+            assert meshes and all(path.endswith(suffix) for path in meshes)
+        revision = ros_urdf.with_name("sw2robot_revision.json")
+        assert revision.is_file()
+        expected = ros_urdf.read_bytes()
+        ros_urdf.unlink()
+        assert _get_json(base, status_path) == {"enabled": True, "up_to_date": False}
+        revision.unlink()
+        assert _post(base, status_path, {}) == (200, current)
+        assert ros_urdf.read_bytes() == expected
+        assert revision.is_file()
+    else:
+        assert _get_json(base, "/api/info")["ros2_package"]["enabled"] is False
+        assert _post(base, "/api/ros2_package", {})[0] == 409
     assert _post(base, path, {**edit, "value": None})[0] == 200
     assert "lock_rotation" not in yaml.safe_load(_joints_yaml(pkg))
     assert _get(base, urdf) == before

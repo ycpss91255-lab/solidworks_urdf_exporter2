@@ -4,6 +4,12 @@
   // paths) and are resolved server-side; we only translate UI chrome. --------
   const I18N = {
     'cadMotion.title': { en: 'CAD motion', ja: 'CAD の動作' },
+    'ros2Package.current': { en: 'ROS 2 package up to date', ja: 'ROS 2 パッケージは最新です' },
+    'ros2Package.stale': { en: 'ROS 2 package out of date', ja: 'ROS 2 パッケージの更新が必要です' },
+    'ros2Package.unknown': { en: 'ROS 2 package status unavailable', ja: 'ROS 2 パッケージの状態を取得できません' },
+    'ros2Package.regenerate': { en: 'Regenerate ROS 2 package', ja: 'ROS 2 パッケージを再生成' },
+    'ros2Package.regenerating': { en: 'Regenerating ROS 2 package…', ja: 'ROS 2 パッケージを再生成中…' },
+    'ros2Package.failed': { en: 'ROS 2 package regeneration failed.', ja: 'ROS 2 パッケージの再生成に失敗しました。' },
     'cadMotion.solving': { en: 'Solve as', ja: 'サブアセンブリの解決方法' },
     'cadMotion.lock_rotation': { en: 'Lock rotation', ja: '回転をロック' },
     'cadMotion.fromCad': { en: 'From CAD', ja: 'CAD の設定' },

@@ -6,6 +6,12 @@
 // package, visual, collision, mimic). Examples: 組合件 (assembly),
 // 次組合件 (sub-assembly), 連桿 (link), 關節 (joint), and 檔案 (file).
 (window.SW2_I18N = window.SW2_I18N || {})['zh-TW'] = {
+  'ros2Package.current': 'ROS 2 套件已更新',
+  'ros2Package.stale': 'ROS 2 套件需要更新',
+  'ros2Package.unknown': '無法取得 ROS 2 套件狀態',
+  'ros2Package.regenerate': '重新產生 ROS 2 套件',
+  'ros2Package.regenerating': '正在重新產生 ROS 2 套件…',
+  'ros2Package.failed': '無法重新產生 ROS 2 套件。',
   'frameLinks.title': 'CAD 座標系連桿',
   'frameLinks.search': '搜尋座標系或實例',
   'frameLinks.none': '全不選',

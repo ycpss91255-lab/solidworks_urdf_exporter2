@@ -15,6 +15,7 @@ import { collPreviewClearOverlay, collPreviewReattach } from './coacd-preview.js
 import { cancelEndcoords, ecTool } from './endcoords-gizmo.js';
 import { cancelExtraction, extracting } from './export-box.js';
 import { refreshExportName } from './export-names.js';
+import { refreshRos2Package } from './ros2-package.js';
 import { clearFaceOverlay } from './face-pick.js';
 import {
   addOriginTriad, addPortMarkers, clearPortMarkers, savedMats, setTF, tfOn,
@@ -235,6 +236,7 @@ function clearViewer() {
   refreshCadRoot();
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
+  if (!previewOnly) { refreshRos2Package(packageState.currentInfo); }
   document.getElementById('title').textContent = t('ui.title');
   document.title = 'sw2robot';
   statusEl.textContent = t('view.cleared');
