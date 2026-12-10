@@ -146,6 +146,7 @@ def test_reported_focused_editor_checks_run_in_ci(wf):
             "verify_mesh_material.mjs",
             "verify_multi_box.mjs",
             "verify_obj_materials.mjs",
+            "verify_shiftclick.mjs",
             "verify_type_optimistic.mjs",
         },
         "node --test": {"wait-for-editor.test.mjs"},

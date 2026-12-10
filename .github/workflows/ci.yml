@@ -406,6 +406,7 @@ jobs:
           sh tests/e2e/verify_fixture.sh examples/fingertip 8102 verify_obj_materials.mjs
           sh tests/e2e/verify_fixture.sh examples/fingertip 8103 verify_type_optimistic.mjs
           E2E_PORT=8104 sh tests/e2e/verify_cad_frames.sh
+          sh tests/e2e/verify_fixture.sh examples/fingertip 8105 verify_shiftclick.mjs
 
       - name: Server log (on failure)
         if: failure()
