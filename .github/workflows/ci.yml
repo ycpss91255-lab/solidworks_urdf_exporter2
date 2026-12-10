@@ -77,13 +77,14 @@ jobs:
           # step  -> build123d + python-fcl: the STEP importer
           #          (test_import_step.py) and the code-CAD path of
           #          GraphBuilder (test_graph_builder.py)
-          uv pip install --system ".[ui,test,coacd,mcp,sim,step]"
+          # usd-core -> read the exported Isaac USDA with OpenUSD
+          uv pip install --system ".[ui,test,coacd,mcp,sim,step]" usd-core
 
       - name: Run tests
         # the extras installed above must import: a broken wheel fails the
-        # job instead of quietly skipping the MCP and simulation tests
+        # job instead of quietly skipping tests that need those dependencies
         env:
-          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl
+          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl,pxr.Usd
         run: pytest -q -n auto
 
   # Separate job: the Win32-only tests (named mutexes,
