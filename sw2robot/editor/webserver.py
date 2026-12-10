@@ -1237,6 +1237,7 @@ def _export_target(pkg_dir, robot_name, colors, params, progress=None,
     params = dict(params)
     target = params.pop("target", "ros")
     params.pop("variant", None)
+    params.pop("dropped_hidden_components", None)
     if target == "mujoco":
         # no should_cancel: the MuJoCo builder is a single call, with nothing to
         # interrupt between -- claiming otherwise would just ignore the request
@@ -1352,7 +1353,8 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
             _export_out.update(data=data, fname=fname)
         _prog_finish(result={"ready": True, "fname": fname,
                              "download": "/api/export/zip/download",
-                             "dropped_hidden_components": params["dropped_hidden_components"]})
+                             "dropped_hidden_components": params.get(
+                                 "dropped_hidden_components", [])})
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
     except ExportCancelled:
         _prog_finish(cancelled=True)
@@ -5217,20 +5219,24 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return None
         return full
 
+    def _diagnostics(self):
+        from sw2robot.exporter.export import read_hidden_export_diagnostics
+
+        cls = type(self)
+        return {"dropped_hidden_components": (
+            read_hidden_export_diagnostics(os.path.join(cls.pkg_dir, cls.urdf_rel))
+            if cls.urdf_rel and _cad_mode(cls.pkg_dir) else [])}
+
     def _info(self):
         cls = type(self)
         if not cls.urdf_rel:
             return {"name": None, "urdf": None, "mode": None}
         # 'cad' = joints.yaml + build() path; 'urdf' = direct overlay editing
         # (the frontend gates URDF-only controls such as inertial editing on this)
-        from sw2robot.exporter.export import read_hidden_export_diagnostics
-
         src, cfg = _graph_origin(cls.pkg_dir)   # one graph.json read, not two
-        cad = _cad_mode(cls.pkg_dir)
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
-                "mode": "cad" if cad else "urdf",
-                "dropped_hidden_components": read_hidden_export_diagnostics(
-                    os.path.join(cls.pkg_dir, cls.urdf_rel)) if cad else [],
+                "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
+                **self._diagnostics(),
                 # what a re-extract would re-open, and on which configuration.
                 # A null source disables the clear-mesh-cache control -- there
                 # would be nothing to rebuild the meshes from.
@@ -5334,6 +5340,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 return self._send_file(os.path.join(WEB_DIR, "index.html"))
+            if path == "/api/diagnostics":
+                return self._send_json(self._diagnostics())
             if path == "/api/info":
                 return self._send_json(self._info())
             if path == "/api/cad_motion":

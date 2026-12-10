@@ -420,6 +420,7 @@ def test_hidden_component_export_diagnostics(server, capsys):
     assert SCREW_LINK not in {link.get("name") for link in ET.parse(urdf).findall("link")}
     expected = [{"name": name, "subassembly_path": ""}]
     assert _get_json(base, "/api/info").get("dropped_hidden_components") == expected
+    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": expected}
     assert f"Hidden component omitted from export: {name}" in capsys.readouterr().out
 
     start = _get_json(base, "/api/export/zip/start?ack=1&ros=2&meshes=stl")

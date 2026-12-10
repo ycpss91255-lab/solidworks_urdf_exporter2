@@ -246,7 +246,16 @@ function clearViewer() {
 document.getElementById('clearview').addEventListener('click', clearViewer);
 
 // ---- loading entry points -----------------------------------------------
-function renderHiddenExportDiagnostics(info) {
+let hiddenDiagnosticsRequest = 0;
+
+function renderHiddenExportDiagnostics(info, refresh = false) {
+  const request = ++hiddenDiagnosticsRequest;
+  if (refresh && info?.mode === 'cad') {
+    fetch('/api/diagnostics').then(r => r.json()).then(diagnostics => {
+      if (request === hiddenDiagnosticsRequest) renderHiddenExportDiagnostics(diagnostics);
+    }).catch(() => {});
+    return;
+  }
   const panel = document.getElementById('hidden-export-diagnostics');
   const entries = info?.dropped_hidden_components ?? [];
   panel.querySelector('ul').replaceChildren(...entries.map(({name, subassembly_path}) => {
@@ -301,7 +310,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   }
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
-  if (!previewOnly) renderHiddenExportDiagnostics(packageState.currentInfo);
+  if (!previewOnly) renderHiddenExportDiagnostics(packageState.currentInfo, keepPose);
   syncClearMeshButton();
   refreshExportName();          // export field placeholder follows the open pkg
   // cover the reload gap with a display-only clone of the current robot
