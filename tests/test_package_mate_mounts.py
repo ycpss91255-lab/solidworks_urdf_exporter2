@@ -91,7 +91,8 @@ def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, fol
     _write_urdf(tmp_path, parent)
 
     flat = etree.Element("robot", name="flat")
-    owner_link = instance.link_name + "_" + ("carrier" if folded else inner.link_name)
+    prefix = "imported_" if folded else instance.link_name + "_"
+    owner_link = prefix + ("carrier" if folded else inner.link_name)
     for name in ["body", owner_link, other.link_name]:
         _link(flat, name)
     frame = carrier_pose if folded else inner_pose
@@ -106,8 +107,8 @@ def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, fol
     expected = flat_urdf.find("joint[@name='outgoing_attachment']")
 
     for arc, data in build_ros_description(
-        tmp_path, "parent", ros_version=2, zero_origins=False,
-        packages={instance.name: "leg_description"},
+        tmp_path, "parent", ros_version=2,
+        packages={instance.name: {"package": "leg_description", "prefix": prefix}},
     ):
         path = tmp_path / arc
         path.parent.mkdir(parents=True, exist_ok=True)

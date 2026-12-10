@@ -110,27 +110,35 @@ def _component_link(graph, path):
 
 def _mate_owners(graph, instance):
     """Index outgoing mate owners by the external endpoint's link name."""
-    scope, _, occurrence = instance.rpartition("/")
+    components = instance.split("/")
     assembly = graph
-    if scope:
-        for segment in scope.split("/"):
-            part = next(c for c in assembly.components if c.name == segment)
-            assembly = graph.subassemblies[part.part_path]
-    path_prefix = scope + "/" if scope else ""
-    owner_prefix = occurrence + "/"
+    scope = ""
     targets = {}
-    for edge in assembly.edges:
-        if occurrence not in (edge.a, edge.b):
-            continue
-        other = edge.b if edge.a == occurrence else edge.a
-        for mate in edge.mates or ():
-            owners = [p.removeprefix(path_prefix) for p in mate.owners or () if p]
-            external = [p for p in owners if p.startswith(other + "/")] or [other]
-            for endpoint in external:
-                link = _component_link(graph, path_prefix + endpoint)
-                if link is not None:
-                    targets.setdefault(link, set()).update(
-                        path_prefix + p for p in owners if p.startswith(owner_prefix))
+    for occurrence in components:
+        for edge in assembly.edges:
+            if occurrence not in (edge.a, edge.b):
+                continue
+            other = edge.b if edge.a == occurrence else edge.a
+            external_occurrence = scope + other
+            for mate in edge.mates or ():
+                owners = [p if p.startswith(scope) else scope + p
+                          for p in mate.owners or () if p]
+                internal = [p for p in owners if p.startswith(instance + "/")]
+                if not internal:
+                    continue
+                external = [p for p in owners if p.startswith(external_occurrence + "/")]
+                for endpoint in external or [external_occurrence]:
+                    # The other endpoint may itself have been collapsed.
+                    while endpoint.startswith(external_occurrence):
+                        link = _component_link(graph, endpoint)
+                        if link is not None:
+                            targets.setdefault(link, set()).update(internal)
+                        if endpoint == external_occurrence:
+                            break
+                        endpoint = endpoint.rsplit("/", 1)[0]
+        scope += occurrence + "/"
+        part = next(c for c in assembly.components if c.name == occurrence)
+        assembly = graph.subassemblies.get(part.part_path)
     return targets
 
 
@@ -148,13 +156,18 @@ def _installed_link_frames(package):
         standard = directory / f"{package}.urdf"
         if standard in candidates:
             candidates = [standard]
-        if len(candidates) != 1:
-            return None
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-        robot = ET.parse(candidates[0], parser=parser).getroot()
+        if len(candidates) == 1:
+            robot = ET.parse(candidates[0], parser=parser).getroot()
+        elif not candidates:
+            robot = _installed_composed_robot(directory, parser)
+            if robot is None:
+                return base, {}, {}
+        else:
+            return base, {}, {}
         poses = urdf_link_world_poses(robot)
         if base not in poses:
-            return None
+            return base, {}, {}
     except (OSError, StopIteration, ET.ParseError, etree.XMLSyntaxError):
         return None
     folded = {}
@@ -167,57 +180,91 @@ def _installed_link_frames(package):
     return base, poses, folded
 
 
-def _outgoing_package_mates(graph, path, instance, package, boundary_link, joints):
-    targets = _mate_owners(graph, instance)
-    if not any(targets.get(_joint_link(joint, "child")) for joint in joints):
-        return None, {}
-    frames = _installed_link_frames(package)
-    if frames is None:
-        return None, {}
-    base, poses, folded = frames
-    sub = graph.subassemblies.get(path)
-    annotation = (parse_sw2urdf_payload(sub.sw2urdf_config_xml)
-                  if sub is not None and sub.sw2urdf_config_xml else None)
-    assignments = {}
-    if annotation:
-        pids = sub.sw2urdf_pid_names
-        for entry in (annotation["root"], *annotation["links"]):
-            link = base if entry is annotation["root"] else safe_name(entry["link_name"])
-            components = entry["components"] or []
-            main = entry.get("main_component") or (components[0] if components else None)
-            for pid in components:
-                owner = _payload_component_path(pid, pids)
-                if owner:
-                    assignments[owner] = link, pid != main
+def _installed_composed_robot(directory, parser):
+    displays = sorted(directory.glob("*.display.xacro"))
+    if len(displays) != 1:
+        return None
+    try:
+        from xacro import XacroException, process_file
+    except ImportError:
+        return None
+    try:
+        return ET.fromstring(process_file(str(displays[0])).toxml(), parser=parser)
+    except XacroException:
+        return None
 
-    outgoing = {}
-    for joint in joints:
-        if _joint_link(joint, "parent") != boundary_link:
-            continue
-        owners = targets.get(_joint_link(joint, "child"), ())
-        if len(owners) != 1:
-            continue
-        owner, = owners
-        local = owner.removeprefix(instance + "/")
+
+def _annotation_assignments(sub, base):
+    if sub is None or not sub.sw2urdf_config_xml:
+        return {}
+    annotation = parse_sw2urdf_payload(sub.sw2urdf_config_xml)
+    if not annotation:
+        return {}
+    assignments = {}
+    for entry in (annotation["root"], *annotation["links"]):
+        link = base if entry is annotation["root"] else safe_name(entry["link_name"])
+        components = entry["components"] or []
+        main = entry.get("main_component") or (components[0] if components else None)
+        for pid in components:
+            owner = _payload_component_path(pid, sub.sw2urdf_pid_names)
+            if owner:
+                assignments[owner] = link, pid != main
+    return assignments
+
+
+def _owning_link(graph, owner, instance, base, poses, folded, assignments):
+    local = owner.removeprefix(instance + "/")
+    if local in assignments:
+        target, is_folded = assignments[local]
+    else:
+        ancestor = local
+        while "/" in ancestor:
+            ancestor = ancestor.rsplit("/", 1)[0]
+            if ancestor in assignments:
+                return assignments[ancestor][0], True
         native = _component_link(graph, owner)
         namespace = _component_link(graph, instance)
-        native = native.removeprefix(namespace + "__") if native and namespace else None
-        target, is_folded = assignments.get(local, (native, False))
-        if target not in poses:
-            containing = folded.get(target, set())
-            # A fully merged module can only contain the part in its sole link.
-            if len(containing) == 1:
-                target, = containing
-            elif len(poses) == 1:
-                target = base
-            else:
-                _LOG.warning("packages: cannot locate mate owner %r in %r; using root %r",
-                             owner, package, base)
-                continue
-            is_folded = True
-        if is_folded:
-            _LOG.warning("packages: mate owner %r is folded in %r; using link %r",
-                         owner, package, target)
+        target = native.removeprefix(namespace + "__") if native and namespace else None
+        is_folded = False
+    if target not in poses:
+        containing = folded.get(target, set())
+        if len(containing) == 1:
+            target, = containing
+        elif len(poses) == 1:
+            target = base
+        else:
+            return None, False
+        is_folded = True
+    return target, is_folded
+
+
+def _outgoing_package_mates(graph, path, instance, package, joints):
+    targets = _mate_owners(graph, instance)
+    mates = [(joint, targets[_joint_link(joint, "child")]) for joint in joints
+             if targets.get(_joint_link(joint, "child"))]
+    if not mates:
+        return None, {}
+    frames = _installed_link_frames(package)
+    if frames is None or not frames[1]:
+        _LOG.warning("packages: cannot read link frames for %r; using its root for mates to %r",
+                     package, instance)
+        return frames[0] if frames else None, {}
+    base, poses, folded = frames
+    assignments = _annotation_assignments(graph.subassemblies.get(path), base)
+    outgoing = {}
+    for joint, owners in mates:
+        resolved = {owner: _owning_link(graph, owner, instance, base, poses, folded, assignments)
+                    for owner in sorted(owners)}
+        links = {target for target, _ in resolved.values()}
+        if len(links) != 1 or None in links:
+            _LOG.warning("packages: cannot resolve mate owners %s to one link in %r; using root %r",
+                         ", ".join(resolved), package, base)
+            continue
+        target, = links
+        for owner, (_, is_folded) in resolved.items():
+            if is_folded:
+                _LOG.warning("packages: mate owner %r is folded in %r; using link %r",
+                             owner, package, target)
         if target != base:
             outgoing[joint.get("name")] = (target, np.linalg.solve(poses[target], poses[base]))
     return base, outgoing
@@ -264,9 +311,10 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
             if child == stem and len(members) == 1:
                 external = [joint for joint in joints if _joint_link(joint, "parent") == child]
                 base, outgoing = _outgoing_package_mates(
-                    graph, instances[instance], instance, package, child, external)
+                    graph, instances[instance], instance, package, external)
             references[child] = prefix + (base or "base_link")
-        if set(references.values()) & (links.keys() - members):
+        installed_targets = set(references.values()) | {prefix + link for link, _ in outgoing.values()}
+        if installed_targets & (links.keys() - members):
             raise ValueError(f"packages: prefix {prefix!r} collides with a parent link")
         internal_joints = {
             joint.get("name"): joint for joint in joints
@@ -297,6 +345,21 @@ def check_package_loop_closures(closures, mounts):
         raise ValueError(f"loop_closures: parent constraints reference imported links or joints: {names}")
 
 
+def retarget_package_mates(xacro_root, mounts):
+    """Move the outgoing joint frames before any joints become macro calls."""
+    robot = xacro_root.find(_XACRO + "macro")
+    joints = {joint.get("name"): joint for joint in robot.findall("joint")}
+    for mount in mounts:
+        for name, (target, transform) in mount.outgoing.items():
+            joint = joints[_PREFIX + name]
+            joint.find("parent").set("link", _PREFIX + mount.prefix + target)
+            origin = joint.find("origin")
+            if origin is None:
+                origin = etree.Element("origin")
+                joint.insert(0, origin)
+            set_urdf_origin(joint, transform @ urdf_origin_matrix(origin))
+
+
 def compose_package_mounts(xacro_root, mounts):
     robot = xacro_root.find(_XACRO + "macro")
     namespaces = {mount.package: f"sw2robot_import_{mount.package}" for mount in mounts}
@@ -305,8 +368,6 @@ def compose_package_mounts(xacro_root, mounts):
             _XACRO + "include", filename=f"$(find {package})/urdf/{package}.module.xacro",
             ns=namespace))
     references = {}
-    outgoing = {}
-    calls = {}
     for mount in mounts:
         joint = robot.find(f"joint[@name='{_PREFIX}{mount.boundary}']")
         name = f"{namespaces[mount.package]}.{mount.package}_module"
@@ -315,7 +376,6 @@ def compose_package_mounts(xacro_root, mounts):
         origin = joint.find("origin")
         call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
         robot.replace(joint, call)
-        calls[joint.get("name")] = call
         for element in list(robot):
             if not isinstance(element.tag, str):
                 continue
@@ -326,25 +386,8 @@ def compose_package_mounts(xacro_root, mounts):
                     or (element.tag == "gazebo" and reference in mount.links)):
                 robot.remove(element)
         references.update({_PREFIX + old: _PREFIX + new for old, new in mount.references.items()})
-        outgoing.update({_PREFIX + joint: (_PREFIX + mount.prefix + target, transform)
-                         for joint, (target, transform) in mount.outgoing.items()})
     for element in robot.iter():
         for attribute in ("link", "joint", "reference", "parent"):
             value = element.get(attribute)
             if value in references:
                 element.set(attribute, references[value])
-    joints = {joint.get("name"): joint for joint in robot.findall("joint")}
-    for name, (target, transform) in outgoing.items():
-        element = calls.get(name)
-        if element is not None:
-            element.set("parent", target)
-        elif name in joints:
-            element = joints[name]
-            element.find("parent").set("link", target)
-        else:
-            continue
-        origin = element.find("origin")
-        if origin is None:
-            origin = etree.Element("origin")
-            element.insert(0, origin)
-        set_urdf_origin(element, transform @ urdf_origin_matrix(origin))

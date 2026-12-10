@@ -608,14 +608,16 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         os.remove(tmp)
     if root_origin is not None:
         _set_macro_origin_defaults(xacro_root, *root_origin)
+    if package_mounts:
+        from .package_mounts import compose_package_mounts, retarget_package_mates
+
+        retarget_package_mates(xacro_root, package_mounts)
     module_files = []
     if subassembly_instances:
         module_files = split_subassembly_macros(
             xacro_root, subassembly_instances, macro, urdf_stem,
             reserved_names=(f"{pkg}_module",))
     if package_mounts:
-        from .package_mounts import compose_package_mounts
-
         compose_package_mounts(xacro_root, package_mounts)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
