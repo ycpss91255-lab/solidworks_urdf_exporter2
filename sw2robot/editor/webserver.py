@@ -1071,6 +1071,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
         read_ros_package_destination,
         ros_pkg_name,
         save_ros_package_destination,
+        validate_ros_package_layout,
         write_ros_description_files,
     )
     pkg = ros_pkg_name(robot_name, pkg_name)
@@ -1132,6 +1133,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 write_ros_description_files(
                     pkg_dir, destination, pkg, files, ros_version, colcon_ignore=colcon_ignore)
             if colcon_ignore:
+                if destination is None:
+                    validate_ros_package_layout(pkg_dir, None, colcon_ignore=True)
                 Path(pkg_dir, "COLCON_IGNORE").touch(exist_ok=True)
             if ros_pkg_dir is not None:
                 save_ros_package_destination(pkg_dir, destination)
@@ -1240,6 +1243,27 @@ def _parse_export_query(cls, query):
         "robot_tag": (query.get("robotname") or [""])[0].strip() or None,
         "mesh_dir": (query.get("meshdir") or [""])[0].strip() or None,
     }, None
+
+
+def _export_layout_error(pkg_dir, robot_name, params):
+    """Check disk placement before either export route starts packaging."""
+    destination = params.get("ros_pkg_dir")
+    colcon_ignore = params.get("colcon_ignore", False)
+    if not destination and not colcon_ignore:
+        return None
+    from sw2robot.exporter.ros_export import (
+        RosPackageLayoutError,
+        ros_pkg_name,
+        validate_ros_package_layout,
+    )
+
+    try:
+        validate_ros_package_layout(
+            pkg_dir, Path(pkg_dir).resolve() / destination if destination else None,
+            ros_pkg_name(robot_name, params.get("pkg_name")), colcon_ignore=colcon_ignore)
+    except RosPackageLayoutError as e:
+        return {"error": str(e), "code": "ros_package_layout"}
+    return None
 
 
 def _export_gate(cls, query):
@@ -6557,6 +6581,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": str(e), "validation": e.validation}, 400)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
+                if layout_error := _export_layout_error(cls.pkg_dir, robot_name, params):
+                    return self._send_json(layout_error, 400)
                 gate = _export_gate(cls, query)
                 if gate:
                     return self._send_json(gate[0], gate[1])
@@ -6597,6 +6623,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": str(e), "validation": e.validation}, 400)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
+                if layout_error := _export_layout_error(cls.pkg_dir, robot_name, params):
+                    return self._send_json(layout_error, 400)
                 gate = _export_gate(cls, query)
                 if gate:
                     return self._send_json(gate[0], gate[1])

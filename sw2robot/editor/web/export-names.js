@@ -41,7 +41,7 @@ export function refreshExportName({ resetLayout }) {
   refreshExportVariants();
   if (resetLayout) {
     if (exprospkgdir) { exprospkgdir.value = packageState.currentInfo?.ros_pkg_dir || ''; }
-    if (expcolconignore) { expcolconignore.checked = !!packageState.currentInfo?.colcon_ignore; }
+    if (expcolconignore) { expcolconignore.checked = false; }
   }
 }
 

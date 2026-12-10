@@ -3173,6 +3173,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``mass_only``, ``urdf_text`` and ``package_revision`` are passed through to
     :func:`build_ros_description`."""
     pkg = ros_pkg_name(robot_name, pkg_name)
+    validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore)
     existing_package = Path(dest_dir, pkg) if description_only else None
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
@@ -3217,15 +3218,28 @@ def save_ros_package_destination(pkg_dir, destination):
         path.unlink(missing_ok=True)
 
 
+class RosPackageLayoutError(ValueError):
+    """The ROS description cannot be placed safely at the requested destination."""
+
+
+def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=False):
+    working = Path(pkg_dir).resolve()
+    ignored = colcon_ignore or (working / "COLCON_IGNORE").exists()
+    destination = Path(dest_dir).resolve() if dest_dir is not None else None
+    output = (destination / pkg).resolve() if destination is not None and pkg else None
+    saved = read_ros_package_destination(working) if colcon_ignore else ""
+    directories = (destination, output, (working / saved).resolve() if saved else None)
+    if ignored and any(path is not None and path.is_relative_to(working)
+                       for path in directories):
+        raise RosPackageLayoutError(
+            "With COLCON_IGNORE, the ROS 2 destination must be outside the working folder.")
+    if output is not None and working.is_relative_to(output):
+        raise RosPackageLayoutError("the description package would overwrite the working folder")
+
+
 def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version, *,
                                 colcon_ignore=False):
-    working = Path(pkg_dir).resolve()
-    output = Path(dest_dir, pkg).resolve()
-    if working.is_relative_to(output):
-        raise ValueError("the description package would overwrite the working folder")
-    if output.is_relative_to(working) and (
-            colcon_ignore or (working / "COLCON_IGNORE").exists()):
-        raise ValueError("the description package must be outside the ignored working folder")
+    validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore)
     _write_files(dest_dir, files)
     from .cad_source import MANIFEST_FILE
 

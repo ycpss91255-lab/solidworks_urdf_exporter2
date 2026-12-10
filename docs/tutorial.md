@@ -397,8 +397,10 @@ colcon list --base-paths ros_ws/src/fingertip_asset
 
 The full CAD `export` command takes the same options. The destination is the
 **parent** of the generated package. The default CLI destination is beside the
-working folder. `COLCON_IGNORE` leaves the working folder's manifest available
-for direct use and keeps colcon's discovery limited to the description package.
+working folder. `COLCON_IGNORE` is opt-in. It leaves the working folder's
+manifest available for direct use and keeps colcon's discovery limited to the
+description package. With the marker requested or already present, choose a
+description package destination outside the working folder.
 
 In the editor, enter the **ROS 2 destination** on the server (an absolute path,
 or `..` for the working folder's parent), select **Write COLCON_IGNORE in the
@@ -413,6 +415,9 @@ Select **ROS description only** in the editor (or use `build --ros2
 --description-only`) to reuse meshes at the selected destination. Run a full
 ROS 2 export there first so the meshes are present.
 The marker stays in place until you remove it from the working folder.
+The checkbox starts unchecked each time you open the package. The marker only
+affects colcon discovery. Parent exports can still mount the separate
+description package through `packages:` or expand the original CAD sub-assembly.
 For exports that write files on the server, open the editor using `localhost`,
 the server's hostname, or its IP address.
 

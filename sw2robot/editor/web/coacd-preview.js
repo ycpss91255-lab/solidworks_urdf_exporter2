@@ -353,6 +353,10 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     for (const issue of (r0.validation?.issues || [])) {
       if (issue.severity === 'error') { log(`  ${issue.message}`, 'err'); }
     }
+    if (r0.code === 'ros_package_layout') {
+      log(r0.error, 'wrn');
+      return;
+    }
     if (r0.error) { throw new Error(r0.error); }
     setProgressStop(() => {                     // stop -> cooperative cancel
       log(t('export.cancelling'), 'wrn');
