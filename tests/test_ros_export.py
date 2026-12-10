@@ -1749,7 +1749,8 @@ def test_build_ros_description_cancels_during_collision_warm(tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["stl", "obj", "dae", "glb"])
-def test_combined_link_meshes_on_fingertip(tmp_path, fmt):
+@pytest.mark.parametrize("zero_origins", [False, True])
+def test_combined_link_meshes_on_fingertip(tmp_path, fmt, zero_origins):
     from pathlib import Path
     from xml.etree import ElementTree as ET
 
@@ -1763,8 +1764,12 @@ def test_combined_link_meshes_on_fingertip(tmp_path, fmt):
     shutil.copytree("examples/fingertip", tmp_path / "source")
     source = tmp_path / "source"
     robot = Path(build(str(source))).stem
-    options = dict(merge_fixed=True, ros_version=2, zero_origins=False,
-                   ctx_fmt=(("visual", fmt), ("collision", "stl")))
+    options = {
+        "merge_fixed": True, "ros_version": 2, "zero_origins": zero_origins,
+        "colors": {"fingertip_front_2": "#ff0000",
+                   "screwlock_male_hard_jointbase_v4_1": "#0000ff"},
+        "ctx_fmt": (("visual", fmt), ("collision", "stl")),
+    }
     baseline = dict(build_ros_description(str(source), robot, **options))
     combined = dict(build_ros_description(
         str(source), robot, **options, combine_link_meshes=True))
@@ -1800,10 +1805,43 @@ def test_combined_link_meshes_on_fingertip(tmp_path, fmt):
             actual = vertices(combined, block)
             np.testing.assert_allclose([actual.min(0), actual.max(0)],
                                        [union.min(0), union.max(0)], atol=1e-8)
-    launch_files = [data for path, data in combined.items() if path.endswith(".launch.py")]
-    assert launch_files
+            if fmt == "obj" and context == "visual" and len(parts) > 1:
+                ref = block.find("geometry/mesh").get("filename").removeprefix("package://")
+                mtl = ref[:-4] + ".mtl"
+                assert f"mtllib {Path(mtl).name}\n".encode() in combined[ref]
+                for color in ("FF0000", "0000FF"):
+                    material = f"{Path(mtl).stem}_{color}\n".encode()
+                    assert b"usemtl " + material in combined[ref]
+                    assert b"newmtl " + material in combined[mtl]
+    display_launch = combined[next(path for path in combined
+                                   if path.endswith("/launch/display.launch.py"))]
+    assert f'"urdf", "{Path(urdf).name}"'.encode() in display_launch
     refs = {mesh.get("filename") for mesh in after.findall(".//mesh")}
     xacros = [ET.fromstring(data) for path, data in combined.items()
               if path.endswith(".xacro")]
     assert any(refs <= {mesh.get("filename") for mesh in root.findall(".//mesh")}
                for root in xacros)
+
+
+def test_combine_link_meshes_after_variant_collapse(tmp_path):
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    source = tmp_path / "jefy"
+    shutil.copytree("examples/jefy", source)
+    robot = Path(build(str(source), config_path=str(source / "jefy.joints.yaml"),
+                       variant="modules")).stem
+    baseline, combined = [
+        dict(build_ros_description(str(source), robot, combine_link_meshes=enabled))
+        for enabled in (False, True)
+    ]
+    urdf = next(path for path in baseline if path.endswith(".urdf"))
+    before, after = [ET.fromstring(files[urdf]) for files in (baseline, combined)]
+    assert any(len(link.findall("visual")) > 1 for link in before.findall("link"))
+    for old, new in zip(before.findall("link"), after.findall("link"), strict=True):
+        assert old.get("name") == new.get("name")
+        for context in ("visual", "collision"):
+            assert len(new.findall(context)) == bool(old.findall(context))
