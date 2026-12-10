@@ -3013,14 +3013,16 @@ def _edge_is_weak(jt_ax_note, types):
     return False
 
 
-def _concentric_axis_of(rec):
-    """(point, unit dir) of an edge's concentric/cylinder axis, or None."""
+def _concentric_axis_of(rec, *, locked=False):
+    """Find an unlocked concentric or hinge axis, or a locked concentric axis."""
     try:
         recs = _dedup_geo(rec.get("mates") or [])
     except Exception:
         return None
     for m in recs:
-        if m.get("type") in ("CONCENTRIC", "HINGE"):
+        mate_type = m.get("type")
+        mate_locked = mate_type == "CONCENTRIC" and bool(m.get("lock_rotation"))
+        if mate_type in ("CONCENTRIC", "HINGE") and mate_locked == locked:
             pts, dirs = m.get("points") or [], m.get("dirs") or []
             if pts and dirs:
                 d = np.asarray(dirs[0], float)
@@ -3077,7 +3079,9 @@ def _attach_limit_joint(adjacency, a, b, jtype, ax_pt, ax_dir, lower, upper):
         # around an offset centre (the screen hinge was ~5 cm off); use the
         # concentric axis line so it rotates in place.  Keep the limit's
         # direction SIGN (lower/upper + ref are relative to it).
-        cax = _concentric_axis_of(rec)
+        # Prefer an unlocked axis. A locked cylinder still locates the pivot
+        # when the LimitAngle already defines the revolute joint.
+        cax = _concentric_axis_of(rec) or _concentric_axis_of(rec, locked=True)
         if cax is not None:
             cp, cd = cax
             n = np.linalg.norm(ax_dir) or 1.0
@@ -4555,6 +4559,12 @@ def _row_axis(rec, jtype, child, parent):
             geo = None
         if geo and geo[1] is not None:
             ax = geo[1]
+        elif jtype in _MOVABLE_TYPES:
+            # An explicit joint type can use CAD geometry even if the mate
+            # itself is locked and the graph has no cached axis.
+            locked_axis = _concentric_axis_of(rec, locked=True)
+            if locked_axis is not None:
+                ax = _concentric_axis_of(rec) or locked_axis
     return ax
 
 
