@@ -20,6 +20,10 @@ try {
     await page.waitForSelector('#exprospkgdir', { visible: true });
     await page.waitForFunction(() =>
       document.querySelector('#exppkg').placeholder === 'fingertip_description');
+    if (warningScreenshot) {
+      await page.waitForFunction(() => [...document.querySelectorAll('#log .ok')]
+        .some(line => line.textContent.includes('all meshes loaded')));
+    }
     assert.equal(await page.$eval('#expcolconignore', input => input.checked), false);
     await page.type('#exprospkgdir', '.');
     await page.click('#expcolconignore');
@@ -31,12 +35,16 @@ try {
     await page.waitForFunction(() => [...document.querySelectorAll('#log .wrn')]
       .some(line => line.textContent.includes('COLCON_IGNORE')));
     if (warningScreenshot) {
-      await page.waitForFunction(() => document.querySelector('urdf-manipulator')?.robot);
-      await page.$eval('#log', log => {
+      const warningVisible = await page.$eval('#log', log => {
         const line = [...log.querySelectorAll('.wrn')]
           .find(entry => entry.textContent.includes('COLCON_IGNORE'));
         line.scrollIntoView({ block: 'center' });
+        const warning = line.getBoundingClientRect();
+        const panel = log.getBoundingClientRect();
+        return warning.top >= Math.max(0, panel.top)
+          && warning.bottom <= Math.min(window.innerHeight, panel.bottom);
       });
+      assert.equal(warningVisible, true, 'COLCON_IGNORE warning must be visible in the log');
       await page.screenshot({ path: warningScreenshot });
     }
     assert.equal(await (await fetch(base + '/api/info')).json().then(info => info.colcon_ignore),
