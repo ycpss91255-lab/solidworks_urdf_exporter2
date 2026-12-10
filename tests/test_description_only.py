@@ -39,6 +39,16 @@ def test_description_only_preserves_meshes(exported):
                       for p in (dest / "meshes").iterdir() if p.is_file()}
 
 
+def test_description_only_keeps_install_rule_for_meshes_restored_later(exported):
+    source, dest = exported
+    (dest / "meshes").rename(dest.parent / "saved_meshes")
+    write_ros_description_package(
+        str(source), "fingertip", dest.parent, description_only=True,
+        allow_incomplete_meshes=True)
+    assert not (dest / "meshes").exists()
+    assert "install(DIRECTORY urdf meshes" in (dest / "CMakeLists.txt").read_text()
+
+
 @pytest.mark.parametrize(("mesh_dir", "has_layout"), [
     ("assets/robot", True), ("other/robot", True), ("other/robot", False),
 ])

@@ -52,6 +52,56 @@ def _make_fixed_pkg(tmp_path, robot="rb"):
     return str(tmp_path)
 
 
+@pytest.mark.parametrize(("ros_version", "coupled"), [
+    pytest.param(2, False, id="ros2"),
+    pytest.param(2, True, id="ros2-coupled"),
+    pytest.param(1, False, id="ros1"),
+])
+def test_meshless_ros_package_installs_existing_directories(tmp_path, ros_version, coupled):
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import ComponentState, GraphState, SubGraph
+
+    pkg_dir = _make_pkg(tmp_path, robot="parent")
+    # The only geometry is an official fingertip mesh owned by the mounted
+    # module. ROS 1 has no mounts, so exercise its template with a frame-only URDF.
+    visual = ""
+    options = {}
+    if ros_version == 2:
+        module = "fingertip.SLDASM"
+        fingertip = GraphState.load("examples/fingertip/graph.json")
+        instance = ComponentState(name="fingertip-1", link_name="fingertip_1",
+                                  part_path=module, is_subassembly=True,
+                                  world=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+        graph = GraphState(robot_name="parent", source_assembly="parent.SLDASM",
+                           components=[instance],
+                           subassemblies={module: SubGraph(components=fingertip.components)})
+        graph.save(tmp_path / "graph.json")
+        options["packages"] = {"fingertip-1": "fingertip_description"}
+        visual = """
+  <joint name="fingertip_1__mount_joint" type="fixed">
+    <parent link="base_link"/><child link="fingertip_1__tip"/>
+  </joint>
+  <link name="fingertip_1__tip">
+    <visual><geometry><mesh filename="../meshes/part.3dxml"/></geometry></visual>
+  </link>"""
+    if coupled:
+        options["loop_closures"] = _CLOSURES
+    urdf = f'<robot name="parent"><link name="base_link"/>{visual}</robot>'
+    files = dict(build_ros_description(pkg_dir, "parent", ros_version=ros_version,
+                                       urdf_text=urdf, **options))
+    pkg = "parent_description"
+    if ros_version == 2:
+        assert b"$(find fingertip_description)" in files[f"{pkg}/urdf/{pkg}.module.xacro"]
+    assert (f"{pkg}/scripts/loop_closure_relay.py" in files) == coupled
+    directories = {arc.split("/")[1] for arc in files if arc.count("/") >= 2}
+    assert "meshes" not in directories
+    cmake = files[f"{pkg}/CMakeLists.txt"].decode()
+    installed = set(re.search(r"install\(DIRECTORY\s+(.*?)\s+DESTINATION",
+                              cmake, re.DOTALL)[1].split())
+    expected = {"urdf", "launch", "rviz", "config"} if ros_version == 2 else {"urdf"}
+    assert expected <= installed <= directories
+
+
 @pytest.mark.parametrize(("fmt", "glb_up"), [
     ("obj", "z"), ("dae", "z"), ("stl", "z"), ("glb", "z"), ("glb", "y"),
 ])
