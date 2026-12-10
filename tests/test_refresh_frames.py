@@ -108,6 +108,29 @@ def test_refresh_updates_frames_only(tmp_path, monkeypatch):
         ["fresh_axis"]
 
 
+def test_refresh_uses_the_configuration_of_the_cached_subgraph(tmp_path, monkeypatch):
+    pkg, _ = _make_package(tmp_path)
+    _patch_readers(monkeypatch)
+    graph_path = str(pkg / "graph.json")
+    graph = GraphState.load(graph_path)
+    for config in ("Folded", "Default"):
+        graph.components.append(ComponentState(
+            name=config, link_name=config, world=_EYE, is_subassembly=True,
+            part_path=r"C:\cad\sub.sldasm", configuration=config))
+    graph.save(graph_path)
+
+    def read_annotation(doc, *, configuration=None):
+        return None, configuration if doc == "SUBDOC" else None
+
+    monkeypatch.setattr(export_mod, "extract_sw2urdf_attribute", read_annotation)
+    monkeypatch.setattr(export_mod, "resolve_sw2urdf_pids", lambda *_: {})
+
+    export_mod.refresh_frames(str(pkg), sw=FakeSW())
+
+    refreshed = GraphState.load(graph_path)
+    assert refreshed.subassemblies[r"C:\cad\sub.sldasm"].sw2urdf_config_xml == "Folded"
+
+
 def test_refresh_accepts_assembly_path(tmp_path, monkeypatch):
     # the extract-style calling convention: assembly + out dir -> same pkg dir
     pkg, asm = _make_package(tmp_path)
