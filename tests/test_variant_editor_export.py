@@ -50,6 +50,26 @@ def test_export_a_variant_ros2_package(tmp_path):
         assert _zip(base, "ros=2&ack=1").namelist() == normal.namelist()
 
 
+def test_regenerate_tracked_variant_with_current_config(tmp_path):
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros2_package_state import package_status, regenerate_package
+
+    with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (_, config):
+        source = str(config.parent)
+        stem = "t_servo"
+        options = {"config_path": str(config), "variant": "servo"}
+        build(source, ros_pkg=True, ros_version=2, **options)
+        assert package_status(source, stem)["up_to_date"]
+
+        config.write_text(CONFIG + "package_revision: true\n", encoding="utf-8")
+        assert not package_status(source, stem)["up_to_date"]
+        build(source, **options)
+        regenerate_package(source, stem)
+        revision = tmp_path / "t_servo_description/urdf/sw2robot_revision.json"
+        assert revision.is_file()
+        assert package_status(source, stem)["up_to_date"]
+
+
 def test_variant_export_and_preview_keep_the_world_root(tmp_path):
     """`world_link: true` roots the variant at `world`, as `build --variant`
     does, in the exported package and in the preview the editor loads."""

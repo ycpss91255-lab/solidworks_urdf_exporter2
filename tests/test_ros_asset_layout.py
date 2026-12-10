@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from test_expand import _server, make_coordinate_frame_graph
+from test_expand import _post_json, _server, make_coordinate_frame_graph
 from test_variant_editor_export import CONFIG
 
 from sw2robot.exporter import build, export
@@ -97,7 +97,18 @@ def test_http_export_writes_description_and_marker(tmp_path):
         assert (destination / relative).read_bytes() == archive.read(relative)
         assert (config.parent / "COLCON_IGNORE").is_file()
         with urllib.request.urlopen(base + "/api/info") as info:
-            assert json.load(info)["ros_pkg_dir"] == os.path.relpath(destination, config.parent)
+            metadata = json.load(info)
+        assert metadata["ros_pkg_dir"] == os.path.relpath(destination, config.parent)
+        assert metadata["ros2_package"] == {"enabled": True, "up_to_date": True}
+
+        (config.parent / "COLCON_IGNORE").unlink()
+        manifest = destination / "t_description/package.xml"
+        manifest.unlink()
+        assert _post_json(base, "/api/ros2_package", {}) == (
+            200, {"enabled": True, "up_to_date": True})
+        assert manifest.is_file()
+        assert not (config.parent / "COLCON_IGNORE").exists()
+        assert not (config.parent.parent / "t_description").exists()
 
         rejected = urllib.request.Request(
             base + "/api/export/zip?" + query,

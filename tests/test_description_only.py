@@ -1,6 +1,7 @@
 """Description-only updates against the committed fingertip example."""
 
 import io
+import json
 import os
 import shutil
 import sys
@@ -36,6 +37,47 @@ def test_description_only_preserves_meshes(exported):
     assert 'name="updated_fingertip"' in next((dest / "urdf").glob("*.urdf")).read_text()
     assert before == {p: (p.stat().st_mtime_ns, p.read_bytes())
                       for p in (dest / "meshes").iterdir() if p.is_file()}
+
+
+@pytest.mark.parametrize(("mesh_dir", "has_layout"), [
+    ("assets/robot", True), ("other/robot", True), ("other/robot", False),
+])
+def test_ros2_description_only_preserves_mesh_files_and_ownership(exported, mesh_dir, has_layout):
+    source, dest = exported
+    options = {"ros_version": 2, "mesh_dir": "assets/robot", "ctx_fmt": (
+        ("visual", "obj"), ("collision", "stl"))}
+    write_ros_description_package(str(source), "fingertip", dest.parent, **options)
+    layout = dest / "sw2robot-mesh-layout.json"
+    manifest = dest / ".sw2robot-generated.json"
+    assets = list((dest / "assets/robot").iterdir())
+    if has_layout:
+        assets.append(layout)
+    else:
+        layout.unlink()
+    assert any(path.suffix == ".mtl" for path in assets)
+    before = {path: (path.stat().st_mtime_ns, path.read_bytes()) for path in assets}
+    ownership = json.loads(manifest.read_text())
+    paths = []
+
+    update_options = {**options, "mesh_dir": mesh_dir}
+    write_ros_description_package(
+        str(source), "fingertip", dest.parent, description_only=True,
+        allow_incomplete_meshes=mesh_dir != options["mesh_dir"],
+        robot_tag="updated_fingertip", generated_paths=paths, **update_options)
+
+    assert all(path.is_file() for path in before)
+    assert before == {path: (path.stat().st_mtime_ns, path.read_bytes()) for path in before}
+    updated = json.loads(manifest.read_text())
+    for path in before:
+        relative = path.relative_to(dest).as_posix()
+        assert updated[relative] == ownership[relative]
+        assert path.relative_to(dest.parent).as_posix() in paths
+    assert 'name="updated_fingertip"' in (dest / "urdf/fingertip_description.urdf").read_text()
+    if mesh_dir != options["mesh_dir"]:
+        assert not (dest / mesh_dir).exists()
+        write_ros_description_package(str(source), "fingertip", dest.parent, **update_options)
+        assert all(not path.exists() for path in before if path != layout)
+        assert any((dest / mesh_dir).glob("*.obj"))
 
 
 def test_description_only_reports_all_problems_and_requires_override(exported):

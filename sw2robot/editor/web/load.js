@@ -16,6 +16,7 @@ import { collPreviewClearOverlay, collPreviewReattach } from './coacd-preview.js
 import { cancelEndcoords, ecTool } from './endcoords-gizmo.js';
 import { cancelExtraction, extracting } from './export-box.js';
 import { refreshExportName } from './export-names.js';
+import { refreshRos2Package } from './ros2-package.js';
 import { clearFaceOverlay } from './face-pick.js';
 import {
   addOriginTriad, addPortMarkers, clearPortMarkers, savedMats, setTF, tfOn,
@@ -241,6 +242,7 @@ function clearViewer() {
   refreshCadRoot();
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
+  refreshRos2Package(null);
   document.getElementById('title').textContent = t('ui.title');
   document.title = 'sw2robot';
   statusEl.textContent = t('view.cleared');
@@ -328,6 +330,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   syncSw2urdfButton();
   if (!previewOnly) renderHiddenExportDiagnostics(packageState.currentInfo);
   syncClearMeshButton();
+  if (!previewOnly) { refreshRos2Package(packageState.currentInfo); }
   if (!previewOnly && !keepPose) syncJointConfigButton(drop ? null : info);
   refreshExportName({ resetLayout: resetExportLayout });
   // cover the reload gap with a display-only clone of the current robot

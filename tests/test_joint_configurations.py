@@ -56,6 +56,40 @@ def test_editor_reassigns_and_edits_layers(server):  # noqa: F811
     assert _get_json(base, endpoint)["shared"]["root_link_name"] == "shared_base"
 
 
+def test_configuration_edit_refreshes_tracked_ros2_package(server):  # noqa: F811
+    base, pkg = server
+    path = _fixture(pkg, "Closed")
+    build(str(pkg), config_path=str(path), ros_pkg=True, ros_version=2)
+    urdf = pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
+    assert b'name="closed_base"' in urdf.read_bytes()
+
+    assert _post(base, "/api/joint_config", {
+        "configuration": "Closed", "scope": "override", "yaml": "root_link_name: edited_base",
+    })[0] == 200
+    assert _served_urdf(base).find("./link[@name='edited_base']") is not None
+    assert b'name="edited_base"' in urdf.read_bytes()
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+def test_manual_ros2_regeneration_preserves_active_layer_color(server):  # noqa: F811
+    import xml.etree.ElementTree as ET
+
+    base, pkg = server
+    path = _fixture(pkg, "Closed")
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config["configurations"]["Closed"]["colors"] = {"fingertip_back_1": "#ff0000"}
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    build(str(pkg), config_path=str(path), ros_pkg=True, ros_version=2, visual_format="obj")
+    urdf = pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
+    mesh = ET.parse(urdf).find("./link[@name='fingertip_back_1']/visual/geometry/mesh")
+    material = (pkg.parent / mesh.get("filename").removeprefix("package://")).with_suffix(".mtl")
+    original = material.read_bytes()
+    material.unlink()
+
+    assert _post(base, "/api/ros2_package", {}) == (200, {"enabled": True, "up_to_date": True})
+    assert material.read_bytes() == original
+
+
 def test_nested_settings_and_stale_revision(server):  # noqa: F811
     base, pkg = server
     path = _fixture(pkg, "Closed")

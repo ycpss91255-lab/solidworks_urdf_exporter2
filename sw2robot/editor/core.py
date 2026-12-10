@@ -178,7 +178,7 @@ def load_module(urdf_path, package_dir=None) -> RobotCompilerState:
 
 
 def import_module(package_dir, config_path=None, base_hint=None,
-                  exclude=None, variant=None) -> RobotCompilerState:
+                  exclude=None, variant=None, *, refresh_ros2=False) -> RobotCompilerState:
     """Build the CAD module headlessly (sw2robot.exporter build half, NO
     SolidWorks) from a cached ``graph.json`` package, then load it into a
     state.
@@ -189,7 +189,8 @@ def import_module(package_dir, config_path=None, base_hint=None,
     from sw2robot.exporter.export import build
 
     urdf_path = build(package_dir, config_path=config_path,
-                      base_hint=base_hint, exclude=exclude, variant=variant)
+                      base_hint=base_hint, exclude=exclude, variant=variant,
+                      refresh_ros2=refresh_ros2)
     return load_module(urdf_path, package_dir=package_dir)
 
 
@@ -258,7 +259,8 @@ def extract_and_import(assembly_path, out_dir=None, robot_name=None,
                          f"(keeps types/limits/renames across the re-extract)")
     if progress:
         progress("building URDF from the CAD graph ...")
-    return import_module(pkg_dir, config_path=config_path, base_hint=base_hint)
+    return import_module(pkg_dir, config_path=config_path, base_hint=base_hint,
+                         refresh_ros2=True)
 
 
 def sw_session_status() -> dict:
