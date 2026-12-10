@@ -622,6 +622,12 @@ def root_axis_path(urdf_path):
     return path.with_name(f".{path.name}.root-axis.json")
 
 
+def emitted_occurrence_links(model, emitted):
+    """Map CAD occurrence paths to the names produced by this render."""
+    return {component.name: emitted["links"][component.link_name]
+            for component in model.components}
+
+
 def write_urdf(model, urdf_path, **kwargs):
     """Write the URDF and its root-frame metadata, and return mass-only link names."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
@@ -635,7 +641,8 @@ def write_urdf(model, urdf_path, **kwargs):
     axis_path = root_axis_path(urdf_path)
     axis_path.parent.mkdir(parents=True, exist_ok=True)
     with open_lf(axis_path) as f:
-        json.dump(root_axis, f)
+        json.dump({"root_axis": root_axis,
+                   "occurrence_links": emitted_occurrence_links(model, emitted)}, f)
         f.write("\n")
     return mass_only_links
 
