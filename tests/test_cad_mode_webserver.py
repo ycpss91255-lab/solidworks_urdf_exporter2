@@ -432,3 +432,8 @@ def test_hidden_component_export_diagnostics(server, capsys):
         progress = _get_json(base, "/api/progress")
     assert progress.get("done") and not progress.get("error"), progress
     assert progress["result"]["dropped_hidden_components"] == expected
+
+    graph["hidden"] = []
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+    build(str(pkg))
+    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": []}

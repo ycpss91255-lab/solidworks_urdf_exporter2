@@ -831,8 +831,12 @@ def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
 
     emitted_names = {}
     mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
-    with open_lf(_hidden_export_diagnostics_path(urdf_path)) as stream:
-        json.dump({"dropped_hidden_components": hidden_export_diagnostics(model)}, stream)
+    diagnostics_path = _hidden_export_diagnostics_path(urdf_path)
+    if model.dropped_hidden:
+        with open_lf(diagnostics_path) as stream:
+            json.dump({"dropped_hidden_components": hidden_export_diagnostics(model)}, stream)
+    else:
+        diagnostics_path.unlink(missing_ok=True)
     for occurrence in model.dropped_hidden:
         print(f"      Hidden component omitted from export: {occurrence}")
     world_options = {key: urdf_kwargs[key] for key in
