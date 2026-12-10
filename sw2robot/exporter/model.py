@@ -2817,12 +2817,8 @@ def strict_min_radius(value):
     return _STRICT_MIN_RADIUS if value is None else float(value)
 
 
-def _free_concentric(mate):
-    return mate.get("type") == "CONCENTRIC" and not mate.get("lock_rotation")
-
-
 def _max_concentric_radius(recs):
-    radii = [r for m in recs if _free_concentric(m)
+    radii = [r for m in recs if m["type"] == "CONCENTRIC"
              for r in (m.get("radii") or []) if r]
     return max(radii) if radii else None
 
@@ -3015,14 +3011,16 @@ def _edge_is_weak(jt_ax_note, types):
     return False
 
 
-def _concentric_axis_of(rec):
-    """(point, unit dir) from an unlocked concentric or a hinge, or None."""
+def _concentric_axis_of(rec, *, locked=False):
+    """Find an unlocked concentric or hinge axis, or a locked concentric axis."""
     try:
         recs = _dedup_geo(rec.get("mates") or [])
     except Exception:
         return None
     for m in recs:
-        if _free_concentric(m) or m.get("type") == "HINGE":
+        mate_type = m.get("type")
+        mate_locked = mate_type == "CONCENTRIC" and bool(m.get("lock_rotation"))
+        if mate_type in ("CONCENTRIC", "HINGE") and mate_locked == locked:
             pts, dirs = m.get("points") or [], m.get("dirs") or []
             if pts and dirs:
                 d = np.asarray(dirs[0], float)
@@ -3464,7 +3462,7 @@ def _demote_coaxial_duplicates(edge, adjacency):
 
     def radius_of(key):
         radii = [r for m in adjacency.get(key, {}).get("mates", [])
-                 if _free_concentric(m)
+                 if m.get("type") == "CONCENTRIC"
                  for r in (m.get("radii") or []) if r]
         return max(radii) if radii else 0.0
 
@@ -4557,6 +4555,12 @@ def _row_axis(rec, jtype, child, parent):
             geo = None
         if geo and geo[1] is not None:
             ax = geo[1]
+        elif jtype in _MOVABLE_TYPES:
+            # An explicit joint type can use CAD geometry even if the mate
+            # itself is locked and the graph has no cached axis.
+            locked_axis = _concentric_axis_of(rec, locked=True)
+            if locked_axis is not None:
+                ax = _concentric_axis_of(rec) or locked_axis
     return ax
 
 
@@ -4842,15 +4846,13 @@ def _is_bearing_of(rec, axes, radial_tol=_BEARING_RADIAL_TOL):
     Returns
     -------
     bool
-        True when the edge has at least one concentric mate, and all its
-        concentric mates are unlocked and coaxial with one configured axis.
+        True when the edge has concentric mates and every one of them is
+        coaxial with one configured joint axis.
     """
     conc = []
     for m in rec.get("mates") or []:
         if m.get("type") != "CONCENTRIC":
             continue
-        if not _free_concentric(m):
-            return False
         pts, dirs = m.get("points") or [], m.get("dirs") or []
         if not (pts and dirs) or np.linalg.norm(dirs[0]) < 1e-9:
             return False
@@ -6107,13 +6109,9 @@ def _edge_rec(e):
     ax = None
     if e.axis_point and e.axis_dir:
         ax = (np.asarray(e.axis_point, float), np.asarray(e.axis_dir, float))
-    mates = [g.model_dump() for g in e.mates or ()]
-    rec = {"types": list(e.types), "axis": ax, "mates": mates,
-           "force_fixed": bool(getattr(e, "force_fixed", False))}
-    # The saved axis predates any overrides and may come from a locked mate.
-    if any(m["type"] == "CONCENTRIC" and m.get("lock_rotation") for m in mates):
-        rec["axis"] = _concentric_axis_of(rec)
-    return rec
+    return {"types": list(e.types), "axis": ax,
+            "mates": [g.model_dump() for g in e.mates] if e.mates else [],
+            "force_fixed": bool(getattr(e, "force_fixed", False))}
 
 
 def _excluded(name, link_name, exclude):
@@ -7229,7 +7227,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             for g in gs:
                 rec2["types"].append(g["type"])
                 rec2["mates"].append(g)
-                if rec2["axis"] is None and _free_concentric(g) \
+                if rec2["axis"] is None and g["type"] == "CONCENTRIC" \
                         and g.get("dirs"):
                     d = np.asarray(g["dirs"][0], float)
                     if np.linalg.norm(d) > 1e-9:
