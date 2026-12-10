@@ -949,9 +949,11 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                   "reassign the section in the editor or joints.yaml")
         config = jointcfg.merge_settings(shared, sections.get(graph.configuration, {}))
 
+    from .cad_motion import warn_stale_overrides
     from .cad_source import warn_before_build
 
     warn_before_build(pkg_dir, robot_name, config)
+    warn_stale_overrides(graph, config or {})
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):

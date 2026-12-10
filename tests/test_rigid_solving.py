@@ -220,7 +220,11 @@ def test_motion_overrides_are_per_nested_instance(kind):
     key = next(row["key"] for row in rows
                if row["key"] == "left-1/servo-1" or row.get("instance") == "left-1/servo-1")
     value = "rigid" if kind == "solving" else True
-    model = build_model(graph, config={"base": "plate-1", kind: {key: value}})
+    config = {"base": "plate-1", kind: {key: value}}
+    assert inventory(graph, read_overrides(config))["stale_overrides"] == {
+        "solving": {}, "lock_rotation": {},
+    }
+    model = build_model(graph, config=config)
     assert [j.child for j in model.joints if j.jtype == "revolute"] == [
         "right_1__servo_1__horn_1",
     ]
