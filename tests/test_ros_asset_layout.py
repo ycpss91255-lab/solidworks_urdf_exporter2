@@ -1,22 +1,32 @@
 """Exercise ROS 2 asset placement on the bundled fingertip example."""
 
+import io
 import json
+import os
 import shutil
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 import pytest
 from test_expand import _server
-from test_variant_editor_export import _zip
 
 from sw2robot.exporter import build, export
 from sw2robot.exporter.state import GraphState
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
+LAYOUT_HEADER = {"X-Sw2robot-Export-Layout": "1"}
+
+
+def _export_layout(base, query):
+    request = urllib.request.Request(
+        base + "/api/export/zip?" + query, headers=LAYOUT_HEADER)
+    with urllib.request.urlopen(request) as response:
+        return zipfile.ZipFile(io.BytesIO(response.read()))
 
 
 def test_build_cli_places_description_in_workspace(tmp_path, monkeypatch):
@@ -61,21 +71,25 @@ def test_http_export_writes_description_and_marker(tmp_path):
         query = urllib.parse.urlencode({
             "ros": 2, "ack": 1, "ros_pkg_dir": destination, "colcon_ignore": 1,
         })
-        archive = _zip(base, query)
+        archive = _export_layout(base, query)
         relative = "t_description/urdf/sw2robot_revision.json"
         assert (destination / relative).read_bytes() == archive.read(relative)
         assert (config.parent / "COLCON_IGNORE").is_file()
         with urllib.request.urlopen(base + "/api/info") as info:
-            assert json.load(info)["ros_pkg_dir"] == str(destination)
+            assert json.load(info)["ros_pkg_dir"] == os.path.relpath(destination, config.parent)
 
         rejected = urllib.request.Request(
             base + "/api/export/zip?" + query,
-            headers={"Sec-Fetch-Site": "cross-site"})
+            headers={**LAYOUT_HEADER, "Sec-Fetch-Site": "cross-site"})
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(rejected)
         assert error.value.code == 403
 
-        _zip(base, "ros=2&ack=1&ros_pkg_dir=")
+        with pytest.raises(urllib.error.HTTPError) as missing_header:
+            urllib.request.urlopen(base + "/api/export/zip?" + query)
+        assert missing_header.value.code == 403
+
+        _export_layout(base, "ros=2&ack=1&ros_pkg_dir=")
         with urllib.request.urlopen(base + "/api/info") as info:
             assert json.load(info)["ros_pkg_dir"] == ""
 

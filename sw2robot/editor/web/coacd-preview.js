@@ -317,10 +317,13 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
   // a build variant is packaged from its in-memory build, named after it
   const variant = expvariant?.value || '';
   const rosPkgDir = (exprospkgdir?.value || '').trim();
+  const packageInfo = packageState.currentInfo;
+  const colconIgnore = !!expcolconignore?.checked;
   const layout = !mujoco && ros === 2
     ? '&ros_pkg_dir=' + encodeURIComponent(rosPkgDir)
-      + (expcolconignore?.checked ? '&colcon_ignore=1' : '')
+      + (colconIgnore ? '&colcon_ignore=1' : '')
     : '';
+  const requestOptions = layout ? { headers: { 'X-Sw2robot-Export-Layout': '1' } } : {};
   const fullQuery = query + layout +
     (variant ? `&variant=${encodeURIComponent(variant)}` : '');
   const what = (mujoco ? 'MuJoCo' : (ros === 2 ? 'ROS 2' : 'ROS 1')) +
@@ -330,7 +333,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
   try {
     // ASYNC export: start the build (reports into _prog), watch the unified
     // progress panel live, then download the finished bytes
-    let r0 = await (await fetch('/api/export/zip/start?' + fullQuery)).json();
+    let r0 = await (await fetch('/api/export/zip/start?' + fullQuery, requestOptions)).json();
     // default-mass gate: some links still use a guessed SolidWorks mass. Let the
     // user fix them in the mass editor, or knowingly export anyway (&ack=1).
     if (r0.default_mass_links && r0.default_mass_links.length) {
@@ -338,7 +341,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       const msg = t('mass.exportBlockedTitle', { n: links.length })
         + '\n\n' + links.join('\n') + '\n\n' + t('mass.exportAnyway');
       if (!confirm(msg)) { openMassList(); return; }
-      r0 = await (await fetch('/api/export/zip/start?' + fullQuery + '&ack=1')).json();
+      r0 = await (await fetch('/api/export/zip/start?' + fullQuery + '&ack=1', requestOptions)).json();
     }
     // an unresolvable variant: list its problems, package nothing
     for (const issue of (r0.validation?.issues || [])) {
@@ -356,6 +359,10 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       let msg = resp.status;
       try { msg = (await resp.json()).error ?? msg; } catch (_e) { /* not json */ }
       throw new Error(msg);
+    }
+    if (layout && packageInfo) {
+      packageInfo.ros_pkg_dir = rosPkgDir;
+      packageInfo.colcon_ignore ||= colconIgnore;
     }
     const blob = await resp.blob();
     const cd = resp.headers.get('Content-Disposition') || '';

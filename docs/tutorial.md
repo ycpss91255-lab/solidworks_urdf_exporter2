@@ -386,8 +386,11 @@ for direct use and keeps colcon's discovery limited to the description package.
 In the editor, enter the **ROS 2 destination** on the server (an absolute path,
 or `..` for the working folder's parent), select **Write COLCON_IGNORE in the
 working folder**, and export the ROS 2 package. You still receive the ZIP.
-The editor remembers the destination in the working folder. After editing,
-export ROS 2 again to regenerate the description there, or run `build --ros2`.
+The editor remembers the destination in the working folder, using a relative
+path when both folders are on the same drive. After editing,
+export ROS 2 again to regenerate the description there. For a CLI rebuild, run
+`build --ros2` with the same joint config and any custom package name, URDF
+name or mesh options used in the original export.
 Clear the destination and export to return to ZIP-only behavior in the editor.
 The marker stays in place until you remove it from the working folder.
 

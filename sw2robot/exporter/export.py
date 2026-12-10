@@ -1083,10 +1083,11 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         materials = config.get("materials") if isinstance(config, dict) else None
         if package_revision is None and isinstance(config, dict):
             package_revision = config.get("package_revision")
+        saved = read_ros_package_destination(pkg_dir) if ros_version == 2 else ""
+        destination = (ros_pkg_dir or (Path(pkg_dir, saved) if saved
+                                       else Path(pkg_dir).resolve().parent))
         desc_dir = write_ros_description_package(
-            pkg_dir, stem, ros_pkg_dir
-            or (read_ros_package_destination(pkg_dir) if ros_version == 2 else None)
-            or Path(pkg_dir).resolve().parent,
+            pkg_dir, stem, destination,
             ros_version=ros_version, pkg_name=ros_pkg_name,
             urdf_name=ros_urdf_name, robot_tag=ros_robot_name, colors=colors,
             collision=collision, coacd_quality=coacd_quality,

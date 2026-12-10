@@ -27,9 +27,12 @@ try {
     ]);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() =>
-      document.querySelector('#exprospkgdir').value.endsWith('/ROS packages')
+      document.querySelector('#exprospkgdir').value.replaceAll('\\', '/') === '../ROS packages'
       && document.querySelector('#expcolconignore').checked);
-    if (screenshot) { await panel.dispose(); await (await page.$('#exportbox')).screenshot({ path: screenshot }); }
+    if (screenshot) {
+      const reloadedPanel = await page.$('#exportbox');
+      await reloadedPanel.screenshot({ path: screenshot });
+    }
     console.log('PASS ROS 2 destination and COLCON_IGNORE survive editor reload');
   }
 } finally {

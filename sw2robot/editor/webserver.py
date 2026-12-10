@@ -5892,9 +5892,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _preconvert_meshes(pkg)
                 return self._send_json(self._info())
             if (path in ("/api/export/zip", "/api/export/zip/start")
-                    and ("ros_pkg_dir" in query or "colcon_ignore" in query)
-                    and self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):
-                return self._send_json({"error": "local file export requires same origin"}, 403)
+                    and ("ros_pkg_dir" in query or "colcon_ignore" in query)):
+                # A normal ZIP link stays a plain GET. Opting into server-side
+                # writes requires a header browsers cannot send cross-origin
+                # without a CORS preflight, and a host served by this editor.
+                host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
+                allowed_hosts = {"localhost", socket.gethostname().lower(),
+                                 self.connection.getsockname()[0]}
+                if (self.headers.get("X-Sw2robot-Export-Layout") != "1"
+                        or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+                        or host not in allowed_hosts):
+                    return self._send_json({"error": "invalid local file export request"}, 403)
             if path == "/api/export/zip":
                 # SYNCHRONOUS export: kept for the launch_it.sh curl one-liner
                 # (which needs a direct URL).  The editor uses the async

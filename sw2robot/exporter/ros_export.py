@@ -2893,7 +2893,7 @@ _ROS_DESTINATION_FILE = ".ros-package-destination"
 
 def read_ros_package_destination(pkg_dir):
     try:
-        return Path(pkg_dir, _ROS_DESTINATION_FILE).read_text(encoding="utf-8")
+        return Path(pkg_dir, _ROS_DESTINATION_FILE).read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return ""
 
@@ -2901,7 +2901,11 @@ def read_ros_package_destination(pkg_dir):
 def save_ros_package_destination(pkg_dir, destination):
     path = Path(pkg_dir, _ROS_DESTINATION_FILE)
     if destination:
-        _atomic_write(path, str(destination).encode("utf-8"))
+        try:
+            saved = os.path.relpath(destination, pkg_dir)
+        except ValueError:  # Windows: a relative path cannot cross drives
+            saved = str(destination)
+        _atomic_write(path, saved.encode("utf-8"))
     else:
         path.unlink(missing_ok=True)
 
