@@ -63,8 +63,14 @@ def test_runners_with_their_own_solidworks_do_not_queue(monkeypatch):
 @win32_only
 def test_launch_reports_a_process_that_exits_while_starting(monkeypatch):
     from sw2robot.exporter import swinstance
-    # sys.executable with stdin at DEVNULL exits immediately, like an
-    # SLDWORKS.exe that lost the start-up race
+    # Give the detached Python stand-in an explicit exit instead of relying
+    # on how the interpreter handles redirected stdin without a console.
+    popen = swinstance.subprocess.Popen
+
+    def start_exiting_child(argv, **kwargs):
+        return popen([*argv, "-c", "raise SystemExit(17)"], **kwargs)
+
+    monkeypatch.setattr(swinstance.subprocess, "Popen", start_exiting_child)
     monkeypatch.setattr(swinstance, "solidworks_exe", lambda: sys.executable)
     monkeypatch.setattr(swinstance, "_com_init", lambda: None)
     monkeypatch.setattr(swinstance, "_require_typelibs", lambda: None)
