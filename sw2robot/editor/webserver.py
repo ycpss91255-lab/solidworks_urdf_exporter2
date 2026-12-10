@@ -2043,15 +2043,18 @@ def _release_cad_inertial_mass(txt, pkg_dir, link):
 def _cad_inertial_link_keys(pkg_dir, urdf_rel, txt):
     """Resolve emitted CAD links, including expanded and generated links."""
     meta = _root_frame_metadata(pkg_dir, urdf_rel)
+    cfg = _yaml_config(txt)
+    inverse = _link_names_inverse(txt, pkg_dir)
     keys = meta.get("component_links")
     if isinstance(keys, dict):
-        return keys
-    inverse = _link_names_inverse(txt, pkg_dir)
-    if meta.get("base_component"):
-        cfg = _yaml_config(txt)
+        # In-place URDF renames update joints.yaml without rebuilding this map.
+        # Explicit display names supersede the recorded names. Keep the recorded
+        # identities for expanded and generated links and for default names.
+        renamed = (cfg.get("link_names") or {}).values()
+        inverse = inverse | keys | {name: inverse[name] for name in renamed if name in inverse}
+    if base := meta.get("base_component"):
         from sw2robot.exporter.model import safe_name
 
-        base = meta["base_component"]
         inverse[safe_name(cfg.get("root_link_name", "base_link") or base)] = base
     return inverse
 
