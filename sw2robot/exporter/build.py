@@ -84,6 +84,7 @@ def main():
           ros_mesh_dir=args.ros_mesh_dir,
           visual_format=args.visual_format, collision_format=args.collision_format,
           collision=args.collision, coacd_quality=args.coacd_quality,
+          merge_fixed=args.merge_fixed, combine_link_meshes=args.combine_link_meshes,
           mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
           mujoco_name=args.mujoco_name,
           mujoco_fixed_base=args.mujoco_fixed_base,

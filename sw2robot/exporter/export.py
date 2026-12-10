@@ -854,7 +854,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
-          collision_format="stl", package_revision=None,
+          collision_format="stl", package_revision=None, combine_link_meshes=False,
           ros_pkg_dir=None, colcon_ignore=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
@@ -902,6 +902,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "collision": collision,
         "coacd_quality": coacd_quality,
         "merge_fixed": merge_fixed,
+        "combine_link_meshes": combine_link_meshes,
         "ros_mesh_dir": ros_mesh_dir,
         "mujoco": mujoco,
         "mujoco_pkg_name": mujoco_pkg_name,
@@ -1061,7 +1062,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
-                    package_revision=None, ros_pkg_dir=None, colcon_ignore=False):
+                    package_revision=None, combine_link_meshes=False,
+                    ros_pkg_dir=None, colcon_ignore=False):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -1097,7 +1099,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
             mass_only=mass_only, package_revision=package_revision,
-            colcon_ignore=colcon_ignore)
+            combine_link_meshes=combine_link_meshes, colcon_ignore=colcon_ignore)
         if ros_version == 2 and ros_pkg_dir:
             save_ros_package_destination(pkg_dir, Path(ros_pkg_dir).resolve())
 
@@ -1211,7 +1213,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
-           collision_format="stl", package_revision=None,
+           collision_format="stl", package_revision=None, combine_link_meshes=False,
            ros_pkg_dir=None, colcon_ignore=False):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
@@ -1233,6 +1235,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  isaac=isaac,
                  isaac_pkg_name=isaac_pkg_name, world_link=world_link,
                  glb_up=glb_up, variant=variant, package_revision=package_revision,
+                 combine_link_meshes=combine_link_meshes,
                  ros_pkg_dir=ros_pkg_dir, colcon_ignore=colcon_ignore)
 
 
@@ -1241,6 +1244,12 @@ def _exclude_list(s):
 
 
 def _add_ros_mesh_format_args(parser):
+    parser.add_argument("--combine-link-meshes", action="store_true",
+                        help="write one visual mesh and one mesh-copy collision "
+                             "mesh per link in ROS packages")
+    parser.add_argument("--merge-fixed", action="store_true",
+                        help="lump fixed-joint child links (with geometry) into "
+                             "their parents in ROS packages")
     parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
                         default="dae", help="ROS visual mesh format (default: dae); "
                         "obj includes a companion MTL with mesh colours")
@@ -1361,10 +1370,6 @@ def main():
                     help="CoACD preset for --collision coacd: 'balanced' "
                          "(default, ~5-6 parts/link, ~8-60s) or 'fine' "
                          "(~8 parts, tighter fit, ~2-3x slower)")
-    ap.add_argument("--merge-fixed", action="store_true",
-                    help="lump fixed-joint child links (with geometry) into "
-                         "their parents in the --ros-pkg URDF -- one rigid link "
-                         "per moving body; mesh-less coordinate frames are kept")
     ap.add_argument("--mujoco", action="store_true",
                     help="also write a standalone <name>_mjcf package: an MJCF "
                          "MuJoCo model plus binary-STL assets, with fixed links "
@@ -1437,6 +1442,7 @@ def main():
            isaac=args.isaac,
            isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
            glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
+           combine_link_meshes=args.combine_link_meshes,
            ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore)
 
 
