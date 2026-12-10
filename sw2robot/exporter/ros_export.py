@@ -61,6 +61,7 @@ from .geometry import (
     urdf_origin_matrix,
 )
 from .inertia import mesh_scale_to_metres
+from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 from .urdf_writer import (
     CMAKELISTS,
     CMAKELISTS_ROS2,
@@ -621,7 +622,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                                  xml_declaration=True, encoding="utf-8")
 
     driven = [j for j in parse_urdf_content(urdf_text)["joints"]
-              if j["type"] in ("revolute", "continuous", "prismatic")
+              if j["type"] in SINGLE_DOF_JOINT_TYPES
               and not j["is_mimic"]
               and (actuator_profile is None or j["name"] in actuator_profile)]
     if package_mounts:
@@ -660,6 +661,13 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         controllers=["joint_state_broadcaster", *controller_names],
         bridge_config=_GZ_BRIDGE_YAML,
         rviz_config=f"rviz/{urdf_stem}.rviz")
+    unsupported = [f"{j.get('name')} ({j.get('type')})"
+                   for j in root.findall("joint")
+                   if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES]
+    if unsupported:
+        # URDF-to-SDF conversion can silently weld these joints.
+        message = "Gazebo URDF spawning cannot preserve these joints: " + ", ".join(unsupported)
+        gz_launch = f"def generate_launch_description():\n    raise RuntimeError({message!r})\n"
     display_files = []
     control_entry = ROS2_CONTROL_URDF_XACRO.format(
         name=pkg, robot=urdf_stem, macro=macro, world=ROS2_CONTROL_WORLD_LINK)

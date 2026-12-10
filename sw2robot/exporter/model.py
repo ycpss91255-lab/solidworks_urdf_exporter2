@@ -4580,6 +4580,16 @@ def _config_parent_map(comps, adjacency, base, directed):
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
+        if jtype == "planar":
+            point, normal = ax if ax is not None else (
+                by_name[child].world[:3, 3], np.array([0.0, 0.0, 1.0]))
+            normal = np.asarray(normal, float)
+            norm = float(np.linalg.norm(normal))
+            if normal.shape != (3,) or not np.isfinite(norm) or norm <= 1e-12:
+                raise ValueError(f"{parent}->{child}: planar axis_dir needs a finite non-zero 3-vector")
+            ax = (point, normal / norm)
+        elif jtype == "floating":
+            ax = None
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
         limit_source = ("joint config" if lo is not None or up is not None
@@ -4698,7 +4708,7 @@ def _carry_limits(adjacency, parent_of, edge_info):
         while name in parent_of and name not in seen:
             seen.add(name)
             info = edge_info.get((name, parent_of[name]))
-            if info is None or info["type"] in _MOVABLE_TYPES:
+            if info is None or info["type"] != "fixed":
                 break
             name = parent_of[name]
         return name
@@ -4927,7 +4937,7 @@ def _unlisted_riders(comps, adjacency, base, parent_of, edge_info):
                     continue
                 seen.add(c)
                 info = edge_info.get((c, u)) or {}
-                rides[c] = rides[u] or info.get("type") in _MOVABLE_TYPES
+                rides[c] = rides[u] or info.get("type") != "fixed"
                 queue.append(c)
             for m in sorted(bonds.get(u, ())):
                 if m in seen or m in parent_of or m == base.name:
@@ -5007,7 +5017,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
         if child in anchor_frames:
             anchor[child] = np.asarray(anchor_frames[child], float).copy()
             continue
-        if info["type"] in ("revolute", "continuous", "prismatic") \
+        if info["type"] in (*_MOVABLE_TYPES, "planar") \
                 and info.get("axis") is not None:
             pt, d = info["axis"]
             # The SolidWorks concentric-mate axis point (verified to match SW
@@ -5042,7 +5052,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
         jtype = info["type"]
         axis = lower = upper = sw_pt = sw_dir = None
         axis_for_config = False
-        if jtype in ("revolute", "continuous", "prismatic"):
+        if jtype in (*_MOVABLE_TYPES, "planar"):
             if info.get("axis") is None:
                 print(f"      WARN: {jtype} {pa.link_name}->{ch.link_name} "
                       f"has no axis; using fixed")
@@ -5062,7 +5072,8 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
                 # but an authored CoordSys anchor is rotated -- map into it.
                 d_local = anchor[child][:3, :3].T @ d
                 axis = [round(float(x), 8) for x in d_local]
-                lower = info.get("lower"); upper = info.get("upper")
+                if jtype != "planar":
+                    lower = info.get("lower"); upper = info.get("upper")
                 sw_pt = [round(float(x), 8) for x in np.asarray(pt, float)]
         if jtype == "fixed":
             # write the WOULD-BE axis (best concentric/mate line) even for
@@ -5095,7 +5106,8 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
             dynamics=info.get("dynamics") if movable else None,
             safety=info.get("safety") if movable else None,
             calibration=info.get("calibration") if movable else None,
-            mate_types=rec.get("types", []), mimic=info.get("mimic"),
+            mate_types=rec.get("types", []),
+            mimic=info.get("mimic") if jtype not in ("planar", "floating") else None,
             sw_axis_point=sw_pt, sw_axis_dir=sw_dir,
             axis_for_config=axis_for_config,
             config_axis_point=([round(float(x), 9)
@@ -6400,11 +6412,12 @@ def _joint_type_summary(joints):
     as if nothing moved.
     """
     count = {t: sum(1 for j in joints if j.jtype == t)
-             for t in ("revolute", "continuous", "prismatic")}
+             for t in (*_MOVABLE_TYPES, "planar", "floating")}
     parts = [f"{count['revolute']} revolute"]
     if count["continuous"]:
         parts.append(f"{count['continuous']} continuous")
     parts.append(f"{count['prismatic']} prismatic")
+    parts.extend(f"{count[t]} {t}" for t in ("planar", "floating") if count[t])
     parts.append(f"{len(joints) - sum(count.values())} fixed")
     return ", ".join(parts)
 
@@ -7384,6 +7397,7 @@ def resolve_mimic_masters(joints, joint_names=None):
         ``(follower, master)`` for each mimic whose master names no joint.
     """
     keys = {j.name for j in joints}
+    multi_dof = {j.name for j in joints if j.jtype in ("planar", "floating")}
     owners = {}
     for key, display in (joint_names or {}).items():
         if display:
@@ -7394,9 +7408,12 @@ def resolve_mimic_masters(joints, joint_names=None):
         if not mimic or not mimic.get("joint"):
             continue
         master = str(mimic["joint"])
-        if master in keys:
+        found = [master] if master in keys else [
+            k for k in owners.get(master, []) if k in keys]
+        if len(found) == 1 and found[0] in multi_dof:
+            print(f"      WARN: joint {j.name!r} cannot mimic multi-DOF joint {master!r}")
+            j.mimic = None
             continue
-        found = [k for k in owners.get(master, []) if k in keys]
         if len(found) == 1:
             j.mimic = dict(mimic, joint=found[0])
             continue

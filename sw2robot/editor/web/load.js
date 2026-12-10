@@ -20,7 +20,7 @@ import {
   addOriginTriad, addPortMarkers, clearPortMarkers, savedMats, setTF, tfOn,
   undimAll,
 } from './frames.js';
-import { rows } from './joint-rows.js';
+import { isMultiDof, rows } from './joint-rows.js';
 import { selectLink } from './link-info.js';
 import {
   applyLinkVisibility, applyPersistedColors, hiddenLinks, initCollision,
@@ -54,7 +54,7 @@ function captureJointAngles(robot) {
   const angles = {};
   for (const [n, j] of Object.entries(robot?.joints ?? {})) {
     if (j.jointType !== 'fixed' && !j.mimicJoint) {
-      angles[n] = Number(j.angle);
+      angles[n] = { type: j.jointType, values: j.jointValue.slice() };
     }
   }
   return angles;
@@ -103,10 +103,11 @@ viewer.addEventListener('geometry-loaded', () => {
       // joint edit reload: keep the camera, put the pose back
       let n = 0;
       withJointOpSuppressed(() => {
-        for (const [name, v] of Object.entries(restore.angles)) {
+        for (const [name, pose] of Object.entries(restore.angles)) {
           const j = viewer.robot.joints[name];
-          if (j && j.jointType !== 'fixed' && !j.mimicJoint) {
-            viewer.setJointValue(name, v);
+          if (j && j.jointType !== 'fixed' && !j.mimicJoint &&
+              (j.jointType === pose.type || (!isMultiDof(j.jointType) && !isMultiDof(pose.type)))) {
+            viewer.setJointValue(name, ...pose.values);
             n += 1;
           }
         }
@@ -166,7 +167,7 @@ export function resetPose() {
   withJointOpSuppressed(() => {
     for (const j of Object.values(viewer.robot?.joints ?? {})) {
       if (j.jointType !== 'fixed' && !j.mimicJoint) {
-        viewer.setJointValue(j.name, 0);
+        viewer.setJointValue(j.name, ...j.jointValue.map(() => 0));
         n += 1;
       }
     }
