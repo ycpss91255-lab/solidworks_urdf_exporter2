@@ -121,3 +121,16 @@ def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, fol
                                urdf_origin_matrix(expected.find("origin")), atol=2e-6)
     assert any(inner.name in message and "using" in message
                for message in caplog.messages) == folded
+
+def test_absent_annotated_ancestor_uses_installed_containing_link():
+    from sw2robot.exporter.package_mounts import _owning_link
+
+    graph = GraphState.load(EXAMPLE)
+    instance = "body_servo_krs-1"
+    owner = instance + "/KRS3300-1/small_diameter_hornB-1"
+    poses = {"base_link": np.eye(4), "carrier": np.eye(4)}
+    folded = {"old_servo": {"carrier"}}
+    assignments = {"KRS3300-1": ("old_servo", False)}
+    assert _owning_link(graph, owner, instance, "base_link", poses, folded, assignments) == (
+        "carrier", True,
+    )
