@@ -51,16 +51,17 @@ function addControl(container, fieldset, kind, row, info, error) {
   if (topLevel) { input.dataset.topLevel = ''; }
   input.setAttribute('aria-label', t('cadMotion.' + kind) + ' · ' + name.textContent);
   input.add(new Option(t(topLevel ? 'cadMotion.normal' : 'cadMotion.fromCad'), ''));
-  for (const value of controls[kind]) {
+  for (const value of topLevel ? ['rigid'] : controls[kind]) {
     input.add(new Option(t('cadMotion.' + valueLabel[value]), value));
   }
   const source = element('small');
   const show = current => {
     row = current;
     input.dataset.source = current.source;
-    input.value = current.source === 'override' ? String(current.effective) : '';
+    const normal = topLevel && current.effective !== 'rigid';
+    input.value = current.source === 'override' && !normal ? String(current.effective) : '';
     const effective = valueLabel[current.effective] ?? 'unknown';
-    source.textContent = topLevel && current.source === 'cad'
+    source.textContent = normal
       ? t('cadMotion.normal')
       : t('cadMotion.' + current.source) + ' · ' + t('cadMotion.' + effective);
   };

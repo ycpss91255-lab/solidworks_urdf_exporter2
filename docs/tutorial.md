@@ -250,6 +250,9 @@ override. The editor rebuilds after each change and saves the choices in
 
 Choose **Rigid** on the **Top-level assembly** row to fix every exported joint
 at the assembly's saved pose, including joints authored in `joints:`.
+When a movable joint becomes fixed, its child link frame can move from the
+joint axis to the part origin. Offsets defined relative to that link, such as
+`ports:` entries with `xyz` coordinates, can move with the frame.
 Choose **Normal solving** to restore normal export behavior using the existing
 instance and mate settings. **Lock all concentric mates** sets a locked
 override for every listed mate, including mates inside sub-assemblies, and

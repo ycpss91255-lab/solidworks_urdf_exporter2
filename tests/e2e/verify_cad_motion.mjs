@@ -27,6 +27,8 @@ try {
   const lockAll = panel + ' button[data-action="lock_all_concentric"]';
   await page.waitForSelector(solving);
   await page.waitForSelector(rotation);
+  const options = selector => page.$eval(selector, e => Array.from(e.options, o => o.text));
+  assert.deepEqual(await options(topLevel), ['Normal solving', 'Rigid']);
   if (output) await page.screenshot({ path: output + '/before.png' });
   async function choose(selector, value, source) {
     await page.waitForSelector(selector + ':enabled');
@@ -74,6 +76,16 @@ try {
   await choose(rotation, 'false', 'override');
   await choose(rotation, '', 'cad');
   await choose(solving, '', 'cad');
+  const stored = await page.evaluate(async () => {
+    const response = await fetch('/api/cad_motion', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'solving', key: '', value: 'flexible' }),
+    });
+    return response.json();
+  });
+  assert.equal(stored.effective, 'flexible');
+  assert.equal(stored.source, 'override');
   for (const [lang, expected] of Object.entries({
     'zh-TW': ['沿用 CAD', '剛性', '彈性', '已鎖定', '自由旋轉'],
     'zh-CN': ['沿用 CAD', '刚性', '柔性', '已锁定', '自由旋转'],
@@ -82,13 +94,16 @@ try {
     await page.waitForSelector('#cadmotionbtn:enabled');
     await page.click('#cadmotionbtn');
     await page.waitForSelector(solving);
-    const options = selector => page.$eval(selector, e => Array.from(e.options, o => o.text));
     const solveOptions = await options(solving);
     const lockOptions = await options(rotation);
     const [normal, bulk] = lang === 'zh-TW'
       ? ['一般求解', '鎖定所有同心結合的旋轉']
       : ['常规求解', '锁定所有同心配合的旋转'];
-    assert.equal((await options(topLevel))[0], normal);
+    assert.deepEqual(await options(topLevel), [normal, expected[1]]);
+    assert.deepEqual(await page.$eval(topLevel, e => ({
+      value: e.value,
+      source: e.parentElement.querySelector('small').textContent,
+    })), { value: '', source: normal });
     assert.equal(await page.$eval(lockAll, e => e.textContent), bulk);
     assert.equal(lockOptions[0], solveOptions[0]);
     assert.deepEqual([...solveOptions, ...lockOptions.slice(1)], expected);
