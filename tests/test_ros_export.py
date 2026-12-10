@@ -1057,6 +1057,11 @@ def test_ros2_regeneration_removes_obsolete_generated_files(tmp_path):
     assert not closure_config.exists()
     assert user_file.read_bytes() == b"site: custom\n"
 
+    write_ros_description_package(source, "fb", dest, ros_version=2, loop_closures=_CLOSURES)
+    relay.write_bytes(b"# site-specific relay\n")
+    write_ros_description_package(source, "fb", dest, ros_version=2, loop_closures={})
+    assert relay.read_bytes() == b"# site-specific relay\n"
+
 
 def test_dae_pure_black_lifted_to_dark_grey(tmp_path):
     # a pure-black COLLADA material renders as a RED fallback in RViz2/Ogre;

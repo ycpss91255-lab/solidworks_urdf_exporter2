@@ -8,7 +8,6 @@ from . import jointcfg
 from .ros_export import (
     _atomic_write,
     ros_pkg_name,
-    ros_urdf_stem,
     write_ros_description_package,
 )
 
@@ -24,19 +23,21 @@ def _read_state(pkg_dir, stem):
         return None
 
 
-def _fingerprint(pkg_dir, stem, options):
-    pkg_dir = Path(pkg_dir).resolve()
-    name = ros_pkg_name(stem, options["pkg_name"])
-    urdf_name = ros_urdf_stem(name, options["urdf_name"])
-    paths = (
-        pkg_dir / "urdf" / f"{stem}.urdf",
-        pkg_dir.parent / name / "package.xml",
-        pkg_dir.parent / name / "urdf" / f"{urdf_name}.urdf",
-    )
-    try:
-        return [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
-    except OSError:
-        return None
+def _source_fingerprint(pkg_dir, stem):
+    source = Path(pkg_dir, "urdf", f"{stem}.urdf").read_bytes()
+    config = Path(pkg_dir, f"{stem}.joints.yaml")
+    return [
+        hashlib.sha256(source).hexdigest(),
+        hashlib.sha256(config.read_bytes()).hexdigest() if config.is_file() else None,
+    ]
+
+
+def _generated_fingerprint(pkg_dir, paths):
+    # Meshes can be large. Stat each generated file to detect missing or
+    # changed outputs without re-reading every mesh on each status request.
+    parent = Path(pkg_dir).absolute().parent
+    stats = [(parent / path).stat() for path in paths]
+    return [[stat.st_size, stat.st_mtime_ns] for stat in stats]
 
 
 def package_status(pkg_dir, stem):
@@ -44,36 +45,44 @@ def package_status(pkg_dir, stem):
         state = _read_state(pkg_dir, stem)
         if state is None:
             return {"enabled": False, "up_to_date": False}
-        fingerprint = _fingerprint(pkg_dir, stem, state["options"])
-        return {"enabled": True, "up_to_date": fingerprint is not None
-                and fingerprint == state["fingerprint"]}
+        current = (
+            state["source"] == _source_fingerprint(pkg_dir, stem)
+            and bool(state["paths"])
+            and state["generated"] == _generated_fingerprint(pkg_dir, state["paths"])
+        )
+        return {"enabled": True, "up_to_date": current}
     except (OSError, ValueError, KeyError, TypeError):
         return {"enabled": True, "up_to_date": False}
 
 
 def write_tracked_package(pkg_dir, stem, options, config, *, variant=False, **current):
-    def save(fingerprint):
-        state = {"options": options, "fingerprint": fingerprint}
-        if variant:
-            # Variant builds leave the normal build's sidecars alone.
-            state["variant_data"] = {**current, "mass_only": sorted(current["mass_only"] or ())}
-        _atomic_write(_state_path(pkg_dir, stem), json.dumps(state).encode("utf-8"))
-
+    state_path = _state_path(pkg_dir, stem)
+    state = {"options": options}
+    if variant:
+        # Variant builds leave the normal build's sidecars alone.
+        state["variant_data"] = {**current, "mass_only": sorted(current["mass_only"] or ())}
     # A partial or failed write must leave the package eligible for retry.
-    save(None)
-    source = Path(pkg_dir, "urdf", f"{stem}.urdf")
-    source_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    _atomic_write(state_path, json.dumps(state).encode("utf-8"))
+    source = _source_fingerprint(pkg_dir, stem)
     writer_options = dict(options)
     if writer_options["package_revision"] is None:
         writer_options["package_revision"] = config.get("package_revision")
+    paths = []
     result = write_ros_description_package(
         pkg_dir, stem, str(Path(pkg_dir).absolute().parent), ros_version=2,
         colors=config.get("colors"), materials=config.get("materials"),
-        **writer_options, **current)
-    fingerprint = _fingerprint(pkg_dir, stem, options)
-    if fingerprint and fingerprint[0] == source_digest:
-        save(fingerprint)
+        generated_paths=paths, **writer_options, **current)
+    if _source_fingerprint(pkg_dir, stem) == source:
+        state.update(source=source, paths=paths,
+                     generated=_generated_fingerprint(pkg_dir, paths))
+        _atomic_write(state_path, json.dumps(state).encode("utf-8"))
     return result
+
+
+def forget_overwritten_package(pkg_dir, stem, pkg_name):
+    state = _read_state(pkg_dir, stem)
+    if state and ros_pkg_name(stem, state["options"]["pkg_name"]) == ros_pkg_name(stem, pkg_name):
+        _state_path(pkg_dir, stem).unlink(missing_ok=True)
 
 
 def regenerate_package(pkg_dir, stem, *, config=None, **current):

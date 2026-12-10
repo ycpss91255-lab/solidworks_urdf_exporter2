@@ -1092,12 +1092,15 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             desc_dir = write_tracked_package(
                 pkg_dir, stem, options, cfg, variant=variant, **current)
         else:
+            from .ros2_package_state import forget_overwritten_package
+
             if package_revision is None:
                 options["package_revision"] = cfg.get("package_revision")
             desc_dir = write_ros_description_package(
                 pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
                 ros_version=ros_version, colors=cfg.get("colors"),
                 materials=cfg.get("materials"), **options, **current)
+            forget_overwritten_package(pkg_dir, stem, ros_pkg_name)
     elif refresh_ros2:
         from .ros2_package_state import regenerate_package
 

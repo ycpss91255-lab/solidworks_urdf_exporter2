@@ -236,7 +236,7 @@ function clearViewer() {
   refreshCadRoot();
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
-  if (!previewOnly) { refreshRos2Package(packageState.currentInfo); }
+  refreshRos2Package(null);
   document.getElementById('title').textContent = t('ui.title');
   document.title = 'sw2robot';
   statusEl.textContent = t('view.cleared');
@@ -292,6 +292,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
   syncClearMeshButton();
+  if (!previewOnly) { refreshRos2Package(packageState.currentInfo); }
   refreshExportName();          // export field placeholder follows the open pkg
   // cover the reload gap with a display-only clone of the current robot
   // (same world pose -> the swap is pixel-invisible); geometry/materials

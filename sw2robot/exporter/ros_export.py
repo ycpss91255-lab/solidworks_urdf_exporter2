@@ -2853,7 +2853,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   loop_closures=None, zero_origins=True,
                                   ctx_fmt=None, materials=None, glb_up="z",
                                   gazebo_sensors=None, mass_only=None,
-                                  urdf_text=None, package_revision=None):
+                                  urdf_text=None, package_revision=None,
+                                  generated_paths=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -2867,7 +2868,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``materials`` (per-link PBR overrides for ``glb`` visuals) and ``glb_up``
     (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``,
     ``mass_only``, ``urdf_text`` and ``package_revision`` are passed through to
-    :func:`build_ros_description`."""
+    :func:`build_ros_description`. If supplied, ``generated_paths`` receives the
+    paths written, relative to ``dest_dir``."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
@@ -2891,7 +2893,46 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
         if all(arc != revision_arc for arc, _ in files):
             # Re-exporting into an existing package must not retain a stale digest.
             Path(dest_dir, revision_arc).unlink(missing_ok=True)
+        manifest_arc = f"{pkg}/.sw2robot-generated.json"
+        _update_generated_manifest(Path(dest_dir, manifest_arc), files)
+        if generated_paths is not None:
+            generated_paths.append(manifest_arc)
+    if generated_paths is not None:
+        generated_paths.extend(arc for arc, _ in files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
+
+
+def _update_generated_manifest(manifest, files):
+    """Remove unchanged, previously generated files absent from this export."""
+    try:
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        previous = {}
+    if not isinstance(previous, dict):
+        previous = {}
+
+    package = manifest.parent.resolve()
+    generated = {arc.partition("/")[2]: hashlib.sha256(data).hexdigest()
+                 for arc, data in files}
+    for relative in previous.keys() - generated.keys():
+        path = package / relative
+        try:
+            # Do not follow directory or file symlinks when removing old files.
+            if path.resolve() != path or not path.is_relative_to(package):
+                continue
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != previous[relative]:
+                continue
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        for parent in path.parents:
+            if parent == package:
+                break
+            try:
+                parent.rmdir()
+            except OSError:  # a nonempty directory may contain user files
+                break
+    _atomic_write(manifest, json.dumps(generated, sort_keys=True).encode("utf-8"))
 
 
 def _write_files(dest_dir, files):

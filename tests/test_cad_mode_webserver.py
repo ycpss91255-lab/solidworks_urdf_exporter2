@@ -169,15 +169,17 @@ def test_cad_motion_override_api(server, ros2):
         for tag, suffix in (("visual", ".obj"), ("collision", ".glb")):
             meshes = [m.get("filename") for m in packaged.findall(f".//{tag}/geometry/mesh")]
             assert meshes and all(path.endswith(suffix) for path in meshes)
+        mesh = ros_urdf.parents[1] / meshes[0].removeprefix("package://fingertip_description/")
         revision = ros_urdf.with_name("sw2robot_revision.json")
         assert revision.is_file()
         expected = ros_urdf.read_bytes()
-        ros_urdf.unlink()
+        mesh.unlink()
         assert _get_json(base, status_path) == {"enabled": True, "up_to_date": False}
+        ros_urdf.unlink()
         revision.unlink()
         assert _post(base, status_path, {}) == (200, current)
         assert ros_urdf.read_bytes() == expected
-        assert revision.is_file()
+        assert revision.is_file() and mesh.is_file()
     else:
         assert _get_json(base, "/api/info")["ros2_package"]["enabled"] is False
         assert _post(base, "/api/ros2_package", {})[0] == 409
