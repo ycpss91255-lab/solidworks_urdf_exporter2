@@ -613,7 +613,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     if package_mounts:
         from .package_mounts import compose_package_mounts, retarget_package_mates
 
-        retarget_package_mates(xacro_root, package_mounts)
+        retarget_package_mates(xacro_root, package_mounts, up_axis, cad_root)
     module_files = []
     if subassembly_instances:
         module_files = split_subassembly_macros(
@@ -2164,7 +2164,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
                           packages=None, package_revision=None,
-                          combine_link_meshes=False, root_axis=None):
+                          combine_link_meshes=False, root_axis=None, occurrence_links=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2343,9 +2343,18 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root = ET.parse(urdf_path, parser=_parser).getroot()
     if ros_version == 2 and urdf_text is None:
         try:
-            root_axis = json.loads(root_axis_path(urdf_path).read_text(encoding="utf-8"))
+            metadata = json.loads(root_axis_path(urdf_path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            root_axis = None
+            metadata = None
+        if isinstance(metadata, dict):
+            if root_axis is None:
+                root_axis = metadata.get("root_axis")
+            if occurrence_links is None:
+                names = metadata.get("occurrence_links")
+                if isinstance(names, dict) and all(isinstance(v, str) for v in names.values()):
+                    occurrence_links = names
+        elif root_axis is None:
+            root_axis = metadata
     up_axis, cad_root = None, None
     if (isinstance(root_axis, (list, tuple)) and len(root_axis) == 2
             and root_axis[0] in ("y", "z")
@@ -2374,16 +2383,17 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             read_package_config,
         )
 
-        if packages is None or package_revision is None:
-            package_config = read_package_config(pkg_dir, robot_name)
-            if packages is None:
-                packages = package_config.get("packages")
-            if package_revision is None:
-                package_revision = package_config.get("package_revision")
+        package_config = (read_package_config(pkg_dir, robot_name)
+                          if packages is None or package_revision is None or packages else {})
+        if packages is None:
+            packages = package_config.get("packages")
+        if package_revision is None:
+            package_revision = package_config.get("package_revision")
         if packages and merge_fixed:
             raise ValueError("packages: imported assemblies require merge_fixed=False")
         if packages is not None:
-            package_mounts = extract_package_mounts(root, pkg_dir, pkg, packages)
+            package_mounts = extract_package_mounts(
+                root, pkg_dir, pkg, packages, occurrence_links, package_config)
             if package_mounts:
                 check_package_loop_closures(loop_closures, package_mounts)
     if package_mounts:

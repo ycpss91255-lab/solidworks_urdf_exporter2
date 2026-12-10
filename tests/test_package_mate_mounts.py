@@ -139,13 +139,16 @@ def test_absent_annotated_ancestor_uses_installed_containing_link():
 @pytest.mark.parametrize(("axis", "rename", "ambiguous"), [
     ("z", False, False),
     ("y", True, False),
+    ("y", "missing-metadata", False),
     ("y", False, True),
 ])
-def test_installed_mate_matches_flat_export(tmp_path, monkeypatch, axis, rename, ambiguous):
+def test_installed_mate_matches_flat_export(
+    tmp_path, monkeypatch, caplog, axis, rename, ambiguous,
+):
     from sw2robot.exporter.geometry import urdf_link_world_poses
     from sw2robot.exporter.model import build_model
     from sw2robot.exporter.state import ComponentState, MateEdge, MateGeo, SubGraph
-    from sw2robot.exporter.urdf_writer import write_urdf
+    from sw2robot.exporter.urdf_writer import root_axis_path, write_urdf
 
     def part(name, xyz, **fields):
         world = np.eye(4)
@@ -204,7 +207,14 @@ def test_installed_mate_matches_flat_export(tmp_path, monkeypatch, axis, rename,
     names = {"arm": "Attachment Bracket"} if rename else {}
     flat_path = build(tmp_path / "flat", parent, {**config, "expand": [instance.name]}, names)
     parent_dir = tmp_path / "parent"
-    build(parent_dir, parent, {**config, "no_expand": [instance.name]}, names)
+    collapsed_config = {**config, "no_expand": [instance.name]}
+    parent_path = build(parent_dir, parent, collapsed_config, names)
+    (parent_dir / "parent.joints.yaml").write_text(
+        f"base: {support.name}\nup_axis: {axis}\nno_expand: [{instance.name}]\n",
+        encoding="utf-8",
+    )
+    if rename == "missing-metadata":
+        root_axis_path(parent_path).unlink()
     prefix = "module__"
     unpack(tmp_path, build_ros_description(
         parent_dir, "parent", ros_version=2, zero_origins=False,
@@ -217,6 +227,11 @@ def test_installed_mate_matches_flat_export(tmp_path, monkeypatch, axis, rename,
     expected = next(j for j in flat.findall("joint") if j.find("child").get("link") == child_name)
     actual = next(j for j in composed.findall("joint") if j.find("child").get("link") == child_name)
     owner = expected.find("parent").get("link")
+    if rename == "missing-metadata":
+        assert actual.find("parent").get("link") == prefix + "base_link"
+        assert any("cannot match outgoing child 'Attachment_Bracket'" in message
+                   for message in caplog.messages)
+        return
     assert owner in {prefix + inner.name, prefix + second.name}
     assert actual.find("parent").get("link") == owner
     np.testing.assert_allclose(urdf_origin_matrix(actual.find("origin")),

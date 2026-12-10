@@ -14,7 +14,7 @@ import yaml
 from lxml import etree
 
 from .geometry import set_urdf_origin, urdf_link_world_poses, urdf_origin_matrix
-from .model import _subassembly_instances, safe_name
+from .model import _subassembly_instances, build_model, safe_name
 from .package_revision import (
     PACKAGE_NAME,
     _installed_urdf_dir,
@@ -22,7 +22,13 @@ from .package_revision import (
 )
 from .pbr import part_identity
 from .state import GraphState
-from .subassembly_xacro import _PREFIX, _XACRO, _joint_link
+from .subassembly_xacro import (
+    _PREFIX,
+    _XACRO,
+    _joint_link,
+    package_axis_correction,
+    package_native_axis,
+)
 from .sw2urdf_import.bridge import _payload_component_path
 from .sw2urdf_import.nested import instance_prefix
 from .sw2urdf_import.payload import parse_sw2urdf_payload
@@ -39,6 +45,7 @@ class PackageMount:
     joints: set[str]
     references: dict[str, str]
     outgoing: dict[str, tuple[str, np.ndarray]] = field(default_factory=dict)
+    native_axis: str | None = None
 
 
 def read_package_config(pkg_dir, robot_name):
@@ -109,7 +116,7 @@ def _component_link(graph, path):
 
 
 def _mate_owners(graph, instance):
-    """Index outgoing mate owners by the external endpoint's link name."""
+    """Index inner mate owners by the external CAD occurrence path."""
     components = instance.split("/")
     assembly = graph
     scope = ""
@@ -130,9 +137,7 @@ def _mate_owners(graph, instance):
                 for endpoint in external or [external_occurrence]:
                     # The other endpoint may itself have been collapsed.
                     while endpoint.startswith(external_occurrence):
-                        link = _component_link(graph, endpoint)
-                        if link is not None:
-                            targets.setdefault(link, set()).update(internal)
+                        targets.setdefault(endpoint, set()).update(internal)
                         if endpoint == external_occurrence:
                             break
                         endpoint = endpoint.rsplit("/", 1)[0]
@@ -149,7 +154,11 @@ def _installed_link_frames(package):
         return None
     try:
         module = etree.parse(str(directory / f"{package}.module.xacro"))
-        connector = next(joint for joint in module.findall(f"{_XACRO}macro/joint")
+        macro = module.find(_XACRO + "macro")
+        if macro is None:
+            return None
+        native_axis = package_native_axis(macro, package)
+        connector = next(joint for joint in macro.findall("joint")
                          if _joint_link(joint, "parent") == "${parent}")
         child = _joint_link(connector, "child")
         if child is None:
@@ -165,12 +174,12 @@ def _installed_link_frames(package):
         elif not candidates:
             robot = _installed_composed_robot(directory, parser)
             if robot is None:
-                return base, {}, {}
+                return base, {}, {}, native_axis
         else:
-            return base, {}, {}
+            return base, {}, {}, native_axis
         poses = urdf_link_world_poses(robot)
         if base not in poses:
-            return base, {}, {}
+            return base, {}, {}, native_axis
     except (OSError, StopIteration, ET.ParseError, etree.XMLSyntaxError):
         return None
     folded = {}
@@ -180,7 +189,7 @@ def _installed_link_frames(package):
                 name = part_identity(block).get("part")
                 if name:
                     folded.setdefault(name, set()).add(link.get("name"))
-    return base, poses, folded
+    return base, poses, folded, native_axis
 
 
 def _installed_composed_robot(directory, parser):
@@ -240,24 +249,58 @@ def _owning_link(graph, owner, instance, base, poses, folded, assignments):
     return target, is_folded
 
 
-def _outgoing_package_mates(graph, path, instance, package, joints):
+def _flat_joint_parents(graph, instance, config):
+    """Use the flat build's tree to resolve an outside part with competing mates."""
+    ancestors = [instance]
+    while "/" in ancestors[-1]:
+        ancestors.append(ancestors[-1].rsplit("/", 1)[0])
+    model = build_model(graph, config=config, force_expand=ancestors)
+    occurrences = {component.link_name: component.name for component in model.components}
+    return {occurrences[joint.child]: occurrences[joint.parent] for joint in model.joints
+            if joint.child in occurrences and joint.parent in occurrences}
+
+
+def _outgoing_package_mates(graph, path, instance, package, joints, names, config):
     targets = _mate_owners(graph, instance)
-    mates = [(joint, targets[_joint_link(joint, "child")]) for joint in joints
-             if targets.get(_joint_link(joint, "child"))]
+    output_endpoints = {}
+    for endpoint in targets:
+        output_name = (names.get(endpoint) if names is not None
+                       else _component_link(graph, endpoint))
+        if output_name:
+            output_endpoints.setdefault(output_name, set()).add(endpoint)
+    mates = []
+    for joint in joints:
+        child = _joint_link(joint, "child")
+        endpoints = output_endpoints.get(child)
+        if endpoints:
+            mates.append((joint, endpoints))
+        elif targets and not joint.get("name", "").startswith("dummy_joint"):
+            _LOG.warning("packages: cannot match outgoing child %r to a CAD mate for %r; "
+                         "using the package root", child, instance)
     if not mates:
-        return None, {}
+        return None, {}, None
     frames = _installed_link_frames(package)
     if frames is None or not frames[1]:
         _LOG.warning("packages: cannot read link frames for %r; using its root for mates to %r",
                      package, instance)
-        return frames[0] if frames else None, {}
-    base, poses, folded = frames
+        return frames[0] if frames else None, {}, None
+    base, poses, folded, native_axis = frames
     assignments = _annotation_assignments(graph.subassemblies.get(path), base)
     outgoing = {}
-    for joint, owners in mates:
+    flat_parents = None
+    for joint, endpoints in mates:
+        owners = set().union(*(targets[endpoint] for endpoint in endpoints))
         resolved = {owner: _owning_link(graph, owner, instance, base, poses, folded, assignments)
                     for owner in sorted(owners)}
         links = {target for target, _ in resolved.values()}
+        if len(links) != 1:
+            if flat_parents is None:
+                flat_parents = _flat_joint_parents(graph, instance, config)
+            selected = {flat_parents.get(endpoint) for endpoint in endpoints} & owners
+            if len(selected) == 1:
+                owner, = selected
+                resolved = {owner: resolved[owner]}
+                links = {resolved[owner][0]}
         if len(links) != 1 or None in links:
             _LOG.warning("packages: cannot resolve mate owners %s to one link in %r; using root %r",
                          ", ".join(resolved), package, base)
@@ -269,10 +312,11 @@ def _outgoing_package_mates(graph, path, instance, package, joints):
                              owner, package, target)
         if target != base:
             outgoing[joint.get("name")] = (target, np.linalg.solve(poses[target], poses[base]))
-    return base, outgoing
+    return base, outgoing, native_axis
 
 
-def extract_package_mounts(root, pkg_dir, parent_package, packages):
+def extract_package_mounts(root, pkg_dir, parent_package, packages,
+                           occurrence_links=None, config=None):
     """Leave a geometry-free attachment stub until the parent frames are baked."""
     if not isinstance(packages, dict):
         raise ValueError("packages: expected a mapping from CAD instances to ROS packages")
@@ -308,12 +352,14 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
         child = _joint_link(attachment, "child")
         references = {name: prefix + name.removeprefix(namespace) for name in members}
         outgoing = {}
+        native_axis = None
         if attachment.get("name") != namespace + "mount_joint":
             base = None
             if child == stem and len(members) == 1:
                 external = [joint for joint in joints if _joint_link(joint, "parent") == child]
-                base, outgoing = _outgoing_package_mates(
-                    graph, instances[instance], instance, package, external)
+                base, outgoing, native_axis = _outgoing_package_mates(
+                    graph, instances[instance], instance, package, external,
+                    occurrence_links, config or {})
             references[child] = prefix + (base or "base_link")
         installed_targets = set(references.values()) | {prefix + link for link, _ in outgoing.values()}
         if installed_targets & (links.keys() - members):
@@ -329,7 +375,7 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages):
             links[name].set("name", name)
         diagnose_package_revision(graph, instances[instance], instance, package)
         mounts.append(PackageMount(package, prefix, attachment.get("name"),
-                                   members, set(internal_joints), references, outgoing))
+                                   members, set(internal_joints), references, outgoing, native_axis))
     return mounts
 
 
@@ -347,11 +393,22 @@ def check_package_loop_closures(closures, mounts):
         raise ValueError(f"loop_closures: parent constraints reference imported links or joints: {names}")
 
 
-def retarget_package_mates(xacro_root, mounts):
+def _mount_up_axis(joint, up_axis, cad_root):
+    if up_axis is None:
+        return "native"
+    return up_axis if cad_root and _joint_link(joint, "child") == _PREFIX + cad_root else "y"
+
+
+def retarget_package_mates(xacro_root, mounts, up_axis=None, cad_root=None):
     """Move the outgoing joint frames before any joints become macro calls."""
     robot = xacro_root.find(_XACRO + "macro")
     joints = {joint.get("name"): joint for joint in robot.findall("joint")}
     for mount in mounts:
+        if not mount.outgoing:
+            continue
+        mount_axis = _mount_up_axis(joints[_PREFIX + mount.boundary], up_axis, cad_root)
+        correction = (package_axis_correction(mount.native_axis, mount_axis)
+                      if mount.native_axis and mount_axis != "native" else np.eye(4))
         for name, (target, transform) in mount.outgoing.items():
             joint = joints[_PREFIX + name]
             joint.find("parent").set("link", _PREFIX + mount.prefix + target)
@@ -359,7 +416,7 @@ def retarget_package_mates(xacro_root, mounts):
             if origin is None:
                 origin = etree.Element("origin")
                 joint.insert(0, origin)
-            set_urdf_origin(joint, transform @ urdf_origin_matrix(origin))
+            set_urdf_origin(joint, transform @ correction.T @ urdf_origin_matrix(origin))
 
 
 def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
@@ -377,12 +434,12 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
                              parent=_joint_link(joint, "parent"), prefix=_PREFIX + mount.prefix)
         origin = joint.find("origin")
         call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
-        axis = up_axis if cad_root and _joint_link(joint, "child") == _PREFIX + cad_root else "y"
+        axis = _mount_up_axis(joint, up_axis, cad_root)
         # Xacro forwards this caller property into new modules. Older modules
         # retain their existing interface and expand without it.
         robot.insert(robot.index(joint), etree.Element(
             _XACRO + "property", name="sw2robot_mount_up_axis",
-            value=axis if up_axis is not None else "native"))
+            value=axis))
         robot.replace(joint, call)
         for element in list(robot):
             if not isinstance(element.tag, str):

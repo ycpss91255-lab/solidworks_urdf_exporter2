@@ -1029,7 +1029,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 merge_fixed=False, mesh_dir=None, progress=None,
                 should_cancel=None, urdf_text=None, mass_only=None,
                 loop_closures=None, gazebo_sensors=None, combine_link_meshes=False,
-                root_axis=None):
+                root_axis=None, occurrence_links=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1087,7 +1087,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   should_cancel=should_cancel,
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
-                                  gazebo_sensors=gazebo_sensors, root_axis=root_axis)
+                                  gazebo_sensors=gazebo_sensors, root_axis=root_axis,
+                                  occurrence_links=occurrence_links)
     buf = _io.BytesIO()
     n = len(files)
     if progress:
@@ -1323,6 +1324,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
         out["root_axis"] = preview["root_axis"]
+        out["occurrence_links"] = preview.get("occurrence_links")
     return variant_robot, out
 
 
@@ -2523,7 +2525,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
 
     from sw2robot.exporter.export import world_link_kwargs
     from sw2robot.exporter.model import safe_name
-    from sw2robot.exporter.urdf_writer import render_urdf
+    from sw2robot.exporter.urdf_writer import emitted_occurrence_links, render_urdf
     from sw2robot.exporter.variant import (
         JOINT_TYPES,
         MOVABLE,
@@ -2844,6 +2846,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
             "sensors": sensors, "graph": graph,
             "expanded": expanded, "model": model, "urdf": urdf,
             "mass_only": mass_only, "root_axis": root_axis,
+            "occurrence_links": emitted_occurrence_links(model, emitted) if urdf else None,
             "known_links": known, "config": cfg}
 
 
