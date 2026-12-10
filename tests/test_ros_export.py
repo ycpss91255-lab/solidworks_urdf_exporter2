@@ -1845,3 +1845,54 @@ def test_combine_link_meshes_after_variant_collapse(tmp_path):
         assert old.get("name") == new.get("name")
         for context in ("visual", "collision"):
             assert len(new.findall(context)) == bool(old.findall(context))
+
+
+def test_combining_meshes_keeps_scale_named_material_and_contact_collision(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    (tmp_path / "meshes").mkdir()
+    (tmp_path / "urdf").mkdir()
+    trimesh.creation.box(extents=(2, 4, 6)).export(tmp_path / "meshes/box.stl")
+    urdf = """<robot name="fixture">
+      <material name="green"><color rgba="0 1 0 1"/></material>
+      <link name="base">
+        <visual><material name="green"/><geometry>
+          <mesh filename="../meshes/box.stl"/>
+        </geometry></visual>
+        <visual><origin xyz="10 0 0" rpy="0 0 1.5707963267948966"/><geometry>
+          <mesh filename="../meshes/box.stl" scale="-2 0.5 1"/>
+        </geometry></visual>
+        <collision name="instrumented"><geometry>
+          <mesh filename="../meshes/box.stl"/>
+        </geometry></collision>
+        <collision><geometry><box size="0.1 0.2 0.3"/></geometry></collision>
+        <collision><origin xyz="10 0 0"/><geometry>
+          <mesh filename="../meshes/box.stl"/>
+        </geometry></collision>
+      </link>
+    </robot>"""
+    (tmp_path / "urdf/fixture.urdf").write_text(urdf, encoding="utf-8")
+    files = dict(build_ros_description(
+        str(tmp_path), "fixture", ros_version=2, combine_link_meshes=True,
+        ctx_fmt=(("visual", "obj"), ("collision", "stl")),
+        gazebo_sensors=[{"type": "contact", "name": "probe", "link": "base",
+                         "collisions": ["instrumented"]}]))
+    root = ET.fromstring(files["fixture_description/urdf/fixture_description.urdf"])
+    visual, = root.findall("link/visual")
+    mesh = visual.find("geometry/mesh")
+    assert mesh.get("scale") is None
+    obj = files[mesh.get("filename").removeprefix("package://")].decode()
+    vertices = np.array([line.split()[1:] for line in obj.splitlines()
+                         if line.startswith("v ")], dtype=float)
+    np.testing.assert_allclose(vertices.min(0), [-1, -2, -3], atol=1e-8)
+    np.testing.assert_allclose(vertices.max(0), [11, 2, 3], atol=1e-8)
+    assert "usemtl base_00FF00" in obj
+    assert b"newmtl base_00FF00" in files["fixture_description/meshes/base.mtl"]
+    assert root.find("link/collision[@name='instrumented']/geometry/mesh") is not None
+    assert root.find("link/collision/geometry/box").get("size") == "0.1 0.2 0.3"
+    assert len(root.findall("link/collision/geometry/mesh")) == 2

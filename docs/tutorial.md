@@ -318,8 +318,9 @@ also enable **merge fixed links** (CLI `--merge-fixed`) to combine the parts
 of each rigid body. The exporter bakes the parts' placements into the link's
 visual mesh and, with **Mesh copy** selected, its collision mesh. Mass and
 inertia stay the same. OBJ writes the visual colours as material groups in one
-companion MTL file. Primitive shapes and mesh collisions named by contact
-sensors keep their own geometry entries.
+companion MTL file. STL uses the first part's colour for the entire visual.
+Combined DAE meshes bake texture colours into the mesh. Primitive shapes and
+mesh collisions named by contact sensors keep their own geometry entries.
 
 The option defaults to off, which preserves sharing between repeated parts.
 To enable it through the HTTP API, pass `combine_link_meshes=1` to

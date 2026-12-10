@@ -893,11 +893,15 @@ def _first_entry(entries, keys):
     return None
 
 
-def _material_hex(block):
+def _material_hex(block, named_materials=None):
     """The ``<material><color rgba>`` of a URDF ``<visual>`` as ``'#RRGGBBAA'``,
     or ``None`` when the block has none.  graph.json's per-part ``color`` reaches
     the export this way: the build writes it as that material."""
     color = block.find("material/color")
+    if color is None and named_materials:
+        material = block.find("material")
+        if material is not None and material.get("name") in named_materials:
+            color = named_materials[material.get("name")].find("color")
     if color is None or not color.get("rgba"):
         return None
     try:
@@ -2652,6 +2656,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         for sensor in gz_sensors
         for name in (gz_placements.get(sensor.name, {}).get("collisions") or ())
     } if combine_link_meshes else set()
+    named_materials = {material.get("name"): material for material in root.findall("material")
+                       if material.get("name")} if combine_link_meshes else {}
 
     # ---- phase 1: plan conversions, allocating names in tree order -----------
     # Mesh elements sharing a key (source, format, appearance and transform)
@@ -2677,7 +2683,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             link_parts = []
             combine = combine_link_meshes and (ctx == "visual" or collision == "copy")
             for block in link.findall(ctx):
-                material_color = _material_hex(block) if ctx == "visual" else None
+                material_color = _material_hex(block, named_materials) if ctx == "visual" else None
                 if (ctx == "collision" and collision != "copy"
                         and not is_configured_collision(block)):
                     continue               # handled by the collision expanders
@@ -2779,7 +2785,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 name = _allocate_name(base, fmt)
                 parts = [part for _, part in link_parts]
                 key = (link.get("name"), ctx)
-                jobs[key] = {"base": base, "fmt": fmt, "name": name, "parts": parts}
+                job = {"base": base, "fmt": fmt, "name": name}
+                src, transform, color, pbr = parts[0]
+                if len(parts) == 1 and np.array_equal(transform, np.eye(4)):
+                    job.update(src=src, transform=None, color=color, pbr=pbr)
+                else:
+                    job["parts"] = parts
+                jobs[key] = job
                 job_order.append(key)
                 block = ET.Element(ctx)
                 geometry = ET.SubElement(block, "geometry")
