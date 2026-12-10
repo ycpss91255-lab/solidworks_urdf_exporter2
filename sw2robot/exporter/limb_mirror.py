@@ -376,6 +376,10 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     import copy as _copy
 
     out = _copy.copy(comp)
+    # Authored CAD settings belong to the named link. Generated links can
+    # receive their own settings after reflection.
+    out.cad_inertial = None
+    out.cad_inertial_reframe = None
     out.name = f"{comp.name}__mirrored"
     out.link_name = new_name
     out.mesh_file = mesh_file

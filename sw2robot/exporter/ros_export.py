@@ -78,6 +78,7 @@ from .urdf_writer import (
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
     SOURCE_MESH_VISUAL_PREFIX,
+    root_axis_path,
 )
 
 # fallback <material> colour for an STL <visual> with no per-link override (STL
@@ -554,7 +555,8 @@ def _set_macro_origin_defaults(xacro_root, xyz, rpy):
 
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                         gz_sensors=(), gz_placements=None, actuator_profile=None,
-                        subassembly_instances=(), package_mounts=()):
+                        subassembly_instances=(), package_mounts=(),
+                        up_axis=None, cad_root=None):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -613,11 +615,12 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     if subassembly_instances:
         module_files = split_subassembly_macros(
             xacro_root, subassembly_instances, macro, urdf_stem,
-            reserved_names=(f"{pkg}_module",))
+            reserved_names=(f"{pkg}_module",),
+            package_root=root_link if up_axis is not None else None)
     if package_mounts:
         from .package_mounts import compose_package_mounts
 
-        compose_package_mounts(xacro_root, package_mounts)
+        compose_package_mounts(xacro_root, package_mounts, up_axis, cad_root)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
@@ -694,7 +697,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     files = [
         *display_files,
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
-        (f"{pkg}/urdf/{pkg}.module.xacro", package_module(xacro_root, pkg, root_link)),
+        (f"{pkg}/urdf/{pkg}.module.xacro", package_module(xacro_root, pkg, root_link, up_axis)),
         *((f"{pkg}/urdf/{name}", data) for name, data in module_files),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
@@ -2168,7 +2171,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
                           packages=None, package_revision=None,
-                          combine_link_meshes=False):
+                          combine_link_meshes=False, root_axis=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2345,6 +2348,16 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root = ET.fromstring(urdf_text, parser=_parser)
     else:
         root = ET.parse(urdf_path, parser=_parser).getroot()
+    if ros_version == 2 and urdf_text is None:
+        try:
+            root_axis = json.loads(root_axis_path(urdf_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            root_axis = None
+    up_axis, cad_root = None, None
+    if (isinstance(root_axis, (list, tuple)) and len(root_axis) == 2
+            and root_axis[0] in ("y", "z")
+            and any(link.get("name") == root_axis[1] for link in root.findall("link"))):
+        up_axis, cad_root = root_axis
     actuator_profile = read_actuators(pkg_dir, robot_name, root) if ros_version == 2 else None
     if actuator_profile is not None:
         for joint in root.findall("joint"):
@@ -2960,7 +2973,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                          gz_placements=gz_placements,
                                          actuator_profile=actuator_profile,
                                          subassembly_instances=subassembly_instances,
-                                         package_mounts=package_mounts))
+                                         package_mounts=package_mounts,
+                                         up_axis=up_axis, cad_root=cad_root))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))

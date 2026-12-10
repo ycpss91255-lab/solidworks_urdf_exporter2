@@ -147,7 +147,7 @@ def check_package_loop_closures(closures, mounts):
         raise ValueError(f"loop_closures: parent constraints reference imported links or joints: {names}")
 
 
-def compose_package_mounts(xacro_root, mounts):
+def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
     robot = xacro_root.find(_XACRO + "macro")
     namespaces = {mount.package: f"sw2robot_import_{mount.package}" for mount in mounts}
     for package, namespace in reversed(namespaces.items()):
@@ -162,6 +162,12 @@ def compose_package_mounts(xacro_root, mounts):
                              parent=_joint_link(joint, "parent"), prefix=_PREFIX + mount.prefix)
         origin = joint.find("origin")
         call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
+        axis = up_axis if cad_root and _joint_link(joint, "child") == _PREFIX + cad_root else "y"
+        # Xacro forwards this caller property into new modules. Older modules
+        # retain their existing interface and expand without it.
+        robot.insert(robot.index(joint), etree.Element(
+            _XACRO + "property", name="sw2robot_mount_up_axis",
+            value=axis if up_axis is not None else "native"))
         robot.replace(joint, call)
         for element in list(robot):
             if not isinstance(element.tag, str):

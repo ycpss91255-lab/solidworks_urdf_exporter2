@@ -11,6 +11,7 @@ committed fingertip example (which HAS a graph.json, so it is a CAD package).
 import json
 import shutil
 import threading
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -515,6 +516,39 @@ def test_planar_mate_normal_and_flip_survive_rebuild(server):
     })
     assert code == 200 and result["missed"] == [TIP_LINK, SCREW_LINK], result
     assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
+
+
+def test_hidden_component_export_diagnostics(server, capsys):
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    name = "screwlock_male_hard_jointbase_v4-1"
+    graph_path = pkg / "graph.json"
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph["hidden"] = [name]
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+
+    urdf = build(str(pkg))
+    assert SCREW_LINK not in {link.get("name") for link in ET.parse(urdf).findall("link")}
+    expected = [{"name": name, "subassembly_path": ""}]
+    assert _get_json(base, "/api/info").get("dropped_hidden_components") == expected
+    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": expected}
+    assert f"Hidden component omitted from export: {name}" in capsys.readouterr().out
+
+    start = _get_json(base, "/api/export/zip/start?ack=1&ros=2&meshes=stl")
+    assert start.get("started") is True
+    deadline = time.monotonic() + 30
+    progress = _get_json(base, "/api/progress")
+    while not progress.get("done") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        progress = _get_json(base, "/api/progress")
+    assert progress.get("done") and not progress.get("error"), progress
+    assert progress["result"]["dropped_hidden_components"] == expected
+
+    graph["hidden"] = []
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+    build(str(pkg))
+    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": []}
 
 
 def test_cad_motion_top_level_rigid(server):
