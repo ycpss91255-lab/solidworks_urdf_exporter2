@@ -548,7 +548,24 @@ def main(argv=None):
     ap.add_argument("--stock", default=None, metavar="M2x6,M3x6",
                     help="plan the screws from only these types (comma "
                          "separated); positions they cannot fasten are listed")
+    ap.add_argument("--cad-source", action="store_true",
+                    help="check CAD source fingerprints without SolidWorks")
+    ap.add_argument("--source-root", help="CAD directory for a relocated or installed package")
     args = ap.parse_args(argv)
+    if args.cad_source:
+        from pathlib import Path
+
+        from . import cad_source
+
+        package = Path(args.package)
+        if package.is_file():
+            package = package.parent
+        config = jointcfg.load(args.config) if args.config else None
+        report = cad_source.check_package(package, source_root=args.source_root, config=config)
+        cad_source.print_report(
+            json.dumps(report, indent=2) if args.json else cad_source.format_report(report))
+        return int(any(item["status"] != "unchanged"
+                       for item in (report, *report["mounts"].values())))
     # the build narrates on stdout; keep stdout for the report alone
     with contextlib.redirect_stdout(sys.stderr):
         report = check_package(args.package, args.config,

@@ -3047,6 +3047,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if not package_mounts:
         files.append(urdf_file)
 
+    from .cad_source import MANIFEST_FILE, description_manifest
+
+    manifest = description_manifest(pkg_dir)
+    if manifest is not None:
+        files.append((f"{pkg}/urdf/{MANIFEST_FILE}", manifest))
+
     if ros_version == 2:
         if package_revision is True:
             from .package_revision import REVISION_FILE, revision_metadata
@@ -3173,6 +3179,11 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   allow_incomplete_meshes=allow_incomplete_meshes,
                                   combine_link_meshes=combine_link_meshes)
     _write_files(dest_dir, files)
+    from .cad_source import MANIFEST_FILE
+
+    manifest_arc = f"{pkg}/urdf/{MANIFEST_FILE}"
+    if all(arc != manifest_arc for arc, _ in files):
+        Path(dest_dir, manifest_arc).unlink(missing_ok=True)
     if ros_version == 2:
         from .package_revision import REVISION_FILE
 
