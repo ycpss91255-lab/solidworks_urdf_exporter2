@@ -248,12 +248,16 @@ value and whether it came from CAD or an override. **From CAD** clears the
 override. The editor rebuilds after each change and saves the choices in
 `joints.yaml`.
 
-The overrides affect mate inference, including automatic sub-assembly expansion.
-Independently authored motion, such as a joint type explicitly set in
-`joints:`, still follows its own settings.
+Choose **Rigid** on the **Top-level assembly** row to fix every exported joint
+at the assembly's saved pose, including joints authored in `joints:`.
+Choose **Normal solving** to restore normal export behavior using the existing
+instance and mate settings. **Lock all concentric mates** sets a locked
+override for every listed mate, including mates inside sub-assemblies, and
+rebuilds once. These mate overrides affect inference. Explicit joint types
+continue to apply when the top-level assembly uses normal solving.
 
 Scripts can call `GET /api/cad_motion` for the open CAD package. It returns
-`solving` and `lock_rotation` lists. Every row has a `key`, `cad` (which
+`solving` and `lock_rotation` lists and a `top_level` row. Every row has a `key`, `cad` (which
 may be `null` on older graphs), `effective`, and `source` (`"cad"` or
 `"override"`). A solving key is the SolidWorks instance path. Copy the mate key
 from the response for rotation edits. The mate key contains the owning instance,
@@ -273,6 +277,21 @@ CAD again. The endpoint returns the updated row or HTTP 400 with an `error`
 message for an invalid edit. When editing the YAML directly, use the same keys
 and values in the top-level `solving:` and `lock_rotation:` mappings and
 remove the corresponding entry to use CAD.
+
+Use the empty solving key for the top-level assembly. This is saved as
+`solving: {"": rigid}` in YAML. Send `null` for the value to restore normal solving.
+
+```json
+{"kind": "solving", "key": "", "value": "rigid"}
+```
+
+To lock all concentric mates in one request, send the following body. The
+response has the same shape as GET. Repeating the action with every override
+already set skips the rebuild.
+
+```json
+{"action": "lock_all_concentric"}
+```
 
 ### Where the joint origin ends up {#joint-origin}
 

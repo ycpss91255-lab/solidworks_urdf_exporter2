@@ -31,26 +31,38 @@ async function request(edit) {
   return data;
 }
 
+function refreshPackage(info) {
+  if (packageState.currentInfo === info) {
+    loadRobot(info, { keepPose: true });
+    refreshHistory();
+  }
+}
+
 function addControl(container, fieldset, kind, row, info, error) {
+  const topLevel = kind === 'solving' && row.key === '';
   const label = element('label');
   label.className = 'cadmotion-row';
   const name = element('span');
-  name.textContent = kind === 'solving' ? row.key
+  name.textContent = kind === 'solving' ? (topLevel ? t('cadMotion.topLevel') : row.key)
     : [row.instance, row.a + ' ↔ ' + row.b + ' (' + row.ordinal + ')']
       .filter(Boolean).join(' / ');
   const input = element('select');
   input.dataset.kind = kind;
+  if (topLevel) { input.dataset.topLevel = ''; }
   input.setAttribute('aria-label', t('cadMotion.' + kind) + ' · ' + name.textContent);
-  input.add(new Option(t('cadMotion.fromCad'), ''));
+  input.add(new Option(t(topLevel ? 'cadMotion.normal' : 'cadMotion.fromCad'), ''));
   for (const value of controls[kind]) {
     input.add(new Option(t('cadMotion.' + valueLabel[value]), value));
   }
   const source = element('small');
   const show = current => {
+    row = current;
     input.dataset.source = current.source;
     input.value = current.source === 'override' ? String(current.effective) : '';
     const effective = valueLabel[current.effective] ?? 'unknown';
-    source.textContent = t('cadMotion.' + current.source) + ' · ' + t('cadMotion.' + effective);
+    source.textContent = topLevel && current.source === 'cad'
+      ? t('cadMotion.normal')
+      : t('cadMotion.' + current.source) + ' · ' + t('cadMotion.' + effective);
   };
   show(row);
   input.addEventListener('change', async () => {
@@ -60,10 +72,7 @@ function addControl(container, fieldset, kind, row, info, error) {
     error.textContent = '';
     try {
       row = await request({ kind, key: row.key, value });
-      if (packageState.currentInfo === info) {
-        loadRobot(info, { keepPose: true });
-        refreshHistory();
-      }
+      refreshPackage(info);
     } catch (failure) {
       error.textContent = failure.message;
     } finally {
@@ -73,6 +82,7 @@ function addControl(container, fieldset, kind, row, info, error) {
   });
   label.append(name, input, source);
   container.append(label);
+  return show;
 }
 
 export async function openCadMotion() {
@@ -95,12 +105,33 @@ export async function openCadMotion() {
   try {
     const rows = await request();
     if (packageState.currentInfo !== info) { panel.remove(); return; }
+    addControl(fieldset, fieldset, 'solving', rows.top_level, info, error);
     for (const kind of Object.keys(controls)) {
       const section = element('details');
       section.open = true;
       section.append(element('summary', 'cadMotion.' + kind));
+      const controlsByKey = new Map();
+      if (kind === 'lock_rotation' && rows[kind].length) {
+        const lockAll = element('button', 'cadMotion.lockAll');
+        lockAll.type = 'button';
+        lockAll.dataset.action = 'lock_all_concentric';
+        lockAll.addEventListener('click', async () => {
+          fieldset.disabled = true;
+          error.textContent = '';
+          try {
+            const updated = await request({ action: 'lock_all_concentric' });
+            for (const row of updated.lock_rotation) { controlsByKey.get(row.key)?.(row); }
+            refreshPackage(info);
+          } catch (failure) {
+            error.textContent = failure.message;
+          } finally {
+            fieldset.disabled = false;
+          }
+        });
+        section.append(lockAll);
+      }
       for (const row of rows[kind]) {
-        addControl(section, fieldset, kind, row, info, error);
+        controlsByKey.set(row.key, addControl(section, fieldset, kind, row, info, error));
       }
       if (!rows[kind].length) { section.append(element('p', 'cadMotion.empty')); }
       fieldset.append(section);
