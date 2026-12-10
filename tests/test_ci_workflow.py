@@ -11,9 +11,11 @@ through the merge queue.  For that to work the workflow must:
 """
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 yaml = pytest.importorskip("yaml")
 
@@ -76,6 +78,22 @@ def test_ci_summary_needs_every_other_job(wf):
         f"ci-summary needs {sorted(needs)}, expected every other job "
         f"{sorted(expected)}"
     )
+
+
+def test_scikit_robot_minimum_job_tracks_packaging(wf):
+    jobs = wf["jobs"]
+    assert "test-skrobot-minimum" in jobs
+    assert jobs["test"]["name"] == "pytest"
+    assert "strategy" not in jobs["test"]
+    project = tomllib.loads((CI_YML.parents[2] / "pyproject.toml").read_text("utf-8"))
+    dependencies = map(Requirement, project["project"]["dependencies"])
+    scikit_robot = next(dep for dep in dependencies if dep.name == "scikit-robot")
+    minimum, = (bound.version for bound in scikit_robot.specifier if bound.operator == ">=")
+    job = jobs["test-skrobot-minimum"]
+    assert job["env"]["SCIKIT_ROBOT_MINIMUM"] == minimum
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    assert '"scikit-robot==$SCIKIT_ROBOT_MINIMUM"' in commands
+    assert re.search(r"(?m)^pytest\s", commands)
 
 
 def _runs_on_values(job):
