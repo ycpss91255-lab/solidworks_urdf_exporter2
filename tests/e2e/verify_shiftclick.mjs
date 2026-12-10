@@ -10,7 +10,8 @@ const check = (n, ok, d = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? '  -- ' + d : ''}`); if (!ok) fail++; };
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: 'new', args: ['--disable-gpu'] });
+  executablePath: CHROME, headless: 'new',
+  args: (process.env.CHROME_ARGS ?? '--disable-gpu').split(',').filter(Boolean) });
 const page = await browser.newPage();
 const errs = []; page.on('pageerror', e => errs.push(e.message.split('\n')[0]));
 await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
