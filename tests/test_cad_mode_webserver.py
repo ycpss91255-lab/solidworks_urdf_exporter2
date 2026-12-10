@@ -290,6 +290,53 @@ def _build_ros2(pkg):
     return pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
 
 
+def test_ros2_refresh_keeps_combined_meshes_and_tracks_their_files(server, monkeypatch):
+    import sys
+
+    from sw2robot.exporter.build import main
+
+    base, pkg = server
+    args = ["build", str(pkg), "--config", str(pkg / "fingertip.joints.yaml"),
+            "--ros2", "--merge-fixed", "--visual-format", "obj"]
+    monkeypatch.setattr(sys, "argv", [*args, "--combine-link-meshes"])
+    main()
+    package = pkg.parent / "fingertip_description"
+    urdf = package / "urdf/fingertip_description.urdf"
+
+    def mesh_paths():
+        return {pkg.parent / mesh.get("filename").removeprefix("package://")
+                for mesh in ET.parse(urdf).findall(".//geometry/mesh")}
+
+    combined = mesh_paths()
+    assert combined and all(path.is_file() for path in combined)
+    assert all(len(link.findall("visual")) <= 1 for link in ET.parse(urdf).findall("link"))
+
+    # A real editor rebuild must use the same ROS 2 options as the initial CLI export.
+    assert _post(base, "/api/set_masses", {"link": TIP_LINK, "mass": 0.42})[0] == 200
+    assert float(_link(ET.parse(urdf).getroot(), TIP_LINK).find("inertial/mass")
+                 .get("value")) == 0.42
+    assert all(len(link.findall("visual")) <= 1 for link in ET.parse(urdf).findall("link"))
+    assert mesh_paths() == combined
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+    # Combined mesh and material files are part of the generated inventory.
+    visual = next(path for path in sorted(combined) if path.suffix == ".obj")
+    material = visual.with_suffix(".mtl")
+    assert material.is_file()
+    material.unlink()
+    assert not _get_json(base, "/api/ros2_package")["up_to_date"]
+    assert _post(base, "/api/ros2_package", {}) == (
+        200, {"enabled": True, "up_to_date": True})
+    assert material.is_file()
+    assert mesh_paths() == combined
+
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    assert any(len(link.findall("visual")) > 1 for link in ET.parse(urdf).findall("link"))
+    obsolete = combined - mesh_paths()
+    assert obsolete and all(not path.exists() for path in obsolete)
+
+
 @pytest.mark.parametrize(("route", "body"), [
     ("set_limits", {"limits": [{"child": TIP_LINK, "lower": -0.1, "upper": 0.2}]}),
     ("set_physics", {"physics": [{"child": TIP_LINK, "effort": 12}]}),
