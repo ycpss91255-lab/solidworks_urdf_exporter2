@@ -708,6 +708,7 @@ class SolidWorks:
             self.visible = True
             self._open_docs = []
             self._tempdirs = []
+            self._source_copies = {}
             self._sibling_dirs = {}      # src dir -> temp dir holding its siblings
             self._reused_titles = set()  # docs borrowed from the user's session
             if not self._responds():     # attached app is the USER's: don't quit
@@ -770,6 +771,7 @@ class SolidWorks:
         self.visible = visible
         self._open_docs = []
         self._tempdirs = []
+        self._source_copies = {}
         self._sibling_dirs = {}          # src dir -> temp dir holding its siblings
         self._reused_titles = set()      # docs borrowed from the user's session
         # A SolidWorks that launched but can't acquire a license comes back as
@@ -816,6 +818,7 @@ class SolidWorks:
         self.visible = bool(safe_prop(app, "Visible"))
         self._open_docs = []
         self._tempdirs = []
+        self._source_copies = {}
         self._sibling_dirs = {}
         self._reused_titles = set()
         if not self._responds():
@@ -836,6 +839,14 @@ class SolidWorks:
         return safe_call(self.app, "RevisionNumber") not in (None, "")
 
     # -- document handling ------------------------------------------------
+    def source_original(self, loaded_path):
+        """Resolve a throwaway copy back to the CAD file it came from."""
+        copies = {os.path.normcase(path): original
+                  for path, original in getattr(self, "_source_copies", {}).items()}
+        while os.path.normcase(loaded_path) in copies:
+            loaded_path = copies[os.path.normcase(loaded_path)]
+        return loaded_path
+
     def open_copy(self, path):
         """Copy ``path`` to a temp dir and open the COPY full (read-write).
 
@@ -909,6 +920,9 @@ class SolidWorks:
             tmp = os.path.join(tmpdir, f"{stem}_{os.path.basename(tmpdir)}{ext}")
             if not os.path.exists(tmp):
                 shutil.copy2(path, tmp)
+            if not hasattr(self, "_source_copies"):
+                self._source_copies = {}
+            self._source_copies[tmp] = path
             # Co-locate the source folder's sibling CAD files in the SAME temp dir
             # so SolidWorks' "same folder as the assembly" rule resolves them by
             # name -- ONCE per folder (the folder's other sub-assemblies reuse
@@ -932,6 +946,7 @@ class SolidWorks:
                     if os.path.isfile(s) and not os.path.exists(d):
                         try:
                             shutil.copy2(s, d)
+                            self._source_copies[d] = s
                             n_sib += 1
                         except OSError:
                             pass

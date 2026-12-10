@@ -1,3 +1,4 @@
+import { refreshCadSource } from './cad-source.js';
 import {
   hideLoadbar, pollProgress, renderProgress, setProgressStop, showLoadbar,
 } from './capture-progress.js';
@@ -370,6 +371,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       status = await pollProgress();
     }
     if (status.cancelled) { log(t('export.cancelled'), 'wrn'); return; }
+    void refreshCadSource();
     const resp = await fetch('/api/export/zip/download');
     if (!resp.ok) {
       let msg = resp.status;

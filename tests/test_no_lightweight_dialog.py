@@ -10,6 +10,7 @@ Suppression states follow swComponentSuppressionState_e: 1 = lightweight,
 2 = fully resolved."""
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -81,12 +82,21 @@ def _cleanup(sw):
 
 def test_open_copy_resolves_lightweight_without_dialog(tmp_path, monkeypatch):
     path = tmp_path / "robot.SLDASM"
-    path.write_bytes(b"")
-    doc = _AsmDoc(str(path))
+    sibling = tmp_path / "finger.SLDPRT"
+    path.write_bytes(b"assembly")
+    sibling.write_bytes(b"part")
     sw = _bare_sw(monkeypatch)
-    monkeypatch.setattr(swcom, "open_doc6", lambda *a, **k: (doc, 0, 0))
+    monkeypatch.setattr(swcom, "open_doc6",
+                        lambda _app, copy, *_: (_AsmDoc(copy), 0, 0))
     try:
-        assert sw.open_copy(str(path)) is doc
+        doc = sw.open_copy(str(path))
+        copy = Path(doc.GetPathName())
+        sibling_copy = copy.with_name(sibling.name)
+        assert copy.name != path.name
+        assert copy.read_bytes() == path.read_bytes()
+        assert sibling_copy.read_bytes() == sibling.read_bytes()
+        assert sw.source_original(str(copy)) == str(path)
+        assert sw.source_original(str(sibling_copy)) == str(sibling)
     finally:
         _cleanup(sw)
     assert doc.resolve_args == [False]       # never True: True = warn dialog

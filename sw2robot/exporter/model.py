@@ -1855,10 +1855,18 @@ def model_reference_axes(graph, comps, joints, anchors, base):
     return result
 
 
+def _record_cad_source(sources, doc, configuration, referenced_path=None):
+    if sources is not None:
+        path = safe_call(doc, "GetPathName") or referenced_path
+        if path:
+            sources.add((path, configuration))
+
+
 def extract_components(doc, exclude=None, progress=None,
                        part_coordinate_systems_out=None,
                        part_frames_scanned=None,
-                       part_reference_axes_out=None, part_sw2urdf_out=None):
+                       part_reference_axes_out=None, part_sw2urdf_out=None,
+                       cad_sources=None):
     """``progress(link_name)`` -- if given -- is called as each component is
     about to be read (its material/mass-property lookup is the per-part cost),
     so a UI can show WHICH part the (multi-minute) load is on, not just a stage.
@@ -1906,6 +1914,7 @@ def extract_components(doc, exclude=None, progress=None,
         md = None
         try:
             md = safe_call(ct, "GetModelDoc2")
+            _record_cad_source(cad_sources, md, config, path)
             if md is not None:
                 # read on the config this INSTANCE references, not on whatever
                 # the shared doc happens to show
@@ -5189,7 +5198,8 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
 def extract_graph(doc, robot_name, source_assembly, progress=None,
                   part_coordinate_systems_out=None,
                   part_frames_scanned=None,
-                  part_reference_axes_out=None, part_sw2urdf_out=None):
+                  part_reference_axes_out=None, part_sw2urdf_out=None,
+                  cad_sources=None):
     """SolidWorks -> internal (comps, adjacency, ground).
 
     Extracts ALL (non-suppressed) components and their mate graph.  Exclusion
@@ -5203,7 +5213,7 @@ def extract_graph(doc, robot_name, source_assembly, progress=None,
         part_coordinate_systems_out=part_coordinate_systems_out,
         part_frames_scanned=part_frames_scanned,
         part_reference_axes_out=part_reference_axes_out,
-        part_sw2urdf_out=part_sw2urdf_out)
+        part_sw2urdf_out=part_sw2urdf_out, cad_sources=cad_sources)
     # DOF-folder mode: if the top assembly marks its real joints in a 'dof' mate
     # folder, switch on the whitelist for this whole extraction (top + subgraphs).
     global _DOF_ACTIVE
@@ -5932,7 +5942,7 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc, colors_out=None, solving_out=None):
+def capture_deep_worlds(doc, colors_out=None, solving_out=None, cad_sources=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
@@ -5951,6 +5961,12 @@ def capture_deep_worlds(doc, colors_out=None, solving_out=None):
         if not name:
             continue
         if "/" in name:
+            # The flattened tree includes occurrences of alternate subassembly
+            # configurations that share one extracted mate graph.
+            if cad_sources is not None and safe_call(ct, "GetSuppression") != 0:
+                md = safe_call(ct, "GetModelDoc2")
+                _record_cad_source(cad_sources, md, safe_prop(ct, "ReferencedConfiguration"),
+                                   safe_prop(ct, "GetPathName") if md is None else None)
             if colors_out is not None:
                 colors_out[name] = component_appearance_color(ct)
             if solving_out is not None:
@@ -5977,7 +5993,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                       limit_joints_out=None,
                       reference_axes_out=None,
                       part_reference_axes_out=None, part_sw2urdf_out=None,
-                      sw2urdf_out=None):
+                      sw2urdf_out=None, cad_sources=None):
     """{part_path: (comps, adjacency, ground)} for every unique sub-assembly
     appearing in ``comps``, RECURSIVELY (each sub-assembly's own internals in
     its own local frame).  Prefers the in-memory doc the parent resolved;
@@ -6040,12 +6056,13 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                 print(f"      WARN: could not switch "
                       f"{os.path.basename(path)} to configuration "
                       f"{cfg!r}: {e!r}")
+        _record_cad_source(cad_sources, md, cfg)
         subcomps = extract_components(
             md, progress=progress,
             part_coordinate_systems_out=part_coordinate_systems_out,
             part_frames_scanned=part_frames_scanned,
             part_reference_axes_out=part_reference_axes_out,
-            part_sw2urdf_out=part_sw2urdf_out)
+            part_sw2urdf_out=part_sw2urdf_out, cad_sources=cad_sources)
         subadj, subground = build_mate_graph(md, subcomps)
         out[path] = (subcomps, subadj, subground)
         if coordinate_systems_out is not None:
