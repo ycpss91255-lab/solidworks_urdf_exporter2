@@ -594,8 +594,9 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
 def root_axis_path(urdf_path):
     """Locate the CAD root-frame metadata consumed during ROS 2 packaging."""
     path = Path(urdf_path)
-    directory = path.parent.parent if path.parent.name == "urdf" else path.parent
-    return directory / f".{path.stem}.root-axis.json"
+    if path.parent.name == "urdf":
+        return path.parent.parent / ".root-axis" / f"{path.stem}.json"
+    return path.with_name(f".{path.name}.root-axis.json")
 
 
 def write_urdf(model, urdf_path, **kwargs):
@@ -608,7 +609,9 @@ def write_urdf(model, urdf_path, **kwargs):
     with open_lf(urdf_path) as f:
         f.write(text)
     root_axis = (getattr(model, "up_axis", "y"), emitted["links"][model.base_link])
-    with open_lf(root_axis_path(urdf_path)) as f:
+    axis_path = root_axis_path(urdf_path)
+    axis_path.parent.mkdir(parents=True, exist_ok=True)
+    with open_lf(axis_path) as f:
         json.dump(root_axis, f)
         f.write("\n")
     return mass_only_links
