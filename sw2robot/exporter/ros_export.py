@@ -2985,9 +2985,10 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     (per-context mesh format, default ``.dae`` visual + ``.stl`` collision)
     ``materials`` (per-link PBR overrides for ``glb`` visuals) and ``glb_up``
     (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``,
-    ``mass_only``, ``urdf_text``, ``package_revision`` and ``combine_link_meshes`` are passed through to
-    :func:`build_ros_description`. If supplied, ``generated_paths`` receives the
-    paths written, relative to ``dest_dir``."""
+    ``mass_only``, ``urdf_text``, ``package_revision`` and ``combine_link_meshes``
+    are passed through to :func:`build_ros_description`. If supplied,
+    ``generated_paths`` receives all written paths relative to ``dest_dir``,
+    including combined mesh and material files."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,

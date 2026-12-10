@@ -330,11 +330,12 @@ def test_ros2_refresh_keeps_combined_meshes_and_tracks_their_files(server, monke
     assert material.is_file()
     assert mesh_paths() == combined
 
-    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(sys, "argv", [*args[:-1], "dae"])
     main()
     assert any(len(link.findall("visual")) > 1 for link in ET.parse(urdf).findall("link"))
     obsolete = combined - mesh_paths()
     assert obsolete and all(not path.exists() for path in obsolete)
+    assert not material.exists()
 
 
 @pytest.mark.parametrize(("route", "body"), [
