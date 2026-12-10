@@ -39,7 +39,8 @@ def test_description_only_preserves_meshes(exported):
                       for p in (dest / "meshes").iterdir() if p.is_file()}
 
 
-def test_ros2_description_only_preserves_mesh_files_and_ownership(exported):
+@pytest.mark.parametrize("mesh_dir", ["assets/robot", "other/robot"])
+def test_ros2_description_only_preserves_mesh_files_and_ownership(exported, mesh_dir):
     source, dest = exported
     options = {"ros_version": 2, "mesh_dir": "assets/robot", "ctx_fmt": (
         ("visual", "obj"), ("collision", "stl"))}
@@ -52,9 +53,11 @@ def test_ros2_description_only_preserves_mesh_files_and_ownership(exported):
     ownership = json.loads(manifest.read_text())
     paths = []
 
+    update_options = {**options, "mesh_dir": mesh_dir}
     write_ros_description_package(
         str(source), "fingertip", dest.parent, description_only=True,
-        robot_tag="updated_fingertip", generated_paths=paths, **options)
+        allow_incomplete_meshes=mesh_dir != options["mesh_dir"],
+        robot_tag="updated_fingertip", generated_paths=paths, **update_options)
 
     assert all(path.is_file() for path in before)
     assert before == {path: (path.stat().st_mtime_ns, path.read_bytes()) for path in before}
@@ -64,6 +67,11 @@ def test_ros2_description_only_preserves_mesh_files_and_ownership(exported):
         assert updated[relative] == ownership[relative]
         assert path.relative_to(dest.parent).as_posix() in paths
     assert 'name="updated_fingertip"' in (dest / "urdf/fingertip_description.urdf").read_text()
+    if mesh_dir != options["mesh_dir"]:
+        assert not (dest / mesh_dir).exists()
+        write_ros_description_package(str(source), "fingertip", dest.parent, **update_options)
+        assert all(not path.exists() for path in before if path != layout)
+        assert any((dest / mesh_dir).glob("*.obj"))
 
 
 def test_description_only_reports_all_problems_and_requires_override(exported):
