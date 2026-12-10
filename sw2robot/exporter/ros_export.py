@@ -3066,12 +3066,14 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         files.append((f"{pkg}/urdf/{MANIFEST_FILE}", manifest))
 
     # The CLI and editor ZIP both use this file list. Mounted modules can
-    # supply all geometry, and description-only exports reuse on-disk meshes.
+    # supply all geometry. Description-only exports can reference meshes that
+    # will be restored after the export.
     mesh_root = mesh_rel.split("/", 1)[0]
     installed_roots = {"urdf", "launch", "rviz", "config"} if ros_version == 2 else {"urdf"}
     mesh_install = ""
     if mesh_root not in installed_roots and (
         any(arc.startswith(f"{pkg}/{mesh_rel}/") for arc, _ in files)
+        or reused_meshes
         or (existing_package is not None and (existing_package / mesh_rel).is_dir())
     ):
         mesh_install = f" {mesh_root}"

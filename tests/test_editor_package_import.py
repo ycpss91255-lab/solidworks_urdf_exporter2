@@ -24,6 +24,16 @@ def _payload_sha256(base, query, *, exclude=None):
             if name == exclude:
                 continue
             content = archive.read(name)
+            if name == "t_description/CMakeLists.txt":
+                # This fixture has no mesh files. Account for the removed
+                # directory when comparing all other bytes with main.
+                assert not any(path.startswith("t_description/meshes/")
+                               for path in archive.namelist())
+                suffix = b" launch rviz config" if "ros=2" in query else b""
+                install = b"install(DIRECTORY urdf" + suffix + b"\n"
+                assert install in content
+                content = content.replace(install, b"install(DIRECTORY urdf meshes"
+                                          + suffix + b"\n", 1)
             digest.update(name.encode() + b"\0" + len(content).to_bytes(8, "big") + content)
     return digest.hexdigest()
 
