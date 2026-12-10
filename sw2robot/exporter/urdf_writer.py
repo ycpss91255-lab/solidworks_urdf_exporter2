@@ -614,13 +614,29 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
     return renamed
 
 
+def root_axis_path(urdf_path):
+    """Locate the CAD root-frame metadata consumed during ROS 2 packaging."""
+    path = Path(urdf_path)
+    if path.parent.name == "urdf":
+        return path.parent.parent / ".root-axis" / f"{path.stem}.json"
+    return path.with_name(f".{path.name}.root-axis.json")
+
+
 def write_urdf(model, urdf_path, **kwargs):
-    """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
-    emitted mass-only link names (see :func:`render_urdf`)."""
+    """Write the URDF and its root-frame metadata, and return mass-only link names."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
+    emitted = kwargs.get("emitted_names")
+    if emitted is None:
+        kwargs["emitted_names"] = emitted = {}
     text, mass_only_links = render_urdf(model, urdf_path, copy_renamed_meshes=True, **kwargs)
     with open_lf(urdf_path) as f:
         f.write(text)
+    root_axis = (getattr(model, "up_axis", "y"), emitted["links"][model.base_link])
+    axis_path = root_axis_path(urdf_path)
+    axis_path.parent.mkdir(parents=True, exist_ok=True)
+    with open_lf(axis_path) as f:
+        json.dump(root_axis, f)
+        f.write("\n")
     return mass_only_links
 
 

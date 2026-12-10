@@ -10,6 +10,8 @@ place when any parent assembly is built, without annotating it again there:
 - whatever the parent itself annotates wins over the child's annotation.
 """
 
+from itertools import product
+
 import numpy as np
 import pytest
 from test_sw2urdf_nested_links import _comp, _pids
@@ -573,6 +575,208 @@ packages:
         _assert_joint_origin(expanded, joint)
         for end in ("parent", "child"):
             assert expanded.find(end).get("link") == renamed(joint.find(end).get("link"))
+
+
+@pytest.mark.parametrize("at_root", [False, True])
+def test_mounted_package_reframes_nested_subassembly_boundaries(tmp_path, at_root):
+    from lxml import etree
+
+    from sw2robot.exporter.geometry import urdf_link_world_poses
+    from sw2robot.exporter.ros_export import _ros2_control_files
+
+    # The package root already owns the nested occurrence's base. Two joints
+    # cross from that base to the remainder of the same nested occurrence.
+    host = "base_link" if at_root else "nested_host"
+    host_link = "" if at_root else """
+        <link name="nested_host"/>
+        <joint name="host_joint" type="fixed">
+          <parent link="base_link"/><child link="nested_host"/>
+          <origin xyz="0.03 0.04 0.05"/>
+        </joint>
+    """
+    urdf = f"""
+        <robot name="assembly">
+          <link name="base_link"/>
+          {host_link}
+          <link name="nested__a"/>
+          <link name="nested__b"/>
+          <joint name="nested__joint_a" type="fixed">
+            <parent link="{host}"/><child link="nested__a"/>
+            <origin xyz="0 0.04 0.07" rpy="0.2 0 0.1"/>
+          </joint>
+          <joint name="nested__joint_b" type="fixed">
+            <parent link="{host}"/><child link="nested__b"/>
+            <origin xyz="0.02 -0.06 0.03" rpy="0 0.3 -0.1"/>
+          </joint>
+        </robot>
+    """
+    files = dict(_ros2_control_files(
+        urdf, etree.fromstring(urdf), "assembly_description", "assembly",
+        subassembly_instances=[("nested.SLDASM", "nested__", {"nested__a", "nested__b"})],
+        up_axis="z", cad_root="base_link"))
+    nested_macro = "assembly_description/urdf/nested_contents.urdf.xacro"
+    assert (nested_macro in files) == (not at_root)
+    for arc, data in files.items():
+        path = tmp_path / arc
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    expanded = _expand_xacro(tmp_path / "parent.xacro", """
+        <robot xmlns:xacro="http://ros.org/wiki/xacro" name="parent">
+          <xacro:include filename="assembly_description/urdf/assembly_description.module.xacro"/>
+          <link name="world"/>
+          <xacro:assembly_description_module parent="world" prefix="mounted_"
+                                             sw2robot_mount_up_axis="y">
+            <origin xyz="0.1 0.2 0.3" rpy="0 0 0"/>
+          </xacro:assembly_description_module>
+        </robot>
+    """)
+    original = urdf_link_world_poses(etree.fromstring(urdf))
+    actual = urdf_link_world_poses(expanded)
+    cad_from_native = _pose([0.1, 0.2, 0.3])
+    cad_from_native[:3, :3] = [[1, 0, 0], [0, 0, 1], [0, -1, 0]]
+    for link in ("nested__a", "nested__b"):
+        np.testing.assert_allclose(actual["mounted_" + link], cad_from_native @ original[link],
+                                   atol=1e-6, err_msg=link)
+
+
+def _assert_mounted_link_contents(
+        installed, actual, expected, actual_pose, expected_pose, *, zero_origins):
+    import trimesh
+
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+
+    def bounds(block, link_pose):
+        mesh = block.find("geometry/mesh")
+        mesh_file = installed / mesh.get("filename").removeprefix("package://")
+        vertices = trimesh.load_scene(mesh_file).to_geometry().vertices
+        scale = np.fromstring(mesh.get("scale", "1 1 1"), sep=" ")
+        pose = link_pose @ urdf_origin_matrix(block.find("origin"))
+        placed = trimesh.transform_points(vertices * scale, pose)
+        return np.stack((placed.min(axis=0), placed.max(axis=0)))
+
+    def inertia(block, link_pose):
+        pose = link_pose @ urdf_origin_matrix(block.find("origin"))
+        values = block.find("inertia")
+        xx, xy, xz, yy, yz, zz = (float(values.get("i" + key))
+                                   for key in ("xx", "xy", "xz", "yy", "yz", "zz"))
+        tensor = np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]])
+        rotation = pose[:3, :3]
+        return float(block.find("mass").get("value")), pose[:3, 3], rotation @ tensor @ rotation.T
+
+    for label in ("visual", "collision", "inertial"):
+        actual_blocks, expected_blocks = actual.findall(label), expected.findall(label)
+        assert len(actual_blocks) == len(expected_blocks), (actual.get("name"), label)
+        for mounted, flat in zip(actual_blocks, expected_blocks, strict=True):
+            message = f"{actual.get('name')} {label}"
+            if label == "inertial":
+                actual_mass, actual_com, actual_tensor = inertia(mounted, actual_pose)
+                mass, com, tensor = inertia(flat, expected_pose)
+                assert actual_mass == pytest.approx(mass)
+                np.testing.assert_allclose(actual_com, com, atol=1e-6, err_msg=message)
+                np.testing.assert_allclose(actual_tensor, tensor, atol=1e-10, err_msg=message)
+            else:
+                np.testing.assert_allclose(bounds(mounted, actual_pose), bounds(flat, expected_pose),
+                                           atol=1e-6, err_msg=message)
+                if not zero_origins:
+                    placed = actual_pose @ urdf_origin_matrix(mounted.find("origin"))
+                    reference = expected_pose @ urdf_origin_matrix(flat.find("origin"))
+                    np.testing.assert_allclose(placed, reference, atol=1e-6, err_msg=message)
+
+
+@pytest.mark.parametrize(("parent_axis", "child_axis", "at_root", "legacy_source", "zero_origins"), [
+    *product(("y", "z"), ("y", "z"), (False, True), (None,), (False,)),
+    ("z", "z", True, "parent", False),
+    ("z", "z", True, "child", False),
+    ("z", "z", False, None, True),
+])
+def test_fingertip_package_mount_up_axis(
+        tmp_path, monkeypatch, parent_axis, child_axis, at_root, legacy_source, zero_origins):
+    import shutil
+    from pathlib import Path
+
+    from lxml import etree
+    from scipy.spatial.transform import Rotation
+    from xacro import substitution_args
+
+    from sw2robot.exporter.geometry import urdf_link_world_poses
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.urdf_writer import root_axis_path, write_urdf
+
+    example_dir = Path(__file__).resolve().parents[1] / "examples/fingertip"
+    example = GraphState.load(example_dir / "graph.json")
+    base, tip = example.components[:2]
+    base.world = _flat(_pose([0, 0, 0]))
+    child_xml = _link("base_link", [f"{base.name}@fingertip"], children=[
+        _link("tip", [f"{tip.name}@fingertip"], root=False,
+              joint=("bend", "revolute", "hinge", [0, 1, 0])),
+    ])
+    sub = SubGraph(components=[base, tip], ground=[base.name],
+                   coordinate_systems=[_coord("hinge", [0.03, 0.05, 0.07])],
+                   sw2urdf_config_xml=child_xml)
+    child = GraphState(robot_name="fingertip", source_assembly="fingertip.SLDASM",
+                       **sub.model_dump())
+    installed = tmp_path / "installed"
+    child_dir = tmp_path / "child"
+    shutil.copytree(example_dir / "meshes", child_dir / "meshes")
+    child_urdf = child_dir / "urdf/fingertip.urdf"
+    write_urdf(_build(child, up_axis=child_axis), str(child_urdf))
+    if legacy_source == "child":
+        root_axis_path(child_urdf).unlink()
+    def install(files):
+        for arc, data in files:
+            path = installed / arc
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    install(build_ros_description(child_dir, "fingertip", ros_version=2, zero_origins=zero_origins))
+    monkeypatch.setattr(substitution_args, "_eval_find", lambda package: str(installed / package))
+
+    assembly = "fingertip.SLDASM"
+    instance = _comp("finger-1", [0, 0, 0] if at_root else [1, 2, 3], assembly, sub=True)
+    support = _comp("support-1", [0.2, 0.3, 0.4])
+    if at_root:
+        parent_xml = _link("finger_base", ["finger-1@parent"], children=[
+            _link("support", ["support-1@parent"], root=False,
+                  joint=("support_joint", "fixed", None, None)),
+        ])
+    else:
+        parent_xml = _link("support", ["support-1@parent"])
+    parent = GraphState(robot_name="parent", source_assembly="parent.SLDASM",
+                        components=[support, instance], ground=[support.name],
+                        subassemblies={assembly: sub}, sw2urdf_config_xml=parent_xml)
+    parent_dir = tmp_path / "parent"
+    shutil.copytree(example_dir / "meshes", parent_dir / "meshes")
+    parent.save(parent_dir / "graph.json")
+    parent_urdf = parent_dir / "urdf/parent.urdf"
+    model = _build(parent, up_axis=parent_axis, root_link_name="finger_1" if at_root else "")
+    write_urdf(model, str(parent_urdf), world_link=True)
+    if legacy_source == "parent":
+        root_axis_path(parent_urdf).unlink()
+    install(build_ros_description(parent_dir, "parent", ros_version=2,
+                                  packages={}, zero_origins=zero_origins))
+    flat_robot = etree.parse(str(installed / "parent_description/urdf/parent_description.urdf"))
+    flat = urdf_link_world_poses(flat_robot.getroot())
+    files = dict(build_ros_description(
+        parent_dir, "parent", ros_version=2, zero_origins=zero_origins,
+        packages={instance.name: {"package": "fingertip_description", "prefix": "finger_1__"}},
+    ))
+    directory = "parent_description/urdf/"
+    macro = tmp_path / "parent_description.urdf.xacro"
+    macro.write_bytes(files[directory + macro.name])
+    expanded = _expand_xacro(tmp_path / "composed.xacro",
+                             files[directory + "parent_description.display.xacro"].decode())
+    composed = urdf_link_world_poses(expanded)
+    for link, pose in flat.items():
+        mounted = "finger_1__base_link" if at_root and link == "finger_1" else link
+        actual = composed[mounted]
+        assert np.linalg.norm(actual[:3, 3] - pose[:3, 3]) <= 1e-6, link
+        assert Rotation.from_matrix(actual[:3, :3].T @ pose[:3, :3]).magnitude() <= 1e-6, link
+        expected_link = flat_robot.find(f"link[@name='{link}']")
+        if mounted == "finger_1__base_link":
+            assert all(expected_link.find(tag) is not None
+                       for tag in ("visual", "collision", "inertial"))
+        _assert_mounted_link_contents(installed, expanded.find(f"link[@name='{mounted}']"),
+                                     expected_link, actual, pose, zero_origins=zero_origins)
 
 
 def test_ros2_package_mount_uses_exported_non_ascii_instance_name(tmp_path):

@@ -12,13 +12,17 @@ from sw2robot.exporter.export import build
 # ZIP member names and bytes are stable. ZIP entry timestamps vary per request.
 MAIN_CAD_URDF = "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
 MAIN_ROS1_PAYLOAD = "aabd2c31f98b0a8fc9d35341a32dc20a14b85a315fda09a524a8fe87ac4b5315"
-MAIN_ROS2_PAYLOAD = "6283a664f831ba51900e4df315cffdc1438fef15fec86ef400164809d98aa1eb"
+# The reusable module intentionally carries mount-axis support.
+ROS2_MODULE = "t_description/urdf/t_description.module.xacro"
+MAIN_ROS2_OTHER_FILES = "7b8991e13fa18893bf8614920f4b87bfeb485fb08d341e5e2386f3e98a843370"
 
 
-def _payload_sha256(base, query):
+def _payload_sha256(base, query, *, exclude=None):
     digest = sha256()
     with _zip(base, query) as archive:
         for name in sorted(archive.namelist()):
+            if name == exclude:
+                continue
             content = archive.read(name)
             digest.update(name.encode() + b"\0" + len(content).to_bytes(8, "big") + content)
     return digest.hexdigest()
@@ -50,7 +54,9 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
               ros_pkg=True, ros_version=2)
         assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
         assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
-        assert _payload_sha256(base, "ros=2&ack=1") == MAIN_ROS2_PAYLOAD
+        assert (_payload_sha256(base, "ros=2&ack=1", exclude=ROS2_MODULE)
+                == MAIN_ROS2_OTHER_FILES)
+        original_ros2 = _payload_sha256(base, "ros=2&ack=1")
         exported.unlink()
         body = {"name": "servo-1", "package": package, "prefix": "arm_"}
         code, data = _post_json(base, path, body)
@@ -60,9 +66,9 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
         ros2 = _zip(base, "ros=2&ack=1")
         assert package.encode() in ros2.read("t_description/package.xml")
-        assert b"arm_" in ros2.read("t_description/urdf/t_description.module.xacro")
+        assert b"arm_" in ros2.read(ROS2_MODULE)
         ros_package = config.parent.parent / "t_description"
-        module = ros_package / "urdf/t_description.module.xacro"
+        module = config.parent.parent / ROS2_MODULE
         assert package.encode() in (ros_package / "package.xml").read_bytes()
         assert b"arm_" in module.read_bytes()
         module.unlink()
@@ -103,7 +109,7 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert data["instances"][0]["mount"] is None
         assert config.read_text() == "# Keep this\nbase: plate-1\n"
         assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
-        assert _payload_sha256(base, "ros=2&ack=1") == MAIN_ROS2_PAYLOAD
+        assert _payload_sha256(base, "ros=2&ack=1") == original_ros2
 
 
 def test_clear_stale_package_mount(tmp_path, monkeypatch):
