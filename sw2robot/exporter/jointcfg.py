@@ -321,5 +321,9 @@ def configuration_orphans(sections, graph):
 
 
 def for_graph(config, graph):
+    return for_configuration(config, graph.configuration)
+
+
+def for_configuration(config, name):
     shared, sections = configuration_layers(config)
-    return merge_settings(shared, sections.get(graph.configuration, {}))
+    return merge_settings(shared, sections.get(name, {}))

@@ -3,7 +3,13 @@
 import json
 
 import yaml
-from test_cad_mode_webserver import _built_cad, _get_json, _post, _served_urdf, server  # noqa: F401
+from test_cad_mode_webserver import (  # noqa: F401
+    _built_cad,
+    _get_json,
+    _post,
+    _served_urdf,
+    server,
+)
 
 from sw2robot.exporter.export import build
 
@@ -67,3 +73,25 @@ def test_nested_settings_and_stale_revision(server):  # noqa: F811
     assert _post(base, endpoint, {**edit, "yaml": "root_link_name: new_shared"})[0] == 200
     assert _post(base, endpoint, edit)[0] == 409
     assert _served_urdf(base).find("./link[@name='closed_base']") is not None
+
+
+def test_quick_edit_preserves_inactive_joint_list(server):  # noqa: F811
+    base, pkg = server
+    path = pkg / "fingertip.joints.yaml"
+    original = path.read_text(encoding="utf-8")
+    _fixture(pkg, "Open")
+    shared = yaml.safe_load(original)
+    closed = yaml.safe_dump({"configurations": {"Closed": {"joints": shared["joints"]}}},
+                            sort_keys=False)
+    path.write_text(original + "\n" + closed, encoding="utf-8")
+    limits = {"limits": [{"child": "fingertip_back_1", "lower": -0.5, "upper": 0.75}]}
+    assert _post(base, "/api/set_limits", limits)[0] == 200
+    saved = path.read_text(encoding="utf-8")
+    assert saved.endswith(closed)
+    assert next(j for j in yaml.safe_load(saved)["joints"]
+                if j["child"] == "fingertip_back_1")["upper"] == 0.75
+    graph = pkg / "graph.json"
+    data = json.loads(graph.read_text(encoding="utf-8"))
+    graph.write_text(json.dumps({**data, "configuration": "Closed"}), encoding="utf-8")
+    assert _post(base, "/api/set_limits", limits)[0] == 409
+    assert path.read_text(encoding="utf-8") == saved

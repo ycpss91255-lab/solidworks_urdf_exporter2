@@ -11,6 +11,7 @@ const to = byId('to');
 const save = byId('save');
 const move = byId('move');
 const endpoint = '/api/joint_config';
+const drafts = new Map();
 let data;
 
 export function syncJointConfigButton(info) {
@@ -32,7 +33,7 @@ async function request(body) {
 }
 
 function renderLayer() {
-  yaml.value = data?.[`${scope.value}_yaml`] ?? '';
+  yaml.value = drafts.get(scope.value) ?? data?.[`${scope.value}_yaml`] ?? '';
 }
 
 function render(result) {
@@ -58,6 +59,7 @@ async function edit(body) {
   try {
     const result = await request(body && { ...body, revision: data.revision });
     if (body) {
+      drafts.delete(body.scope);
       const info = await (await fetch('/api/info')).json();
       loadRobot(info, { keepPose: true });
       message.textContent = 'Settings saved.';
@@ -77,6 +79,7 @@ async function edit(body) {
 
 button.addEventListener('click', () => {
   data = null;
+  drafts.clear();
   scope.value = 'shared';
   yaml.value = '';
   byId('name').textContent = '';
@@ -86,6 +89,7 @@ button.addEventListener('click', () => {
   edit();
 });
 scope.addEventListener('change', renderLayer);
+yaml.addEventListener('input', () => drafts.set(scope.value, yaml.value));
 save.addEventListener('click', () => edit({
   configuration: data.configuration, scope: scope.value, yaml: yaml.value,
 }));

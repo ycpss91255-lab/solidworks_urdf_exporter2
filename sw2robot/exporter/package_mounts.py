@@ -33,6 +33,12 @@ def read_package_config(pkg_dir, robot_name):
         with path.open(encoding="utf-8-sig") as stream:
             config = yaml.safe_load(stream)
         if isinstance(config, dict):
+            if "configurations" in config:
+                from .jointcfg import for_graph
+
+                graph = Path(pkg_dir, "graph.json")
+                if graph.is_file():
+                    return for_graph(config, GraphState.load(str(graph)))
             return config
     return {}
 
