@@ -108,3 +108,92 @@ def test_quick_edit_preserves_inactive_joint_list(server):  # noqa: F811
     graph.write_text(json.dumps({**data, "configuration": "Closed"}), encoding="utf-8")
     assert _post(base, "/api/set_limits", limits)[0] == 409
     assert path.read_text(encoding="utf-8") == saved
+
+
+TIP = "fingertip_back_1"
+ENDPOINT = "/api/joint_config"
+
+
+def _setup_review(pkg, override, active="Closed", shared=None):
+    graph = pkg / "graph.json"
+    data = json.loads(graph.read_text(encoding="utf-8"))
+    data.update(configuration=active, configurations=["Open", "Closed"])
+    graph.write_text(json.dumps(data), encoding="utf-8")
+    path = pkg / "fingertip.joints.yaml"
+    text = path.read_text(encoding="utf-8")
+    if shared:
+        text += "\n" + yaml.safe_dump(shared, sort_keys=False)
+    if override is not None:
+        text += "\n" + yaml.safe_dump({"configurations": {active: override}}, sort_keys=False)
+    path.write_text(text, encoding="utf-8")
+    build(str(pkg), config_path=str(path))
+    return path
+
+
+def _links(base):
+    return [x.get("name") for x in _served_urdf(base).findall("link")]
+
+
+def test_color_with_override_link_name(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, {"link_names": {TIP: "closed_tip"}})
+    assert "closed_tip" in _links(base)
+    status, reply = _post(base, "/api/set_color", {"link": "closed_tip", "color": "#ff0000"})
+    assert status == 200
+    assert reply["link"] == TIP
+    assert yaml.safe_load(path.read_text())["colors"] == {TIP: "#ff0000"}
+
+
+def test_frame_only_with_override_link_name(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, {"link_names": {TIP: "closed_tip"}})
+    status, reply = _post(base, "/api/set_frame_only", {"link": "closed_tip", "on": True})
+    assert status == 200
+    assert yaml.safe_load(path.read_text()).get("frame_only") == [TIP]
+
+
+def test_mass_with_override_link_name(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, {"link_names": {TIP: "closed_tip"}})
+    status, reply = _post(base, "/api/set_masses", {"link": "closed_tip", "mass": 0.5})
+    assert status == 200
+    mass = _served_urdf(base).find("./link[@name='closed_tip']/inertial/mass").get("value")
+    assert yaml.safe_load(path.read_text())["masses"] == {TIP: 0.5}
+    assert abs(float(mass) - 0.5) < 1e-9
+
+
+def test_unrelated_override_allows_quick_limits(server):  # noqa: F811
+    base, pkg = server
+    _setup_review(pkg, {"root_link_name": "closed_base"})
+    status, reply = _post(base, "/api/set_limits",
+                          {"limits": [{"child": TIP, "lower": -0.5, "upper": 0.5}]})
+    assert reply.get("applied") == [TIP]
+    assert status == 200
+
+
+def test_collision_edit_with_override_link_name(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, {"link_names": {TIP: "closed_tip"}})
+    status, reply = _post(base, "/api/set_collision",
+                          {"link": "closed_tip", "entry": {"mode": "none"}})
+    assert status == 200
+    assert reply["key"] == TIP
+    assert yaml.safe_load(path.read_text())["collision"] == {TIP: {"mode": "none"}}
+    assert "closed_tip" in _get_json(base, "/api/collision_config")["links"]
+
+
+def test_target_override_edit_preserves_yaml_comments(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, None)
+    inactive = "  Open:\n    # keep this note\n    root_link_name: open_base\n"
+    path.write_text(path.read_text(encoding="utf-8") + "\nconfigurations:\n" + inactive
+                    + "  Closed:\n    root_link_name: stale_base\n", encoding="utf-8")
+    text = "# keep my edited note\nroot_link_name: closed_base\n"
+    assert _post(base, ENDPOINT, {
+        "configuration": "Closed", "scope": "override", "yaml": text,
+    })[0] == 200
+    assert inactive in path.read_text(encoding="utf-8")
+    assert _get_json(base, ENDPOINT)["override_yaml"] == text
+
+
+
