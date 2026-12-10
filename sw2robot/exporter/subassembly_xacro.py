@@ -210,7 +210,7 @@ def _module_body(elements, instance_prefix, parent, block_joint):
 
 
 def split_subassembly_macros(xacro_root, instances, robot_macro, urdf_stem,
-                             reserved_names=()):
+                             reserved_names=(), package_root=None):
     """Replace equivalent emitted instances with calls to one document macro.
 
     The already-exported URDF owns every pose and mesh reference, including
@@ -238,6 +238,10 @@ def split_subassembly_macros(xacro_root, instances, robot_macro, urdf_stem,
         if module is None:
             continue
         elements, parent, block_joint, parent_owns_root = module
+        if block_joint is None and package_root is not None and parent == _PREFIX + package_root:
+            # A multi-joint boundary has no caller-owned origin. Keep those
+            # joints available to the reusable package's root-frame conversion.
+            continue
         body = _module_body(elements, prefix, parent, block_joint)
         key = path, parent_owns_root, tuple(
             etree.tostring(el, method="c14n", with_comments=False) for el in body)

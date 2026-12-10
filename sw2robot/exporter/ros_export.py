@@ -614,7 +614,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     if subassembly_instances:
         module_files = split_subassembly_macros(
             xacro_root, subassembly_instances, macro, urdf_stem,
-            reserved_names=(f"{pkg}_module",))
+            reserved_names=(f"{pkg}_module",),
+            package_root=root_link if up_axis is not None else None)
     if package_mounts:
         from .package_mounts import compose_package_mounts
 
