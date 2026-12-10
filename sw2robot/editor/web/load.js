@@ -1,3 +1,4 @@
+import { refreshCadSource, showCadSource } from './cad-source.js';
 import {
   addAxisMarkers, applyPoseDrag, axisGlyphs, axisMarkers,
 } from './axis-markers.js';
@@ -271,6 +272,10 @@ export function loadRobot(info, { drop = false, keepPose = false,
       }
     }
     loadState.pendingRestore = { angles, linkWorlds };
+  }
+  if (!previewOnly) {
+    if (keepPose && !drop) refreshCadSource();
+    else showCadSource(drop ? null : info?.cad_source);
   }
   packageState.dropMode = drop;
   if (drop) {

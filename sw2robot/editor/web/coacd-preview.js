@@ -1,3 +1,4 @@
+import { refreshCadSource } from './cad-source.js';
 import {
   hideLoadbar, pollProgress, renderProgress, setProgressStop, showLoadbar,
 } from './capture-progress.js';
@@ -315,6 +316,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     + (collMode === 'coacd' ? `&cquality=${cqualitySel?.value || 'balanced'}` : '');
   // a build variant is packaged from its in-memory build, named after it
   const variant = expvariant?.value || '';
+  await refreshCadSource();
   const fullQuery = query +
     (variant ? `&variant=${encodeURIComponent(variant)}` : '');
   const what = (mujoco ? 'MuJoCo' : (ros === 2 ? 'ROS 2' : 'ROS 1')) +

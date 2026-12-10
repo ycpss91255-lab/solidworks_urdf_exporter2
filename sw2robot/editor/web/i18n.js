@@ -3,6 +3,17 @@
   // name -- those are real on-disk identifiers (they carry the SolidWorks
   // paths) and are resolved server-side; we only translate UI chrome. --------
   const I18N = {
+    'cadSource.label': { en: a => `CAD source: ${a.status}`, ja: a => `CAD ソース: ${a.status}` },
+    'cadSource.unchanged': { en: 'unchanged', ja: '変更なし' },
+    'cadSource.changed': { en: 'changed', ja: '変更あり' },
+    'cadSource.missing': { en: 'missing', ja: '見つかりません' },
+    'cadSource.new': { en: 'new', ja: '新規' },
+    'cadSource.unreadable': { en: 'unreadable', ja: '読み取り不可' },
+    'cadSource.unverified': { en: 'unverified', ja: '未検証' },
+    'cadSource.no_manifest': { en: 'no source manifest', ja: 'ソースマニフェストなし' },
+    'cadSource.invalid_manifest': { en: 'invalid source manifest', ja: '無効なソースマニフェスト' },
+    'cadSource.source_unavailable': { en: 'source unavailable', ja: 'ソースを参照できません' },
+    'cadSource.package_unavailable': { en: 'package unavailable', ja: 'パッケージを参照できません' },
     'cadMotion.title': { en: 'CAD motion', ja: 'CAD の動作' },
     'cadMotion.solving': { en: 'Solve as', ja: 'サブアセンブリの解決方法' },
     'cadMotion.lock_rotation': { en: 'Lock rotation', ja: '回転をロック' },
