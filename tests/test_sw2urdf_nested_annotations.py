@@ -579,6 +579,7 @@ packages:
 @pytest.mark.parametrize("child_axis", ["y", "z"])
 @pytest.mark.parametrize("at_root", [False, True])
 def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, child_axis, at_root):
+    import shutil
     from pathlib import Path
 
     from lxml import etree
@@ -589,8 +590,8 @@ def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, chi
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.urdf_writer import write_urdf
 
-    example = GraphState.load(
-        Path(__file__).resolve().parents[1] / "examples/fingertip/graph.json")
+    example_dir = Path(__file__).resolve().parents[1] / "examples/fingertip"
+    example = GraphState.load(example_dir / "graph.json")
     base, tip = example.components[:2]
     base.world = _flat(_pose([0, 0, 0]))
     child_xml = _link("base_link", [f"{base.name}@fingertip"], children=[
@@ -604,6 +605,7 @@ def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, chi
                        **sub.model_dump())
     installed = tmp_path / "installed"
     child_dir = tmp_path / "child"
+    shutil.copytree(example_dir / "meshes", child_dir / "meshes")
     child_urdf = child_dir / "urdf/fingertip.urdf"
     write_urdf(_build(child, up_axis=child_axis), str(child_urdf))
     for arc, data in build_ros_description(child_dir, "fingertip", ros_version=2):
@@ -626,7 +628,7 @@ def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, chi
                         components=[support, instance], ground=[support.name],
                         subassemblies={assembly: sub}, sw2urdf_config_xml=parent_xml)
     parent_dir = tmp_path / "parent"
-    parent_dir.mkdir()
+    shutil.copytree(example_dir / "meshes", parent_dir / "meshes")
     parent.save(parent_dir / "graph.json")
     parent_urdf = parent_dir / "urdf/parent.urdf"
     write_urdf(_build(parent, up_axis=parent_axis, root_link_name=""), str(parent_urdf),
