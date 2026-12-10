@@ -252,7 +252,9 @@ function renderHiddenExportDiagnostics(info, refresh = false) {
   const request = ++hiddenDiagnosticsRequest;
   if (refresh && info?.mode === 'cad') {
     fetch('/api/diagnostics').then(r => r.json()).then(diagnostics => {
-      if (request === hiddenDiagnosticsRequest) renderHiddenExportDiagnostics(diagnostics);
+      if (request !== hiddenDiagnosticsRequest) return;
+      info.dropped_hidden_components = diagnostics.dropped_hidden_components;
+      renderHiddenExportDiagnostics(info);
     }).catch(() => {});
     return;
   }
