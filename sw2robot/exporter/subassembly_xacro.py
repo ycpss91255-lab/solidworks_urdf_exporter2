@@ -11,7 +11,8 @@ from collections import Counter
 
 from lxml import etree
 
-from .model import _subassembly_instances, safe_name
+from .geometry import fmt_urdf_vec, matrix_to_xyz_rpy, urdf_origin_matrix
+from .model import _subassembly_instances, _up_axis_matrix, safe_name
 from .state import GraphState
 from .sw2urdf_import.nested import instance_prefix
 from .sw2urdf_import.payload import parse_sw2urdf_payload
@@ -28,14 +29,41 @@ def _include(root, name):
                                 filename=f"{name}.urdf.xacro"))
 
 
-def package_module(robot_xacro, package_name, root_link):
+def _reframe_package_root(macro, root_link, up_axis):
+    """Express root-owned origins in the frame selected by the importing parent."""
+    other_axis = "y" if up_axis == "z" else "z"
+    correction = _up_axis_matrix(other_axis).T @ _up_axis_matrix(up_axis)
+    root = next(link for link in macro.findall("link") if link.get("name") == root_link)
+    blocks = [block for block in root if block.tag in ("visual", "collision", "inertial")]
+    blocks.extend(joint for joint in macro.findall("joint")
+                  if _joint_link(joint, "parent") == root_link)
+    blocks.extend(call for call in macro if call.get("parent") == root_link
+                  and call.find("origin") is not None)
+    for block in blocks:
+        original = block.find("origin")
+        xyz, rpy = matrix_to_xyz_rpy(correction @ urdf_origin_matrix(original))
+        if original is None:
+            original = etree.Element("origin")
+            block.insert(0, original)
+        for attr, value in (("xyz", fmt_urdf_vec(xyz)), ("rpy", fmt_urdf_vec(rpy))):
+            native = original.get(attr, "0 0 0")
+            original.set(attr, (
+                "${" + repr(value) + " if sw2robot_reframe_root else " + repr(native) + "}"
+            ))
+    macro.insert(0, etree.Element(
+        _XACRO + "property", name="sw2robot_reframe_root",
+        value="${sw2robot_mount_up_axis == '" + other_axis + "'}", lazy_eval="false"))
+
+
+def package_module(robot_xacro, package_name, root_link, up_axis="y"):
     """Expose the standalone robot with the same mount interface as a subassembly."""
     entry = etree.Element("robot", nsmap=robot_xacro.nsmap, name=package_name)
     entry.extend(copy.deepcopy(include) for include in robot_xacro.findall(_XACRO + "include"))
     macro = copy.deepcopy(robot_xacro.find(_XACRO + "macro"))
     entry.append(macro)
     macro.set("name", f"{package_name}_module")
-    macro.set("params", "parent prefix *origin")
+    macro.set("params", "parent prefix *origin sw2robot_mount_up_axis:=^|native")
+    _reframe_package_root(macro, _PREFIX + root_link, up_axis)
     joints = macro.findall("joint")
     connector = next((joint for joint in joints
                       if _joint_link(joint, "parent") == "${parent_link}"

@@ -553,7 +553,7 @@ def _set_macro_origin_defaults(xacro_root, xyz, rpy):
 
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                         gz_sensors=(), gz_placements=None, actuator_profile=None,
-                        subassembly_instances=(), package_mounts=()):
+                        subassembly_instances=(), package_mounts=(), z_up_root=None):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -616,7 +616,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     if package_mounts:
         from .package_mounts import compose_package_mounts
 
-        compose_package_mounts(xacro_root, package_mounts)
+        compose_package_mounts(xacro_root, package_mounts, z_up_root)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
@@ -685,7 +685,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     return [
         *display_files,
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
-        (f"{pkg}/urdf/{pkg}.module.xacro", package_module(xacro_root, pkg, root_link)),
+        (f"{pkg}/urdf/{pkg}.module.xacro", package_module(
+            xacro_root, pkg, root_link, up_axis="z" if z_up_root else "y")),
         *((f"{pkg}/urdf/{name}", data) for name, data in module_files),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
@@ -2291,6 +2292,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root = ET.fromstring(urdf_text, parser=_parser)
     else:
         root = ET.parse(urdf_path, parser=_parser).getroot()
+    axis_marker = "sw2robot-z-up-root: "
+    comments = ((el.text or "").strip() for el in root if el.tag is ET.Comment)
+    z_up_root = next((comment.removeprefix(axis_marker) for comment in comments
+                      if comment.startswith(axis_marker)), None)
     actuator_profile = read_actuators(pkg_dir, robot_name, root) if ros_version == 2 else None
     if actuator_profile is not None:
         for joint in root.findall("joint"):
@@ -2829,7 +2834,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                          gz_placements=gz_placements,
                                          actuator_profile=actuator_profile,
                                          subassembly_instances=subassembly_instances,
-                                         package_mounts=package_mounts))
+                                         package_mounts=package_mounts, z_up_root=z_up_root))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))
