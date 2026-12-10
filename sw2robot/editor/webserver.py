@@ -5821,6 +5821,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _regenerate_ros2_package(self):
         from sw2robot.exporter.ros2_package_state import regenerate_package
+        from sw2robot.exporter.ros_export import RosPackageLayoutError
 
         cls = type(self)
         # Consume the request body, including on error, for HTTP keep-alive.
@@ -5831,6 +5832,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json({"error": "No ROS 2 export is configured"}, 409)
             try:
                 result = regenerate_package(pkg_dir, Path(urdf_rel).stem)
+            except RosPackageLayoutError as e:
+                return self._send_json({"error": str(e)}, 400)
             except Exception as e:
                 return self._send_json({"error": str(e)}, 500)
             if result is None:

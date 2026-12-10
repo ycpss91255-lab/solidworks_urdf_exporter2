@@ -3,6 +3,7 @@ import puppeteer from 'puppeteer-core';
 
 const base = process.argv[2] ?? 'http://localhost:8090';
 const screenshot = process.argv[3];
+const warningScreenshot = process.argv[4];
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
@@ -29,6 +30,15 @@ try {
     assert.equal(rejected.status(), 400);
     await page.waitForFunction(() => [...document.querySelectorAll('#log .wrn')]
       .some(line => line.textContent.includes('COLCON_IGNORE')));
+    if (warningScreenshot) {
+      await page.waitForFunction(() => document.querySelector('urdf-manipulator')?.robot);
+      await page.$eval('#log', log => {
+        const line = [...log.querySelectorAll('.wrn')]
+          .find(entry => entry.textContent.includes('COLCON_IGNORE'));
+        line.scrollIntoView({ block: 'center' });
+      });
+      await page.screenshot({ path: warningScreenshot });
+    }
     assert.equal(await (await fetch(base + '/api/info')).json().then(info => info.colcon_ignore),
       false);
     await page.$eval('#exprospkgdir', input => { input.value = ''; });
