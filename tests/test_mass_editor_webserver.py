@@ -144,7 +144,7 @@ def test_default_mass_review_includes_an_automatically_selected_root(server):
     from sw2robot.exporter.export import build
     from sw2robot.exporter.state import GraphState
 
-    _base, pkg = server
+    base, pkg = server
     graph_path = str(pkg / "graph.json")
     graph = GraphState.load(graph_path)
     graph.components[0].material = None
@@ -159,6 +159,16 @@ def test_default_mass_review_includes_an_automatically_selected_root(server):
     root_link = ET.parse(pkg / urdf_path).find("link[@name='base_link']")
     assert root_link.find("inertial") is not None
     assert _default_mass_links(str(pkg), urdf_path) == {"base", "guess"}
+
+    code, response = _post(base, "/api/set_inertial", {"link": "base_link", "mass": 3.0})
+    assert code == 200, response
+    assert _yaml(pkg)["inertial"]["base"] == {"mass": 3.0}
+    assert _link_mass(base, "base_link") == 3.0
+    code, response = _post(base, "/api/set_masses", {"link": "base_link", "mass": 4.0})
+    assert code == 200, response
+    assert not _yaml(pkg).get("inertial")
+    assert _yaml(pkg)["masses"] == {"base": 4.0}
+    assert _link_mass(base, "base_link") == 4.0
 
 
 # --------------------------------------------------------------- /api/set_masses
@@ -276,3 +286,116 @@ def test_export_gate_helper_blocks_and_ack_bypasses(server):
 
     assert webserver._export_gate(Cls, {}) is not None        # blocked
     assert webserver._export_gate(Cls, {"ack": ["1"]}) is None  # bypass
+
+
+def test_cad_inertial_override_round_trip(server):
+    base, pkg = server
+    entries = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
+    values = [2, 0.1, 0.2, 3, 0.3, 4]
+    override = {"mass": 3.5, "com": [0.1, -0.2, 0.3],
+                "rpy": [0.2, -0.4, 0.1], **dict(zip(entries, values))}
+    code, response = _post(base, "/api/set_inertial", {"link": "guess", **override})
+    assert code == 200, response
+    assert _yaml(pkg)["inertial"]["guess"] == override
+    link = _get_json(base, "/api/components")["links"]["guess"]
+    assert link["inertial"] == override
+    assert not link["default_mass"]
+    item = _served_urdf(base).find("./link[@name='guess']/inertial")
+    assert float(item.find("mass").get("value")) == override["mass"]
+    for attr, key in [("xyz", "com"), ("rpy", "rpy")]:
+        assert [float(x) for x in item.find("origin").get(attr).split()] == override[key]
+    tensor = item.find("inertia")
+    assert [float(tensor.get(key)) for key in entries] == values
+
+    for bad, reason in [({"izz": 10}, "triangle inequality"),
+                        ({"ixx": -1}, "positive definite"),
+                        ({"rpy": [0, 0]}, "three numbers")]:
+        code, response = _post(base, "/api/set_inertial", {"link": "guess", **bad})
+        assert code == 400
+        assert reason in response["error"]
+        assert _yaml(pkg)["inertial"]["guess"] == override
+        assert _link_mass(base, "guess") == override["mass"]
+
+    code, response = _post(base, "/api/set_inertial", {"link": "guess", "mass": None})
+    assert code == 200, response
+    assert _link_mass(base, "guess") == 0.2
+    assert _get_json(base, "/api/components")["links"]["guess"]["default_mass"]
+    assert _yaml(pkg)["inertial"]["guess"] == {k: v for k, v in override.items() if k != "mass"}
+
+    assert _post(base, "/api/set_inertial", {"link": "guess", "mass": 3.5})[0] == 200
+    code, response = _post(base, "/api/set_masses", {"link": "guess", "mass": 0.25})
+    assert code == 200, response
+    assert "mass" not in _yaml(pkg)["inertial"]["guess"]
+    assert _link_mass(base, "guess") == 0.25
+    assert _post(base, "/api/set_masses", {"link": "guess", "mass": None})[0] == 200
+
+    code, response = _post(base, "/api/set_inertial", {"link": "guess", "clear": True})
+    assert code == 200, response
+    assert "guess" not in _yaml(pkg).get("inertial", {})
+    assert _link_mass(base, "guess") == 0.2
+
+
+def test_cad_partial_inertial_from_official_fingertip(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    from sw2robot.exporter.export import build
+
+    fixture = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
+    pkg = shutil.copytree(fixture, tmp_path / "fingertip")
+    config = pkg / "fingertip.joints.yaml"
+    urdf = pkg / "urdf" / "fingertip.urdf"
+    path = "./link[@name='fingertip_back_1']/inertial"
+    build(str(pkg), config_path=str(config))
+    original = ET.parse(urdf).find(path)
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write("\ninertial:\n  fingertip_back_1: {mass: 0.42, rpy: [0.1, 0.2, 0.3]}\n")
+    build(str(pkg), config_path=str(config))
+    updated = ET.parse(urdf).find(path)
+    assert float(updated.find("mass").get("value")) == 0.42
+    assert updated.find("origin").get("rpy") == "0.1 0.2 0.3"
+    assert updated.find("origin").get("xyz") == original.find("origin").get("xyz")
+    assert updated.find("inertia").attrib == original.find("inertia").attrib
+
+
+@pytest.mark.parametrize(
+    ("old", "key", "original_mass", "original_density"),
+    [("guess", "guess", 0.2, 1000), ("base_link", "base", 1.0, 1040)],
+)
+@pytest.mark.parametrize("source", ["masses", "material", "inertial"])
+def test_mass_settings_follow_in_place_link_rename(
+    server, old, key, original_mass, original_density, source
+):
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    if old == "base_link":
+        config = _yaml(pkg)
+        del config["base"]
+        path = pkg / "demo.joints.yaml"
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        build(str(pkg), config_path=str(path))
+
+    name = "renamed_link"
+    status, response = _post(base, "/api/rename", {"kind": "link", "old": old, "new": name})
+    assert status == 200, response
+    assert _link_mass(base, name) == original_mass
+
+    if source == "material":
+        status, response = _post(base, "/api/set_material", {"link": name, "density": 2000})
+        assert status == 200, response
+        assert _yaml(pkg)["densities"] == {key: 2000}
+        # Derived masses are emitted with six significant digits.
+        expected = original_mass * 2000 / original_density
+        assert _link_mass(base, name) == pytest.approx(expected, rel=5e-6)
+    elif source == "masses":
+        status, response = _post(base, "/api/set_masses", {"link": name, "mass": 0.75})
+        assert status == 200, response
+        assert _yaml(pkg)["masses"] == {key: 0.75}
+        assert _link_mass(base, name) == 0.75
+    else:
+        assert _get_json(base, "/api/components")["links"][name]["inertial_editable"]
+        status, response = _post(base, "/api/set_inertial", {"link": name, "mass": 0.75})
+        assert status == 200, response
+        assert _yaml(pkg)["inertial"] == {key: {"mass": 0.75}}
+        assert _link_mass(base, name) == 0.75

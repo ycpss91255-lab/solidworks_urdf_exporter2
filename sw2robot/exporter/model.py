@@ -31,7 +31,11 @@ from skrobot.coordinates.math import (
 
 from .cad_motion import TOP_LEVEL, apply_locks, locks_by_instance, read_overrides
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
-from .inertia import solidworks_solid_volume
+from .inertia import (
+    InertialOverrideError,
+    normalize_inertial_override,
+    solidworks_solid_volume,
+)
 from .state import (
     ComponentState,
     CoordinateSystemState,
@@ -903,6 +907,9 @@ class Component:
     # Set by `sw2urdf_config: sw2urdf_compat` from the add-in's own payload so
     # migrated URDF keeps SW2URDF's physics instead of a mesh estimate.
     inertial_override: dict | None = None
+    # Partial joints.yaml settings in the final working link frame.
+    cad_inertial: dict | None = None
+    cad_inertial_reframe: tuple | None = None
     # standard hardware (screw/bolt/nut/washer/pin): weld it FIXED to whatever it
     # fastens and never let it be a tree parent -- see is_fastener_part
     is_fastener: bool = False
@@ -7329,6 +7336,18 @@ def apply_link_overrides(comps, config, warn=True):
                 c.density_override = False   # mass wins over any density override
             else:
                 warn_(f"      WARN: masses: '{k}' matched no link")
+
+    if config and "inertial" in config:
+        settings = config["inertial"]
+        if not isinstance(settings, dict):
+            raise InertialOverrideError("inertial must map link names to overrides")
+        for key, fields in settings.items():
+            values = normalize_inertial_override(fields)
+            c = component(key)
+            if c is not None:
+                c.cad_inertial = values
+            else:
+                warn_(f"      WARN: inertial: '{key}' matched no link")
 
     if config and config.get("mass_only"):
         # mass-only links: keep the weight, drop the geometry.  Same name

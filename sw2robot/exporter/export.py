@@ -839,10 +839,15 @@ def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
             up_axis = "y"
         editable = False
         print(f"      exported root frame: {mapping}")
+    from .urdf_writer import emitted_link_names
+
+    names = emitted_link_names(model, world_options.get("link_overrides"))
     with open_lf(os.path.join(pkg_dir, ROOT_FRAME_FILE)) as stream:
         json.dump({"urdf": os.path.basename(urdf_path), "mapping": mapping,
                    "editable": editable, "up_axis": up_axis,
-                   "base_component": model.base_link}, stream)
+                   "base_component": model.base_link,
+                   "component_links": {names[c.link_name]: c.link_name
+                                       for c in model.components}}, stream)
 
 
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
