@@ -151,7 +151,10 @@ def _installed_link_frames(package):
         module = etree.parse(str(directory / f"{package}.module.xacro"))
         connector = next(joint for joint in module.findall(f"{_XACRO}macro/joint")
                          if _joint_link(joint, "parent") == "${parent}")
-        base = _joint_link(connector, "child").removeprefix(_PREFIX)
+        child = _joint_link(connector, "child")
+        if child is None:
+            return None
+        base = child.removeprefix(_PREFIX)
         candidates = sorted(directory.glob("*.urdf"))
         standard = directory / f"{package}.urdf"
         if standard in candidates:
@@ -214,14 +217,13 @@ def _annotation_assignments(sub, base):
 
 def _owning_link(graph, owner, instance, base, poses, folded, assignments):
     local = owner.removeprefix(instance + "/")
-    if local in assignments:
-        target, is_folded = assignments[local]
+    ancestor = local
+    while ancestor and ancestor not in assignments:
+        ancestor = ancestor.rpartition("/")[0]
+    if ancestor:
+        target, member = assignments[ancestor]
+        is_folded = member or ancestor != local
     else:
-        ancestor = local
-        while "/" in ancestor:
-            ancestor = ancestor.rsplit("/", 1)[0]
-            if ancestor in assignments:
-                return assignments[ancestor][0], True
         native = _component_link(graph, owner)
         namespace = _component_link(graph, instance)
         target = native.removeprefix(namespace + "__") if native and namespace else None
