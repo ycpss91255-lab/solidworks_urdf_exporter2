@@ -2049,7 +2049,11 @@ def _edit_package_mount(body, instances, installed, packages):
 
 # These CAD settings replace blocks in the same file and rebuild the same URDF.
 _cad_config_lock = threading.Lock()
-_ros2_package_lock = threading.Lock()
+_ros2_package_lock = threading.RLock()
+_LIVE_CAD_EDIT_PATHS = {
+    "/api/set_limits", "/api/set_physics", "/api/set_axis",
+    "/api/set_mimic", "/api/rename", "/api/set_color",
+}
 _ROOT_CAD_FRAME_KEYS = ("world_link", "world_link_name")
 
 
@@ -4528,7 +4532,7 @@ def _run_extract(sldasm, configuration=None):
         # BEFORE the session is acquired, so whether we spawned SolidWorks or
         # were handed another job's process is decided with nobody racing us
         # -- and that is also what makes the spawned-PID record trustworthy
-        with solidworks_job_lock(progress=progress, check=_cancel_check):
+        with solidworks_job_lock(progress=progress, check=_cancel_check), _ros2_package_lock:
             sw = _acquire_sw(progress)
             try:
                 state = core.extract_and_import(
@@ -5256,6 +5260,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if result is None:
                 return self._send_json({"error": "No ROS 2 export is configured"}, 409)
             return self._send_json(self._ros2_package_status())
+
+    def _refresh_live_ros2_package(self):
+        """Refresh while the POST still holds the lock for its CAD writes."""
+        from sw2robot.exporter.ros2_package_state import regenerate_package
+
+        cls = type(self)
+        try:
+            regenerate_package(cls.pkg_dir, Path(cls.urdf_rel).stem)
+        except Exception as e:
+            # Keep the applied edit. The package status and manual retry
+            # expose a failed export separately.
+            print(f"[sw2robot.web] ROS 2 package refresh failed: {e}", file=sys.stderr)
 
     def _um_reply(self, fn, *args):
         """Run a URDF-mode edit and JSON-reply, turning a bad-input error into a
@@ -6149,6 +6165,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in _LIVE_CAD_EDIT_PATHS:
+            with _cad_config_lock, _ros2_package_lock:
+                return self._handle_post(parsed)
+        return self._handle_post(parsed)
+
+    def _handle_post(self, parsed):
         try:
             if parsed.path == "/api/ros2_package":
                 return self._regenerate_ros2_package()
@@ -6219,6 +6241,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         f.write(txt)
                 print(f"[sw2robot.web] set_limits: {len(applied)} applied, "
                       f"{len(missed)} not matched")
+                if applied or changed_yaml:
+                    self._refresh_live_ros2_package()
                 return self._send_json({"applied": applied, "missed": missed})
             if parsed.path == "/api/set_physics":
                 # effort/velocity + <dynamics>/<safety_controller>/<calibration>
@@ -6258,6 +6282,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         f.write(txt)
                 print(f"[sw2robot.web] set_physics: {len(applied)} applied, "
                       f"{len(missed)} not matched")
+                if applied or changed_yaml:
+                    self._refresh_live_ros2_package()
                 return self._send_json({"applied": applied, "missed": missed})
             if parsed.path == "/api/set_axis":
                 # reverse one or more joints' + direction directly in the served
@@ -6318,6 +6344,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                           f"and the next rebuild will undo them")
                 print(f"[sw2robot.web] set_axis: {len(applied)} flipped, "
                       f"{len(missed)} not matched")
+                if applied:
+                    self._refresh_live_ros2_package()
                 return self._send_json({"applied": applied, "missed": missed,
                                         "not_saved": not_saved})
             if parsed.path == "/api/set_types":
@@ -6431,6 +6459,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         f.write(txt)
                 print(f"[sw2robot.web] set_mimic: {len(applied)} applied, "
                       f"{len(missed)} not matched")
+                if applied or changed_yaml:
+                    self._refresh_live_ros2_package()
                 return self._send_json(
                     {"applied": [c.get("child") for c in applied],
                      "missed": [c.get("child") for c in missed]})
@@ -7315,6 +7345,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open_lf(yml) as f:
                     f.write(txt)
                 print(f"[sw2robot.web] set_color: {comp} -> {norm}")
+                self._refresh_live_ros2_package()
                 return self._send_json({"link": comp, "color": norm})
             if parsed.path == "/api/set_inertial":
                 # per-link inertial override (mass / com / inertia).  URDF-input
@@ -7408,6 +7439,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         # the common path: rewrite the name in the URDF in place
                         # (instant) instead of a full inertia-recomputing rebuild
                         _rename_in_urdf(cls.pkg_dir, cls.urdf_rel, kind, old, new)
+                        self._refresh_live_ros2_package()
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)

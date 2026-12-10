@@ -2,11 +2,14 @@
 
 import hashlib
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import jointcfg
 from .ros_export import (
     _atomic_write,
+    _iter_sources,
+    _own_pkg_names,
     ros_pkg_name,
     write_ros_description_package,
 )
@@ -24,11 +27,21 @@ def _read_state(pkg_dir, stem):
 
 
 def _source_fingerprint(pkg_dir, stem, config_stem):
+    pkg_dir = Path(pkg_dir).resolve()
     source = Path(pkg_dir, "urdf", f"{stem}.urdf").read_bytes()
     config = Path(pkg_dir, f"{config_stem}.joints.yaml")
+    root = ET.fromstring(source)
+    names = _own_pkg_names(pkg_dir)
+    meshes = {}
+    for name in sorted(set(_iter_sources(root, str(pkg_dir), names, ("visual", "collision")))):
+        stats = Path(name).stat()
+        meshes[Path(name).relative_to(pkg_dir).as_posix()] = [
+            stats.st_size, stats.st_mtime_ns, stats.st_ctime_ns,
+        ]
     return [
         hashlib.sha256(source).hexdigest(),
         hashlib.sha256(config.read_bytes()).hexdigest() if config.is_file() else None,
+        meshes,
     ]
 
 
@@ -51,7 +64,7 @@ def package_status(pkg_dir, stem):
             and state["generated"] == _generated_fingerprint(pkg_dir, state["paths"])
         )
         return {"enabled": True, "up_to_date": current}
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, ET.ParseError):
         return {"enabled": True, "up_to_date": False}
 
 
