@@ -291,6 +291,46 @@ def _build_ros2(pkg):
     return pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
 
 
+@pytest.mark.parametrize(("route", "edit"), [
+    ("set_masses", {"mass": 0.42}),
+    ("set_material", {"density": 5000}),
+    ("set_inertial", {"mass": 0.42, "com": [0.01, 0.02, 0.03]}),
+])
+def test_cad_inertial_edits_refresh_ros2_package(server, route, edit):
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+
+    def mass(root):
+        return float(_link(root, TIP_LINK).find("inertial/mass").get("value"))
+
+    original = mass(ET.parse(ros_urdf).getroot())
+    assert _post(base, f"/api/{route}", {"link": TIP_LINK, **edit})[0] == 200
+    working = mass(_served_urdf(base))
+    assert working != pytest.approx(original)
+    assert mass(ET.parse(ros_urdf).getroot()) == pytest.approx(working)
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+def test_cad_inertial_edit_survives_failed_ros2_refresh(server, monkeypatch):
+    from sw2robot.exporter import ros2_package_state
+
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+    previous_export = ros_urdf.read_bytes()
+    calls = []
+
+    def fail_write(*args, **kwargs):
+        calls.append(1)
+        raise OSError("simulated unwritable ROS output")
+
+    monkeypatch.setattr(ros2_package_state, "write_ros_description_package", fail_write)
+    assert _post(base, "/api/set_inertial", {"link": TIP_LINK, "mass": 0.42})[0] == 200
+    assert calls == [1]
+    assert float(_link(_served_urdf(base), TIP_LINK).find("inertial/mass").get("value")) == 0.42
+    assert ros_urdf.read_bytes() == previous_export
+    assert not _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
 def test_ros2_refresh_keeps_combined_meshes_and_tracks_their_files(server, monkeypatch):
     import sys
 
