@@ -240,6 +240,17 @@ def test_opt_in_after_saving_an_internal_destination_is_refused(tmp_path):
         assert not (working / "COLCON_IGNORE").exists()
         assert read_ros_package_destination(working) == "internal"
 
+        with pytest.raises(urllib.error.HTTPError) as error:
+            _export_layout(base, "ros=2&ack=1&ros_pkg_dir=../external&colcon_ignore=1")
+        assert error.value.code == 400
+        assert not (working / "COLCON_IGNORE").exists()
+        assert not (working.parent / "external").exists()
+
+        shutil.move(working / "internal/t_description", tmp_path / "relocated")
+        _export_layout(base, "ros=2&ack=1&ros_pkg_dir=../external&colcon_ignore=1")
+        assert (working.parent / "external/t_description/package.xml").is_file()
+        assert (working / "COLCON_IGNORE").is_file()
+
 
 def test_ignored_jefy_subassembly_can_still_be_mounted_or_expanded(tmp_path, monkeypatch):
     graph = GraphState.load(JEFY / "graph.json")
