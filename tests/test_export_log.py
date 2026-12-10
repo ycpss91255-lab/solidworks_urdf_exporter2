@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from sw2robot.exporter import build
+from sw2robot.exporter.ros_export import read_ros_package_destination
 from sw2robot.exporter.variant import VariantError
 
 
@@ -58,16 +59,18 @@ def test_cli_rejects_log_inside_custom_ros_destination(fingertip, tmp_path, monk
     assert "--export-log must be outside the export packages" in capsys.readouterr().err
     assert not log.exists()
     assert not (package / "package.xml").exists()
+    assert not read_ros_package_destination(fingertip)
 
 
 @pytest.mark.parametrize(("options", "package_name", "marker"), [
-    (["--ros2", "--visual-format", "stl"], "fingertip_description", "package.xml"),
-    (["--mujoco"], "fingertip_mjcf", "mjcf/fingertip.xml"),
+    ({"ros_pkg": True, "ros_version": 2, "visual_format": "stl"},
+     "fingertip_description", "package.xml"),
+    ({"mujoco": True}, "fingertip_mjcf", "mjcf/fingertip.xml"),
+    ({"isaac": True}, "fingertip_isaac", "README.md"),
 ])
 def test_log_into_an_earlier_package_is_rejected(
         fingertip, tmp_path, monkeypatch, capsys, options, package_name, marker):
-    monkeypatch.setattr(sys, "argv", ["build", str(fingertip), *options])
-    build.main()
+    build.build(str(fingertip), **options)
     package = tmp_path / package_name
     assert (package / marker).is_file()
     nested = package / "diagnostics"
