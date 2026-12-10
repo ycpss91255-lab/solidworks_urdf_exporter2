@@ -857,6 +857,23 @@ def test_physics_edits_update_actuator_diagnostics_without_rebuild(server, monke
         assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
 
 
+def test_continuous_limit_edit_clears_actuator_diagnostics_without_rebuild(
+        server, monkeypatch):
+    from sw2robot.editor import webserver
+
+    base, _ = server
+    monkeypatch.setattr(webserver, "_rebuild_cad",
+                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    assert _get_json(base, "/api/diagnostics")["default_actuator_limits"]
+    status, result = _post(base, "/api/set_limits", {
+        "limits": [{"child": TIP_LINK, "lower": 0, "upper": 0, "continuous": True}],
+    })
+    assert status == 200 and result["applied"] == [TIP_LINK], result
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "continuous"
+    assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == []
+    assert _get_json(base, "/api/info")["default_actuator_limits"] == []
+
+
 def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monkeypatch):
     from sw2robot.editor import webserver
     from sw2robot.exporter import check

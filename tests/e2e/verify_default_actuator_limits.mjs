@@ -1,6 +1,7 @@
 // Run against the official fingertip example built with its joint config.
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
+import { waitForEditor } from './wait-for-editor.mjs';
 
 const base = process.argv[2] ?? 'http://localhost:8090';
 const browser = await puppeteer.launch({
@@ -9,13 +10,45 @@ const browser = await puppeteer.launch({
 });
 try {
   const page = await browser.newPage();
-  await page.goto(base + '?lang=en', { waitUntil: 'domcontentloaded' });
   const panel = '#default-actuator-diagnostics';
   const joint = 'fingertip_front_2__fingertip_back_1';
+  await page.setViewport({ width: 1500, height: 900 });
+  await waitForEditor(page, base + '/?lang=en', async name => {
+    const { rows } = await import('./joint-rows.js');
+    return rows.has(name);
+  }, {args: [joint], stage: 'fingertip joint'});
   await page.waitForSelector(panel, { visible: true });
   assert.equal(await page.$eval(panel + ' li', row => row.textContent),
     joint + ': effort=10, velocity=3.14');
   console.log('PASS  editor shows the joint and both placeholder values');
+
+  await page.evaluate(async name => {
+    const { rows } = await import('./joint-rows.js');
+    const { selectLink } = await import('./link-info.js');
+    selectLink(rows.get(name).child);
+  }, joint);
+  const damping = '.jp-phys[data-key="damping"]';
+  await page.waitForSelector(damping, { visible: true });
+  await page.type(damping, '0.5');
+  const saved = page.waitForResponse(response =>
+    response.url().endsWith('/api/set_physics') && response.request().method() === 'POST');
+  await page.click('.jp-phys-apply');
+  const response = await saved;
+  assert.equal(response.status(), 200);
+  const [physics] = JSON.parse(response.request().postData()).physics;
+  assert.equal(physics.damping, 0.5);
+  assert.equal(physics.effort ?? null, null, 'Apply must preserve placeholder effort');
+  assert.equal(physics.velocity ?? null, null, 'Apply must preserve placeholder velocity');
+  const urdf = await page.evaluate(async () => {
+    const info = await fetch('/api/info').then(response => response.json());
+    return fetch(info.urdf, { cache: 'no-store' }).then(response => response.text());
+  });
+  assert.match(urdf, /<dynamics damping="0\.5"\/>/);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(panel, { visible: true });
+  assert.equal(await page.$eval(panel + ' li', row => row.textContent),
+    joint + ': effort=10, velocity=3.14');
+  console.log('PASS  applying only damping preserves both placeholder warnings');
 
   async function edit(route, payload) {
     const status = await page.evaluate(async (path, body) => {
