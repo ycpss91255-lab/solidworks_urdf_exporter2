@@ -4,6 +4,7 @@ inside of that arc, so a fit must keep it open: the hook's centre stays
 outside every fitted primitive, while the primitives cover the hook's
 surface and reach out of it by a bounded amount."""
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -28,6 +29,23 @@ HOOK_CENTRE = np.zeros((1, 3))
 # a surface point may sit this far outside the fitted primitives (the fits
 # enclose: only sampling noise)
 MAX_UNCOVERED = 1e-6
+
+
+@pytest.mark.parametrize("scale", ["1 0 1", "-1 1 1"])
+def test_link_mesh_rejects_nonpositive_scale(scale):
+    package = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
+    root = ET.fromstring(f"""
+        <robot name="fingertip">
+          <link name="front">
+            <visual><geometry>
+              <mesh filename="../meshes/fingertip_front_2.3dxml" scale="{scale}"/>
+            </geometry></visual>
+          </link>
+        </robot>
+    """)
+
+    with pytest.raises(FitError, match="link 'front': mesh scale must be strictly positive"):
+        link_mesh(root, str(package), "front")
 
 
 def test_box_fit_uses_stl_scale_before_visual_origin(tmp_path):
