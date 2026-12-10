@@ -400,7 +400,8 @@ The full CAD `export` command takes the same options. The destination is the
 working folder. `COLCON_IGNORE` is opt-in. It leaves the working folder's
 manifest available for direct use and keeps colcon's discovery limited to the
 description package. With the marker requested or already present, choose a
-description package destination outside the working folder.
+description package destination outside the working folder. Move any description
+package already written to the saved internal destination before enabling the marker.
 
 In the editor, enter the **ROS 2 destination** on the server (an absolute path,
 or `..` for the working folder's parent), select **Write COLCON_IGNORE in the

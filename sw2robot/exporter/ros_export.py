@@ -3227,12 +3227,17 @@ def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=Fa
     ignored = colcon_ignore or (working / "COLCON_IGNORE").exists()
     destination = Path(dest_dir).resolve() if dest_dir is not None else None
     output = (destination / pkg).resolve() if destination is not None and pkg else None
-    saved = read_ros_package_destination(working) if colcon_ignore else ""
-    directories = (destination, output, (working / saved).resolve() if saved else None)
     if ignored and any(path is not None and path.is_relative_to(working)
-                       for path in directories):
+                       for path in (destination, output)):
         raise RosPackageLayoutError(
             "With COLCON_IGNORE, the ROS 2 destination must be outside the working folder.")
+    saved = read_ros_package_destination(working) if colcon_ignore else ""
+    if saved:
+        previous = (working / saved).resolve()
+        if previous.is_relative_to(working) and any(previous.glob("*/package.xml")):
+            raise RosPackageLayoutError(
+                "Move the existing ROS description package outside the working folder "
+                "before enabling COLCON_IGNORE.")
     if output is not None and working.is_relative_to(output):
         raise RosPackageLayoutError("the description package would overwrite the working folder")
 
