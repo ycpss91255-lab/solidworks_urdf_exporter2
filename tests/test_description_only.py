@@ -39,15 +39,21 @@ def test_description_only_preserves_meshes(exported):
                       for p in (dest / "meshes").iterdir() if p.is_file()}
 
 
-@pytest.mark.parametrize("mesh_dir", ["assets/robot", "other/robot"])
-def test_ros2_description_only_preserves_mesh_files_and_ownership(exported, mesh_dir):
+@pytest.mark.parametrize(("mesh_dir", "has_layout"), [
+    ("assets/robot", True), ("other/robot", True), ("other/robot", False),
+])
+def test_ros2_description_only_preserves_mesh_files_and_ownership(exported, mesh_dir, has_layout):
     source, dest = exported
     options = {"ros_version": 2, "mesh_dir": "assets/robot", "ctx_fmt": (
         ("visual", "obj"), ("collision", "stl"))}
     write_ros_description_package(str(source), "fingertip", dest.parent, **options)
     layout = dest / "sw2robot-mesh-layout.json"
     manifest = dest / ".sw2robot-generated.json"
-    assets = [layout, *(dest / "assets/robot").iterdir()]
+    assets = list((dest / "assets/robot").iterdir())
+    if has_layout:
+        assets.append(layout)
+    else:
+        layout.unlink()
     assert any(path.suffix == ".mtl" for path in assets)
     before = {path: (path.stat().st_mtime_ns, path.read_bytes()) for path in assets}
     ownership = json.loads(manifest.read_text())

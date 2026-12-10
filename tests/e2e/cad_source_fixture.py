@@ -7,7 +7,6 @@ from shutil import copytree
 from sw2robot.exporter.cad_source import make_manifest, save_manifest
 from sw2robot.exporter.export import build
 
-
 if __name__ == "__main__":
     fixture = Path(__file__).resolve().parents[2] / "examples" / "fingertip"
     work, part = map(Path, sys.argv[1:])
