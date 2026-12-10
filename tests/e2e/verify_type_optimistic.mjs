@@ -16,7 +16,10 @@ const check = (n, ok, d = '') => {
 };
 
 const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: 'new', args: ['--disable-gpu'] });
+  executablePath: CHROME,
+  headless: true,
+  args: ['--disable-gpu', ...(process.env.CHROME_ARGS ?? '').split(',').filter(Boolean)],
+});
 const page = await browser.newPage();
 const errs = [];
 page.on('pageerror', e => errs.push(e.message.split('\n')[0]));

@@ -379,6 +379,10 @@
       <summary data-i18n="diagnostics.hiddenExport">Hidden components omitted from export</summary>
       <ul></ul>
     </details>
+    <details id="default-actuator-diagnostics" open hidden>
+      <summary data-i18n="diagnostics.defaultActuator">Placeholder actuator limits</summary>
+      <ul></ul>
+    </details>
     <div id="autorow">
       <button id="autolimits" style="width:100%" data-i18n="ui.autolimits"
               data-i18n-title="t.autolimits"
@@ -726,6 +730,15 @@ the IMU sensors, which are legged-robot features.">
           <input id="expfixedbase" type="checkbox">
           <span data-i18n="ui.expfixedbase">fixed base</span>
         </label>
+      </div>
+      <div style="display:flex;gap:4px 8px;flex-wrap:wrap;align-items:center;
+                  margin-top:4px;font-size:var(--text-compact)">
+        <label style="display:inline-flex;gap:3px;align-items:center;white-space:nowrap">
+          <input id="expcapturelog" type="checkbox">
+          <span data-i18n="ui.expcapturelog">Capture export log</span>
+        </label>
+        <a id="expdownloadlog" data-i18n="ui.expdownloadlog"
+           style="color:#9ccaff;white-space:nowrap" download hidden>Download export log</a>
       </div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin-top:4px">
         <button id="redetectmimic" data-i18n="ui.redetectmimic"

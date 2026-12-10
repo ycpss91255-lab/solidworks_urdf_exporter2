@@ -28,6 +28,7 @@ from pathlib import Path
 from sw2robot._text_io import open_lf
 
 from . import jointcfg
+from .export_log import add_export_log_arg, export_transcript
 from .mesh import (
     _SAVE_OPTS,
     _unique_part_names,
@@ -66,7 +67,12 @@ from .swcom import (
     safe_prop,
     solidworks_job_lock,
 )
-from .urdf_writer import write_ros_package, write_urdf
+from .urdf_writer import (
+    default_actuator_limits,
+    format_default_actuator_limits,
+    write_ros_package,
+    write_urdf,
+)
 
 GRAPH_FILE = "graph.json"
 ROOT_FRAME_FILE = "root_frame.json"
@@ -645,6 +651,15 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 doc, graph.sw2urdf_config_xml)
             if graph.subassemblies:
                 live = _live_subassembly_docs(doc)
+                # Subgraphs share one structure per file, from the first
+                # instance encountered during breadth-first extraction.
+                configurations = {}
+                component_groups = [graph.components]
+                component_groups.extend(sub.components for sub in graph.subassemblies.values())
+                for components in component_groups:
+                    for component in components:
+                        if component.is_subassembly and component.part_path:
+                            configurations.setdefault(component.part_path, component.configuration)
                 for path, sub in graph.subassemblies.items():
                     md = live.get(_file_key(path))
                     if md is None:
@@ -655,7 +670,8 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                     sub.coordinate_systems = extract_coordinate_systems(
                         md, owners=True)
                     sub.reference_axes = extract_reference_axes(md)
-                    _, sub.sw2urdf_config_xml = extract_sw2urdf_attribute(md)
+                    _, sub.sw2urdf_config_xml = extract_sw2urdf_attribute(
+                        md, configuration=configurations.get(path))
                     sub.sw2urdf_pid_names = resolve_sw2urdf_pids(
                         md, sub.sw2urdf_config_xml)
             # frames drawn inside PART files: re-read from the loaded part
@@ -840,28 +856,71 @@ def hidden_export_diagnostics(model):
     return rows
 
 
-def _hidden_export_diagnostics_path(urdf_path):
+def _export_diagnostics_path(urdf_path):
     urdf = Path(urdf_path)
     return urdf.parent.parent / (urdf.stem + ".diagnostics.json")
 
 
-def read_hidden_export_diagnostics(urdf_path):
+def read_export_diagnostics(urdf_path):
     try:
-        with open(_hidden_export_diagnostics_path(urdf_path), encoding="utf-8") as stream:
-            return json.load(stream).get("dropped_hidden_components", [])
-    except (OSError, ValueError, AttributeError):
-        return []
+        with open(_export_diagnostics_path(urdf_path), encoding="utf-8") as stream:
+            data = json.load(stream)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
-def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
+def read_hidden_export_diagnostics(urdf_path):
+    return read_export_diagnostics(urdf_path).get("dropped_hidden_components", [])
+
+
+def update_actuator_diagnostics(urdf_path, joint, *, limits=None, new_name=None):
+    """Update a joint's recorded placeholders after an in-place URDF edit."""
+    from .ros_export import _atomic_write
+
+    data = read_export_diagnostics(urdf_path)
+    rows = data.get("default_actuator_limits", [])
+    previous = next((row for row in rows if row["joint"] == joint), None)
+    values = dict(previous["limits"]) if previous else {}
+    for field, value in (limits or {}).items():
+        if value is None:
+            values.pop(field, None)
+        else:
+            values[field] = value
+    current = {"joint": new_name or joint, "limits": values} if values else None
+    if current == previous:
+        return
+    if previous is None:
+        rows.append(current)
+    elif current is None:
+        rows.remove(previous)
+    else:
+        rows[rows.index(previous)] = current
+    data["default_actuator_limits"] = rows
+    _atomic_write(_export_diagnostics_path(urdf_path), json.dumps(data).encode("utf-8"))
+
+
+def _write_urdf_with_pose_check(model, urdf_path, *, record_actuator_defaults=True,
+                               **urdf_kwargs):
     from .validate import warn_link_pose_mismatches
 
     emitted_names = {}
     mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
-    diagnostics_path = _hidden_export_diagnostics_path(urdf_path)
-    if model.dropped_hidden:
+    defaults = []
+    for joint in model.joints:
+        limits = default_actuator_limits(joint)
+        if limits:
+            name = emitted_names["joints"][joint.name]
+            defaults.append({"joint": name, "limits": limits})
+            print(f"      WARN: {name}: using placeholder actuator limits "
+                  f"({format_default_actuator_limits(limits)})")
+    if not record_actuator_defaults:
+        defaults = []
+    diagnostics_path = _export_diagnostics_path(urdf_path)
+    if model.dropped_hidden or defaults:
         with open_lf(diagnostics_path) as stream:
-            json.dump({"dropped_hidden_components": hidden_export_diagnostics(model)}, stream)
+            json.dump({"dropped_hidden_components": hidden_export_diagnostics(model),
+                       "default_actuator_limits": defaults}, stream)
     else:
         diagnostics_path.unlink(missing_ok=True)
     for occurrence in model.dropped_hidden:
@@ -1336,7 +1395,9 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
                                      model, cfg.get("link_names"))
         sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                       cfg.get("joint_names"))
-    mass_only = _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs)
+    # Variant builds log their defaults without adding an editor sidecar.
+    mass_only = _write_urdf_with_pose_check(
+        model, urdf_path, record_actuator_defaults=False, **urdf_kwargs)
     closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,
@@ -1569,36 +1630,39 @@ def main():
                          "instead of the normal robot: writes "
                          "urdf/<name>_<NAME>.urdf, and the requested "
                          "packages from it")
+    add_export_log_arg(ap)
     args = ap.parse_args()
     from .ros_export import RosPackageLayoutError
 
-    try:
-        export(args.assembly, args.out, args.name, args.visible,
-               configuration=args.configuration, attach=args.attach,
-               config_path=args.config, base_hint=args.base,
-               exclude=_exclude_list(args.exclude),
-               ros_pkg=args.ros_pkg or args.ros2,
-               ros_version=2 if args.ros2 else 1,
-               ros_pkg_name=args.ros_pkg_name, ros_urdf_name=args.ros_urdf_name,
-               ros_robot_name=args.ros_robot_name,
-               collision=args.collision, coacd_quality=args.coacd_quality,
-               merge_fixed=args.merge_fixed, ros_mesh_dir=args.ros_mesh_dir,
-               scan_part_frames=args.part_frames,
-               mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
-               mujoco_name=args.mujoco_name,
-               mujoco_fixed_base=args.mujoco_fixed_base,
-               mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
-               mujoco_armature=args.mujoco_armature,
-               mujoco_self_collision=args.mujoco_self_collision,
-               mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-               visual_format=args.visual_format, collision_format=args.collision_format,
-               isaac=args.isaac,
-               isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
-               glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
-               combine_link_meshes=args.combine_link_meshes,
-               ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore)
-    except RosPackageLayoutError as e:
-        ap.exit(1, f"{e}\n")
+    pkg_dir = _pkg_paths(args.assembly, args.out, args.name)[1]
+    with export_transcript(ap, args.export_log, pkg_dir):
+        try:
+            export(args.assembly, args.out, args.name, args.visible,
+                   configuration=args.configuration, attach=args.attach,
+                   config_path=args.config, base_hint=args.base,
+                   exclude=_exclude_list(args.exclude),
+                   ros_pkg=args.ros_pkg or args.ros2,
+                   ros_version=2 if args.ros2 else 1,
+                   ros_pkg_name=args.ros_pkg_name, ros_urdf_name=args.ros_urdf_name,
+                   ros_robot_name=args.ros_robot_name,
+                   collision=args.collision, coacd_quality=args.coacd_quality,
+                   merge_fixed=args.merge_fixed, ros_mesh_dir=args.ros_mesh_dir,
+                   scan_part_frames=args.part_frames,
+                   mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
+                   mujoco_name=args.mujoco_name,
+                   mujoco_fixed_base=args.mujoco_fixed_base,
+                   mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
+                   mujoco_armature=args.mujoco_armature,
+                   mujoco_self_collision=args.mujoco_self_collision,
+                   mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
+                   visual_format=args.visual_format, collision_format=args.collision_format,
+                   isaac=args.isaac,
+                   isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
+                   glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
+                   combine_link_meshes=args.combine_link_meshes,
+                   ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore)
+        except RosPackageLayoutError as e:
+            ap.exit(1, f"{e}\n")
 
 
 if __name__ == "__main__":

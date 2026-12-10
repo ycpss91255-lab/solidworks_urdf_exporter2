@@ -11,6 +11,10 @@ Routes
     /api/list             packages under --root: [{"name", "path"}, ...]
     /api/open?path=P      switch the served package (package dir, a dir with
                           urdf/*.urdf, or a .urdf file path) -> /api/info JSON
+    /api/export/zip/start?log=1
+                          start an export with a transient progress log.
+                          Read /api/progress.result.log_download when done
+                          and GET that URL once within five minutes.
     /pkg/<rel>            files from the CURRENT package dir
     /pkg/<rel>.3dxml?glb=1  the mesh converted to GLB (three.js cannot read
                           3DXML), cached next to the source as <rel>.3dxml.glb
@@ -31,6 +35,7 @@ import math
 import os
 import posixpath
 import re
+import secrets
 import socket
 import socketserver
 import sys
@@ -41,6 +46,23 @@ import urllib.parse
 from pathlib import Path
 
 from sw2robot._text_io import open_lf
+from sw2robot.exporter.jointcfg_text import (
+    collision_block_yaml as _collision_block_yaml,
+)
+from sw2robot.exporter.jointcfg_text import (
+    effective_joint_config as _effective_joint_config,
+)
+from sw2robot.exporter.jointcfg_text import link_names_inverse as _link_names_inverse
+from sw2robot.exporter.jointcfg_text import set_top_level_block as _set_top_level_block
+from sw2robot.exporter.jointcfg_text import (
+    top_level_block_span as _top_level_block_span,
+)
+from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
+from sw2robot.exporter.jointcfg_text import yaml_key_re as _yaml_key_re
+from sw2robot.exporter.package_paths import cad_mode as _cad_mode
+from sw2robot.exporter.package_paths import graph_origin as _graph_origin
+from sw2robot.exporter.package_paths import link_mirror_sources
+from sw2robot.exporter.package_paths import resolve_package as _resolve_package
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE_ROOT = os.path.dirname(HERE)
@@ -207,23 +229,6 @@ def _preconvert_meshes(pkg_dir):
     threading.Thread(target=run, daemon=True).start()
 
 
-def _graph_origin(pkg_dir):
-    """``(source CAD file, configuration)`` this package was extracted from.
-
-    The file is None unless it is still reachable -- that is what a re-extract
-    would re-open, so an unreachable one must not offer the choice.  The
-    configuration is None on packages from before it was recorded; re-extracting
-    those falls back to the file's saved-active one, as they were built."""
-    try:
-        with open(os.path.join(pkg_dir or "", "graph.json"),
-                  encoding="utf-8") as f:
-            g = json.load(f)
-        src, cfg = g.get("source_assembly"), g.get("configuration")
-    except (OSError, ValueError, TypeError):
-        return None, None
-    return (src if src and os.path.isfile(src) else None), cfg
-
-
 # the sidecar mesh.py writes next to the meshes, recording which
 # (part file, configuration) produced each one
 _MESH_MANIFEST = "cache_manifest.json"
@@ -267,72 +272,6 @@ def _clear_mesh_cache(pkg_dir):
         print(f"[sw2robot.web] could not invalidate the mesh cache: {e!r}")
         return 0, 0
     return n, size
-
-
-def _cad_robot_name(pkg_dir):
-    """The robot a CAD package builds: graph.json's ``robot_name``.
-
-    ``build`` writes that robot to ``urdf/<robot_name>.urdf`` and a variant
-    of it to ``urdf/<robot_name>_<variant>.urdf``; the editor reads its
-    joint config from ``<robot_name>.joints.yaml``.
-
-    Parameters
-    ----------
-    pkg_dir : str
-        A package directory holding graph.json.
-
-    Returns
-    -------
-    str
-        The robot name.
-
-    Raises
-    ------
-    ValueError
-        When graph.json cannot be read or names no robot.
-    """
-    gj = os.path.join(pkg_dir, "graph.json")
-    try:
-        with open(gj, encoding="utf-8") as f:
-            name = json.load(f).get("robot_name")
-    except (OSError, ValueError, AttributeError) as e:
-        raise ValueError(f"cannot read the robot name from {gj}: {e}") from e
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError(f"{gj} names no robot (robot_name: {name!r})")
-    return name
-
-
-def _resolve_package(path):
-    """Accept a package dir, a dir containing urdf/, or a .urdf path; return
-    ``(pkg_dir, urdf_rel)`` or raise ValueError.
-
-    A CAD package (one with graph.json) is the robot graph.json names:
-    ``urdf/<robot_name>.urdf``, whichever other URDFs (build variants)
-    ``urdf/`` holds, and whether or not that one has been built yet (see
-    :func:`_build_missing_base_urdf`).  Any other directory opens its
-    alphabetically first URDF."""
-    path = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
-    if os.path.isfile(path) and path.lower().endswith(".urdf"):
-        urdf_dir = os.path.dirname(path)
-        pkg = os.path.dirname(urdf_dir) \
-            if os.path.basename(urdf_dir).lower() == "urdf" else urdf_dir
-        return pkg, os.path.relpath(path, pkg).replace("\\", "/")
-    if os.path.isdir(path):
-        for sub in ("urdf", "."):
-            d = os.path.normpath(os.path.join(path, sub))
-            if os.path.isdir(d):
-                # skip dotfiles -- e.g. the hidden .<name>.live.urdf overlay copy
-                urdfs = sorted(f for f in os.listdir(d)
-                               if f.lower().endswith(".urdf")
-                               and not f.startswith("."))
-                if urdfs:
-                    if _cad_mode(path):
-                        return path, posixpath.join(
-                            "urdf", _cad_robot_name(path) + ".urdf")
-                    rel = os.path.relpath(os.path.join(d, urdfs[0]), path)
-                    return path, rel.replace("\\", "/")
-        raise ValueError(f"no *.urdf under {path}")
-    raise ValueError(f"not a package dir or .urdf file: {path}")
 
 
 def _build_missing_base_urdf(pkg_dir, urdf_rel):
@@ -415,12 +354,6 @@ def _um_close():
     a background collision / auto-limit worker may still be reading it, and the
     file is hidden + gitignored and overwritten on the package's next use."""
     _um.update(state=None, rev=0, live_rev=-1, undo=[], redo=[])
-
-
-def _cad_mode(pkg_dir):
-    """True when the package has a CAD graph (the joints.yaml + build() path);
-    False for a plain URDF opened directly (the overlay path)."""
-    return bool(pkg_dir) and os.path.exists(os.path.join(pkg_dir, "graph.json"))
 
 
 # joints.yaml `sw2urdf_config:` values, and the two YAML spellings that arrive
@@ -925,7 +858,7 @@ exec ros2 launch "$PKG" display.launch.py
 """
 
 
-def _warn_dropped_geometry_on_export(pkg_dir):
+def _warn_dropped_geometry_on_export(pkg_dir, diagnostic=None):
     """Print the dropped-geometry warning for the package about to be exported.
 
     Best-effort by design -- it is advisory, and an export must never fail
@@ -966,18 +899,23 @@ def _warn_dropped_geometry_on_export(pkg_dir):
             skip_components=dropped_geometry_exempt(
                 model, raw, config_exclude(config)))
         if dropped:
+            if diagnostic:
+                diagnostic("Geometry missing from export: " + ", ".join(dropped))
             print("      -> add the parent sub-assembly to the joint config's "
                   "`expand:` list to bring these parts into the exported "
                   "package.")
     except Exception as e:
-        print(f"      (dropped-geometry check skipped on export: {e!r})")
+        message = f"Dropped-geometry check skipped on export: {e!r}"
+        print(f"      ({message})")
+        if diagnostic:
+            diagnostic(message)
 
 
 def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
                      colors=None, collision="copy", coacd_quality="balanced",
                      floating_base=True, armature=0.0, actuator_kp=50.0,
                      progress=None, urdf_text=None, mass_only=None,
-                     loop_closures=None):
+                     loop_closures=None, diagnostic=None):
     """ZIP a MuJoCo package (MJCF + STL assets).
 
     Returns ``(pkg, bytes)`` like :func:`_export_zip`, so the same start /
@@ -992,7 +930,7 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
 
     from sw2robot.exporter.mjcf_export import build_mjcf_package
 
-    _warn_dropped_geometry_on_export(pkg_dir)
+    _warn_dropped_geometry_on_export(pkg_dir, diagnostic)
 
     stages = {"urdf": 0, "mjcf": 1, "extras": 2}
 
@@ -1028,7 +966,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 loop_closures=None, gazebo_sensors=None, combine_link_meshes=False,
                 ros_pkg_dir=None, colcon_ignore=False,
                 root_axis=None, occurrence_links=None, description_only=False,
-                allow_incomplete_meshes=False):
+                allow_incomplete_meshes=False, diagnostic=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1059,7 +997,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     # way out: shipping a package with parts silently missing is the failure it
     # exists to catch, and this is the last moment to say so.
     if not description_only:
-        _warn_dropped_geometry_on_export(pkg_dir)
+        _warn_dropped_geometry_on_export(pkg_dir, diagnostic)
 
     import io as _io
     import zipfile
@@ -1177,7 +1115,14 @@ def _export_stages(params):
     return (_MJCF_EXPORT_STAGES if params.get("target") == "mujoco"
             else _EXPORT_STAGES)
 _export_out = {"data": None, "fname": None}
+_export_log = {}
+_EXPORT_LOG_SECONDS = 300
 _export_lock = threading.Lock()
+
+
+def _discard_export_log(token):
+    with _export_lock:
+        _export_log.pop(token, None)
 # cooperative cancel for the async export (checked between links/meshes; CoACD
 # is not interruptible mid-link, so a cancel lands at the next boundary)
 _export_cancel = threading.Event()
@@ -1319,7 +1264,7 @@ def _export_fname(robot_name, pkg, params):
 
 
 def _export_target(pkg_dir, robot_name, colors, params, progress=None,
-                   should_cancel=None):
+                   should_cancel=None, diagnostic=None):
     """Run whichever export ``params['target']`` names; return ``(pkg, bytes)``.
 
     Keeps the target choice in one place, so the sync endpoint, the async job
@@ -1336,9 +1281,9 @@ def _export_target(pkg_dir, robot_name, colors, params, progress=None,
         # no should_cancel: the MuJoCo builder is a single call, with nothing to
         # interrupt between -- claiming otherwise would just ignore the request
         return _export_mjcf_zip(pkg_dir, robot_name, colors=colors,
-                                progress=progress, **params)
+                                progress=progress, diagnostic=diagnostic, **params)
     return _export_zip(pkg_dir, robot_name, colors=colors, progress=progress,
-                       should_cancel=should_cancel, **params)
+                       should_cancel=should_cancel, diagnostic=diagnostic, **params)
 
 
 class _VariantExportError(ValueError):
@@ -1418,21 +1363,46 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     return variant_robot, out
 
 
-def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
+def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
     """Background ZIP export; stashes the bytes for /api/export/zip/download.
     ``gen`` is this job's progress generation: cancelling abandons in-flight
     CoACD parts, so their late progress reports must not touch a newer job."""
     from sw2robot.exporter.ros_export import ExportCancelled, MeshPreflightError
     _stage_map = {"collision": "collision", "meshes": "convert meshes",
                   "mjcf": "build MJCF", "zip": "package + zip"}
+    started = time.monotonic()
+    lines = [f"Export started: {robot_name} ({', '.join(_export_stages(params))})"]
+    if capture_log:
+        lines.extend(f"Hidden component omitted: {name}"
+                     for name in params.get("dropped_hidden_components", []))
+    last_stage = None
+
+    def finish(message, *, result=None, **status):
+        if capture_log:
+            lines.append(message)
+            token = secrets.token_urlsafe()
+            with _export_lock:
+                _export_log[token] = ("\n".join(lines) + "\n").encode("utf-8")
+            expiry = threading.Timer(_EXPORT_LOG_SECONDS, _discard_export_log, args=(token,))
+            expiry.daemon = True
+            expiry.start()
+            result = {**(result or {}), "log_download": f"/api/export/log?token={token}",
+                      "log_expires_at": time.time() + _EXPORT_LOG_SECONDS}
+        _prog_finish(result=result, **status)
 
     def _bp(stage, done, total, detail=""):
+        nonlocal last_stage
         if _prog_gen() != gen:      # a newer job owns the panel; drop stale ticks
             return
         # title = the (i18n) stage name (renderProgress maps it), count in the
         # sub line; keep the bar animated (indeterminate) until the first item
         # of a stage completes, so a slow first CoACD part never looks frozen
         name = _stage_map.get(stage, stage)
+        if capture_log and (name != last_stage or detail or done == total):
+            elapsed = time.monotonic() - started
+            count = f" {done}/{total}" if total else ""
+            lines.append(f"+{elapsed:.2f}s {name}{count} {detail}".rstrip())
+            last_stage = name
         _prog_stage(name, frac=((done / total) if (total and done) else None))
         _prog_update(sub=(f"{done}/{total}" if total else (detail or "")))
     try:
@@ -1443,26 +1413,30 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         with _um_materialized(pkg_dir, urdf_rel):
             pkg, data = _export_target(pkg_dir, robot_name, colors, params,
                                        progress=_bp,
-                                       should_cancel=_export_cancel.is_set)
+                                       should_cancel=_export_cancel.is_set,
+                                       diagnostic=lines.append if capture_log else None)
         fname = _export_fname(robot_name, pkg, params)
+        result = {"ready": True, "fname": fname,
+                  "download": "/api/export/zip/download",
+                  "dropped_hidden_components": params.get("dropped_hidden_components", [])}
         with _export_lock:
             _export_out.update(data=data, fname=fname)
-        _prog_finish(result={"ready": True, "fname": fname,
-                             "download": "/api/export/zip/download",
-                             "dropped_hidden_components": params.get(
-                                 "dropped_hidden_components", [])})
+        finish(f"Export complete: {fname} ({len(data)} bytes)", result=result)
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
     except ExportCancelled:
-        _prog_finish(cancelled=True)
+        finish("Export cancelled", cancelled=True)
         print("[sw2robot.web] export CANCELLED by user")
     except MeshPreflightError as e:
-        _prog_finish(result={"mesh_issues": e.issues, "can_continue": e.can_continue})
+        if capture_log:
+            lines.extend(f"{issue['reason']}: {issue['filename']}" for issue in e.issues)
+        finish(str(e), result={"mesh_issues": e.issues, "can_continue": e.can_continue})
     except ValueError as e:
-        _prog_finish(error=str(e))
+        finish(str(e), error=str(e))
     except Exception as e:
         import traceback
         traceback.print_exc()
-        _prog_finish(error=f"{type(e).__name__}: {e}")
+        message = f"{type(e).__name__}: {e}"
+        finish(message, error=message)
 
 
 # --- joint/link rename overlay (joints.yaml link_names / joint_names) --------
@@ -1480,52 +1454,6 @@ def _names_inverse(yml_txt, mapkey, pkg_dir=None):
         return {}
     m = cfg.get(mapkey) or {}
     return {disp: key for key, disp in m.items() if disp}
-
-
-def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
-    try:
-        cfg = _effective_joint_config(yml_txt, pkg_dir)
-    except ValueError:
-        return {}
-    explicit = cfg.get("link_names") or {}
-    inv = {display: key for key, display in explicit.items() if display}
-    base = cfg.get("base")
-    root_name = cfg.get("root_link_name", "base_link")
-    if base and root_name:
-        inv[root_name] = base
-    if not pkg_dir:
-        return inv
-
-    from sw2robot.exporter.model import legacy_link_aliases
-    from sw2robot.exporter.state import GraphState
-
-    try:
-        graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
-    except (OSError, ValueError):
-        return inv
-    aliases = {old: comp.link_name
-               for old, comp in legacy_link_aliases(graph.components).items()}
-    current = {name: c.link_name for c in graph.components
-               for name in (c.name, c.link_name)}
-    current.update(aliases)
-    inv = {display: current.get(key, key) for display, key in inv.items()
-           if key not in aliases or aliases[key] not in explicit
-           or display == root_name}
-    for old, key in aliases.items():
-        inv.setdefault(old, key)
-
-    if joint_entries:
-        # Line-based joint edits need the spelling already used by the entry.
-        stored = {}
-        for entry in cfg.get("joints") or []:
-            between = entry.get("between") or []
-            child = entry.get("child") or (between[1] if len(between) == 2 else None)
-            if child in current:
-                stored[current[child]] = child
-        inv = {display: stored.get(key, key) for display, key in inv.items()}
-        for key, child in stored.items():
-            inv.setdefault(key, child)
-    return inv
 
 
 def _set_yaml_list_block(txt, key, add=(), remove=(), clear=False,
@@ -2059,20 +1987,12 @@ def _link_mirror_sources(pkg_dir, urdf_rel):
     if not os.path.exists(path):
         return {}
     import xml.etree.ElementTree as ET
-    out = {}
     try:
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
         root = ET.parse(path, parser=parser).getroot()
     except Exception:
         return {}
-    for link in root.findall("link"):
-        for node in link:
-            if not callable(node.tag):          # comments have a callable tag
-                continue
-            m = re.search(r'mirrored_from="([^"]*)"', node.text or "")
-            if m and link.get("name"):
-                out[link.get("name")] = m.group(1)
-    return out
+    return link_mirror_sources(root)
 
 
 def _urdf_child_joint_types(pkg_dir, urdf_rel):
@@ -2185,35 +2105,8 @@ def _set_number_override(txt, mapkey, key, value):
 # variant's plan, and every choice is saved into the joint config's
 # `variants:` section, which the normal build never reads.
 
-def _yaml_config(txt, graph=None):
-    """The joint config mapping of ``txt``; ValueError when it is not one."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(txt or "") or {}
-    except _yaml.YAMLError as e:
-        raise ValueError(f"invalid joints.yaml: {e}") from e
-    if not isinstance(cfg, dict):
-        raise ValueError("invalid joints.yaml: document root must be a mapping")
-    if graph is not None:
-        from sw2robot.exporter.jointcfg import for_graph
-
-        return for_graph(cfg, graph)
-    return cfg
-
-
 def _package_joint_settings(path, pkg_dir):
     return _effective_joint_config(Path(path).read_text(encoding="utf-8"), pkg_dir)
-
-
-def _effective_joint_config(txt, pkg_dir):
-    from sw2robot.exporter.jointcfg import for_configuration
-
-    config = _yaml_config(txt)
-    if pkg_dir and "configurations" in config:
-        _, active = _graph_origin(pkg_dir)
-        return for_configuration(config, active)
-    return config
 
 
 def _effective_joint_text(txt, pkg_dir):
@@ -2376,47 +2269,6 @@ def _editor_variant_spec(cfg, graph, name, known_links=()):
     if name not in variant_names(cfg):
         return VariantSpec(name=name)
     return variant_spec(cfg, name, graph=graph, known_links=known_links)
-
-
-def _top_level_block_span(txt, key):
-    """``(start, end)`` of the top-level ``key:`` block in YAML text (the key
-    line plus its indented / list continuation lines), or None.
-
-    A column-0 comment (a commented-out entry) inside the block is part of
-    it when the block goes on after it; comments before the next key are
-    left to that key."""
-    m = re.search(r"(?m)^" + _yaml_key_re(key) + r":[^\n]*(?:\n|$)", txt)
-    if not m:
-        return None
-    end = m.end()
-    tail = []
-    for line in txt[end:].splitlines(keepends=True):
-        if (not line.strip() or line[0] in " \t#"
-                or line.startswith("-")):
-            tail.append(line)
-            continue
-        break
-    while tail and (not tail[-1].strip() or tail[-1].startswith("#")):
-        tail.pop()
-    return m.start(), end + sum(len(x) for x in tail)
-
-
-def _set_top_level_block(txt, key, block):
-    """Replace (or append, or with ``block`` None remove) the top-level
-    ``key:`` block of YAML text."""
-    span = _top_level_block_span(txt, key)
-    if span is None:
-        if block is None:
-            return txt
-        sep = "" if not txt or txt.endswith("\n") else "\n"
-        return txt + sep + block
-    start, end = span
-    rest = txt[end:]
-    if block is None:
-        return txt[:start] + rest.lstrip("\n")
-    if rest and not block.endswith("\n"):
-        block += "\n"
-    return txt[:start] + block + rest
 
 
 def _split_configuration_block(txt):
@@ -2599,30 +2451,6 @@ def _frame_links_payload(graph, cfg):
 
 
 # ---- per-link collision geometry (`collision:`, see exporter.collision) ----
-def _collision_block_yaml(raw):
-    """The top-level ``collision:`` block for the mapping ``raw`` (None when
-    it is empty), number lists (xyz / rpy / size) in flow style."""
-    import yaml as _yaml
-
-    from sw2robot.exporter.collision import COLLISION_KEY
-
-    if not raw:
-        return None
-
-    class _Dumper(_yaml.SafeDumper):
-        pass
-
-    def _list(dumper, data):
-        flow = all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                   for v in data)
-        return dumper.represent_sequence("tag:yaml.org,2002:seq", data,
-                                         flow_style=flow)
-
-    _Dumper.add_representer(list, _list)
-    return _yaml.dump({COLLISION_KEY: raw}, Dumper=_Dumper, sort_keys=False,
-                      default_flow_style=False, allow_unicode=True)
-
-
 def _collision_display_names(txt):
     """``{config key -> URDF link name}`` for the joint config ``txt``: the
     inverse of the editor's display -> component map, else the key's safe
@@ -3584,15 +3412,6 @@ def _tree_rows_payload(base_link, links, joints):
     return out
 
 
-def _yaml_key_re(key):
-    """Regex for ``key`` as a mapping key spelled plain, single- or
-    double-quoted, so an entry is found however it was written."""
-    key = str(key)
-    forms = (key, "'" + key.replace("'", "''") + "'",
-             '"' + key.replace("\\", "\\\\").replace('"', '\\"') + '"')
-    return "(?:" + "|".join(re.escape(f) for f in forms) + ")"
-
-
 def _upsert_yaml_map(txt, mapkey, key, value):
     """Set ``mapkey: {key: value}`` (block style) in joints.yaml text, replacing
     any existing entry for ``key`` and creating the map if needed.  ``key`` is
@@ -4049,6 +3868,7 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     / ``link="..."`` attributes (quote-delimited) so it never hits a substring."""
     import re
 
+    from sw2robot.exporter.export import update_actuator_diagnostics
     from sw2robot.exporter.ros_export import _atomic_write
     from sw2robot.exporter.urdf_writer import root_axis_path
 
@@ -4070,12 +3890,14 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
         metadata_path = root_axis_path(path)
         metadata = _renamed_urdf_metadata(metadata_path, old, new) if kind == "link" else None
         _atomic_write(path, txt.encode("utf-8"))
-        if metadata is not None:
-            try:
+        try:
+            if metadata is not None:
                 _atomic_write(metadata_path, metadata)
-            except OSError:
-                _atomic_write(path, original)
-                raise
+            if kind == "joint":
+                update_actuator_diagnostics(path, old, new_name=new)
+        except OSError:
+            _atomic_write(path, original)
+            raise
     return n
 
 
@@ -4185,7 +4007,7 @@ def _set_attr_in_tag(seg, attr, val):
     return re.sub(r'\s*/?>\s*$', f' {attr}="{val}"/>', seg, count=1)
 
 
-def _edit_joint_block(pkg_dir, urdf_rel, child, edit):
+def _edit_joint_block(pkg_dir, urdf_rel, child, edit, *, actuator_updates=None):
     """Find the ``<joint>`` whose child link is ``child`` in the served URDF and
     rewrite its (head, body) via ``edit(head, body) -> (head, body)`` IN PLACE --
     the same instant, build-skipping pattern as :func:`_flip_axis_in_urdf` /
@@ -4212,8 +4034,21 @@ def _edit_joint_block(pkg_dir, urdf_rel, child, edit):
     head, body = edit(m.group(1), m.group(2))
     if head is None:
         return False                     # edit declined (e.g. wrong joint type)
-    with open_lf(path) as f:
-        f.write(txt[:m.start()] + head + body + m.group(3) + txt[m.end():])
+    updated = txt[:m.start()] + head + body + m.group(3) + txt[m.end():]
+    if actuator_updates:
+        from sw2robot.exporter.export import update_actuator_diagnostics
+        from sw2robot.exporter.ros_export import _atomic_write
+
+        original = Path(path).read_bytes()
+        _atomic_write(path, updated.encode("utf-8"))
+        try:
+            update_actuator_diagnostics(path, jname, limits=actuator_updates)
+        except OSError:
+            _atomic_write(path, original)
+            raise
+    else:
+        with open_lf(path) as f:
+            f.write(updated)
     return True
 
 
@@ -4237,14 +4072,26 @@ def _set_limit_in_urdf(pkg_dir, urdf_rel, child, lower, upper, continuous):
     still persists the value).  Returns True if applied."""
     import re
 
+    from sw2robot.exporter.export import read_export_diagnostics
+    from sw2robot.exporter.urdf_writer import DEFAULT_ACTUATOR_LIMITS
+
     def edit(head, body):
         if continuous:
             head = re.sub(r'(\btype=")[^"]*(")', r'\1continuous\2', head)
-            # continuous carries no lower/upper -- drop them, keep effort/velocity
-            body = re.sub(
-                r'<limit\b[^>]*?>',
-                lambda mm: re.sub(r'\s*\b(?:lower|upper)="[^"]*"', '', mm.group(0)),
-                body)
+            joint = re.search(r'\bname="([^"]+)"', head).group(1)
+            diagnostics = read_export_diagnostics(Path(pkg_dir) / urdf_rel)
+            defaults = next((row["limits"] for row in
+                             diagnostics.get("default_actuator_limits", [])
+                             if row["joint"] == joint), {})
+            if defaults.keys() == DEFAULT_ACTUATOR_LIMITS.keys():
+                # A continuous joint with both fields unset has no limit element.
+                body = re.sub(r'[ \t]*<limit\b[^>]*?>(?:\s*</limit>)?[ \t]*\n?',
+                              '', body, count=1)
+            else:
+                body = re.sub(
+                    r'<limit\b[^>]*?>',
+                    lambda mm: re.sub(r'\s*\b(?:lower|upper)="[^"]*"', '', mm.group(0)),
+                    body)
             return head, body
         tm = re.search(r'\btype="([^"]*)"', head)
         if tm and tm.group(1) not in ("revolute", "prismatic"):
@@ -4262,7 +4109,9 @@ def _set_limit_in_urdf(pkg_dir, urdf_rel, child, lower, upper, continuous):
                       f'effort="10" velocity="3.14"/>\n')
         return head, body
 
-    return _edit_joint_block(pkg_dir, urdf_rel, child, edit)
+    actuator_updates = dict.fromkeys(DEFAULT_ACTUATOR_LIMITS) if continuous else None
+    return _edit_joint_block(pkg_dir, urdf_rel, child, edit,
+                             actuator_updates=actuator_updates)
 
 
 # Optional joint physics: (urdf element, ((urdf attr, payload key), ...)) in
@@ -4289,16 +4138,32 @@ def _set_physics_in_urdf(pkg_dir, urdf_rel, child, phys):
     joints.yaml still persists the values.  Returns True if the joint was found."""
     import re
 
+    from sw2robot.exporter.urdf_writer import DEFAULT_ACTUATOR_LIMITS
+
+    actuator_updates = {}
+
     def edit(head, body):
-        eff, vel = phys.get("effort"), phys.get("velocity")
         lm = re.search(r'<limit\b[^>]*?>', body)
-        if lm is not None and (eff is not None or vel is not None):
+        if lm is not None:
+            bounded = re.search(r'\btype="(?:revolute|prismatic)"', head) is not None
             seg = lm.group(0)
-            if eff is not None:
-                seg = _set_attr_in_tag(seg, "effort", _fmt_num(float(eff)))
-            if vel is not None:
-                seg = _set_attr_in_tag(seg, "velocity", _fmt_num(float(vel)))
+            for field, default in DEFAULT_ACTUATOR_LIMITS.items():
+                if field not in phys:
+                    continue
+                value = phys[field]
+                if value is None and not bounded:
+                    continue
+                if bounded:
+                    actuator_updates[field] = default if value is None else None
+                seg = _set_attr_in_tag(
+                    seg, field, _fmt_num(default if value is None else float(value)))
             body = body[:lm.start()] + seg + body[lm.end():]
+        elif re.search(r'\btype="continuous"', head) and any(
+                phys.get(field) is not None for field in DEFAULT_ACTUATOR_LIMITS):
+            attrs = " ".join(
+                f'{field}="{_fmt_num(default if phys.get(field) is None else float(phys[field]))}"'
+                for field, default in DEFAULT_ACTUATOR_LIMITS.items())
+            body = _append_into_body(body, f'{_body_indent(body)}<limit {attrs}/>\n')
         for tag, pairs in _PHYS_ELEMS:
             body = re.sub(rf'[ \t]*<{tag}\b[^>]*?>[ \t]*\n?', '', body)  # drop old
             attrs = [(a, _fmt_num(float(phys[k]))) for a, k in pairs
@@ -4309,7 +4174,8 @@ def _set_physics_in_urdf(pkg_dir, urdf_rel, child, phys):
                 body = _append_into_body(body, f'{pad}<{tag} {rendered}/>\n')
         return head, body
 
-    return _edit_joint_block(pkg_dir, urdf_rel, child, edit)
+    return _edit_joint_block(pkg_dir, urdf_rel, child, edit,
+                             actuator_updates=actuator_updates)
 
 
 def _phys_yaml_lines(phys, indent):
@@ -5780,12 +5646,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return cad_source.operation_report(cls.pkg_dir, cls.robot_name)
 
     def _diagnostics(self):
-        from sw2robot.exporter.export import read_hidden_export_diagnostics
+        from sw2robot.exporter.export import read_export_diagnostics
 
         cls = type(self)
-        return {"dropped_hidden_components": (
-            read_hidden_export_diagnostics(os.path.join(cls.pkg_dir, cls.urdf_rel))
-            if cls.urdf_rel and _cad_mode(cls.pkg_dir) else [])}
+        data = (read_export_diagnostics(os.path.join(cls.pkg_dir, cls.urdf_rel))
+                if cls.urdf_rel and _cad_mode(cls.pkg_dir) else {})
+        return {"dropped_hidden_components": data.get("dropped_hidden_components", []),
+                "default_actuator_limits": data.get("default_actuator_limits", [])}
 
     def _info(self):
         cls = type(self)
@@ -6713,11 +6580,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _export_cancel.clear()
                 with _export_lock:
                     _export_out.update(data=None, fname=None)
+                    _export_log.clear()
                 try:
                     threading.Thread(
                         target=_run_export,
                         args=(cls.pkg_dir, robot_name, cls.urdf_rel,
-                              params, gen),
+                              params, gen, query.get("log") == ["1"]),
                         daemon=True).start()
                 except Exception as e:
                     # the worker never ran, so it can't release the guard --
@@ -6735,6 +6603,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if running:
                     _export_cancel.set()
                 return self._send_json({"cancelling": running})
+            if path == "/api/export/log":
+                token = query.get("token", [""])[0]
+                with _export_lock:
+                    data = _export_log.pop(token, None)
+                if data is None:
+                    return self._send_json({"error": "no export log to download"}, 404)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="export.log"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return None
             if path == "/api/export/zip/download":
                 with _export_lock:
                     data, fname = _export_out["data"], _export_out["fname"]
@@ -7107,7 +6989,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                       f"{len(missed)} not matched")
                 if applied or changed_yaml:
                     self._refresh_live_ros2_package()
-                return self._send_json({"applied": applied, "missed": missed})
+                return self._send_json({
+                    "applied": applied, "missed": missed,
+                    "default_actuator_limits": self._diagnostics()["default_actuator_limits"],
+                })
             if parsed.path == "/api/set_axis":
                 # reverse one or more joints' + direction directly in the served
                 # URDF (axis negated, limits swapped, mimic negated; frame kept).

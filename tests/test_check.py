@@ -34,6 +34,18 @@ EXAMPLE = os.path.join(os.path.dirname(__file__), "..", "examples", "fingertip")
 PIN = [0.1, 0.0, 0.0]          # the hinge pin: through PIN along +Z
 
 
+def test_official_fingertip_reports_placeholder_actuator_limits():
+    report = check.check_package(
+        EXAMPLE, os.path.join(EXAMPLE, "fingertip.joints.yaml"), screw_check=False)
+    assert report["ok"], report["findings"]
+    warnings = [item for item in report["findings"]
+                if item["code"] == "joint-default-actuator-limits"]
+    assert len(warnings) == 1, report["findings"]
+    assert warnings[0]["severity"] == "warning"
+    assert warnings[0]["data"] == {"effort": 10, "velocity": 3.14}
+    assert "effort=10, velocity=3.14" in warnings[0]["message"]
+
+
 def _comp(name, xyz=(0, 0, 0), fixed=False, **kw):
     w = np.eye(4)
     w[:3, 3] = xyz
