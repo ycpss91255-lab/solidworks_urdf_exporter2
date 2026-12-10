@@ -5,7 +5,15 @@ it: the attribute of every sub-assembly document lands in its ``SubGraph``,
 with the PIDs resolved inside that document, and a part document's own
 attribute lands in ``GraphState.part_sw2urdf_config_xml``.
 """
+from copy import copy
+from types import SimpleNamespace
+
 import pytest
+from test_sw2urdf_attribute_by_parameters import (
+    _add_in_attribute,
+    _ConfigurationFolder,
+    _Feature,
+)
 from test_sw2urdf_attribute_lookup import _attribute, _Document, _folder
 
 from sw2robot.exporter import model
@@ -74,6 +82,49 @@ def test_a_sub_assembly_without_an_attribute_records_none():
     annotations = {}
     extract_subgraphs(top, [_Comp()], sw2urdf_out=annotations)
     assert CART not in annotations
+
+
+class _MultiConfigDocument(_SubDocument):
+    def __init__(self, features):
+        super().__init__(features)
+        self.switch_requests = []
+
+    def ShowConfiguration2(self, configuration):
+        self.switch_requests.append(configuration)
+        return False
+
+
+@pytest.mark.parametrize(("configuration", "active", "expected"), [
+    ("Folded", "Default", "<Link>folded</Link>"),
+    ("Missing", "Missing", "<Link>shared</Link>"),
+    ("Missing", "Default", "<Link>shared</Link>"),
+])
+def test_subgraph_annotation_uses_instance_configuration(configuration, active, expected):
+    default = _add_in_attribute("<Link>default</Link>")
+    folded = _add_in_attribute("<Link>folded</Link>", name="Folded")
+    shared = _add_in_attribute("<Link>shared</Link>", name="Legacy")
+    shared.Name = default.Name
+    default.GetID = lambda: 1
+    folded.GetID = lambda: 2
+    shared.GetID = lambda: 3
+    folder = _Feature("URDF Export Configuration", "FtrFolder",
+                      _ConfigurationFolder([default, folded]))
+    # The flat scan can return separate wrappers for the same folder features.
+    sub_doc = _MultiConfigDocument([folder, copy(default), copy(folded), shared])
+    sub_doc.ConfigurationManager = SimpleNamespace(
+        ActiveConfiguration=SimpleNamespace(Name=active))
+    top = _Assembly([_Component("carts-1", sub_doc)])
+    comp = _Comp()
+    comp.configuration = configuration
+    annotations = {}
+
+    subgraphs = extract_subgraphs(top, [comp], sw2urdf_out=annotations)
+    graph = to_graph_state(
+        [], [], [], "fixture", "fixture.SLDASM", subassemblies=subgraphs,
+        subassembly_sw2urdf=annotations)
+
+    assert graph.subassemblies[CART].sw2urdf_config_xml == expected
+    assert sub_doc.switch_requests == ([] if active == configuration else [configuration])
 
 
 def test_the_graph_keeps_every_nested_annotation():

@@ -645,6 +645,15 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 doc, graph.sw2urdf_config_xml)
             if graph.subassemblies:
                 live = _live_subassembly_docs(doc)
+                # Subgraphs share one structure per file, from the first
+                # instance encountered during breadth-first extraction.
+                configurations = {}
+                component_groups = [graph.components]
+                component_groups.extend(sub.components for sub in graph.subassemblies.values())
+                for components in component_groups:
+                    for component in components:
+                        if component.is_subassembly and component.part_path:
+                            configurations.setdefault(component.part_path, component.configuration)
                 for path, sub in graph.subassemblies.items():
                     md = live.get(_file_key(path))
                     if md is None:
@@ -655,7 +664,8 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                     sub.coordinate_systems = extract_coordinate_systems(
                         md, owners=True)
                     sub.reference_axes = extract_reference_axes(md)
-                    _, sub.sw2urdf_config_xml = extract_sw2urdf_attribute(md)
+                    _, sub.sw2urdf_config_xml = extract_sw2urdf_attribute(
+                        md, configuration=configurations.get(path))
                     sub.sw2urdf_pid_names = resolve_sw2urdf_pids(
                         md, sub.sw2urdf_config_xml)
             # frames drawn inside PART files: re-read from the loaded part
