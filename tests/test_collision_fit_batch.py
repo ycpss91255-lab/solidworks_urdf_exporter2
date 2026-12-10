@@ -26,13 +26,15 @@ def package(tmp_path):
           <link name="second"><visual>
             <geometry><mesh filename="../box.stl"/></geometry></visual></link>
           <link name="frame"/>
+          <link name="disabled"><visual>
+            <geometry><mesh filename="../box.stl"/></geometry></visual></link>
         </robot>""",
         encoding="utf-8",
     )
     (tmp_path / "demo.joints.yaml").write_text(
-        "# joint settings\nup_axis: y\nlink_names: {original: first}\n"
+        "# joint settings\nup_axis: y\nlink_names: {original: first, saved: disabled}\n"
         "collision:\n  original: {mode: hull}\n  frame: {mode: none}\n"
-        "  missing: {mode: hull}\n",
+        "  missing: {mode: hull}\n  saved: {mode: none}\n",
         encoding="utf-8",
     )
     return tmp_path
@@ -48,15 +50,19 @@ def test_batch_cli_writes_fits_and_reports_partial_failure(package):
     assert "Fitted: first" in result.stdout
     assert "Fitted: second" in result.stdout
     assert "Skipped: frame" in result.stdout
+    assert "Skipped: disabled" in result.stdout
     assert "Failed: missing" in result.stderr
     assert "absent.stl" in result.stderr
     config = (package / "demo.joints.yaml").read_text(encoding="utf-8")
-    assert config.startswith("# joint settings\nup_axis: y\nlink_names: {original: first}\n")
+    assert config.startswith(
+        "# joint settings\nup_axis: y\nlink_names: {original: first, saved: disabled}\n"
+    )
     specs = parse_collision_config(yaml.safe_load(config)["collision"])
-    assert set(specs) == {"original", "second", "missing", "frame"}
+    assert set(specs) == {"original", "second", "missing", "frame", "saved"}
     assert specs["original"].primitives[0].xyz == pytest.approx([1, 0, 0])
     assert len(specs["second"].primitives) == 1
     assert specs["frame"].mode == "none"
+    assert specs["saved"].mode == "none"
     assert specs["missing"].mode == "hull"
 
 
@@ -67,7 +73,7 @@ def test_batch_api_is_repeatable(package):
     config.write_bytes(config.read_text(encoding="utf-8").replace("\n", "\r\n").encode())
     report = fit_package_collisions(package, method="box")
     assert report.fitted == ("first", "second")
-    assert set(report.skipped) == {"frame"}
+    assert set(report.skipped) == {"frame", "disabled"}
     assert set(report.failed) == {"missing"}
     first_write = config.read_bytes()
     assert b"\n" not in first_write.replace(b"\r\n", b"")
