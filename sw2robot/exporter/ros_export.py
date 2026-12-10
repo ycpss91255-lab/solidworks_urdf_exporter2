@@ -77,6 +77,7 @@ from .urdf_writer import (
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
     SOURCE_MESH_VISUAL_PREFIX,
+    root_axis_path,
 )
 
 # fallback <material> colour for an STL <visual> with no per-link override (STL
@@ -2119,7 +2120,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
-                          packages=None, package_revision=None):
+                          packages=None, package_revision=None, root_axis=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2292,11 +2293,16 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root = ET.fromstring(urdf_text, parser=_parser)
     else:
         root = ET.parse(urdf_path, parser=_parser).getroot()
-    axis_marker = "sw2robot-up-axis: "
-    comments = ((el.text or "").strip() for el in root if el.tag is ET.Comment)
-    metadata = next((comment.removeprefix(axis_marker).split() for comment in comments
-                     if comment.startswith(axis_marker)), ())
-    up_axis, cad_root = metadata if len(metadata) == 2 and metadata[0] in {"y", "z"} else (None, None)
+    if ros_version == 2 and urdf_text is None:
+        try:
+            root_axis = json.loads(root_axis_path(urdf_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            root_axis = None
+    up_axis, cad_root = None, None
+    if (isinstance(root_axis, (list, tuple)) and len(root_axis) == 2
+            and root_axis[0] in ("y", "z")
+            and any(link.get("name") == root_axis[1] for link in root.findall("link"))):
+        up_axis, cad_root = root_axis
     actuator_profile = read_actuators(pkg_dir, robot_name, root) if ros_version == 2 else None
     if actuator_profile is not None:
         for joint in root.findall("joint"):

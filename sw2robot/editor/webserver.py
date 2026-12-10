@@ -1028,7 +1028,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 collision="copy", coacd_quality="balanced",
                 merge_fixed=False, mesh_dir=None, progress=None,
                 should_cancel=None, urdf_text=None, mass_only=None,
-                loop_closures=None, gazebo_sensors=None):
+                loop_closures=None, gazebo_sensors=None, root_axis=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1085,7 +1085,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   should_cancel=should_cancel,
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
-                                  gazebo_sensors=gazebo_sensors)
+                                  gazebo_sensors=gazebo_sensors, root_axis=root_axis)
     buf = _io.BytesIO()
     n = len(files)
     if progress:
@@ -1311,6 +1311,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
                mass_only=set(preview["mass_only"]), loop_closures=closures)
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
+        out["root_axis"] = preview["root_axis"]
     return variant_robot, out
 
 
@@ -2747,10 +2748,11 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         },
     }
     payload.update(_subassemblies_payload(plan.rows, name, cfg))
+    root_axis = (model.up_axis, emitted["links"][model.base_link]) if urdf is not None else None
     return {"payload": payload, "spec": spec, "plan": plan, "name": name,
             "sensors": sensors, "graph": graph,
             "expanded": expanded, "model": model, "urdf": urdf,
-            "mass_only": mass_only,
+            "mass_only": mass_only, "root_axis": root_axis,
             "known_links": known, "config": cfg}
 
 

@@ -591,13 +591,24 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
     return renamed
 
 
+def root_axis_path(urdf_path):
+    """Locate the CAD root-frame metadata consumed during ROS 2 packaging."""
+    return Path(urdf_path).with_suffix(".root-axis.json")
+
+
 def write_urdf(model, urdf_path, **kwargs):
-    """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
-    emitted mass-only link names (see :func:`render_urdf`)."""
+    """Write the URDF and its root-frame metadata, and return mass-only link names."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
+    emitted = kwargs.get("emitted_names")
+    if emitted is None:
+        kwargs["emitted_names"] = emitted = {}
     text, mass_only_links = render_urdf(model, urdf_path, copy_renamed_meshes=True, **kwargs)
     with open_lf(urdf_path) as f:
         f.write(text)
+    root_axis = (getattr(model, "up_axis", "y"), emitted["links"][model.base_link])
+    with open_lf(root_axis_path(urdf_path)) as f:
+        json.dump(root_axis, f)
+        f.write("\n")
     return mass_only_links
 
 
@@ -678,8 +689,6 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     # which may hold `&`, `<` or a quote), unlike the safe_name'd links/joints
     parts = ['<?xml version="1.0"?>',
              f'<robot name={quoteattr(str(model.name))}>']
-    up_axis = getattr(model, "up_axis", "y")
-    parts.append(f"  <!-- sw2robot-up-axis: {up_axis} {rn(model.base_link)} -->")
     if world_link and world_link_name in set(link_names.values()):
         raise ValueError(
             f"root link name {world_link_name!r} is already a link of the "

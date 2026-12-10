@@ -593,12 +593,7 @@ def test_fingertip_package_mount_up_axis(
 
     from sw2robot.exporter.geometry import urdf_link_world_poses
     from sw2robot.exporter.ros_export import build_ros_description
-    from sw2robot.exporter.urdf_writer import write_urdf
-
-    def remove_axis_metadata(path):
-        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-        path.write_text("".join(line for line in lines if "sw2robot-up-axis:" not in line),
-                        encoding="utf-8")
+    from sw2robot.exporter.urdf_writer import root_axis_path, write_urdf
 
     example_dir = Path(__file__).resolve().parents[1] / "examples/fingertip"
     example = GraphState.load(example_dir / "graph.json")
@@ -619,7 +614,7 @@ def test_fingertip_package_mount_up_axis(
     child_urdf = child_dir / "urdf/fingertip.urdf"
     write_urdf(_build(child, up_axis=child_axis), str(child_urdf))
     if legacy_source == "child":
-        remove_axis_metadata(child_urdf)
+        root_axis_path(child_urdf).unlink()
     for arc, data in build_ros_description(child_dir, "fingertip", ros_version=2):
         path = installed / arc
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -646,7 +641,7 @@ def test_fingertip_package_mount_up_axis(
     model = _build(parent, up_axis=parent_axis, root_link_name="finger_1" if at_root else "")
     write_urdf(model, str(parent_urdf), world_link=True)
     if legacy_source == "parent":
-        remove_axis_metadata(parent_urdf)
+        root_axis_path(parent_urdf).unlink()
     flat = urdf_link_world_poses(etree.parse(str(parent_urdf)).getroot())
     files = dict(build_ros_description(
         parent_dir, "parent", ros_version=2,
@@ -726,9 +721,7 @@ def test_ros2_package_mount_preserves_parent_xacro_comment(tmp_path):
         tmp_path, "line", ros_version=2, packages={"carts-1": "installed_description"}))
     parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
     macro = parent.find("x:macro", _XACRO_NS)
-    assert [node.text.strip() for node in macro.xpath("comment()")] == [
-        comment, "sw2robot-up-axis: y base_link",
-    ]
+    assert [node.text.strip() for node in macro.xpath("comment()")] == [comment]
     assert macro.find(
         "x:sw2robot_import_installed_description.installed_description_module", _XACRO_NS
     ) is not None
