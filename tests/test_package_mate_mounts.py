@@ -134,3 +134,94 @@ def test_absent_annotated_ancestor_uses_installed_containing_link():
     assert _owning_link(graph, owner, instance, "base_link", poses, folded, assignments) == (
         "carrier", True,
     )
+
+
+@pytest.mark.parametrize(("axis", "rename", "ambiguous"), [
+    ("z", False, False),
+    ("y", True, False),
+    ("y", False, True),
+])
+def test_installed_mate_matches_flat_export(tmp_path, monkeypatch, axis, rename, ambiguous):
+    from sw2robot.exporter.geometry import urdf_link_world_poses
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import ComponentState, MateEdge, MateGeo, SubGraph
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    def part(name, xyz, **fields):
+        world = np.eye(4)
+        world[:3, 3] = xyz
+        return ComponentState(name=name, link_name=name, world=world.ravel().tolist(), **fields)
+
+    def lock(a, b, *owners):
+        return MateEdge(a=a, b=b, types=["LOCK"],
+                        mates=[MateGeo(type="LOCK", owners=list(owners))])
+
+    def build(folder, graph, config, names=None):
+        folder.mkdir()
+        graph.save(folder / "graph.json")
+        path = folder / "urdf" / f"{graph.robot_name}.urdf"
+        write_urdf(build_model(graph, config=config), str(path), link_overrides=names)
+        return path
+
+    def unpack(folder, files):
+        for arc, data in files:
+            path = folder / arc
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    assembly = "module.SLDASM"
+    base = part("module_base", [0, 0, 0], fixed=True)
+    inner = part("inner", [0.3, 0.4, 0.5])
+    second = part("second", [-0.4, 0.2, 0.7])
+    sub = SubGraph(components=[base, inner, second], ground=[base.name],
+                   edges=[lock(base.name, inner.name), lock(base.name, second.name)])
+    child = GraphState(robot_name="module", source_assembly=assembly, **sub.model_dump())
+    child_dir = tmp_path / "child"
+    build(child_dir, child, {"base": base.name, "up_axis": axis})
+    share = tmp_path / "share"
+    unpack(share, build_ros_description(child_dir, "module", ros_version=2, zero_origins=False))
+    marker = share / "ament_index/resource_index/packages/module_description"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
+    monkeypatch.setattr(substitution_args, "_eval_find", lambda package: str(share / package))
+
+    support = part("support", [0, 0, 0], fixed=True)
+    instance = part("module", [1.0, -0.5, 0.2], part_path=assembly, is_subassembly=True)
+    arm = part("arm", [1.5, -0.3, 0.9])
+    outside = lock(instance.name, arm.name, f"{instance.name}/{inner.name}", arm.name)
+    if ambiguous:
+        outside.mates.append(MateGeo(type="LOCK",
+                                     owners=[f"{instance.name}/{second.name}", arm.name]))
+    parent = GraphState(
+        robot_name="parent", source_assembly="parent.SLDASM",
+        components=[support, instance, arm], ground=[support.name],
+        edges=[lock(support.name, instance.name, support.name, f"{instance.name}/{base.name}"),
+               outside],
+        subassemblies={assembly: sub},
+    )
+    config = {"base": support.name, "up_axis": axis}
+    names = {"arm": "Attachment Bracket"} if rename else {}
+    flat_path = build(tmp_path / "flat", parent, {**config, "expand": [instance.name]}, names)
+    parent_dir = tmp_path / "parent"
+    build(parent_dir, parent, {**config, "no_expand": [instance.name]}, names)
+    prefix = "module__"
+    unpack(tmp_path, build_ros_description(
+        parent_dir, "parent", ros_version=2, zero_origins=False,
+        packages={instance.name: {"package": "module_description", "prefix": prefix}},
+    ))
+    display = tmp_path / "parent_description/urdf/parent_description.display.xacro"
+    flat = etree.parse(str(flat_path)).getroot()
+    composed = etree.fromstring(process_file(str(display)).toxml())
+    child_name = "Attachment_Bracket" if rename else arm.name
+    expected = next(j for j in flat.findall("joint") if j.find("child").get("link") == child_name)
+    actual = next(j for j in composed.findall("joint") if j.find("child").get("link") == child_name)
+    owner = expected.find("parent").get("link")
+    assert owner in {prefix + inner.name, prefix + second.name}
+    assert actual.find("parent").get("link") == owner
+    np.testing.assert_allclose(urdf_origin_matrix(actual.find("origin")),
+                               urdf_origin_matrix(expected.find("origin")), atol=2e-6)
+    flat_poses = urdf_link_world_poses(flat)
+    composed_poses = urdf_link_world_poses(composed)
+    for name in (owner, child_name):
+        np.testing.assert_allclose(composed_poses[name], flat_poses[name], atol=2e-6)
