@@ -132,6 +132,35 @@ def test_without_limit_joint_the_distance_mate_fixes_it():
     assert j.jtype == "fixed"
 
 
+@pytest.mark.parametrize("jtype", ["revolute", "prismatic"])
+@pytest.mark.parametrize("locked_in_cad", [True, False], ids=["all-locked", "locked-later"])
+def test_configured_movable_joint_keeps_locked_concentric_axis(jtype, locked_in_cad):
+    graph = _graph(None)
+    point = [0.05, 0, 0]
+    axis = [0, 1, 0]
+    graph.edges = [MateEdge(
+        a="base", b="slider", types=["CONCENTRIC"],
+        axis_point=point, axis_dir=axis,
+        mates=[MateGeo(type="CONCENTRIC", etypes=[4, 4],
+                       points=[point, [0.05, 0.02, 0]], dirs=[axis, axis],
+                       radii=[0.01, 0.01], lock_rotation=locked_in_cad)],
+    )]
+    config = {"base": "base", "joints": [
+        {"parent": "base", "child": "slider", "type": jtype},
+    ]}
+
+    def assert_cad_axis():
+        joint, = build_model(graph, config=config).joints
+        assert joint.jtype == jtype
+        np.testing.assert_allclose(joint.sw_axis_dir, axis)
+        np.testing.assert_allclose(joint.sw_axis_point, point)
+
+    if not locked_in_cad:
+        assert_cad_axis()
+        config["lock_rotation"] = {'["","base","slider",1]': True}
+    assert_cad_axis()
+
+
 def _sub_slider_graph():
     """A linear module sub-assembly (case + slider on a limit DISTANCE mate)
     mounted on a base, its instance turned 90 deg about z."""
