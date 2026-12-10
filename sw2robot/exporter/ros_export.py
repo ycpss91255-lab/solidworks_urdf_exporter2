@@ -3065,6 +3065,17 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if manifest is not None:
         files.append((f"{pkg}/urdf/{MANIFEST_FILE}", manifest))
 
+    # The CLI and editor ZIP both use this file list. Mounted modules can
+    # supply all geometry, and description-only exports reuse on-disk meshes.
+    mesh_root = mesh_rel.split("/", 1)[0]
+    installed_roots = {"urdf", "launch", "rviz", "config"} if ros_version == 2 else {"urdf"}
+    mesh_install = ""
+    if mesh_root not in installed_roots and (
+        any(arc.startswith(f"{pkg}/{mesh_rel}/") for arc, _ in files)
+        or (existing_package is not None and (existing_package / mesh_rel).is_dir())
+    ):
+        mesh_install = f" {mesh_root}"
+
     if ros_version == 2:
         if package_revision is True:
             from .package_revision import REVISION_FILE, revision_metadata
@@ -3110,7 +3121,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                          control_depends)
                       .encode("utf-8")))
         files.append((f"{pkg}/CMakeLists.txt",
-                      cmake.format(name=pkg).encode("utf-8")))
+                      cmake.format(name=pkg, mesh_install=mesh_install).encode("utf-8")))
         files.append((f"{pkg}/launch/display.launch.py",
                       launch.format(name=pkg, robot=urdf_stem).encode("utf-8")))
         files.append((f"{pkg}/rviz/{urdf_stem}.rviz",
@@ -3141,7 +3152,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         files.append((f"{pkg}/package.xml",
                       PACKAGE_XML.format(name=pkg, email=email).encode("utf-8")))
         files.append((f"{pkg}/CMakeLists.txt",
-                      CMAKELISTS.format(name=pkg).encode("utf-8")))
+                      CMAKELISTS.format(name=pkg, mesh_install=mesh_install).encode("utf-8")))
     return files
 
 
