@@ -39,6 +39,7 @@ from .state import (
     GraphState,
     package_path,
 )
+from .urdf_writer import default_actuator_limits, format_default_actuator_limits
 
 Severity = Literal["error", "warning", "info"]
 
@@ -236,6 +237,12 @@ def check_model(model):
     """
     out = []
     for j in model.joints:
+        limits = default_actuator_limits(j)
+        if limits:
+            out.append(Finding(
+                "joint-default-actuator-limits", "warning",
+                f"{j.name}: using placeholder actuator limits "
+                f"({format_default_actuator_limits(limits)})", [j.name], limits))
         if j.jtype in MULTI_DOF_URDF_JOINT_TYPES:
             axis = np.asarray(j.axis, dtype=float)
             if j.jtype == "planar" and (

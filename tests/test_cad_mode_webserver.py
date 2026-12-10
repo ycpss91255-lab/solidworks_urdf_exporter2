@@ -747,6 +747,31 @@ def test_planar_mate_normal_and_flip_survive_rebuild(server):
     assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
 
 
+def test_default_actuator_export_diagnostics(server, capsys):
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    capsys.readouterr()
+    build(str(pkg))
+    joint = _joint(_served_urdf(base), REV_JOINT)
+    limits = {"effort": 10, "velocity": 3.14}
+    assert {key: float(joint.find("limit").get(key)) for key in limits} == limits
+    expected = [{"joint": REV_JOINT, "limits": limits}]
+    assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
+    assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
+    assert "effort=10, velocity=3.14" in capsys.readouterr().out
+
+    for physics, remaining in [({"effort": 10, "velocity": None}, {"velocity": 3.14}),
+                               ({"effort": 10, "velocity": 3.14}, {})]:
+        status, result = _post(base, "/api/set_physics", {
+            "physics": [{"child": TIP_LINK, **physics}],
+        })
+        assert status == 200 and result["applied"] == [TIP_LINK], result
+        build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"))
+        expected = [{"joint": REV_JOINT, "limits": remaining}] if remaining else []
+        assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
+
+
 def test_hidden_component_export_diagnostics(server, capsys):
     from sw2robot.exporter.export import build
 
@@ -761,7 +786,7 @@ def test_hidden_component_export_diagnostics(server, capsys):
     assert SCREW_LINK not in {link.get("name") for link in ET.parse(urdf).findall("link")}
     expected = [{"name": name, "subassembly_path": ""}]
     assert _get_json(base, "/api/info").get("dropped_hidden_components") == expected
-    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": expected}
+    assert _get_json(base, "/api/diagnostics")["dropped_hidden_components"] == expected
     assert f"Hidden component omitted from export: {name}" in capsys.readouterr().out
 
     start = _get_json(base, "/api/export/zip/start?ack=1&ros=2&meshes=stl")
@@ -777,7 +802,7 @@ def test_hidden_component_export_diagnostics(server, capsys):
     graph["hidden"] = []
     graph_path.write_text(json.dumps(graph), encoding="utf-8")
     build(str(pkg))
-    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": []}
+    assert _get_json(base, "/api/diagnostics")["dropped_hidden_components"] == []
 
 
 def test_cad_motion_top_level_rigid(server):

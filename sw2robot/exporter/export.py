@@ -66,7 +66,12 @@ from .swcom import (
     safe_prop,
     solidworks_job_lock,
 )
-from .urdf_writer import write_ros_package, write_urdf
+from .urdf_writer import (
+    default_actuator_limits,
+    format_default_actuator_limits,
+    write_ros_package,
+    write_urdf,
+)
 
 GRAPH_FILE = "graph.json"
 ROOT_FRAME_FILE = "root_frame.json"
@@ -840,17 +845,22 @@ def hidden_export_diagnostics(model):
     return rows
 
 
-def _hidden_export_diagnostics_path(urdf_path):
+def _export_diagnostics_path(urdf_path):
     urdf = Path(urdf_path)
     return urdf.parent.parent / (urdf.stem + ".diagnostics.json")
 
 
-def read_hidden_export_diagnostics(urdf_path):
+def read_export_diagnostics(urdf_path):
     try:
-        with open(_hidden_export_diagnostics_path(urdf_path), encoding="utf-8") as stream:
-            return json.load(stream).get("dropped_hidden_components", [])
-    except (OSError, ValueError, AttributeError):
-        return []
+        with open(_export_diagnostics_path(urdf_path), encoding="utf-8") as stream:
+            data = json.load(stream)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def read_hidden_export_diagnostics(urdf_path):
+    return read_export_diagnostics(urdf_path).get("dropped_hidden_components", [])
 
 
 def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
@@ -858,10 +868,19 @@ def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
 
     emitted_names = {}
     mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
-    diagnostics_path = _hidden_export_diagnostics_path(urdf_path)
-    if model.dropped_hidden:
+    defaults = []
+    for joint in model.joints:
+        limits = default_actuator_limits(joint)
+        if limits:
+            name = emitted_names["joints"][joint.name]
+            defaults.append({"joint": name, "limits": limits})
+            print(f"      WARN: {name}: using placeholder actuator limits "
+                  f"({format_default_actuator_limits(limits)})")
+    diagnostics_path = _export_diagnostics_path(urdf_path)
+    if model.dropped_hidden or defaults:
         with open_lf(diagnostics_path) as stream:
-            json.dump({"dropped_hidden_components": hidden_export_diagnostics(model)}, stream)
+            json.dump({"dropped_hidden_components": hidden_export_diagnostics(model),
+                       "default_actuator_limits": defaults}, stream)
     else:
         diagnostics_path.unlink(missing_ok=True)
     for occurrence in model.dropped_hidden:

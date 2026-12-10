@@ -5704,12 +5704,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return cad_source.operation_report(cls.pkg_dir, cls.robot_name)
 
     def _diagnostics(self):
-        from sw2robot.exporter.export import read_hidden_export_diagnostics
+        from sw2robot.exporter.export import read_export_diagnostics
 
         cls = type(self)
-        return {"dropped_hidden_components": (
-            read_hidden_export_diagnostics(os.path.join(cls.pkg_dir, cls.urdf_rel))
-            if cls.urdf_rel and _cad_mode(cls.pkg_dir) else [])}
+        data = (read_export_diagnostics(os.path.join(cls.pkg_dir, cls.urdf_rel))
+                if cls.urdf_rel and _cad_mode(cls.pkg_dir) else {})
+        return {"dropped_hidden_components": data.get("dropped_hidden_components", []),
+                "default_actuator_limits": data.get("default_actuator_limits", [])}
 
     def _info(self):
         cls = type(self)
