@@ -48,6 +48,44 @@ from skrobot.utils.inertia import (
     transform_inertial,
 )
 
+INERTIA_KEYS = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
+
+
+class InertialOverrideError(ValueError):
+    """Invalid authored CAD inertial settings."""
+
+
+def normalize_inertial_override(fields):
+    """Read a partial link-frame inertial override in URDF SI units."""
+    if not isinstance(fields, dict):
+        raise InertialOverrideError("inertial override must be a mapping")
+    if fields.keys() - {"mass", "com", "rpy", *INERTIA_KEYS}:
+        raise InertialOverrideError("unknown inertial override field")
+
+    def number(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise InertialOverrideError("inertial values must be finite numbers")
+        try:
+            value = float(value)
+        except OverflowError as exc:
+            raise InertialOverrideError("inertial values must be finite numbers") from exc
+        if not math.isfinite(value):
+            raise InertialOverrideError("inertial values must be finite numbers")
+        return value
+
+    result = {}
+    for key, value in fields.items():
+        if key in ("com", "rpy"):
+            if not isinstance(value, (list, tuple)) or len(value) != 3:
+                raise InertialOverrideError(f"{key} must contain three numbers")
+            result[key] = [number(v) for v in value]
+        else:
+            result[key] = number(value)
+    if "mass" in result and result["mass"] <= 0:
+        raise InertialOverrideError("mass must be positive")
+    return result
+
+
 MM_TO_M = 0.001
 
 # the only mesh format graph.json stores in millimetres

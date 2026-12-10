@@ -1029,7 +1029,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 merge_fixed=False, mesh_dir=None, progress=None,
                 should_cancel=None, urdf_text=None, mass_only=None,
                 loop_closures=None, gazebo_sensors=None, combine_link_meshes=False,
-                description_only=False, allow_incomplete_meshes=False):
+                root_axis=None, description_only=False, allow_incomplete_meshes=False):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1089,7 +1089,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   should_cancel=should_cancel,
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
-                                  gazebo_sensors=gazebo_sensors,
+                                  gazebo_sensors=gazebo_sensors, root_axis=root_axis,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes)
     buf = _io.BytesIO()
@@ -1253,6 +1253,7 @@ def _export_target(pkg_dir, robot_name, colors, params, progress=None,
     params = dict(params)
     target = params.pop("target", "ros")
     params.pop("variant", None)
+    params.pop("dropped_hidden_components", None)
     if target == "mujoco":
         # no should_cancel: the MuJoCo builder is a single call, with nothing to
         # interrupt between -- claiming otherwise would just ignore the request
@@ -1297,13 +1298,19 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
         When the joint config does not define the variant, as
         ``build --variant`` refuses it.
     """
-    from sw2robot.exporter.export import _loop_closures_cfg
+    from sw2robot.exporter.export import (
+        _loop_closures_cfg,
+        hidden_export_diagnostics,
+        read_hidden_export_diagnostics,
+    )
     from sw2robot.exporter.state import GraphState
     from sw2robot.exporter.variant import variant_robot_name
 
     name = params.get("variant") or ""
     if not name:
-        return robot_name, params
+        return robot_name, dict(params, dropped_hidden_components=(
+            read_hidden_export_diagnostics(os.path.join(pkg_dir, urdf_rel))
+            if _cad_mode(pkg_dir) else []))
     _require_variant(pkg_dir, urdf_rel, name)
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     stem = os.path.splitext(os.path.basename(urdf_rel))[0]
@@ -1324,9 +1331,11 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     closures = _loop_closures_cfg(preview["model"],
                                   cfg.get("joint_names") or {}) or {}
     out = dict(params, urdf_text=preview["urdf"],
-               mass_only=set(preview["mass_only"]), loop_closures=closures)
+               mass_only=set(preview["mass_only"]), loop_closures=closures,
+               dropped_hidden_components=hidden_export_diagnostics(preview["model"]))
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
+        out["root_axis"] = preview["root_axis"]
     return variant_robot, out
 
 
@@ -1360,7 +1369,9 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         with _export_lock:
             _export_out.update(data=data, fname=fname)
         _prog_finish(result={"ready": True, "fname": fname,
-                             "download": "/api/export/zip/download"})
+                             "download": "/api/export/zip/download",
+                             "dropped_hidden_components": params.get(
+                                 "dropped_hidden_components", [])})
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
     except ExportCancelled:
         _prog_finish(cancelled=True)
@@ -1614,9 +1625,15 @@ def _default_mass_links(pkg_dir, urdf_rel):
     densities = cfg.get("densities") if isinstance(cfg.get("densities"), dict) else {}
     masses = cfg.get("masses") if isinstance(cfg.get("masses"), dict) else {}
     reviewed = set(cfg.get("mass_reviewed") or [])
+    inertial = cfg.get("inertial")
+    canonical = _cad_inertial_aliases(gs)
+    inertial = {canonical.get(k, k): v for k, v in inertial.items()} if isinstance(inertial, dict) else {}
 
     def _resolved(c):
         # override / acknowledgement keys may be the link name OR the SW name
+        fields = inertial.get(c.link_name)
+        if isinstance(fields, dict) and "mass" in fields:
+            return True
         for k in (c.link_name, c.name):
             if k in densities or k in masses or k in reviewed:
                 return True
@@ -1739,11 +1756,14 @@ def _link_cad_paths(graph, names, inv):
 
 
 def _urdf_link_masses(pkg_dir, urdf_rel):
-    """``{link name -> mass (kg)}`` parsed from the built URDF's ``<inertial>``.
+    return {name: fields["mass"] for name, fields in
+            _urdf_link_inertials(pkg_dir, urdf_rel).items()}
 
-    This is the *actual* mass each link carries in the output (after SW-native /
-    density / target-mass resolution), so the editor can show the true value
-    rather than the raw CAD estimate.  Empty on any parse failure."""
+
+def _urdf_link_inertials(pkg_dir, urdf_rel):
+    """Read the effective inertials from the built URDF, keyed by link name."""
+    from sw2robot.exporter.inertia import INERTIA_KEYS
+
     if not pkg_dir or not urdf_rel:
         return {}
     path = os.path.join(pkg_dir, urdf_rel)
@@ -1756,12 +1776,19 @@ def _urdf_link_masses(pkg_dir, urdf_rel):
     except Exception:
         return {}
     for ln in root.findall("link"):
-        mass = ln.find("inertial/mass")
-        if mass is None:
+        item = ln.find("inertial")
+        if item is None:
             continue
+        mass, origin, tensor = item.find("mass"), item.find("origin"), item.find("inertia")
         try:
-            out[ln.get("name")] = float(mass.get("value"))
-        except (TypeError, ValueError):
+            fields = {"mass": float(mass.get("value"))}
+            for key, attribute in (("com", "xyz"), ("rpy", "rpy")):
+                value = origin.get(attribute, "0 0 0") if origin is not None else "0 0 0"
+                fields[key] = [float(x) for x in value.split()]
+            if tensor is not None:
+                fields.update({key: float(tensor.get(key, 0)) for key in INERTIA_KEYS})
+            out[ln.get("name")] = fields
+        except (AttributeError, TypeError, ValueError):
             pass
     return out
 
@@ -1997,6 +2024,68 @@ def _urdf_child_joint_types(pkg_dir, urdf_rel):
         if child is not None and child.get("link"):
             out[child.get("link")] = j.get("type")
     return out
+
+
+def _cad_inertial_aliases(graph):
+    from sw2robot.exporter.model import legacy_link_aliases
+
+    aliases = {c.name: c.link_name for c in graph.components}
+    aliases.update({c.link_name: c.link_name for c in graph.components})
+    aliases.update({name: c.link_name for name, c in legacy_link_aliases(graph.components).items()})
+    return aliases
+
+
+def _replace_cad_inertial_block(txt, config, overrides):
+    import yaml
+
+    block = yaml.safe_dump({"inertial": overrides}, sort_keys=False,
+                           allow_unicode=True) if overrides else None
+    new_txt = _set_top_level_block(txt, "inertial", block)
+    expected = {key: value for key, value in config.items() if key != "inertial"}
+    if overrides:
+        expected["inertial"] = overrides
+    if _yaml_config(new_txt) != expected:
+        raise ValueError("could not update the inertial block in joints.yaml")
+    return new_txt
+
+
+def _release_cad_inertial_mass(txt, pkg_dir, link):
+    """Selecting a different mass source releases the explicit inertial mass."""
+    config = _yaml_config(txt)
+    overrides = config.get("inertial")
+    if not overrides:
+        return txt
+
+    from sw2robot.exporter.state import GraphState
+
+    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    aliases = _cad_inertial_aliases(graph)
+    link = aliases.get(link, link)
+    for key in list(overrides):
+        if aliases.get(key, key) == link:
+            overrides[key].pop("mass", None)
+            if not overrides[key]:
+                del overrides[key]
+    return _replace_cad_inertial_block(txt, config, overrides)
+
+
+def _cad_inertial_link_keys(pkg_dir, urdf_rel, txt):
+    """Resolve emitted CAD links, including expanded and generated links."""
+    meta = _root_frame_metadata(pkg_dir, urdf_rel)
+    cfg = _yaml_config(txt)
+    inverse = _link_names_inverse(txt, pkg_dir)
+    keys = meta.get("component_links")
+    if isinstance(keys, dict):
+        # In-place URDF renames update joints.yaml without rebuilding this map.
+        # Explicit display names supersede the recorded names. Keep the recorded
+        # identities for expanded and generated links and for default names.
+        renamed = (cfg.get("link_names") or {}).values()
+        inverse = inverse | keys | {name: inverse[name] for name in renamed if name in inverse}
+    if base := meta.get("base_component"):
+        from sw2robot.exporter.model import safe_name
+
+        inverse[safe_name(cfg.get("root_link_name", "base_link") or base)] = base
+    return inverse
 
 
 def _set_number_override(txt, mapkey, key, value):
@@ -2765,10 +2854,11 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         },
     }
     payload.update(_subassemblies_payload(plan.rows, name, cfg))
+    root_axis = (model.up_axis, emitted["links"][model.base_link]) if urdf is not None else None
     return {"payload": payload, "spec": spec, "plan": plan, "name": name,
             "sensors": sensors, "graph": graph,
             "expanded": expanded, "model": model, "urdf": urdf,
-            "mass_only": mass_only,
+            "mass_only": mass_only, "root_axis": root_axis,
             "known_links": known, "config": cfg}
 
 
@@ -5037,6 +5127,101 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _remember_snapshot(cls.pkg_dir, "subassembly package", txt)
             return self._send_json({**payload, "ok": True, "changed": changed, "rebuilt": True})
 
+    def _rebuild_cad_inertial_edit(self, yml, txt, new_txt, label):
+        """Commit a mass-property edit, or restore the working files on failure."""
+        from sw2robot.exporter.export import ROOT_FRAME_FILE, build
+        from sw2robot.exporter.inertia import InertialOverrideError
+        from sw2robot.exporter.ros_export import _atomic_write
+
+        if new_txt == txt:
+            return None
+        cls = type(self)
+        originals = {}
+        for path in (Path(yml), Path(cls.pkg_dir, cls.urdf_rel),
+                     Path(cls.pkg_dir, ROOT_FRAME_FILE)):
+            originals[path] = path.read_bytes() if path.is_file() else None
+        _atomic_write(yml, new_txt.encode("utf-8"))
+        try:
+            build(cls.pkg_dir, config_path=yml, check_geometry=False)
+        except Exception as exc:
+            for path, data in originals.items():
+                if data is None:
+                    path.unlink(missing_ok=True)
+                elif not path.exists() or path.read_bytes() != data:
+                    _atomic_write(path, data)
+            if isinstance(exc, InertialOverrideError):
+                return 400, str(exc)
+            return 500, f"rebuild failed: {exc}"
+        _remember_snapshot(cls.pkg_dir, label, txt)
+        return None
+
+    def _set_cad_inertial(self, body):
+        from sw2robot.exporter.inertia import (
+            INERTIA_KEYS,
+            normalize_inertial_override,
+        )
+
+        cls = type(self)
+        with _cad_config_lock:
+            try:
+                if not isinstance(body, dict) or not isinstance(body.get("link"), str):
+                    raise ValueError("expected a link name")
+                link = body["link"]
+                graph, yml, txt = self._variant_inputs()
+                if not os.path.isfile(yml):
+                    raise ValueError("joints.yaml not found")
+                config = _yaml_config(txt)
+                overrides = dict(config.get("inertial") or {})
+                link_keys = _cad_inertial_link_keys(cls.pkg_dir, cls.urdf_rel, txt)
+                key = link_keys.get(link, link)
+                canonical = _cad_inertial_aliases(graph)
+                key = canonical.get(key, key)
+                known = link in link_keys or key in canonical
+                clear = body.get("clear", False)
+                if not isinstance(clear, bool):
+                    raise ValueError("clear must be a boolean")
+                active = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
+                if not known:
+                    known = link in _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
+                stored = {}
+                for alias in list(overrides):
+                    if canonical.get(alias, alias) == key:
+                        stored = overrides.pop(alias)
+                if (link not in active or not known) and not (clear and stored):
+                    raise ValueError("choose an editable CAD link with an inertial")
+                fields = {k: v for k, v in body.items() if k not in ("link", "clear")}
+                if "inertia" in fields:
+                    tensor = fields.pop("inertia")
+                    if not isinstance(tensor, list) or len(tensor) != len(INERTIA_KEYS):
+                        raise ValueError("inertia must be [ixx, ixy, ixz, iyy, iyz, izz]")
+                    if fields.keys() & set(INERTIA_KEYS):
+                        raise ValueError("use inertia or individual tensor entries")
+                    fields.update(zip(INERTIA_KEYS, tensor))
+                if (clear and fields) or (not clear and not fields):
+                    raise ValueError("provide inertial fields or clear: true")
+                if fields.keys() - {"mass", "com", "rpy", *INERTIA_KEYS}:
+                    raise ValueError("unknown inertial override field")
+                if clear:
+                    stored = {}
+                else:
+                    for name, value in fields.items():
+                        if value is None:
+                            stored.pop(name, None)
+                        else:
+                            stored[name] = value
+                    stored = normalize_inertial_override(stored)
+                if stored:
+                    overrides[key] = stored
+                new_txt = _replace_cad_inertial_block(txt, config, overrides)
+            except (TypeError, ValueError, OSError) as exc:
+                return self._send_json({"error": str(exc)}, 400)
+
+            error = self._rebuild_cad_inertial_edit(yml, txt, new_txt, f"inertial of {link[:30]}")
+            if error:
+                status, message = error
+                return self._send_json({"error": message}, status)
+            return self._send_json({"link": link, "inertial": stored or None})
+
     def _frame_links(self, *, save=False):
         import yaml
 
@@ -5227,6 +5412,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return None
         return full
 
+    def _diagnostics(self):
+        from sw2robot.exporter.export import read_hidden_export_diagnostics
+
+        cls = type(self)
+        return {"dropped_hidden_components": (
+            read_hidden_export_diagnostics(os.path.join(cls.pkg_dir, cls.urdf_rel))
+            if cls.urdf_rel and _cad_mode(cls.pkg_dir) else [])}
+
     def _info(self):
         cls = type(self)
         if not cls.urdf_rel:
@@ -5236,6 +5429,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         src, cfg = _graph_origin(cls.pkg_dir)   # one graph.json read, not two
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
                 "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
+                **self._diagnostics(),
                 # what a re-extract would re-open, and on which configuration.
                 # A null source disables the clear-mesh-cache control -- there
                 # would be nothing to rebuild the meshes from.
@@ -5355,6 +5549,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 return self._send_file(os.path.join(WEB_DIR, "index.html"))
+            if path == "/api/diagnostics":
+                return self._send_json(self._diagnostics())
             if path == "/api/info":
                 return self._send_json(self._info())
             if path == "/api/cad_motion":
@@ -5506,7 +5702,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 colors = _read_colors(cls.pkg_dir, cls.urdf_rel)
                 # the actual per-link mass in the built URDF (after density /
                 # target-mass resolution) + which links still need review
-                urdf_masses = _urdf_link_masses(cls.pkg_dir, cls.urdf_rel)
+                current_inertials = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
+                urdf_masses = {link: row["mass"] for link, row in current_inertials.items()}
+                canonical = _cad_inertial_aliases(gs)
+                inertial_overrides = {
+                    canonical.get(key, key): value
+                    for key, value in (_yaml_config(yml_txt).get("inertial") or {}).items()
+                }
                 mesh_bytes, mesh_missing = _urdf_link_mesh_bytes(
                     cls.pkg_dir, cls.urdf_rel)
                 joint_types = _urdf_child_joint_types(cls.pkg_dir, cls.urdf_rel)
@@ -5520,6 +5722,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # links exported as a bare frame (no shape, no weight)
                 frame_only = _read_frame_only(cls.pkg_dir, cls.urdf_rel)
                 mirror_sources = _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
+                inertial_keys = _cad_inertial_link_keys(cls.pkg_dir, cls.urdf_rel, yml_txt)
                 by_ln = {c.link_name: c for c in gs.components}
                 by_nm = {c.name: c for c in gs.components}
                 # every built link, not just the ones carrying an <inertial>:
@@ -5530,7 +5733,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 cad_paths = _link_cad_paths(gs, names, inv)
                 links = {}
                 for dl in names:
-                    key = inv.get(dl, dl)
+                    key = inertial_keys.get(dl, inv.get(dl, dl))
                     c = by_ln.get(key) or by_nm.get(key)
                     cur = urdf_masses.get(dl)
                     if cur is None and c is not None:
@@ -5543,6 +5746,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "color": colors.get(c.link_name) if c else colors.get(dl),
                         "sw_mass": c.sw_mass if c else None,
                         "current_mass": cur,
+                        "current_inertial": current_inertials.get(dl),
+                        "inertial": inertial_overrides.get(canonical.get(key, key)),
+                        "inertial_editable": dl in current_inertials and bool(
+                            dl in inertial_keys or c or dl in mirror_sources),
                         "mass": mass_overrides.get(c.link_name) if c else None,
                         "mass_overridden_in_sw": bool(
                             getattr(c, "sw_mass_overridden", False)) if c else False,
@@ -6844,23 +7051,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not os.path.exists(yml):
                     return self._send_json(
                         {"error": "joints.yaml not found"}, 400)
-                with open(yml, encoding="utf-8") as f:
-                    txt = f.read()
-                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                _snapshot(cls.pkg_dir, yml, f"material of {link[:30]}")
-                txt = _set_number_override(txt, "densities", link, density)
-                if density:
-                    # a density and a target mass are two ways to define the
-                    # same weight -- keep them mutually exclusive per link
-                    txt = _set_number_override(txt, "masses", link, None)
-                with open_lf(yml) as f:
-                    f.write(txt)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
-                    return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                with _cad_config_lock:
+                    with open(yml, encoding="utf-8") as f:
+                        txt = f.read()
+                    link = _cad_inertial_link_keys(cls.pkg_dir, cls.urdf_rel, txt).get(link, link)
+                    new_txt = _set_number_override(txt, "densities", link, density)
+                    if density:
+                        new_txt = _set_number_override(new_txt, "masses", link, None)
+                        new_txt = _release_cad_inertial_mass(new_txt, cls.pkg_dir, link)
+                    error = self._rebuild_cad_inertial_edit(yml, txt, new_txt, f"material of {link[:30]}")
+                    if error:
+                        status, message = error
+                        return self._send_json({"error": message}, status)
                 print(f"[sw2robot.web] set_material: {link} -> {density}")
                 return self._send_json({"link": link, "density": density})
             if parsed.path == "/api/set_masses":
@@ -6894,21 +7096,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not os.path.exists(yml):
                     return self._send_json(
                         {"error": "joints.yaml not found"}, 400)
-                with open(yml, encoding="utf-8") as f:
-                    txt = f.read()
-                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                _snapshot(cls.pkg_dir, yml, f"mass of {link[:30]}")
-                txt = _set_number_override(txt, "masses", link, mass)
-                if mass is not None:
-                    txt = _set_number_override(txt, "densities", link, None)
-                with open_lf(yml) as f:
-                    f.write(txt)
-                from sw2robot.exporter.export import build
-                try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
-                except Exception as e:
-                    return self._send_json(
-                        {"error": f"rebuild failed: {e}"}, 500)
+                with _cad_config_lock:
+                    with open(yml, encoding="utf-8") as f:
+                        txt = f.read()
+                    link = _cad_inertial_link_keys(cls.pkg_dir, cls.urdf_rel, txt).get(link, link)
+                    new_txt = _set_number_override(txt, "masses", link, mass)
+                    if mass is not None:
+                        new_txt = _set_number_override(new_txt, "densities", link, None)
+                        new_txt = _release_cad_inertial_mass(new_txt, cls.pkg_dir, link)
+                    error = self._rebuild_cad_inertial_edit(yml, txt, new_txt, f"mass of {link[:30]}")
+                    if error:
+                        status, message = error
+                        return self._send_json({"error": message}, status)
                 print(f"[sw2robot.web] set_masses: {link} -> {mass}")
                 return self._send_json({"link": link, "mass": mass})
             if parsed.path == "/api/set_mass_reviewed":
@@ -7334,18 +7533,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 print(f"[sw2robot.web] set_color: {comp} -> {norm}")
                 return self._send_json({"link": comp, "color": norm})
             if parsed.path == "/api/set_inertial":
-                # per-link inertial override (mass / com / inertia).  URDF-input
-                # mode only: a CAD package derives inertia from the mesh + density
-                # at build time, so it has no overlay to write to here.
                 cls = type(self)
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 if not cls.pkg_dir:
                     return self._send_json({"error": "no package open"}, 400)
                 if _cad_mode(cls.pkg_dir):
-                    return self._send_json(
-                        {"error": "inertial editing is only available in "
-                                  "URDF-input mode"}, 400)
+                    return self._set_cad_inertial(body)
                 return self._um_reply(_um_set_inertial, body)
             if parsed.path == "/api/rename":
                 # rename a link or joint to a user-chosen name.  Stored as a

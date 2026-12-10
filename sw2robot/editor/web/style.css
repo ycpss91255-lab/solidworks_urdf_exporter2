@@ -356,6 +356,14 @@
     box-shadow: 0 8px 30px #000a; }
   .mass-num { width: 6.5em; text-align: right; }
   /* truncate long link names so the panel stays narrow (full name on hover) */
+  .mass-inertial { margin-top: 5px; }
+  .mass-inertial summary { cursor: pointer; }
+  .mass-inertial form { max-width: 18rem; white-space: normal; }
+  .mass-inertial form > * { margin-top: 5px; }
+  .mass-inertial .inertial-values {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
+  }
+  .mass-inertial .mass-num { width: 100%; box-sizing: border-box; }
   #masslist td.mlink { max-width: 10em; overflow: hidden;
     text-overflow: ellipsis; }
   /* clearly show a disabled material picker (mutually exclusive with a mass) */
@@ -442,6 +450,12 @@
   #log .t   { color: #5a6472; margin-right: 6px; }
   #log .ok  { color: #79c98b; }
   #log .err { color: #ff8484; }
+  #hidden-export-diagnostics {
+    padding: 6px 8px;
+    color: #e7c060;
+    overflow-wrap: anywhere;
+  }
+  #hidden-export-diagnostics ul { margin: 4px 0; padding-inline-start: 20px; }
   #log .warn { color: #e7c060; }
   #log .wrn { color: #e8c468; }
   #hovertip { position: absolute; display: none; pointer-events: none;
