@@ -1025,7 +1025,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 merge_fixed=False, mesh_dir=None, progress=None,
                 should_cancel=None, urdf_text=None, mass_only=None,
                 loop_closures=None, gazebo_sensors=None, combine_link_meshes=False,
-                ros_pkg_dir=None, colcon_ignore=False, root_axis=None):
+                ros_pkg_dir=None, colcon_ignore=False,
+                root_axis=None, description_only=False, allow_incomplete_meshes=False):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1055,7 +1056,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     # only the extraction and `expand:` can change).  Run it HERE instead, on the
     # way out: shipping a package with parts silently missing is the failure it
     # exists to catch, and this is the last moment to say so.
-    _warn_dropped_geometry_on_export(pkg_dir)
+    if not description_only:
+        _warn_dropped_geometry_on_export(pkg_dir)
 
     import io as _io
     import zipfile
@@ -1069,6 +1071,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     )
     pkg = ros_pkg_name(robot_name, pkg_name)
     ctx_fmt = (("visual", visual_fmt), ("collision", collision_fmt))
+    existing_package = Path(pkg_dir).resolve().parent / pkg if description_only else None
     files = build_ros_description(pkg_dir, robot_name,
                                   ros_version=ros_version,
                                   pkg_name=pkg,
@@ -1085,7 +1088,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   should_cancel=should_cancel,
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
-                                  gazebo_sensors=gazebo_sensors, root_axis=root_axis)
+                                  gazebo_sensors=gazebo_sensors, root_axis=root_axis,
+                                  existing_package=existing_package,
+                                  allow_incomplete_meshes=allow_incomplete_meshes)
     buf = _io.BytesIO()
     n = len(files)
     if progress:
@@ -1152,6 +1157,12 @@ def _parse_export_query(cls, query):
     target = (query.get("target") or ["ros"])[0]
     if target not in ("ros", "mujoco"):
         return None, (f"unsupported export target: {target}", 400)
+    description_only = query.get("description_only", ["0"])[0] == "1"
+    allow_incomplete = query.get("allow_incomplete_meshes", ["0"])[0] == "1"
+    if description_only and target != "ros":
+        return None, ("description-only export requires a ROS target", 400)
+    if allow_incomplete and not description_only:
+        return None, ("allow_incomplete_meshes requires description_only", 400)
     visual_fmt = (query.get("meshes") or ["dae"])[0]
     if visual_fmt not in ("dae", "stl", "glb", "obj"):
         return None, (f"unsupported visual mesh format: {visual_fmt}", 400)
@@ -1207,6 +1218,7 @@ def _parse_export_query(cls, query):
         return None, ("asset layout options require ROS 2", 400)
     return {
         "target": "ros", **layout, "variant": variant,
+        "description_only": description_only, "allow_incomplete_meshes": allow_incomplete,
         "visual_fmt": visual_fmt, "collision_fmt": collision_fmt,
         "ros_version": int(ros), "collision": collision,
         "coacd_quality": cquality,
@@ -1240,6 +1252,8 @@ def _export_gate(cls, query):
 
 
 def _export_fname(robot_name, pkg, params):
+    if params.get("description_only"):
+        return f"{pkg}_description_only.zip"
     return (f"{robot_name}_glb.zip"
             if params.get("visual_fmt") == "glb"
             and params.get("collision_fmt") == "glb"
@@ -1346,7 +1360,7 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
     """Background ZIP export; stashes the bytes for /api/export/zip/download.
     ``gen`` is this job's progress generation: cancelling abandons in-flight
     CoACD parts, so their late progress reports must not touch a newer job."""
-    from sw2robot.exporter.ros_export import ExportCancelled
+    from sw2robot.exporter.ros_export import ExportCancelled, MeshPreflightError
     _stage_map = {"collision": "collision", "meshes": "convert meshes",
                   "mjcf": "build MJCF", "zip": "package + zip"}
 
@@ -1379,6 +1393,8 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
     except ExportCancelled:
         _prog_finish(cancelled=True)
         print("[sw2robot.web] export CANCELLED by user")
+    except MeshPreflightError as e:
+        _prog_finish(result={"mesh_issues": e.issues, "can_continue": e.can_continue})
     except ValueError as e:
         _prog_finish(error=str(e))
     except Exception as e:
@@ -6455,6 +6471,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 gate = _export_gate(cls, query)
                 if gate:
                     return self._send_json(gate[0], gate[1])
+                from sw2robot.exporter.ros_export import MeshPreflightError
                 try:
                     colors = (_read_colors(cls.pkg_dir, cls.urdf_rel)
                               if _cad_mode(cls.pkg_dir)
@@ -6462,6 +6479,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     with _um_materialized(cls.pkg_dir, cls.urdf_rel):
                         pkg, data = _export_target(cls.pkg_dir, robot_name,
                                                    colors, params)
+                except MeshPreflightError as e:
+                    return self._send_json({"error": str(e), "mesh_issues": e.issues,
+                                            "can_continue": e.can_continue}, 409)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
                 fname = _export_fname(robot_name, pkg, params)

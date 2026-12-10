@@ -890,7 +890,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
           collision_format="stl", package_revision=None, combine_link_meshes=False,
-          ros_pkg_dir=None, colcon_ignore=False):
+          ros_pkg_dir=None, colcon_ignore=False,
+          description_only=False, allow_incomplete_meshes=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -940,7 +941,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         print(f"[build] root link {urdf_kwargs['world_link_name']!r} at the "
               f"coordinate system {urdf_kwargs['world_frame_ref']!r}")
     package_opts = {
-        "ros_pkg": ros_pkg,
+        "ros_pkg": ros_pkg or description_only,
+        "description_only": description_only,
+        "allow_incomplete_meshes": allow_incomplete_meshes,
         "ros_pkg_dir": ros_pkg_dir,
         "colcon_ignore": colcon_ignore,
         "package_revision": package_revision,
@@ -1111,7 +1114,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
                     package_revision=None, combine_link_meshes=False,
-                    ros_pkg_dir=None, colcon_ignore=False):
+                    ros_pkg_dir=None, colcon_ignore=False,
+                    description_only=False, allow_incomplete_meshes=False):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -1147,6 +1151,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
             mass_only=mass_only, package_revision=package_revision,
+            description_only=description_only,
+            allow_incomplete_meshes=allow_incomplete_meshes,
             combine_link_meshes=combine_link_meshes, colcon_ignore=colcon_ignore)
         if ros_version == 2 and ros_pkg_dir:
             save_ros_package_destination(pkg_dir, Path(ros_pkg_dir).resolve())
