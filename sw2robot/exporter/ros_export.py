@@ -756,7 +756,7 @@ def _actuator_controllers(control, base_yaml, profile):
     return yaml.safe_dump(config, sort_keys=False), names
 
 
-def _gz_spawn_z(files, urdf_arc, pkg):
+def _gz_spawn_z(files, urdf_arc, pkg, existing_package=None):
     """Height to spawn the package's world-fixed robot at in Gazebo, metres.
 
     A robot spawned through the empty world's ground plane explodes on the
@@ -765,7 +765,8 @@ def _gz_spawn_z(files, urdf_arc, pkg):
     the ground for every joint value.  The package exists only as ``files``
     (``[(arc, bytes)]``) here, so the URDF at ``urdf_arc`` is measured as
     text and its collision meshes are read from ``files``; geometry from
-    other packages is not measured."""
+    other packages is not measured. A description-only export reads the
+    referenced collision meshes from the existing package."""
     import trimesh
     from skrobot.urdf.ros_config import gz_spawn_height
 
@@ -777,7 +778,12 @@ def _gz_spawn_z(files, urdf_arc, pkg):
             return None
         data = by_arc.get(f"{pkg}/{filename[len(prefix):]}")
         if data is None:
-            return None
+            if existing_package is None:
+                return None
+            path = existing_package / filename[len(prefix):]
+            if not path.is_file():
+                return None
+            data = path.read_bytes()
         mesh = trimesh.load(io.BytesIO(data), force="mesh",
                             file_type=os.path.splitext(filename)[1][1:].lower())
         # gz_spawn_height wants metres before <mesh scale>
@@ -1310,7 +1316,7 @@ def _coacd_key_lock(key):
         return lk
 
 
-def _coacd_part_stls(src, quality, cache_dir, overrides=None):
+def _coacd_part_stls(src, quality, cache_dir, overrides=None, *, reuse_only=False):
     """``[stl_bytes, ...]`` -- the source mesh ``src`` decomposed into convex
     collision parts (each a watertight STL in metres) per the ``quality`` preset.
 
@@ -1337,6 +1343,8 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None):
         try:
             with open(manifest) as f:
                 names = json.load(f)
+            if reuse_only:
+                return [None] * len(names)
             return [open(os.path.join(part_dir, n), "rb").read() for n in names]
         except (OSError, ValueError):
             return None         # missing/corrupt/partial -- needs a (re)build
@@ -1344,6 +1352,9 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None):
     cached = _read_cache()
     if cached is not None:
         return cached
+
+    if reuse_only:
+        raise ValueError("no cached CoACD part layout; run a full export first")
 
     # hold the per-key lock across the check+build so parallel links that share
     # this source mesh don't all run CoACD / write the same files at once
@@ -2109,6 +2120,32 @@ class ExportCancelled(Exception):
     rather than a half-built package."""
 
 
+class MeshPreflightError(ValueError):
+    """All mesh issues found before a description-only export."""
+
+    def __init__(self, issues):
+        self.issues = issues
+        super().__init__("Description-only mesh preflight failed:\n" + "\n".join(
+            f"  {issue['reason']}: {issue['filename']}" for issue in issues))
+
+
+def _description_mesh_issues(existing_package, mesh_rel, sources):
+    issues = []
+    for name, source in sorted(sources.items()):
+        rel = f"{mesh_rel}/{name}"
+        dst = existing_package / rel
+        if not dst.is_file():
+            reason = "missing"
+        elif source is None or not os.path.isfile(source):
+            reason = "missing source"
+        elif os.stat(source).st_mtime_ns > dst.stat().st_mtime_ns:
+            reason = "stale"
+        else:
+            continue
+        issues.append({"filename": rel, "reason": reason})
+    return issues
+
+
 def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           ctx_fmt=_CTX_FMT, ros_version=1, pkg_name=None,
                           urdf_name=None, robot_tag=None, colors=None,
@@ -2118,7 +2155,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
-                          packages=None, package_revision=None):
+                          packages=None, package_revision=None,
+                          existing_package=None, allow_incomplete_meshes=False):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2230,6 +2268,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if glb_up not in GLB_UP_AXES:
         raise ValueError(f"unsupported glb_up: {glb_up!r} "
                          f"(use one of {GLB_UP_AXES})")
+    if existing_package is not None:
+        existing_package = Path(existing_package)
     materials = materials or {}
     if gazebo_sensors is None:
         gazebo_sensors = _read_gz_sensors(pkg_dir)
@@ -2244,7 +2284,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             raise ValueError(
                 f"unsupported coacd_quality: {coacd_quality!r} "
                 f"(use one of {sorted(COACD_PRESETS)})")
-        if not is_coacd_available():
+        if existing_package is None and not is_coacd_available():
             raise ValueError(
                 "CoACD collision decomposition needs the optional 'coacd' "
                 "package -- install it with: pip install coacd")
@@ -2384,6 +2424,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         bake, tf_scale = {}, _tf_marker_scale(root, pkg_dir, own_pkgs, cache)
 
     files = []
+    reused_meshes = {}
     used_names = set()
     errors = []
 
@@ -2413,13 +2454,20 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # build the convex collision part STL(s) for a source mesh per the
         # selected `collision` mode; returns the emitted mesh names (one per
         # part -- a single hull, or N CoACD parts), or None on error.
-        key = (os.path.normcase(os.path.abspath(src)), id(mesh) if _is_scaled(mesh) else None)
+        source_key = os.path.normcase(os.path.abspath(src)) if src else mesh.get("filename")
+        key = (source_key, id(mesh) if _is_scaled(mesh) else None)
         if key in coll_done:
             return coll_done[key]
         try:
-            blobs = _collision_part_stls(src, collision, coacd_quality,
-                                         coacd_cache_dir)
+            if existing_package is None:
+                blobs = _collision_part_stls(src, collision, coacd_quality, coacd_cache_dir)
+            elif collision == "hull":
+                blobs = (None,)
+            else:
+                blobs = _coacd_part_stls(src, coacd_quality, coacd_cache_dir, reuse_only=True)
         except Exception as e:
+            if existing_package is not None:
+                raise ValueError(f"{base}: {collision} collision layout unavailable ({e})") from e
             errors.append(f"{base}: {collision} collision failed ({e!r})")
             return None
         names = []
@@ -2433,7 +2481,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 j += 1
                 name = f"{stem}_{j}.stl"
             used_names.add(name)
-            files.append((f"{pkg}/{mesh_rel}/{name}", data))
+            if existing_package is None:
+                files.append((f"{pkg}/{mesh_rel}/{name}", data))
+            else:
+                reused_meshes[name] = src
             names.append(name)
         coll_done[key] = names
         return names
@@ -2454,7 +2505,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             base, src, _ext = _resolve_source(meshes[0].get("filename"))
             if base is None:
                 continue                   # external ref -- leave as-is
-            if src is None:
+            if src is None and existing_package is None:
                 errors.append(f"no source mesh for '{base}'")
                 continue
             names = _emit_collision(base, src, meshes[0])
@@ -2556,7 +2607,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             done = _warm_state["n"]
         _report("collision", done, total, os.path.basename(src))
 
-    if collision == "coacd":
+    if collision == "coacd" and existing_package is None:
         # CoACD is the heaviest per-mesh op; warm its disk cache for every unique
         # collision source IN PARALLEL (CoACD releases the GIL) so the serial
         # expansion below is all cache hits.  'hull' is fast and not disk-cached,
@@ -2633,10 +2684,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         and not is_configured_collision(block)):
                     continue               # handled by the collision expanders
                 for mesh in block.iter("mesh"):
-                    base, src, _ext = _resolve_source(mesh.get("filename"))
+                    ref = mesh.get("filename")
+                    base, src, _ext = _resolve_source(ref)
                     if base is None:
                         continue           # not a convertible ref -- leave as-is
-                    if src is None:
+                    if src is None and existing_package is None:
                         errors.append(f"no source mesh for '{base}'")
                         continue
                     keys = _pbr.part_keys(block, link.get("name"), folded)
@@ -2668,7 +2720,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
                     # Scaled and reflected instances keep their own mesh file.
                     scale_key = id(mesh) if _is_scaled(mesh) else None
-                    key = (os.path.normcase(os.path.abspath(src)), fmt, color, tkey, pkey, scale_key)
+                    source_key = os.path.normcase(os.path.abspath(src)) if src else ref
+                    key = (source_key, fmt, color, tkey, pkey, scale_key)
                     job = jobs.get(key)
                     if job is None:
                         name, i = f"{base}.{fmt}", 1
@@ -2722,6 +2775,19 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # ---- phase 2: produce the mesh bytes (serial; the cache makes it cheap) ---
     # each unique job converts once; the disk cache makes a re-export near-instant
     # and the in-memory load-once means visual + collision share a single load
+    if existing_package is not None:
+        for job in jobs.values():
+            src = job["src"]
+            for name in _output_names(job["name"], job["fmt"]):
+                reused_meshes[name] = src
+            if src and job["fmt"] == "dae" and _verbatim(job):
+                for rel in _dae_sidecar_images(src):
+                    reused_meshes[rel] = os.path.join(os.path.dirname(src), rel)
+        issues = _description_mesh_issues(existing_package, mesh_rel, reused_meshes)
+        if issues and not allow_incomplete_meshes:
+            raise MeshPreflightError(issues)
+        job_order = []
+
     _n_jobs = len(job_order)
     for _i, key in enumerate(job_order):
         _ckcancel()
@@ -2823,7 +2889,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       .encode("utf-8")))
         # Imported mesh bounds are resolved only when ROS expands the xacro.
         spawn_files = [*files, urdf_file] if package_mounts else files
-        spawn_z = _gz_spawn_z(spawn_files, urdf_arc, pkg)
+        spawn_z = _gz_spawn_z(spawn_files, urdf_arc, pkg, existing_package)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
                                          spawn_z=spawn_z, gz_sensors=gz_sensors,
                                          gz_placements=gz_placements,
@@ -2853,7 +2919,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   loop_closures=None, zero_origins=True,
                                   ctx_fmt=None, materials=None, glb_up="z",
                                   gazebo_sensors=None, mass_only=None,
-                                  urdf_text=None, package_revision=None):
+                                  urdf_text=None, package_revision=None,
+                                  description_only=False, allow_incomplete_meshes=False):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -2869,6 +2936,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``mass_only``, ``urdf_text`` and ``package_revision`` are passed through to
     :func:`build_ros_description`."""
     pkg = ros_pkg_name(robot_name, pkg_name)
+    existing_package = Path(dest_dir, pkg) if description_only else None
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
                                   urdf_name=urdf_name, robot_tag=robot_tag,
@@ -2882,7 +2950,9 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   materials=materials, glb_up=glb_up,
                                   gazebo_sensors=gazebo_sensors,
                                   mass_only=mass_only, urdf_text=urdf_text,
-                                  package_revision=package_revision)
+                                  package_revision=package_revision,
+                                  existing_package=existing_package,
+                                  allow_incomplete_meshes=allow_incomplete_meshes)
     _write_files(dest_dir, files)
     if ros_version == 2:
         from .package_revision import REVISION_FILE
