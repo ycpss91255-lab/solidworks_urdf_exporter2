@@ -52,7 +52,7 @@ def _package(tmp_path, example, extra_yaml="", shift=None):
     (pkg / "meshes").mkdir(parents=True)
     for mesh in (src / "meshes").glob("*.3dxml"):
         shutil.copy(mesh, pkg / "meshes" / mesh.name)
-    graph = json.loads((src / "graph.json").read_text())
+    graph = json.loads((src / "graph.json").read_text(encoding="utf-8"))
     if shift is not None:
         def moved(world):
             world = np.array(world, float).reshape(4, 4)
@@ -67,9 +67,10 @@ def _package(tmp_path, example, extra_yaml="", shift=None):
             for mate in edge["mates"]:
                 mate["points"] = [list(np.add(pt, shift))
                                   for pt in mate["points"]]
-    (pkg / "graph.json").write_text(json.dumps(graph))
+    (pkg / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
     yml = pkg / f"{example}.joints.yaml"
-    yml.write_text((src / yml.name).read_text() + extra_yaml)
+    yml.write_text((src / yml.name).read_text(encoding="utf-8") + extra_yaml,
+                   encoding="utf-8")
     build(str(pkg), config_path=str(yml), check_geometry=False)
     return pkg
 
