@@ -720,7 +720,8 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
 
     Pass an exported package directory or its built URDF path. Successful
     fits replace the corresponding collision entries. Meshless links,
-    links with collision mode ``none``, and failed fits keep their entries.
+    links with explicit or inherited collision mode ``none``, and failed fits
+    keep their entries.
     This writes the config once without rebuilding the URDF. Package or
     config errors are raised to the caller.
     """
@@ -732,7 +733,7 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
         set_top_level_block,
         yaml_config,
     )
-    from .package_paths import resolve_package
+    from .package_paths import link_mirror_sources, resolve_package
     from .ros_export import _atomic_write
     from .state import GraphState
 
@@ -742,7 +743,8 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
 
     pkg_dir, urdf_rel = resolve_package(package)
     urdf = Path(pkg_dir, urdf_rel)
-    root = ET.parse(urdf).getroot()
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root = ET.parse(urdf, parser=parser).getroot()
     if root.tag != "robot":
         raise FitError(f"expected a URDF robot in {urdf}")
     config_path = Path(pkg_dir, urdf.stem + ".joints.yaml")
@@ -783,6 +785,21 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
             component_keys.update({comp.link_name: comp.link_name for comp in graph.components})
             disabled = {component_keys.get(key, key) for key in disabled}
 
+    # Use the active settings for inheritance, in the builder's mapping order.
+    # A generated link's own entry replaces the source's collision settings.
+    effective_modes = {
+        component_keys.get(key, key): entry.get("mode")
+        for key, entry in effective_collisions.items()
+        if isinstance(entry, dict)
+    } if isinstance(effective_collisions, dict) else {}
+    inherited_disabled = set()
+    for mirror, source in link_mirror_sources(root).items():
+        mirror_key = names.get(mirror, mirror)
+        source_key = names.get(source, source)
+        if (component_keys.get(mirror_key, mirror_key) not in effective_modes
+                and effective_modes.get(component_keys.get(source_key, source_key)) == MODE_NONE):
+            inherited_disabled.add(mirror)
+
     fitted, skipped, failed = [], {}, {}
     for link in root.findall("link"):
         name = link.get("name")
@@ -794,6 +811,9 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
         key = names.get(name, name)
         if component_keys.get(key, key) in disabled:
             skipped[name] = "collision mode is none"
+            continue
+        if name in inherited_disabled:
+            skipped[name] = "collision mode is inherited as none"
             continue
         try:
             mesh = link_mesh(root, pkg_dir, name)
