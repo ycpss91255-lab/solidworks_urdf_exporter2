@@ -27,8 +27,8 @@ def _fixture(pkg, active):
 def test_export_uses_actual_configuration(server, capsys):  # noqa: F811
     base, pkg = server
     for active, expected in [("Closed", "closed_base"), ("Open", "shared_base")]:
-        path = _fixture(pkg, active)
-        build(str(pkg), config_path=str(path))
+        _fixture(pkg, active)
+        build(str(pkg))
         assert _served_urdf(base).find(f"./link[@name='{expected}']") is not None
     assert "'Old'" in capsys.readouterr().out
 
@@ -49,3 +49,22 @@ def test_editor_reassigns_and_edits_layers(server):  # noqa: F811
     })[0] == 200
     assert _served_urdf(base).find("./link[@name='edited_base']") is not None
     assert _get_json(base, endpoint)["shared"]["root_link_name"] == "shared_base"
+
+
+def test_nested_settings_and_stale_revision(server):  # noqa: F811
+    base, pkg = server
+    path = _fixture(pkg, "Closed")
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    cfg["link_names"] = {"fingertip_back_1": "shared_tip", "fingertip_front_2": "shared_front"}
+    cfg["configurations"]["Closed"]["link_names"] = {"fingertip_back_1": "closed_tip"}
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    endpoint = "/api/joint_config"
+    data = _get_json(base, endpoint)
+    assert data["effective"]["link_names"] == {
+        "fingertip_back_1": "closed_tip", "fingertip_front_2": "shared_front",
+    }
+    edit = {"configuration": "Closed", "scope": "shared", "yaml": data["shared_yaml"],
+            "revision": data["revision"]}
+    assert _post(base, endpoint, {**edit, "yaml": "root_link_name: new_shared"})[0] == 200
+    assert _post(base, endpoint, edit)[0] == 409
+    assert _served_urdf(base).find("./link[@name='closed_base']") is not None

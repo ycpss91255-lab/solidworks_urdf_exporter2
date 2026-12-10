@@ -620,3 +620,23 @@
   gap: 8px;
 }
 #frame-link-rows button[aria-pressed="true"] { outline: 2px solid #70c7ff; }
+.joint-config-dialog {
+  width: min(48rem, calc(100vw - 3rem));
+  max-height: 85vh;
+  color: #e2e8f0;
+  background: #17212e;
+  border: 1px solid #5c6a7c;
+  border-radius: 0.5rem;
+  padding: 1rem;
+}
+.joint-config-dialog::backdrop { background: #0008; }
+.joint-config-dialog textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-block: 0.75rem;
+  color: inherit;
+  background: #101822;
+  font-family: monospace;
+}
+.joint-config-dialog pre { overflow: auto; max-height: 14rem; }

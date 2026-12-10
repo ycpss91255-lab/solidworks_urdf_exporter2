@@ -956,7 +956,7 @@ def _warn_dropped_geometry_on_export(pkg_dir):
             return
         cfgs = sorted(_glob.glob(os.path.join(pkg_dir, "*.joints.yaml")))
         from sw2robot.exporter import jointcfg
-        config = jointcfg.load(cfgs[0]) if cfgs else None
+        config = jointcfg.for_graph(jointcfg.load(cfgs[0]), graph) if cfgs else None
         graph = GraphState.load(graph_path)
         import contextlib
         import io as _sio
@@ -1296,7 +1296,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     if os.path.exists(yml):
         with open(yml, encoding="utf-8") as f:
             txt = f.read()
-    variant_robot = variant_robot_name(robot_name, name, _yaml_config(txt))
+    variant_robot = variant_robot_name(robot_name, name, _yaml_config(txt, graph))
     preview = _variant_preview_cached(pkg_dir, graph, yml, txt, name,
                                       urdf_rel)
     if preview["urdf"] is None:
@@ -2007,7 +2007,7 @@ def _set_number_override(txt, mapkey, key, value):
 # variant's plan, and every choice is saved into the joint config's
 # `variants:` section, which the normal build never reads.
 
-def _yaml_config(txt):
+def _yaml_config(txt, graph=None):
     """The joint config mapping of ``txt``; ValueError when it is not one."""
     import yaml as _yaml
 
@@ -2017,6 +2017,10 @@ def _yaml_config(txt):
         raise ValueError(f"invalid joints.yaml: {e}") from e
     if not isinstance(cfg, dict):
         raise ValueError("invalid joints.yaml: document root must be a mapping")
+    if graph is not None:
+        from sw2robot.exporter.jointcfg import for_graph
+
+        return for_graph(cfg, graph)
     return cfg
 
 
@@ -2322,7 +2326,7 @@ def _canonical_tree_payload(graph, yml_txt=""):
     internal joints and boundary joints in it (the variant's source)."""
     from sw2robot.exporter.variant import expanded_model
 
-    model = expanded_model(graph, _yaml_config(yml_txt))
+    model = expanded_model(graph, _yaml_config(yml_txt, graph))
     joints = [{"name": j.name, "parent": j.parent, "child": j.child,
                "type": j.jtype} for j in model.joints]
     subassemblies = []
@@ -2442,7 +2446,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         variant_ports,
     )
 
-    cfg = _yaml_config(yml_txt)
+    cfg = _yaml_config(yml_txt, graph)
     name = _variant_name(cfg, variant)
     # as `build --variant` does: `mirror_limbs:` writes its reflected meshes
     # into the package (reused while fresh, as the normal build does)
@@ -2796,6 +2800,7 @@ def _require_variant(pkg_dir, urdf_rel, name):
         For a package without a CAD graph, or a name the config does not
         define (the message lists the names it does).
     """
+    from sw2robot.exporter.state import GraphState
     from sw2robot.exporter.variant import variant_names
 
     if not _cad_mode(pkg_dir):
@@ -2807,7 +2812,8 @@ def _require_variant(pkg_dir, urdf_rel, name):
     if os.path.exists(yml):
         with open(yml, encoding="utf-8") as f:
             txt = f.read()
-    names = variant_names(_yaml_config(txt))
+    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    names = variant_names(_yaml_config(txt, graph))
     if name not in names:
         raise ValueError(f"--variant {name}: no variant {name!r} in {yml}; "
                          f"it defines {names}")
@@ -5029,7 +5035,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 graph, yml, txt = self._variant_inputs()
                 if not os.path.isfile(yml):
                     raise ValueError("joints.yaml not found")
-                payload = _frame_links_payload(graph, _yaml_config(txt))
+                payload = _frame_links_payload(graph, _yaml_config(txt, graph))
                 if not save:
                     return self._send_json(payload)
                 if self.headers.get_content_type() != "application/json":
@@ -5155,10 +5161,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt, preview["name"], spec, graph, preview["known_links"])
                 # refuse an edit whose variant no longer parses before
                 # writing it: written, it would break every later request
-                variant_spec(_yaml_config(new_txt), preview["name"], graph,
+                variant_spec(_yaml_config(new_txt, graph), preview["name"], graph,
                              preview["known_links"])
                 variant_robot_name(graph.robot_name, preview["name"],
-                                   _yaml_config(new_txt))
+                                   _yaml_config(new_txt, graph))
                 _snapshot(cls.pkg_dir, yml, f"variant {preview['name']}: "
                           f"{path.rsplit('/', 1)[-1]}")
                 with open_lf(yml) as f:
@@ -5313,6 +5319,103 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except ValueError as error:
             return self._send_json({"error": str(error)}, 400)
 
+    def _joint_config(self, write=False):
+        """Read or replace the shared settings or the active configuration layer."""
+        import yaml
+
+        from sw2robot.exporter import jointcfg
+        from sw2robot.exporter.export import build
+        from sw2robot.exporter.ros_export import _atomic_write
+        from sw2robot.exporter.state import GraphState
+
+        def dump(mapping):
+            return yaml.safe_dump(mapping, sort_keys=False, allow_unicode=True)
+
+        try:
+            body = None
+            if write:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                if not isinstance(body, dict):
+                    raise ValueError("expected a JSON object")
+            with _cad_config_lock:
+                cls = type(self)
+                pkg = cls.pkg_dir
+                if not pkg or not cls.urdf_rel or not _cad_mode(pkg):
+                    raise ValueError("joint configuration settings require an open CAD package")
+                graph = GraphState.load(os.path.join(pkg, "graph.json"))
+                path = Path(pkg) / (graph.robot_name + ".joints.yaml")
+                original = path.read_bytes()
+                revision = hashlib.sha256(os.fsencode(path) + b"\0" + original).hexdigest()
+                txt = original.decode("utf-8").replace("\r\n", "\n")
+                shared, sections = jointcfg.configuration_layers(_yaml_config(txt))
+                shared_text = _set_top_level_block(txt, "configurations", None)
+                if _yaml_config(shared_text) != shared:
+                    shared_text = dump(shared)
+                name = graph.configuration
+                names = list(dict.fromkeys([*graph.configurations, *([name] if name else [])]))
+                orphans = jointcfg.configuration_orphans(sections, graph)
+                if write:
+                    if body.pop("revision", revision) != revision:
+                        return self._send_json({"error": "joint settings changed; reopen the editor"}, 409)
+                    if set(body) == {"from", "to"}:
+                        source, target = body["from"], body["to"]
+                        if source not in orphans or target not in names or target in sections:
+                            raise ValueError("choose a missing configuration and an unused destination")
+                        sections[target] = sections.pop(source)
+                    elif set(body) == {"configuration", "scope", "yaml"}:
+                        if body["configuration"] != name:
+                            raise ValueError("the active configuration changed")
+                        if not isinstance(body["yaml"], str):
+                            raise ValueError("expected YAML text")
+                        edited = _yaml_config(body["yaml"])
+                        if "configurations" in edited:
+                            raise ValueError("edit configuration sections separately")
+                        if body["scope"] == "shared":
+                            shared = edited
+                            shared_text = body["yaml"]
+                        elif body["scope"] == "override" and name:
+                            if edited:
+                                sections[name] = edited
+                            else:
+                                sections.pop(name, None)
+                        else:
+                            raise ValueError("choose shared or an active configuration override")
+                    else:
+                        raise ValueError("expected scope, configuration and YAML, or from and to")
+                    updated = shared_text.rstrip() + "\n"
+                    if sections:
+                        updated += "\n" + dump({"configurations": sections})
+                    if _yaml_config(updated) != {**shared, **(
+                        {"configurations": sections} if sections else {}
+                    )}:
+                        raise ValueError("settings must be a single YAML mapping without document markers")
+                    _atomic_write(path, updated.encode("utf-8"))
+                    try:
+                        build(pkg, config_path=str(path), check_geometry=False)
+                    except Exception as error:
+                        _atomic_write(path, original)
+                        try:
+                            build(pkg, config_path=str(path), check_geometry=False)
+                        except Exception as restore_error:
+                            print(f"[sw2robot.web] restoring joint settings failed: {restore_error!r}")
+                        raise ValueError(f"joint settings rebuild failed: {error}") from error
+                    _remember_snapshot(pkg, "joint configuration settings", txt)
+                    revision = hashlib.sha256(os.fsencode(path) + b"\0"
+                                              + updated.encode("utf-8")).hexdigest()
+                override = sections.get(name, {})
+                effective = jointcfg.merge_settings(shared, override)
+                return self._send_json({
+                    "configuration": name, "configurations": names,
+                    "revision": revision,
+                    "orphans": jointcfg.configuration_orphans(sections, graph),
+                    "sections": sorted(sections), "shared": shared, "override": override,
+                    "effective": effective, "shared_yaml": shared_text,
+                    "override_yaml": dump(override) if override else "",
+                    "effective_yaml": dump(effective),
+                })
+        except (OSError, ValueError) as error:
+            return self._send_json({"error": str(error)}, 400)
+
     # -- routes -----------------------------------------------------------
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -5323,6 +5426,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_file(os.path.join(WEB_DIR, "index.html"))
             if path == "/api/info":
                 return self._send_json(self._info())
+            if path == "/api/joint_config":
+                return self._joint_config()
             if path == "/api/cad_motion":
                 return self._cad_motion()
             if path == "/api/list":
@@ -5367,8 +5472,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json({"error": "joints.yaml not found"}, 400)
                 try:
                     with _cad_config_lock:
-                        cfg = _yaml_config(yml.read_text(encoding="utf-8"))
-                    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+                        graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+                        cfg = _yaml_config(yml.read_text(encoding="utf-8"), graph)
                     return self._send_json(_root_cad_frame_payload(graph, cfg))
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
@@ -6118,6 +6223,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         try:
+            if parsed.path == "/api/joint_config":
+                return self._joint_config(write=True)
             if parsed.path == "/api/frame_links":
                 return self._frame_links(save=True)
             if parsed.path == "/api/cad_motion":
@@ -6604,7 +6711,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                                         f"restoring export failed: {rollback_error}"}, 500)
                             return self._send_json({"error": f"rebuild failed: {e}"}, 500)
                         _remember_snapshot(pkg_dir, "CAD root frame change", original)
-                    return self._send_json(_root_cad_frame_payload(graph, _yaml_config(updated)))
+                    return self._send_json(
+                        _root_cad_frame_payload(graph, _yaml_config(updated, graph)))
             if parsed.path == "/api/set_root_pose":
                 # click-to-align: origin at `xyz`, +Z along `zdir` (both in
                 # the CURRENT root frame).  Compose with the existing

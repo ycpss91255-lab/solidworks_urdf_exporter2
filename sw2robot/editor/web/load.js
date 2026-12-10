@@ -21,6 +21,7 @@ import {
   undimAll,
 } from './frames.js';
 import { rows } from './joint-rows.js';
+import { syncJointConfigButton } from './joint-config.js';
 import { selectLink } from './link-info.js';
 import {
   applyLinkVisibility, applyPersistedColors, hiddenLinks, initCollision,
@@ -290,6 +291,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
   syncClearMeshButton();
+  if (!previewOnly && !keepPose) syncJointConfigButton(drop ? null : info);
   refreshExportName();          // export field placeholder follows the open pkg
   // cover the reload gap with a display-only clone of the current robot
   // (same world pose -> the swap is pixel-invisible); geometry/materials

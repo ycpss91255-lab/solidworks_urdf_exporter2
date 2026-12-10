@@ -273,6 +273,32 @@
          their initial localized value is set in JS instead. -->
     <h1 id="title">sw2robot viewer</h1>
     <div id="status">starting…</div>
+    <button id="joint-config-button" type="button" hidden>Joint configuration</button>
+    <dialog id="joint-config-dialog" class="joint-config-dialog" aria-labelledby="joint-config-title">
+      <form method="dialog">
+        <h2 id="joint-config-title">Joint configuration</h2>
+        <p id="joint-config-name"></p>
+        <label for="joint-config-scope">Edit settings for</label>
+        <select id="joint-config-scope">
+          <option value="shared">Shared defaults</option>
+          <option value="override">Active configuration override</option>
+        </select>
+        <textarea id="joint-config-yaml" aria-label="Settings YAML" rows="12" spellcheck="false"></textarea>
+        <details>
+          <summary>Effective settings</summary>
+          <pre id="joint-config-effective"></pre>
+        </details>
+        <fieldset id="joint-config-recovery" hidden>
+          <legend>Reassign settings from a missing configuration</legend>
+          <label>From <select id="joint-config-from"></select></label>
+          <label>To <select id="joint-config-to"></select></label>
+          <button id="joint-config-move" type="button">Reassign</button>
+        </fieldset>
+        <p id="joint-config-message" role="status"></p>
+        <button id="joint-config-save" type="button">Save settings</button>
+        <button>Close</button>
+      </form>
+    </dialog>
     <div id="picker">
       <button id="useactive" style="display:none;width:100%;margin:2px 0"
               data-i18n="ui.useactive">
