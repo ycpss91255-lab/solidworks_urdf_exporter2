@@ -84,11 +84,16 @@ save_manifest(work, make_manifest(
     const { packageState } = await import('/state.js');
     const panel = document.getElementById('cad-source-status');
     const clearedBeforeTranslation = panel.hidden && !panel.textContent.trim();
+    // Export completion requests another report even after the viewer is cleared.
+    const { refreshCadSource } = await import('/cad-source.js');
+    await refreshCadSource();
+    const clearedAfterExportRefresh = panel.hidden && !panel.textContent.trim();
     window.setLang('zh-TW');
     return {
       robotCleared: !document.getElementById('viewer').robot,
       packageCleared: packageState.currentInfo === null,
       clearedBeforeTranslation,
+      clearedAfterExportRefresh,
       clearedAfterTranslation: panel.hidden && !panel.textContent.trim(),
     };
   });
@@ -96,10 +101,11 @@ save_manifest(work, make_manifest(
     robotCleared: true,
     packageCleared: true,
     clearedBeforeTranslation: true,
+    clearedAfterExportRefresh: true,
     clearedAfterTranslation: true,
   });
   if (clearedScreenshot) await page.screenshot({ path: clearedScreenshot });
-  console.log('PASS  clearing the viewer removes the CAD report across language switches');
+  console.log('PASS  a late export refresh and a language switch leave the cleared CAD report hidden');
 } finally {
   await browser.close();
   rmSync(temp, { recursive: true, force: true });
