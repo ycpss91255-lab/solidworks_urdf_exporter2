@@ -16,6 +16,10 @@ import pytest
 from test_expand import _server
 
 from sw2robot.exporter import build, export
+from sw2robot.exporter.ros_export import (
+    read_ros_package_destination,
+    save_ros_package_destination,
+)
 from sw2robot.exporter.state import GraphState
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
@@ -71,6 +75,12 @@ def test_http_export_writes_description_and_marker(tmp_path):
         query = urllib.parse.urlencode({
             "ros": 2, "ack": 1, "ros_pkg_dir": destination, "colcon_ignore": 1,
         })
+        zip_only = urllib.request.Request(
+            base + "/api/export/zip?ros=2&ack=1", headers={"Host": "editor.example"})
+        with urllib.request.urlopen(zip_only) as response:
+            assert response.headers["Content-Type"] == "application/zip"
+        assert not destination.exists()
+
         archive = _export_layout(base, query)
         relative = "t_description/urdf/sw2robot_revision.json"
         assert (destination / relative).read_bytes() == archive.read(relative)
@@ -107,3 +117,14 @@ def test_full_export_cli_uses_extracted_working_folder(tmp_path, monkeypatch):
     assert (destination / "fingertip_description/package.xml").is_file()
     assert (working / "COLCON_IGNORE").is_file()
 
+
+def test_destination_is_relative_to_physical_working_folder(tmp_path):
+    working = tmp_path / "asset" / "fingertip"
+    working.mkdir(parents=True)
+    alias = tmp_path / "linked-fingertip"
+    try:
+        alias.symlink_to(working, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"directory symlinks unavailable: {error}")
+    save_ros_package_destination(alias, working.parent)
+    assert read_ros_package_destination(alias) == ".."

@@ -631,10 +631,15 @@ obj includes a companion MTL."
           <option value="obj">obj</option>
         </select>
       </div>
-      <div style="margin-bottom:4px;color:#8a93a3">
+      <div style="display:flex;gap:4px;align-items:center;margin-bottom:4px;color:#8a93a3">
         <label for="exprospkgdir" data-i18n="ui.exprospkgdir">ROS 2 destination</label>
         <input id="exprospkgdir" type="text" spellcheck="false"
-               data-i18n-ph="t.exprospkgdir" placeholder="ZIP download only">
+               data-i18n-ph="t.exprospkgdir" placeholder="ZIP download only"
+               style="flex:1;min-width:0;background:#15171a;color:#cfe3ff;
+                      border:1px solid #2d4a35;border-radius:3px;padding:2px 5px;
+                      font-size: var(--text-compact)">
+      </div>
+      <div style="margin-bottom:4px;color:#8a93a3">
         <label>
           <input id="expcolconignore" type="checkbox">
           <span data-i18n="ui.expcolconignore">Write COLCON_IGNORE in the working folder</span>
