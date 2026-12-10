@@ -114,7 +114,7 @@ def _link(root, name):
     return next(l for l in root.findall("link") if l.get("name") == name)
 
 
-def test_cad_motion_override_api(server):
+def _add_free_concentric_hinge(pkg):
     import yaml
     from test_classify_geo import O, Z, coinc_planes, conc, dup
     from test_expand import _edge
@@ -122,8 +122,6 @@ def test_cad_motion_override_api(server):
     from sw2robot.exporter.export import build
     from sw2robot.exporter.state import GraphState
 
-    base, pkg = server
-    path = "/api/cad_motion"
     # Give the fingertip hinge a synthetic concentric mate in the disposable
     # package so the HTTP round trip also exercises actual motion inference.
     graph_path = pkg / "graph.json"
@@ -138,6 +136,14 @@ def test_cad_motion_override_api(server):
     del cfg["joints"]
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
     build(str(pkg), config_path=str(cfg_path))
+
+
+def test_cad_motion_override_api(server):
+    import yaml
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    _add_free_concentric_hinge(pkg)
     urdf = _get_json(base, "/api/info")["urdf"]
     before = _get(base, urdf)
     assert _joint(ET.fromstring(before), REV_JOINT).get("type") == "revolute"
@@ -509,3 +515,52 @@ def test_planar_mate_normal_and_flip_survive_rebuild(server):
     })
     assert code == 200 and result["missed"] == [TIP_LINK, SCREW_LINK], result
     assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
+
+
+def test_cad_motion_top_level_rigid(server):
+    import yaml
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    before = _served_urdf(base)
+    assert any(j.get("type") != "fixed" for j in before.findall("joint"))
+    assert any(not row["cad"] for row in _get_json(base, path)["lock_rotation"])
+    edit = {"kind": "solving", "key": ""}
+    code, row = _post(base, path, {**edit, "value": "rigid"})
+    assert code == 200, row
+    assert row["effective"] == "rigid"
+    assert yaml.safe_load(_joints_yaml(pkg))["solving"][""] == "rigid"
+    joints = _served_urdf(base).findall("joint")
+    assert joints and {j.get("type") for j in joints} == {"fixed"}
+    assert _post(base, path, {**edit, "value": None})[0] == 200
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "revolute"
+
+
+def test_cad_motion_bulk_lock_rebuilds_once(server, monkeypatch):
+    import yaml
+
+    from sw2robot.exporter import export
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    _add_free_concentric_hinge(pkg)
+    rows = _get_json(base, path)["lock_rotation"]
+    assert len(rows) > 1
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "revolute"
+    build = export.build
+    rebuilt = []
+
+    def record_build(*args, **kwargs):
+        rebuilt.append(yaml.safe_load(_joints_yaml(pkg))["lock_rotation"])
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(export, "build", record_build)
+    edit = {"action": "lock_all_concentric"}
+    code, result = _post(base, path, edit)
+    assert code == 200, result
+    assert rebuilt == [{row["key"]: True for row in rows}]
+    assert all(row["effective"] is True and row["source"] == "override"
+               for row in result["lock_rotation"])
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
+    assert _post(base, path, edit)[0] == 200
+    assert len(rebuilt) == 1
