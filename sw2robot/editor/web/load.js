@@ -22,6 +22,7 @@ import {
   undimAll,
 } from './frames.js';
 import { rows } from './joint-rows.js';
+import { syncJointConfigButton } from './joint-config.js';
 import { selectLink } from './link-info.js';
 import {
   applyLinkVisibility, applyPersistedColors, hiddenLinks, initCollision,
@@ -233,6 +234,7 @@ function clearViewer() {
   hideLoadbar();
   document.getElementById('emptyprompt').style.display = '';
   packageState.currentInfo = null;
+  renderHiddenExportDiagnostics(null);
   refreshCadRoot();
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
@@ -246,6 +248,31 @@ function clearViewer() {
 document.getElementById('clearview').addEventListener('click', clearViewer);
 
 // ---- loading entry points -----------------------------------------------
+let hiddenDiagnosticsRequest = 0;
+
+function renderHiddenExportDiagnostics(info) {
+  const request = ++hiddenDiagnosticsRequest;
+  const panel = document.getElementById('hidden-export-diagnostics');
+
+  function render(entries) {
+    panel.querySelector('ul').replaceChildren(...entries.map(({name, subassembly_path}) => {
+      const row = document.createElement('li');
+      row.textContent = subassembly_path ? subassembly_path + '/' + name : name;
+      return row;
+    }));
+    panel.hidden = entries.length === 0;
+  }
+
+  render(info?.dropped_hidden_components ?? []);
+  if (info?.mode === 'cad') {
+    fetch('/api/diagnostics').then(r => r.json()).then(diagnostics => {
+      if (request !== hiddenDiagnosticsRequest) return;
+      info.dropped_hidden_components = diagnostics.dropped_hidden_components ?? [];
+      render(info.dropped_hidden_components);
+    }).catch(() => {});
+  }
+}
+
 export function loadRobot(info, { drop = false, keepPose = false,
                            followCamera = false, previewOnly = false,
                            restoreAngles = null } = {}) {
@@ -294,7 +321,9 @@ export function loadRobot(info, { drop = false, keepPose = false,
   }
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
+  if (!previewOnly) renderHiddenExportDiagnostics(packageState.currentInfo);
   syncClearMeshButton();
+  if (!previewOnly && !keepPose) syncJointConfigButton(drop ? null : info);
   refreshExportName();          // export field placeholder follows the open pkg
   // cover the reload gap with a display-only clone of the current robot
   // (same world pose -> the swap is pixel-invisible); geometry/materials

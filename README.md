@@ -610,9 +610,11 @@ packages:
 
 The default prefix is the sanitized instance name followed by `_`. The mapped
 instance must have one fixed attachment in the parent. Leave `--merge-fixed` off. That attachment places
-the child package's exported root frame relative to the parent link. Use a
-child export whose root frame matches the attachment, and whose link names
-match any parent joints or ports that reference the child. For an occurrence
+the child package's exported root frame relative to the parent link. ROS 2
+composition adjusts the child's root contents for the parent attachment's
+`up_axis` convention. Rebuild previously exported packages from their CAD
+graphs to pick up this handling. Other authored root-frame settings and link
+names must still match their use in the parent. For an occurrence
 without an authored mount, parent references to the imported root use
 `base_link`. The parent package declares the dependency and uses xacro for
 display and control. Its import is resolved from the sourced ROS workspace at
