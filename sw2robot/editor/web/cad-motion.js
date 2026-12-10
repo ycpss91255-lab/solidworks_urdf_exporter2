@@ -38,6 +38,27 @@ function refreshPackage(info) {
   }
 }
 
+function addStaleNotice(container, overrides) {
+  const list = element('ul');
+  for (const kind of Object.keys(controls)) {
+    for (const [key, value] of Object.entries(overrides?.[kind] ?? {})) {
+      const item = element('li');
+      const setting = element('code');
+      setting.textContent = key;
+      item.append(t('cadMotion.' + kind) + ' · ', setting,
+        ' · ' + t('cadMotion.' + valueLabel[value]));
+      list.append(item);
+    }
+  }
+  if (!list.childElementCount) { return; }
+  const notice = element('div');
+  notice.className = 'cadmotion-stale';
+  notice.setAttribute('role', 'status');
+  notice.append(element('strong', 'cadMotion.staleTitle'), list,
+    element('p', 'cadMotion.staleHelp'));
+  container.append(notice);
+}
+
 function addControl(container, fieldset, kind, row, info, error) {
   const topLevel = kind === 'solving' && row.key === '';
   const label = element('label');
@@ -106,6 +127,7 @@ export async function openCadMotion() {
   try {
     const rows = await request();
     if (packageState.currentInfo !== info) { panel.remove(); return; }
+    addStaleNotice(fieldset, rows.stale_overrides);
     addControl(fieldset, fieldset, 'solving', rows.top_level, info, error);
     for (const kind of Object.keys(controls)) {
       const section = element('details');
