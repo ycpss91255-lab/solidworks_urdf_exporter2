@@ -238,7 +238,7 @@ function clearViewer() {
   document.getElementById('emptyprompt').style.display = '';
   packageState.currentInfo = null;
   showCadSource(null);
-  renderHiddenExportDiagnostics(null);
+  renderExportDiagnostics(null);
   refreshCadRoot();
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
@@ -253,27 +253,35 @@ function clearViewer() {
 document.getElementById('clearview').addEventListener('click', clearViewer);
 
 // ---- loading entry points -----------------------------------------------
-let hiddenDiagnosticsRequest = 0;
+let exportDiagnosticsRequest = 0;
 
-function renderHiddenExportDiagnostics(info) {
-  const request = ++hiddenDiagnosticsRequest;
-  const panel = document.getElementById('hidden-export-diagnostics');
+function renderExportDiagnostics(info) {
+  const request = ++exportDiagnosticsRequest;
 
-  function render(entries) {
-    panel.querySelector('ul').replaceChildren(...entries.map(({name, subassembly_path}) => {
+  function renderRows(id, entries, rowText) {
+    const panel = document.getElementById(id);
+    panel.querySelector('ul').replaceChildren(...entries.map(entry => {
       const row = document.createElement('li');
-      row.textContent = subassembly_path ? subassembly_path + '/' + name : name;
+      row.textContent = rowText(entry);
       return row;
     }));
     panel.hidden = entries.length === 0;
   }
 
-  render(info?.dropped_hidden_components ?? []);
+  function render(data) {
+    renderRows('hidden-export-diagnostics', data?.dropped_hidden_components ?? [],
+      ({name, subassembly_path}) => subassembly_path ? subassembly_path + '/' + name : name);
+    renderRows('default-actuator-diagnostics', data?.default_actuator_limits ?? [],
+      ({joint, limits}) => joint + ': ' +
+        Object.entries(limits).map(([field, value]) => field + '=' + value).join(', '));
+  }
+
+  render(info);
   if (info?.mode === 'cad') {
     fetch('/api/diagnostics').then(r => r.json()).then(diagnostics => {
-      if (request !== hiddenDiagnosticsRequest) return;
-      info.dropped_hidden_components = diagnostics.dropped_hidden_components ?? [];
-      render(info.dropped_hidden_components);
+      if (request !== exportDiagnosticsRequest) return;
+      Object.assign(info, diagnostics);
+      render(info);
     }).catch(() => {});
   }
 }
@@ -328,7 +336,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   }
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
-  if (!previewOnly) renderHiddenExportDiagnostics(packageState.currentInfo);
+  if (!previewOnly) renderExportDiagnostics(packageState.currentInfo);
   syncClearMeshButton();
   if (!previewOnly) { refreshRos2Package(packageState.currentInfo); }
   if (!previewOnly && !keepPose) syncJointConfigButton(drop ? null : info);

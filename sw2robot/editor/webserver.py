@@ -3822,6 +3822,7 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     / ``link="..."`` attributes (quote-delimited) so it never hits a substring."""
     import re
 
+    from sw2robot.exporter.export import update_actuator_diagnostics
     from sw2robot.exporter.ros_export import _atomic_write
     from sw2robot.exporter.urdf_writer import root_axis_path
 
@@ -3843,12 +3844,14 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
         metadata_path = root_axis_path(path)
         metadata = _renamed_urdf_metadata(metadata_path, old, new) if kind == "link" else None
         _atomic_write(path, txt.encode("utf-8"))
-        if metadata is not None:
-            try:
+        try:
+            if metadata is not None:
                 _atomic_write(metadata_path, metadata)
-            except OSError:
-                _atomic_write(path, original)
-                raise
+            if kind == "joint":
+                update_actuator_diagnostics(path, old, new_name=new)
+        except OSError:
+            _atomic_write(path, original)
+            raise
     return n
 
 
@@ -3958,7 +3961,7 @@ def _set_attr_in_tag(seg, attr, val):
     return re.sub(r'\s*/?>\s*$', f' {attr}="{val}"/>', seg, count=1)
 
 
-def _edit_joint_block(pkg_dir, urdf_rel, child, edit):
+def _edit_joint_block(pkg_dir, urdf_rel, child, edit, *, actuator_updates=None):
     """Find the ``<joint>`` whose child link is ``child`` in the served URDF and
     rewrite its (head, body) via ``edit(head, body) -> (head, body)`` IN PLACE --
     the same instant, build-skipping pattern as :func:`_flip_axis_in_urdf` /
@@ -3985,8 +3988,21 @@ def _edit_joint_block(pkg_dir, urdf_rel, child, edit):
     head, body = edit(m.group(1), m.group(2))
     if head is None:
         return False                     # edit declined (e.g. wrong joint type)
-    with open_lf(path) as f:
-        f.write(txt[:m.start()] + head + body + m.group(3) + txt[m.end():])
+    updated = txt[:m.start()] + head + body + m.group(3) + txt[m.end():]
+    if actuator_updates:
+        from sw2robot.exporter.export import update_actuator_diagnostics
+        from sw2robot.exporter.ros_export import _atomic_write
+
+        original = Path(path).read_bytes()
+        _atomic_write(path, updated.encode("utf-8"))
+        try:
+            update_actuator_diagnostics(path, jname, limits=actuator_updates)
+        except OSError:
+            _atomic_write(path, original)
+            raise
+    else:
+        with open_lf(path) as f:
+            f.write(updated)
     return True
 
 
@@ -4010,14 +4026,26 @@ def _set_limit_in_urdf(pkg_dir, urdf_rel, child, lower, upper, continuous):
     still persists the value).  Returns True if applied."""
     import re
 
+    from sw2robot.exporter.export import read_export_diagnostics
+    from sw2robot.exporter.urdf_writer import DEFAULT_ACTUATOR_LIMITS
+
     def edit(head, body):
         if continuous:
             head = re.sub(r'(\btype=")[^"]*(")', r'\1continuous\2', head)
-            # continuous carries no lower/upper -- drop them, keep effort/velocity
-            body = re.sub(
-                r'<limit\b[^>]*?>',
-                lambda mm: re.sub(r'\s*\b(?:lower|upper)="[^"]*"', '', mm.group(0)),
-                body)
+            joint = re.search(r'\bname="([^"]+)"', head).group(1)
+            diagnostics = read_export_diagnostics(Path(pkg_dir) / urdf_rel)
+            defaults = next((row["limits"] for row in
+                             diagnostics.get("default_actuator_limits", [])
+                             if row["joint"] == joint), {})
+            if defaults.keys() == DEFAULT_ACTUATOR_LIMITS.keys():
+                # A continuous joint with both fields unset has no limit element.
+                body = re.sub(r'[ \t]*<limit\b[^>]*?>(?:\s*</limit>)?[ \t]*\n?',
+                              '', body, count=1)
+            else:
+                body = re.sub(
+                    r'<limit\b[^>]*?>',
+                    lambda mm: re.sub(r'\s*\b(?:lower|upper)="[^"]*"', '', mm.group(0)),
+                    body)
             return head, body
         tm = re.search(r'\btype="([^"]*)"', head)
         if tm and tm.group(1) not in ("revolute", "prismatic"):
@@ -4035,7 +4063,9 @@ def _set_limit_in_urdf(pkg_dir, urdf_rel, child, lower, upper, continuous):
                       f'effort="10" velocity="3.14"/>\n')
         return head, body
 
-    return _edit_joint_block(pkg_dir, urdf_rel, child, edit)
+    actuator_updates = dict.fromkeys(DEFAULT_ACTUATOR_LIMITS) if continuous else None
+    return _edit_joint_block(pkg_dir, urdf_rel, child, edit,
+                             actuator_updates=actuator_updates)
 
 
 # Optional joint physics: (urdf element, ((urdf attr, payload key), ...)) in
@@ -4062,16 +4092,32 @@ def _set_physics_in_urdf(pkg_dir, urdf_rel, child, phys):
     joints.yaml still persists the values.  Returns True if the joint was found."""
     import re
 
+    from sw2robot.exporter.urdf_writer import DEFAULT_ACTUATOR_LIMITS
+
+    actuator_updates = {}
+
     def edit(head, body):
-        eff, vel = phys.get("effort"), phys.get("velocity")
         lm = re.search(r'<limit\b[^>]*?>', body)
-        if lm is not None and (eff is not None or vel is not None):
+        if lm is not None:
+            bounded = re.search(r'\btype="(?:revolute|prismatic)"', head) is not None
             seg = lm.group(0)
-            if eff is not None:
-                seg = _set_attr_in_tag(seg, "effort", _fmt_num(float(eff)))
-            if vel is not None:
-                seg = _set_attr_in_tag(seg, "velocity", _fmt_num(float(vel)))
+            for field, default in DEFAULT_ACTUATOR_LIMITS.items():
+                if field not in phys:
+                    continue
+                value = phys[field]
+                if value is None and not bounded:
+                    continue
+                if bounded:
+                    actuator_updates[field] = default if value is None else None
+                seg = _set_attr_in_tag(
+                    seg, field, _fmt_num(default if value is None else float(value)))
             body = body[:lm.start()] + seg + body[lm.end():]
+        elif re.search(r'\btype="continuous"', head) and any(
+                phys.get(field) is not None for field in DEFAULT_ACTUATOR_LIMITS):
+            attrs = " ".join(
+                f'{field}="{_fmt_num(default if phys.get(field) is None else float(phys[field]))}"'
+                for field, default in DEFAULT_ACTUATOR_LIMITS.items())
+            body = _append_into_body(body, f'{_body_indent(body)}<limit {attrs}/>\n')
         for tag, pairs in _PHYS_ELEMS:
             body = re.sub(rf'[ \t]*<{tag}\b[^>]*?>[ \t]*\n?', '', body)  # drop old
             attrs = [(a, _fmt_num(float(phys[k]))) for a, k in pairs
@@ -4082,7 +4128,8 @@ def _set_physics_in_urdf(pkg_dir, urdf_rel, child, phys):
                 body = _append_into_body(body, f'{pad}<{tag} {rendered}/>\n')
         return head, body
 
-    return _edit_joint_block(pkg_dir, urdf_rel, child, edit)
+    return _edit_joint_block(pkg_dir, urdf_rel, child, edit,
+                             actuator_updates=actuator_updates)
 
 
 def _phys_yaml_lines(phys, indent):
@@ -5553,12 +5600,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return cad_source.operation_report(cls.pkg_dir, cls.robot_name)
 
     def _diagnostics(self):
-        from sw2robot.exporter.export import read_hidden_export_diagnostics
+        from sw2robot.exporter.export import read_export_diagnostics
 
         cls = type(self)
-        return {"dropped_hidden_components": (
-            read_hidden_export_diagnostics(os.path.join(cls.pkg_dir, cls.urdf_rel))
-            if cls.urdf_rel and _cad_mode(cls.pkg_dir) else [])}
+        data = (read_export_diagnostics(os.path.join(cls.pkg_dir, cls.urdf_rel))
+                if cls.urdf_rel and _cad_mode(cls.pkg_dir) else {})
+        return {"dropped_hidden_components": data.get("dropped_hidden_components", []),
+                "default_actuator_limits": data.get("default_actuator_limits", [])}
 
     def _info(self):
         cls = type(self)
@@ -6880,7 +6928,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                       f"{len(missed)} not matched")
                 if applied or changed_yaml:
                     self._refresh_live_ros2_package()
-                return self._send_json({"applied": applied, "missed": missed})
+                return self._send_json({
+                    "applied": applied, "missed": missed,
+                    "default_actuator_limits": self._diagnostics()["default_actuator_limits"],
+                })
             if parsed.path == "/api/set_axis":
                 # reverse one or more joints' + direction directly in the served
                 # URDF (axis negated, limits swapped, mimic negated; frame kept).

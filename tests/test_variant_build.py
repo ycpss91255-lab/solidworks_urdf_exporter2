@@ -35,14 +35,17 @@ def _robot(path):
     return ET.parse(path).getroot()
 
 
-def test_cli_variant_writes_its_own_urdf(pkg, monkeypatch):
+def test_cli_variant_writes_its_own_urdf(pkg, monkeypatch, capsys):
     build(str(pkg), config_path=str(pkg / "t.joints.yaml"))
     normal = (pkg / "urdf" / "t.urdf").read_text()
     sidecars = sorted(p.name for p in pkg.iterdir() if p.is_file())
     monkeypatch.setattr(sys, "argv", [
         "build", str(pkg), "--config", str(pkg / "t.joints.yaml"),
         "--variant", "servo"])
+    capsys.readouterr()
     build_cli.main()
+    assert ("WARN: servo_mount: using placeholder actuator limits (effort=10, velocity=3.14)"
+            in capsys.readouterr().out)
     robot = _robot(pkg / "urdf" / "t_servo.urdf")
     # the CAD coordinate systems stay frame links, on the variant link
     assert {link.get("name") for link in robot.findall("link")} == {

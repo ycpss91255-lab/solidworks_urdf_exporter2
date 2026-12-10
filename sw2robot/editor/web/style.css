@@ -456,12 +456,15 @@
   #log .t   { color: #5a6472; margin-right: 6px; }
   #log .ok  { color: #79c98b; }
   #log .err { color: #ff8484; }
-  #hidden-export-diagnostics {
+  #hidden-export-diagnostics, #default-actuator-diagnostics {
     padding: 6px 8px;
     color: #e7c060;
     overflow-wrap: anywhere;
   }
-  #hidden-export-diagnostics ul { margin: 4px 0; padding-inline-start: 20px; }
+  #hidden-export-diagnostics ul, #default-actuator-diagnostics ul {
+    margin: 4px 0;
+    padding-inline-start: 20px;
+  }
   #log .warn { color: #e7c060; }
   #log .wrn { color: #e8c468; }
   #hovertip { position: absolute; display: none; pointer-events: none;

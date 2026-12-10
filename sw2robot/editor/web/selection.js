@@ -147,12 +147,16 @@ function _readPhysics(j) {
 
 // collapsible actuator/physics editor for a movable joint: effort/velocity go
 // into <limit>, the rest into optional <dynamics>/<safety_controller>/
-// <calibration> (blank clears).  POSTs /api/set_physics (rebuild + reload).
+// <calibration> (blank clears). CAD placeholders appear as input hints.
 function physicsSectionHtml(j) {
   const p = _readPhysics(j);
+  const defaults = packageState.currentInfo?.default_actuator_limits
+    ?.find(entry => entry.joint === j.name)?.limits;
   const num = (key, val) =>
     `<input type="number" class="jp-num jp-phys" data-key="${key}" ` +
-    `step="any" value="${val}">`;
+    (defaults?.[key] == null
+      ? `step="any" value="${val}">`
+      : `step="any" placeholder="${defaults[key]}">`);
   const row = (lbl, ...inputs) =>
     `<div class="jp-row"><span class="jp-lbl">${lbl}</span>${inputs.join('')}</div>`;
   return (
@@ -193,6 +197,9 @@ async function applyPhysics(child, phys) {
       return;
     }
     log(t('phys.done'), 'ok');
+    if (r.default_actuator_limits) {
+      packageState.currentInfo.default_actuator_limits = r.default_actuator_limits;
+    }
     loadRobot(packageState.currentInfo, { keepPose: true });
     refreshHistory();
   } catch (e) {

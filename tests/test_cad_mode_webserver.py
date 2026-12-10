@@ -821,6 +821,97 @@ def test_planar_mate_normal_and_flip_survive_rebuild(server):
     assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
 
 
+def test_default_actuator_export_diagnostics(server, capsys):
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    capsys.readouterr()
+    build(str(pkg))
+    joint = _joint(_served_urdf(base), REV_JOINT)
+    limits = {"effort": 10, "velocity": 3.14}
+    assert {key: float(joint.find("limit").get(key)) for key in limits} == limits
+    expected = [{"joint": REV_JOINT, "limits": limits}]
+    assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
+    assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
+    assert "effort=10, velocity=3.14" in capsys.readouterr().out
+
+def test_physics_edits_update_actuator_diagnostics_without_rebuild(server, monkeypatch):
+    from sw2robot.editor import webserver
+
+    base, _ = server
+    monkeypatch.setattr(webserver, "_rebuild_cad",
+                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    for physics, remaining, values in [
+        ({"effort": 10, "velocity": None}, {"velocity": 3.14}, (10, 3.14)),
+        ({"effort": 42, "velocity": 7}, {}, (42, 7)),
+        ({"effort": None, "velocity": 0}, {"effort": 10}, (10, 0)),
+    ]:
+        status, result = _post(base, "/api/set_physics", {
+            "physics": [{"child": TIP_LINK, **physics}],
+        })
+        assert status == 200 and result["applied"] == [TIP_LINK], result
+        limit = _joint(_served_urdf(base), REV_JOINT).find("limit")
+        assert tuple(float(limit.get(field)) for field in ("effort", "velocity")) == values
+        expected = [{"joint": REV_JOINT, "limits": remaining}] if remaining else []
+        assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
+        assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
+
+
+def test_continuous_limit_edit_clears_actuator_diagnostics_without_rebuild(
+        server, monkeypatch):
+    from sw2robot.editor import webserver
+
+    base, _ = server
+    monkeypatch.setattr(webserver, "_rebuild_cad",
+                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    assert _get_json(base, "/api/diagnostics")["default_actuator_limits"]
+    status, result = _post(base, "/api/set_limits", {
+        "limits": [{"child": TIP_LINK, "lower": 0, "upper": 0, "continuous": True}],
+    })
+    assert status == 200 and result["applied"] == [TIP_LINK], result
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "continuous"
+    assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == []
+    assert _get_json(base, "/api/info")["default_actuator_limits"] == []
+
+
+def test_continuous_limit_edit_omits_placeholder_only_limit(server):
+    base, _ = server
+    status, result = _post(base, "/api/set_limits", {
+        "limits": [{"child": TIP_LINK, "lower": 0, "upper": 0, "continuous": True}],
+    })
+    assert status == 200 and result["applied"] == [TIP_LINK], result
+    assert _joint(_served_urdf(base), REV_JOINT).find("limit") is None
+    status, result = _post(base, "/api/set_physics", {
+        "physics": [{"child": TIP_LINK, "effort": 42, "velocity": 7}],
+    })
+    assert status == 200 and result["applied"] == [TIP_LINK], result
+    assert _joint(_served_urdf(base), REV_JOINT).find("limit").attrib == {
+        "effort": "42", "velocity": "7",
+    }
+
+
+def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monkeypatch):
+    from sw2robot.editor import webserver
+    from sw2robot.exporter import check
+
+    base, pkg = server
+    monkeypatch.setattr(webserver, "_rebuild_cad",
+                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    status, result = _post(base, "/api/rename", {
+        "kind": "joint", "old": REV_JOINT, "new": "tip_hinge",
+    })
+    assert status == 200 and result["ok"], result
+    assert _joint(_served_urdf(base), "tip_hinge") is not None
+    expected = [{"joint": "tip_hinge", "limits": {"effort": 10, "velocity": 3.14}}]
+    assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
+    assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
+    report = check.check_package(str(pkg), str(pkg / "fingertip.joints.yaml"), screw_check=False)
+    finding, = [item for item in report["findings"]
+                if item["code"] == "joint-default-actuator-limits"]
+    assert finding["subjects"] == ["tip_hinge"]
+    assert finding["message"].startswith("tip_hinge:")
+
+
 def test_hidden_component_export_diagnostics(server, capsys):
     from sw2robot.exporter.export import build
 
@@ -835,7 +926,7 @@ def test_hidden_component_export_diagnostics(server, capsys):
     assert SCREW_LINK not in {link.get("name") for link in ET.parse(urdf).findall("link")}
     expected = [{"name": name, "subassembly_path": ""}]
     assert _get_json(base, "/api/info").get("dropped_hidden_components") == expected
-    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": expected}
+    assert _get_json(base, "/api/diagnostics")["dropped_hidden_components"] == expected
     assert f"Hidden component omitted from export: {name}" in capsys.readouterr().out
 
     start = _get_json(base, "/api/export/zip/start?ack=1&ros=2&meshes=stl")
@@ -851,7 +942,7 @@ def test_hidden_component_export_diagnostics(server, capsys):
     graph["hidden"] = []
     graph_path.write_text(json.dumps(graph), encoding="utf-8")
     build(str(pkg))
-    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": []}
+    assert _get_json(base, "/api/diagnostics")["dropped_hidden_components"] == []
 
 
 def test_cad_motion_top_level_rigid(server):

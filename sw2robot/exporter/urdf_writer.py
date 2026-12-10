@@ -53,6 +53,19 @@ from .state import package_path
 from .variant import _pose_matrix
 
 SOURCE_MESH_VISUAL_PREFIX = "source_mesh:"
+DEFAULT_ACTUATOR_LIMITS = {"effort": 10, "velocity": 3.14}
+
+
+def default_actuator_limits(joint):
+    """Return only the placeholder fields for a bounded movable joint."""
+    if joint.jtype not in ("revolute", "prismatic"):
+        return {}
+    return {field: value for field, value in DEFAULT_ACTUATOR_LIMITS.items()
+            if getattr(joint, field, None) is None}
+
+
+def format_default_actuator_limits(limits):
+    return ", ".join(f"{field}={fmt_urdf_num(value)}" for field, value in limits.items())
 
 # Fallback inertial when no mesh is available / its volume is unusable.
 _PLACEHOLDER_INERTIAL = {
@@ -391,8 +404,8 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n):
         lines.append(f'    <axis xyz="{fmt_urdf_vec(joint.axis)}"/>')
     eff = getattr(joint, "effort", None)
     vel = getattr(joint, "velocity", None)
-    eff = 10 if eff is None else eff
-    vel = 3.14 if vel is None else vel
+    eff = DEFAULT_ACTUATOR_LIMITS["effort"] if eff is None else eff
+    vel = DEFAULT_ACTUATOR_LIMITS["velocity"] if vel is None else vel
     if joint.jtype in ("revolute", "prismatic"):
         lo = joint.lower if joint.lower is not None else -3.14159
         up = joint.upper if joint.upper is not None else 3.14159
@@ -554,6 +567,13 @@ def emitted_link_names(model, link_overrides=None):
     for key, name in links.items():
         out[key[1] if key[0] == "comp" else ports[key[1]].name] = name
     return out
+
+
+def emitted_joint_names(model, joint_overrides=None):
+    """Map model joint keys to the names the URDF writer emits."""
+    _, joints = _name_maps(model, list(getattr(model, "ports", [])), {},
+                           joint_overrides or {})
+    return {key[1]: name for key, name in joints.items() if key[0] == "joint"}
 
 
 def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshes):
