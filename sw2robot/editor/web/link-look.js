@@ -2,6 +2,7 @@ import { collPreviewRevealColliding } from './coacd-preview.js';
 import { viewer } from './dom.js';
 import { _tintLink, baseTint, savedMats, tintClones } from './frames.js';
 import { selectLink } from './link-info.js';
+import { refreshRos2Package } from './ros2-package.js';
 import { op } from './session-log.js';
 import { isMultiDof } from './joint-rows.js';
 import { collisionState, packageState, selectionState } from './state.js';
@@ -112,6 +113,7 @@ export function applyPersistedColors() {
 // persist a colour (or null to clear) and apply it live; mirrors set_material's
 // flow but needs NO rebuild -- the override is purely a viewer/export concern
 export async function setLinkColor(name, hex) {
+  const info = packageState.currentInfo;
   op('setColor', { link: name, color: hex });
   selectionState.colorPreviewLink = name;          // keep the true colour visible after applying
   if (hex) { applyLinkColor(name, hex); } else { resetLinkColor(name); }
@@ -129,6 +131,8 @@ export async function setLinkColor(name, hex) {
     if (name === selectionState.selectedLink) { selectLink(name); }   // refresh reset-btn state
   } catch (e) {
     log(t('li.colorFail', { e: e.message ?? e }), 'err');
+  } finally {
+    if (packageState.currentInfo === info) { await refreshRos2Package(info); }
   }
 }
 

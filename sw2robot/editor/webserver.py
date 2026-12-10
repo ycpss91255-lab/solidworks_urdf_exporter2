@@ -110,6 +110,7 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.model",
     "sw2robot.exporter.package_mounts",
     "sw2robot.exporter.package_revision",
+    "sw2robot.exporter.ros2_package_state",
     "sw2robot.exporter.ros_export",
     "sw2robot.exporter.state",
     "sw2robot.exporter.swcom",
@@ -360,15 +361,13 @@ def _build_missing_base_urdf(pkg_dir, urdf_rel):
     full = os.path.join(pkg_dir, *urdf_rel.split("/"))
     if os.path.isfile(full) or not _cad_mode(pkg_dir):
         return False
-    from sw2robot.exporter.export import build
-
     stem = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, stem + ".joints.yaml")
     config = yml if os.path.exists(yml) else None
     print(f"[sw2robot.web] {urdf_rel} has not been built; building it from "
           f"graph.json{' and ' + yml if config else ''}")
     try:
-        build(pkg_dir, config_path=config, check_geometry=False)
+        _rebuild_cad(pkg_dir, config_path=config, check_geometry=False)
     except Exception as e:
         raise ValueError(f"could not build {full}: {e}") from e
     if not os.path.isfile(full):
@@ -2187,7 +2186,11 @@ def _edit_package_mount(body, instances, installed, packages):
 
 # These CAD settings replace blocks in the same file and rebuild the same URDF.
 _cad_config_lock = threading.RLock()
-
+_ros2_package_lock = threading.RLock()
+_LIVE_CAD_EDIT_PATHS = {
+    "/api/set_limits", "/api/set_physics", "/api/set_axis",
+    "/api/set_mimic", "/api/rename", "/api/set_color",
+}
 # The existing focused CAD controls edit shared settings. A covered override
 # has to be edited in the layer editor, or the shared edit could be masked
 # on rebuild (and an in-place URDF patch would disagree with the YAML).
@@ -2219,6 +2222,13 @@ _SHARED_CAD_EDITS = {
 }
 _LINK_MAP_EDITS = {"/api/set_material", "/api/set_masses", "/api/set_collision", "/api/set_color"}
 _ROOT_CAD_FRAME_KEYS = ("world_link", "world_link_name")
+
+
+def _rebuild_cad(pkg_dir, **kwargs):
+    from sw2robot.exporter.export import build
+
+    with _ros2_package_lock:
+        return build(pkg_dir, refresh_ros2=True, **kwargs)
 
 
 def _root_cad_frame_payload(graph, cfg):
@@ -4873,7 +4883,7 @@ def _run_extract(sldasm, configuration=None):
         # BEFORE the session is acquired, so whether we spawned SolidWorks or
         # were handed another job's process is decided with nobody racing us
         # -- and that is also what makes the spawned-PID record trustworthy
-        with solidworks_job_lock(progress=progress, check=_cancel_check):
+        with solidworks_job_lock(progress=progress, check=_cancel_check), _ros2_package_lock:
             sw = _acquire_sw(progress)
             try:
                 state = core.extract_and_import(
@@ -5312,7 +5322,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _subassembly_packages(self, edit=False):
         import yaml
 
-        from sw2robot.exporter.export import build
         from sw2robot.exporter.package_mounts import (
             package_instances,
             package_mount_settings,
@@ -5388,7 +5397,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     original = f.read()
                 _atomic_write(yml, new_txt.encode("utf-8"))
             try:
-                build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
             except Exception as e:
                 if changed:
                     _atomic_write(yml, original)
@@ -5399,7 +5408,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _rebuild_cad_inertial_edit(self, yml, txt, new_txt, label):
         """Commit a mass-property edit, or restore the working files on failure."""
-        from sw2robot.exporter.export import ROOT_FRAME_FILE, build
+        from sw2robot.exporter.export import ROOT_FRAME_FILE
         from sw2robot.exporter.inertia import InertialOverrideError
         from sw2robot.exporter.ros_export import _atomic_write
 
@@ -5412,7 +5421,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             originals[path] = path.read_bytes() if path.is_file() else None
         _atomic_write(yml, new_txt.encode("utf-8"))
         try:
-            build(cls.pkg_dir, config_path=yml, check_geometry=False)
+            _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
         except Exception as exc:
             for path, data in originals.items():
                 if data is None:
@@ -5495,8 +5504,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _frame_links(self, *, save=False):
         import yaml
 
-        from sw2robot.exporter.export import build
-
         with _cad_config_lock:
             try:
                 graph, yml, txt = self._variant_inputs()
@@ -5532,13 +5539,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             with open_lf(yml, "w") as f:
                 f.write(_set_top_level_block(txt, "coordinate_system_links", block))
             try:
-                build(pkg, config_path=yml, check_geometry=False)
+                _rebuild_cad(pkg, config_path=yml, check_geometry=False)
             except Exception as e:
                 with open(yml, "wb") as f:
                     f.write(original)
                 message = f"rebuild failed: {e}"
                 try:
-                    build(pkg, config_path=yml, check_geometry=False)
+                    _rebuild_cad(pkg, config_path=yml, check_geometry=False)
                 except Exception as restore_error:
                     message += f"; could not regenerate the previous export: {restore_error}"
                 return self._send_json({"error": message}, 500)
@@ -5720,8 +5727,47 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 "source_assembly": src,
                 "configuration": cfg,
                 "sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
+                "ros2_package": self._ros2_package_status(),
                 "variant": cls.default_variant,
                 "cad_source": self._cad_source_report()}
+
+    def _ros2_package_status(self):
+        from sw2robot.exporter.ros2_package_state import package_status
+
+        cls = type(self)
+        if cls.pkg_dir and cls.urdf_rel and _cad_mode(cls.pkg_dir):
+            return package_status(cls.pkg_dir, Path(cls.urdf_rel).stem)
+        return {"enabled": False, "up_to_date": False}
+
+    def _regenerate_ros2_package(self):
+        from sw2robot.exporter.ros2_package_state import regenerate_package
+
+        cls = type(self)
+        # Consume the request body, including on error, for HTTP keep-alive.
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        with _cad_config_lock, _ros2_package_lock:
+            pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
+            if not (pkg_dir and urdf_rel and _cad_mode(pkg_dir)):
+                return self._send_json({"error": "No ROS 2 export is configured"}, 409)
+            try:
+                result = regenerate_package(pkg_dir, Path(urdf_rel).stem)
+            except Exception as e:
+                return self._send_json({"error": str(e)}, 500)
+            if result is None:
+                return self._send_json({"error": "No ROS 2 export is configured"}, 409)
+            return self._send_json(self._ros2_package_status())
+
+    def _refresh_live_ros2_package(self):
+        """Refresh while the POST still holds the lock for its CAD writes."""
+        from sw2robot.exporter.ros2_package_state import regenerate_package
+
+        cls = type(self)
+        try:
+            regenerate_package(cls.pkg_dir, Path(cls.urdf_rel).stem)
+        except Exception as e:
+            # Keep the applied edit. The package status and manual retry
+            # expose a failed export separately.
+            print(f"[sw2robot.web] ROS 2 package refresh failed: {e}", file=sys.stderr)
 
     def _um_reply(self, fn, *args):
         """Run a URDF-mode edit and JSON-reply, turning a bad-input error into a
@@ -5752,7 +5798,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             read_overrides,
             validate_value,
         )
-        from sw2robot.exporter.export import build
         from sw2robot.exporter.ros_export import _atomic_write
         from sw2robot.exporter.state import GraphState
 
@@ -5809,11 +5854,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 updated = _set_top_level_block(txt, kind, section)
                 _atomic_write(yml, updated.encode("utf-8"))
                 try:
-                    build(pkg_dir, config_path=str(yml), check_geometry=False)
+                    _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                 except Exception as error:
                     _atomic_write(yml, original)
                     try:
-                        build(pkg_dir, config_path=str(yml), check_geometry=False)
+                        _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                     except Exception as restore_error:
                         print(f"[sw2robot.web] restoring CAD motion build failed: {restore_error!r}")
                     raise ValueError(f"CAD motion rebuild failed: {error}") from error
@@ -5831,7 +5876,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         import yaml
 
         from sw2robot.exporter import jointcfg
-        from sw2robot.exporter.export import build
         from sw2robot.exporter.ros_export import _atomic_write
         from sw2robot.exporter.state import GraphState
 
@@ -5915,11 +5959,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         raise ValueError("settings must be a single YAML mapping without document markers")
                     _atomic_write(path, updated.encode("utf-8"))
                     try:
-                        build(pkg, config_path=str(path), check_geometry=False)
+                        _rebuild_cad(pkg, config_path=str(path), check_geometry=False)
                     except Exception as error:
                         _atomic_write(path, original)
                         try:
-                            build(pkg, config_path=str(path), check_geometry=False)
+                            _rebuild_cad(pkg, config_path=str(path), check_geometry=False)
                         except Exception as restore_error:
                             print(f"[sw2robot.web] restoring joint settings failed: {restore_error!r}")
                         raise ValueError(f"joint settings rebuild failed: {error}") from error
@@ -5953,6 +5997,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(self._diagnostics())
             if path == "/api/info":
                 return self._send_json(self._info())
+            if path == "/api/ros2_package":
+                return self._send_json(self._ros2_package_status())
             if path == "/api/cad_source":
                 return self._send_json(self._cad_source_report(
                     (query.get("source_root") or [None])[0],
@@ -6763,11 +6809,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+        live = parsed.path in _LIVE_CAD_EDIT_PATHS
+        if live and _job["running"] and _cad_mode(type(self).pkg_dir):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            return self._send_json({"error": "an extraction is running"}, 409)
         keys = _SHARED_CAD_EDITS.get(parsed.path, set())
         if parsed.path in VARIANT_POSTS:
             keys = keys | {"variants"}
-        if keys or parsed.path in ("/api/undo", "/api/redo"):
+        if live or keys or parsed.path in ("/api/undo", "/api/redo"):
             with _cad_config_lock:
+                if live:
+                    with _ros2_package_lock:
+                        return self._do_post(parsed, shared_keys=keys)
                 return self._do_post(parsed, shared_keys=keys)
         return self._do_post(parsed)
 
@@ -6824,6 +6877,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             }, 409)
             if parsed.path == "/api/joint_config":
                 return self._joint_config(write=True)
+            if parsed.path == "/api/ros2_package":
+                return self._regenerate_ros2_package()
             if parsed.path == "/api/frame_links":
                 return self._frame_links(save=True)
             if parsed.path == "/api/cad_motion":
@@ -6900,6 +6955,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         f.write(txt)
                 print(f"[sw2robot.web] set_limits: {len(applied)} applied, "
                       f"{len(missed)} not matched")
+                if applied or changed_yaml:
+                    self._refresh_live_ros2_package()
                 return self._send_json({"applied": applied, "missed": missed})
             if parsed.path == "/api/set_physics":
                 # effort/velocity + <dynamics>/<safety_controller>/<calibration>
@@ -6939,6 +6996,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         f.write(txt)
                 print(f"[sw2robot.web] set_physics: {len(applied)} applied, "
                       f"{len(missed)} not matched")
+                if applied or changed_yaml:
+                    self._refresh_live_ros2_package()
                 return self._send_json({"applied": applied, "missed": missed})
             if parsed.path == "/api/set_axis":
                 # reverse one or more joints' + direction directly in the served
@@ -6999,6 +7058,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                           f"and the next rebuild will undo them")
                 print(f"[sw2robot.web] set_axis: {len(applied)} flipped, "
                       f"{len(missed)} not matched")
+                if applied:
+                    self._refresh_live_ros2_package()
                 return self._send_json({"applied": applied, "missed": missed,
                                         "not_saved": not_saved})
             if parsed.path == "/api/set_types":
@@ -7052,9 +7113,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                               f"joint type x{len(applied)}")
                     with open_lf(yml) as f:
                         f.write(txt)
-                    from sw2robot.exporter.export import build
                     try:
-                        build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                        _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                     except Exception as e:
                         return self._send_json(
                             {"error": f"rebuild failed: {e}"}, 500)
@@ -7123,6 +7183,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         f.write(txt)
                 print(f"[sw2robot.web] set_mimic: {len(applied)} applied, "
                       f"{len(missed)} not matched")
+                if applied or changed_yaml:
+                    self._refresh_live_ros2_package()
                 return self._send_json(
                     {"applied": [c.get("child") for c in applied],
                      "missed": [c.get("child") for c in missed]})
@@ -7191,9 +7253,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _snapshot(cls.pkg_dir, yml, f"re-detect mimic x{len(applied)}")
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -7276,9 +7337,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _snapshot(cls.pkg_dir, yml, f"re-root to {new_root}")
                 with open_lf(yml) as f:
                     f.write(txt.rstrip() + "\n\n" + sections if sections else txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -7296,7 +7356,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
                 if not pkg_dir or not urdf_rel or not _cad_mode(pkg_dir):
                     return self._send_json({"error": "open a CAD package first"}, 400)
-                from sw2robot.exporter.export import build
                 from sw2robot.exporter.ros_export import _atomic_write
                 from sw2robot.exporter.state import GraphState
 
@@ -7318,11 +7377,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     if updated != original:
                         _atomic_write(yml, updated.encode("utf-8"))
                         try:
-                            build(pkg_dir, config_path=str(yml), check_geometry=False)
+                            _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                         except Exception as e:
                             _atomic_write(yml, original.encode("utf-8"))
                             try:
-                                build(pkg_dir, config_path=str(yml), check_geometry=False)
+                                _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                             except Exception as rollback_error:
                                 return self._send_json({"error": f"rebuild failed: {e}; "
                                                         f"restoring export failed: {rollback_error}"}, 500)
@@ -7401,9 +7460,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _snapshot(cls.pkg_dir, yml, "root frame change")
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -7458,9 +7516,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     remove=names, append_if_absent=False)
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -7509,9 +7566,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _snapshot(cls.pkg_dir, yml, f"sw2urdf_config: {mode}")
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -7682,9 +7738,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt, {link} if on else set(), set() if on else {link})
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -7727,15 +7782,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                           or f"collision of {link[:30]}")
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     with open_lf(yml) as f:
                         f.write(before)
                     _hist(cls.pkg_dir)["undo"].pop()
                     try:
-                        build(cls.pkg_dir, config_path=yml,
+                        _rebuild_cad(cls.pkg_dir, config_path=yml,
                               check_geometry=False)
                     except Exception as e2:
                         print(f"[sw2robot.web] set_collision: restoring the "
@@ -7823,9 +7877,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt, {link} if on else set(), set() if on else {link})
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -7914,11 +7967,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 import contextlib
                 import io as _io
 
-                from sw2robot.exporter.export import build
                 buf = _io.StringIO()
                 try:
                     with contextlib.redirect_stdout(buf):
-                        build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                        _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     with open_lf(yml) as f:
                         f.write(before)
@@ -7933,7 +7985,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     with open_lf(yml) as f:
                         f.write(before)
                     with contextlib.redirect_stdout(_io.StringIO()):
-                        build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                        _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                     return self._send_json(
                         {"error": refusal.group(1).strip()}, 400)
                 print(f"[sw2robot.web] set_mirror_limb: {comp} on={on} "
@@ -8007,6 +8059,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open_lf(yml) as f:
                     f.write(txt)
                 print(f"[sw2robot.web] set_color: {comp} -> {norm}")
+                self._refresh_live_ros2_package()
                 return self._send_json({"link": comp, "color": norm})
             if parsed.path == "/api/set_inertial":
                 cls = type(self)
@@ -8089,12 +8142,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     if reset:
                         # reset needs the DEFAULT name back, which only the full
                         # build knows -- rare, so a rebuild is fine here
-                        from sw2robot.exporter.export import build
-                        build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                        _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                     else:
                         # the common path: rewrite the name in the URDF in place
                         # (instant) instead of a full inertia-recomputing rebuild
                         _rename_in_urdf(cls.pkg_dir, cls.urdf_rel, kind, old, new)
+                        self._refresh_live_ros2_package()
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -8181,9 +8234,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = _append_yaml_list_item(txt, "ports", item)
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -8225,9 +8277,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = _remove_yaml_list_item(txt, "ports", idx)
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -8279,9 +8330,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = _remove_yaml_block(txt, "joint_names")
                 with open_lf(yml) as f:
                     f.write(txt)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)
@@ -8315,9 +8365,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     pass
                 with open_lf(yml) as f:
                     f.write(snap)
-                from sw2robot.exporter.export import build
                 try:
-                    build(cls.pkg_dir, config_path=yml, check_geometry=False)
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
                 except Exception as e:
                     return self._send_json(
                         {"error": f"rebuild failed: {e}"}, 500)

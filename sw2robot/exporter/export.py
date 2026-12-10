@@ -917,7 +917,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
           collision_format="stl", package_revision=None, combine_link_meshes=False,
-          description_only=False, allow_incomplete_meshes=False):
+          description_only=False, allow_incomplete_meshes=False, refresh_ros2=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -975,6 +975,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "description_only": description_only,
         "allow_incomplete_meshes": allow_incomplete_meshes,
         "package_revision": package_revision,
+        "refresh_ros2": refresh_ros2,
         "ros_version": ros_version,
         "ros_pkg_name": ros_pkg_name,
         "ros_urdf_name": ros_urdf_name,
@@ -1117,9 +1118,11 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
 
     print(f"\nDONE. Package: {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
-    if desc_dir:
+    if desc_dir and ros_pkg:
         print(f"  ROS pkg: {desc_dir}  (ROS {ros_version}, package:// + "
               f".{visual_format})")
+    elif desc_dir:
+        print(f"  ROS 2 pkg refreshed: {desc_dir}")
     if isaac_dir:
         print(f"  Isaac Sim: {isaac_dir}  (relative refs, PBR .glb + .stl)")
     if mjcf_dir:
@@ -1142,12 +1145,16 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
                     package_revision=None, combine_link_meshes=False,
-                    description_only=False, allow_incomplete_meshes=False):
+                    description_only=False, allow_incomplete_meshes=False,
+                    refresh_ros2=False, variant_base=None):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
     the sidecar files build() leaves beside the package."""
     desc_dir = None
+    cfg = config if isinstance(config, dict) else {}
+    current = {"loop_closures": closures, "gazebo_sensors": gazebo_sensors,
+               "mass_only": mass_only}
     if ros_pkg:
         # a standalone package next to pkg_dir (default <robot_name>_description,
         # or --ros-pkg-name): package:// URLs + COLLADA .dae meshes
@@ -1156,23 +1163,45 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         # per-link colour overrides (joints.yaml `colors:`) repaint <visual>
         # meshes in the exported package; `materials:` sets the PBR finish of
         # glb visuals (see exporter.pbr)
-        colors = config.get("colors") if isinstance(config, dict) else None
-        materials = config.get("materials") if isinstance(config, dict) else None
-        if package_revision is None and isinstance(config, dict):
-            package_revision = config.get("package_revision")
-        desc_dir = write_ros_description_package(
-            pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
-            ros_version=ros_version, pkg_name=ros_pkg_name,
-            urdf_name=ros_urdf_name, robot_tag=ros_robot_name, colors=colors,
-            collision=collision, coacd_quality=coacd_quality,
-            merge_fixed=merge_fixed, mesh_dir=ros_mesh_dir,
-            loop_closures=closures,
-            ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
-            materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
-            mass_only=mass_only, package_revision=package_revision,
-            description_only=description_only,
-            allow_incomplete_meshes=allow_incomplete_meshes,
-            combine_link_meshes=combine_link_meshes)
+        options = {
+            "pkg_name": ros_pkg_name, "urdf_name": ros_urdf_name,
+            "robot_tag": ros_robot_name, "collision": collision,
+            "coacd_quality": coacd_quality, "merge_fixed": merge_fixed,
+            "combine_link_meshes": combine_link_meshes,
+            "description_only": description_only,
+            "allow_incomplete_meshes": allow_incomplete_meshes,
+            "mesh_dir": ros_mesh_dir, "glb_up": glb_up,
+            "ctx_fmt": (("visual", visual_format), ("collision", collision_format)),
+            "package_revision": package_revision,
+        }
+        if ros_version == 2:
+            from .ros2_package_state import write_tracked_package
+
+            desc_dir = write_tracked_package(
+                pkg_dir, stem, options, cfg, variant_base=variant_base, **current)
+        else:
+            from .ros2_package_state import forget_overwritten_package
+
+            if package_revision is None:
+                options["package_revision"] = cfg.get("package_revision")
+            desc_dir = write_ros_description_package(
+                pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
+                ros_version=ros_version, colors=cfg.get("colors"),
+                materials=cfg.get("materials"), **options, **current)
+            forget_overwritten_package(pkg_dir, stem, ros_pkg_name)
+    elif refresh_ros2:
+        from .ros2_package_state import regenerate_package
+
+        try:
+            desc_dir = regenerate_package(pkg_dir, stem, config=cfg, **current)
+        except Exception as e:
+            # The working URDF has already been rebuilt. Keep the CAD edit
+            # and leave the ROS package available for a separate retry.
+            print(f"[build] ROS 2 package refresh failed: {e}", file=sys.stderr)
+    elif variant_base:
+        from .ros2_package_state import remember_variant_build
+
+        remember_variant_build(pkg_dir, stem, cfg, current)
 
     isaac_dir = None
     if isaac:
@@ -1259,7 +1288,7 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
     closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,
-        gazebo_sensors=sensors, **package_opts)
+        gazebo_sensors=sensors, variant_base=graph.robot_name, **package_opts)
     print(f"\nDONE. Variant {name!r} of {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
     for label, path in (("ROS pkg", desc_dir), ("Isaac Sim", isaac_dir),

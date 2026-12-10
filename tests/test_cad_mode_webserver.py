@@ -115,7 +115,7 @@ def _link(root, name):
     return next(l for l in root.findall("link") if l.get("name") == name)
 
 
-def _add_free_concentric_hinge(pkg):
+def _add_free_concentric_hinge(pkg, *, ros2=False):
     import yaml
     from test_classify_geo import O, Z, coinc_planes, conc, dup
     from test_expand import _edge
@@ -136,15 +136,20 @@ def _add_free_concentric_hinge(pkg):
     cfg = yaml.safe_load(_joints_yaml(pkg))
     del cfg["joints"]
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
-    build(str(pkg), config_path=str(cfg_path))
+    build(str(pkg), config_path=str(cfg_path), ros_pkg=ros2, ros_version=2,
+          visual_format="obj", collision_format="glb", package_revision=True)
 
 
-def test_cad_motion_override_api(server):
+@pytest.mark.parametrize("ros2", [False, True])
+def test_cad_motion_override_api(server, ros2):
     import yaml
 
     base, pkg = server
     path = "/api/cad_motion"
-    _add_free_concentric_hinge(pkg)
+    _add_free_concentric_hinge(pkg, ros2=ros2)
+    ros_urdf = pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
+    if ros2:
+        assert _joint(ET.parse(ros_urdf).getroot(), REV_JOINT).get("type") == "revolute"
     urdf = _get_json(base, "/api/info")["urdf"]
     before = _get(base, urdf)
     assert _joint(ET.fromstring(before), REV_JOINT).get("type") == "revolute"
@@ -162,6 +167,29 @@ def test_cad_motion_override_api(server):
     row = next(r for r in _get_json(base, path)["lock_rotation"] if r["key"] == key)
     assert row["source"] == "override" and row["effective"] is True
     assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
+    if ros2:
+        assert _joint(ET.parse(ros_urdf).getroot(), REV_JOINT).get("type") == "fixed"
+        status_path = "/api/ros2_package"
+        current = {"enabled": True, "up_to_date": True}
+        assert _get_json(base, "/api/info")["ros2_package"] == current
+        packaged = ET.parse(ros_urdf).getroot()
+        for tag, suffix in (("visual", ".obj"), ("collision", ".glb")):
+            meshes = [m.get("filename") for m in packaged.findall(f".//{tag}/geometry/mesh")]
+            assert meshes and all(path.endswith(suffix) for path in meshes)
+        mesh = ros_urdf.parents[1] / meshes[0].removeprefix("package://fingertip_description/")
+        revision = ros_urdf.with_name("sw2robot_revision.json")
+        assert revision.is_file()
+        expected = ros_urdf.read_bytes()
+        mesh.unlink()
+        assert _get_json(base, status_path) == {"enabled": True, "up_to_date": False}
+        ros_urdf.unlink()
+        revision.unlink()
+        assert _post(base, status_path, {}) == (200, current)
+        assert ros_urdf.read_bytes() == expected
+        assert revision.is_file() and mesh.is_file()
+    else:
+        assert _get_json(base, "/api/info")["ros2_package"]["enabled"] is False
+        assert _post(base, "/api/ros2_package", {})[0] == 409
     assert _post(base, path, {**edit, "value": None})[0] == 200
     assert "lock_rotation" not in yaml.safe_load(_joints_yaml(pkg))
     assert _get(base, urdf) == before
@@ -255,6 +283,207 @@ def test_set_frame_only_exports_a_bare_frame_and_toggles_back(server):
 
 
 # --------------------------------------------------------------- set_limits
+def _build_ros2(pkg):
+    from sw2robot.exporter.export import build
+
+    build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"),
+          ros_pkg=True, ros_version=2)
+    return pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
+
+
+def test_ros2_refresh_preserves_description_only_options(server):
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+    meshes = ros_urdf.parents[1] / "meshes"
+    missing = next(meshes.glob("*.dae"))
+    missing.unlink()
+    remaining = {path: (path.stat().st_mtime_ns, path.read_bytes())
+                 for path in meshes.iterdir() if path.is_file()}
+    build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"), ros_version=2,
+          description_only=True, allow_incomplete_meshes=True)
+    assert _post(base, "/api/set_masses", {"link": TIP_LINK, "mass": 0.42})[0] == 200
+    assert float(_link(ET.parse(ros_urdf).getroot(), TIP_LINK).find("inertial/mass")
+                 .get("value")) == 0.42
+    assert not missing.exists()
+    assert remaining == {path: (path.stat().st_mtime_ns, path.read_bytes())
+                         for path in meshes.iterdir() if path.is_file()}
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+@pytest.mark.parametrize(("route", "edit"), [
+    ("set_masses", {"mass": 0.42}),
+    ("set_material", {"density": 5000}),
+    ("set_inertial", {"mass": 0.42, "com": [0.01, 0.02, 0.03]}),
+])
+def test_cad_inertial_edits_refresh_ros2_package(server, route, edit):
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+
+    def mass(root):
+        return float(_link(root, TIP_LINK).find("inertial/mass").get("value"))
+
+    original = mass(ET.parse(ros_urdf).getroot())
+    assert _post(base, f"/api/{route}", {"link": TIP_LINK, **edit})[0] == 200
+    working = mass(_served_urdf(base))
+    assert working != pytest.approx(original)
+    assert mass(ET.parse(ros_urdf).getroot()) == pytest.approx(working)
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+def test_cad_inertial_edit_survives_failed_ros2_refresh(server, monkeypatch):
+    from sw2robot.exporter import ros2_package_state
+
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+    previous_export = ros_urdf.read_bytes()
+    calls = []
+
+    def fail_write(*args, **kwargs):
+        calls.append(1)
+        raise OSError("simulated unwritable ROS output")
+
+    monkeypatch.setattr(ros2_package_state, "write_ros_description_package", fail_write)
+    assert _post(base, "/api/set_inertial", {"link": TIP_LINK, "mass": 0.42})[0] == 200
+    assert calls == [1]
+    assert float(_link(_served_urdf(base), TIP_LINK).find("inertial/mass").get("value")) == 0.42
+    assert ros_urdf.read_bytes() == previous_export
+    assert not _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+def test_ros2_refresh_keeps_combined_meshes_and_tracks_their_files(server, monkeypatch):
+    import sys
+
+    from sw2robot.exporter.build import main
+
+    base, pkg = server
+    args = ["build", str(pkg), "--config", str(pkg / "fingertip.joints.yaml"),
+            "--ros2", "--merge-fixed", "--visual-format", "obj"]
+    monkeypatch.setattr(sys, "argv", [*args, "--combine-link-meshes"])
+    main()
+    package = pkg.parent / "fingertip_description"
+    urdf = package / "urdf/fingertip_description.urdf"
+
+    def mesh_paths():
+        return {pkg.parent / mesh.get("filename").removeprefix("package://")
+                for mesh in ET.parse(urdf).findall(".//geometry/mesh")}
+
+    combined = mesh_paths()
+    assert combined and all(path.is_file() for path in combined)
+    assert all(len(link.findall("visual")) <= 1 for link in ET.parse(urdf).findall("link"))
+
+    # A real editor rebuild must use the same ROS 2 options as the initial CLI export.
+    assert _post(base, "/api/set_masses", {"link": TIP_LINK, "mass": 0.42})[0] == 200
+    assert float(_link(ET.parse(urdf).getroot(), TIP_LINK).find("inertial/mass")
+                 .get("value")) == 0.42
+    assert all(len(link.findall("visual")) <= 1 for link in ET.parse(urdf).findall("link"))
+    assert mesh_paths() == combined
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+    # Combined mesh and material files are part of the generated inventory.
+    visual = next(path for path in sorted(combined) if path.suffix == ".obj")
+    material = visual.with_suffix(".mtl")
+    assert material.is_file()
+    material.unlink()
+    assert not _get_json(base, "/api/ros2_package")["up_to_date"]
+    assert _post(base, "/api/ros2_package", {}) == (
+        200, {"enabled": True, "up_to_date": True})
+    assert material.is_file()
+    assert mesh_paths() == combined
+
+    monkeypatch.setattr(sys, "argv", [*args[:-1], "dae"])
+    main()
+    assert any(len(link.findall("visual")) > 1 for link in ET.parse(urdf).findall("link"))
+    obsolete = combined - mesh_paths()
+    assert obsolete and all(not path.exists() for path in obsolete)
+    assert not material.exists()
+
+
+@pytest.mark.parametrize(("route", "body"), [
+    ("set_limits", {"limits": [{"child": TIP_LINK, "lower": -0.1, "upper": 0.2}]}),
+    ("set_physics", {"physics": [{"child": TIP_LINK, "effort": 12}]}),
+    ("set_axis", {"joints": [REV_JOINT]}),
+    ("set_mimic", {"changes": [{"child": TIP_LINK, "master": FIXED_JOINT}]}),
+    ("rename", {"kind": "joint", "old": REV_JOINT, "new": "renamed_hinge"}),
+    ("set_color", {"link": TIP_LINK, "color": "#ff00ff"}),
+])
+def test_live_cad_edits_refresh_ros2_package(server, route, body):
+    base, pkg = server
+    if route == "set_mimic":
+        assert _post(base, "/api/set_types",
+                     {"changes": [{"child": SCREW_LINK, "type": "revolute"}]})[0] == 200
+    ros_urdf = _build_ros2(pkg)
+    before = ros_urdf.stat().st_mtime_ns
+    assert _post(base, f"/api/{route}", body)[0] == 200
+    if route == "set_limits":
+        assert float(_joint(ET.parse(ros_urdf).getroot(), REV_JOINT).find("limit")
+                     .get("lower")) == -0.1
+    assert ros_urdf.stat().st_mtime_ns != before
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+def test_reextract_refreshes_ros2_package(server, monkeypatch):
+    from sw2robot.editor.core import extract_and_import
+    from sw2robot.exporter import export
+
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+    before = ros_urdf.stat().st_mtime_ns
+    monkeypatch.setattr(export, "extract", lambda *args, **kwargs: str(pkg))
+    extract_and_import("fingertip.SLDASM")
+    assert ros_urdf.stat().st_mtime_ns != before
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+def test_ros2_status_detects_source_mesh_changes(server):
+    base, pkg = server
+    _build_ros2(pkg)
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+    mesh = next((pkg / "meshes").glob("*.3dxml"))
+    with mesh.open("ab") as stream:
+        stream.write(b"changed")
+    assert not _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+@pytest.mark.parametrize("flag", ["joint_reviewed", "mass_reviewed"])
+def test_ros2_package_stays_current_after_review_flags(server, flag):
+    import yaml
+
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+    original_mtime = ros_urdf.stat().st_mtime_ns
+    current = {"enabled": True, "up_to_date": True}
+    assert _get_json(base, "/api/ros2_package") == current
+    for reviewed in (True, False):
+        code, payload = _post(base, f"/api/set_{flag}",
+                              {"link": TIP_LINK, "reviewed": reviewed})
+        assert code == 200 and payload["reviewed"] is reviewed
+        assert (TIP_LINK in yaml.safe_load(_joints_yaml(pkg)).get(flag, [])) is reviewed
+        assert ros_urdf.stat().st_mtime_ns == original_mtime
+        assert _get_json(base, "/api/ros2_package") == current
+
+    # An export setting still invalidates the snapshot even though the working
+    # URDF and package have not been rebuilt.
+    config = yaml.safe_load(_joints_yaml(pkg))
+    config["colors"] = {TIP_LINK: "#112233"}
+    (pkg / "fingertip.joints.yaml").write_text(
+        yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    assert not _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+def test_live_cad_edit_during_extract_is_rejected(server, monkeypatch):
+    from sw2robot.editor import webserver
+
+    base, pkg = server
+    config = _joints_yaml(pkg)
+    monkeypatch.setitem(webserver._job, "running", True)
+    code, _ = _post(base, "/api/set_limits",
+                    {"limits": [{"child": TIP_LINK, "lower": -0.1, "upper": 0.2}]})
+    assert code == 409
+    assert _joints_yaml(pkg) == config
+
+
 def test_set_limits_reflected_without_rebuild(server):
     base, pkg = server
     # capture the link inertia before, to confirm the edit did NOT recompute it

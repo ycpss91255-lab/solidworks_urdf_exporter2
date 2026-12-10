@@ -15,6 +15,7 @@ import {
 import { loadRobot, resetPose, resetView } from './load.js';
 import { applyMimic, cancelMimic, enterMimicMode } from './mimic.js';
 import { refreshHistory } from './root-frame.js';
+import { refreshRos2Package } from './ros2-package.js';
 import {
   mimicState, packageState, selectionState, viewState,
 } from './state.js';
@@ -36,6 +37,7 @@ if (bulkMatSel) {
 }
 
 async function bulkSetColor(hex) {       // colour every selected link (no rebuild)
+  const info = packageState.currentInfo;
   const links = [...boxSelected];
   if (!links.length) { return; }
   for (const n of links) {
@@ -53,9 +55,11 @@ async function bulkSetColor(hex) {       // colour every selected link (no rebui
   pushRecentColor(hex);
   for (const n of boxSelected) { _tintLink(n, 'sel'); }   // keep the box tint
   log(t('bulk.colorOk', { n: links.length, hex }), 'ok');
+  if (packageState.currentInfo === info) { await refreshRos2Package(info); }
 }
 
 async function bulkResetColor() {        // clear the colour override on selection
+  const info = packageState.currentInfo;
   const links = [...boxSelected];
   if (!links.length) { return; }
   for (const n of links) {
@@ -69,6 +73,7 @@ async function bulkResetColor() {        // clear the colour override on selecti
   }
   for (const n of boxSelected) { _tintLink(n, 'sel'); }
   log(t('bulk.colorReset', { n: links.length }), 'ok');
+  if (packageState.currentInfo === info) { await refreshRos2Package(info); }
 }
 
 async function bulkSetDensity(d) {       // set material density on all (rebuilds)
