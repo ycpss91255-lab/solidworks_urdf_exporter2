@@ -111,6 +111,7 @@ jobs:
           # The collision fitting tests also run in environments where this API is optional.
           python -c 'from skrobot.utils import fit_primitive_to_mesh, primitive_params_to_origin'
           pytest -q tests/test_urdf_parser_contract.py tests/test_golden_cad_pipeline.py \
+            tests/test_inertia_mesh_units.py \
             tests/test_collision_fit_batch.py tests/test_primitive_collision.py tests/test_autoinit.py \
             tests/test_merge_fixed.py tests/test_mjcf_export.py tests/test_sim_check.py \
             tests/test_ros_export.py tests/test_variant_build.py
