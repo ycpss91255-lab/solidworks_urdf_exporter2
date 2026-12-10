@@ -2598,7 +2598,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             if base is None:
                 continue                   # external ref -- leave as-is
             if src is None:
-                errors.append(f"no source mesh for '{base}'")
+                if existing_package is None:
+                    errors.append(f"no source mesh for '{base}'")
+                else:
+                    layout_issues.append({"filename": meshes[0].get("filename"),
+                                          "reason": "missing source"})
                 continue
             res = _fit_primitive_cached(base, src)
             if res is None:

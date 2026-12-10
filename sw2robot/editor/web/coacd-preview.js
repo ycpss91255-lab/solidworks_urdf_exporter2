@@ -342,7 +342,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       if (issue.severity === 'error') { log(`  ${issue.message}`, 'err'); }
     }
     if (r0.error) { throw new Error(r0.error); }
-    setProgressStop(() => {
+    setProgressStop(() => {                     // stop -> cooperative cancel
       log(t('export.cancelling'), 'wrn');
       fetch('/api/export/zip/cancel').catch(() => { /* ignore */ });
     });
