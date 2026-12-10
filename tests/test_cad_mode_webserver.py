@@ -357,7 +357,8 @@ def test_ros2_package_stays_current_after_review_flags(server, flag):
     # URDF and package have not been rebuilt.
     config = yaml.safe_load(_joints_yaml(pkg))
     config["colors"] = {TIP_LINK: "#112233"}
-    (pkg / "fingertip.joints.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    (pkg / "fingertip.joints.yaml").write_text(
+        yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     assert not _get_json(base, "/api/ros2_package")["up_to_date"]
 
 
