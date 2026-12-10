@@ -242,4 +242,17 @@ def test_edit_comments_only_override_keeps_text(server):  # noqa: F811
     assert data["override_yaml"] == text
 
 
+def test_edit_keeps_inactive_layer_aliases_to_shared_settings(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, None)
+    shared = "colors: &shared_colors {fingertip_back_1: '#ff0000'}\n"
+    inactive = "  Open:\n    # inherited color\n    colors: *shared_colors\n"
+    path.write_text(path.read_text(encoding="utf-8") + "\n" + shared + "configurations:\n"
+                    + inactive + "  Closed:\n    root_link_name: stale_base\n", encoding="utf-8")
+    assert _post(base, ENDPOINT, {
+        "configuration": "Closed", "scope": "override", "yaml": "root_link_name: edited_base",
+    })[0] == 200
+    assert inactive in path.read_text(encoding="utf-8")
+
+
 
