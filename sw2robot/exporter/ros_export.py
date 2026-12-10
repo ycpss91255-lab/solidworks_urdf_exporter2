@@ -3246,6 +3246,8 @@ class RosPackageLayoutError(ValueError):
 
 
 def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=False):
+    from .export_log import check_export_log_package
+
     working = Path(pkg_dir).resolve()
     ignored = colcon_ignore or (working / "COLCON_IGNORE").exists()
     destination = Path(dest_dir).resolve() if dest_dir is not None else None
@@ -3260,6 +3262,8 @@ def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=Fa
             "before enabling COLCON_IGNORE.")
     if output is not None and working.is_relative_to(output):
         raise RosPackageLayoutError("the description package would overwrite the working folder")
+    if output is not None:
+        check_export_log_package(output)
 
 
 def _has_nested_ros_description(working):
@@ -3425,6 +3429,9 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
         else ros_pkg_name(robot_name + "_isaac", None)
     if not pkg_name:
         pkg = pkg[:-len("_description")]           # <robot>_isaac, not ..._description
+    from .export_log import check_export_log_package
+
+    check_export_log_package(Path(dest_dir, pkg))
     urdf_stem = ros_urdf_stem(pkg, urdf_name)
     files = build_ros_description(pkg_dir, robot_name, ros_version=1,
                                   pkg_name=pkg, urdf_name=urdf_name,

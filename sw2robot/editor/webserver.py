@@ -11,6 +11,10 @@ Routes
     /api/list             packages under --root: [{"name", "path"}, ...]
     /api/open?path=P      switch the served package (package dir, a dir with
                           urdf/*.urdf, or a .urdf file path) -> /api/info JSON
+    /api/export/zip/start?log=1
+                          start an export with a transient progress log.
+                          Read /api/progress.result.log_download when done
+                          and GET that URL once within five minutes.
     /pkg/<rel>            files from the CURRENT package dir
     /pkg/<rel>.3dxml?glb=1  the mesh converted to GLB (three.js cannot read
                           3DXML), cached next to the source as <rel>.3dxml.glb
@@ -31,6 +35,7 @@ import math
 import os
 import posixpath
 import re
+import secrets
 import socket
 import socketserver
 import sys
@@ -853,7 +858,7 @@ exec ros2 launch "$PKG" display.launch.py
 """
 
 
-def _warn_dropped_geometry_on_export(pkg_dir):
+def _warn_dropped_geometry_on_export(pkg_dir, diagnostic=None):
     """Print the dropped-geometry warning for the package about to be exported.
 
     Best-effort by design -- it is advisory, and an export must never fail
@@ -894,18 +899,23 @@ def _warn_dropped_geometry_on_export(pkg_dir):
             skip_components=dropped_geometry_exempt(
                 model, raw, config_exclude(config)))
         if dropped:
+            if diagnostic:
+                diagnostic("Geometry missing from export: " + ", ".join(dropped))
             print("      -> add the parent sub-assembly to the joint config's "
                   "`expand:` list to bring these parts into the exported "
                   "package.")
     except Exception as e:
-        print(f"      (dropped-geometry check skipped on export: {e!r})")
+        message = f"Dropped-geometry check skipped on export: {e!r}"
+        print(f"      ({message})")
+        if diagnostic:
+            diagnostic(message)
 
 
 def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
                      colors=None, collision="copy", coacd_quality="balanced",
                      floating_base=True, armature=0.0, actuator_kp=50.0,
                      progress=None, urdf_text=None, mass_only=None,
-                     loop_closures=None):
+                     loop_closures=None, diagnostic=None):
     """ZIP a MuJoCo package (MJCF + STL assets).
 
     Returns ``(pkg, bytes)`` like :func:`_export_zip`, so the same start /
@@ -920,7 +930,7 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
 
     from sw2robot.exporter.mjcf_export import build_mjcf_package
 
-    _warn_dropped_geometry_on_export(pkg_dir)
+    _warn_dropped_geometry_on_export(pkg_dir, diagnostic)
 
     stages = {"urdf": 0, "mjcf": 1, "extras": 2}
 
@@ -956,7 +966,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 loop_closures=None, gazebo_sensors=None, combine_link_meshes=False,
                 ros_pkg_dir=None, colcon_ignore=False,
                 root_axis=None, occurrence_links=None, description_only=False,
-                allow_incomplete_meshes=False):
+                allow_incomplete_meshes=False, diagnostic=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -987,7 +997,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     # way out: shipping a package with parts silently missing is the failure it
     # exists to catch, and this is the last moment to say so.
     if not description_only:
-        _warn_dropped_geometry_on_export(pkg_dir)
+        _warn_dropped_geometry_on_export(pkg_dir, diagnostic)
 
     import io as _io
     import zipfile
@@ -1105,7 +1115,14 @@ def _export_stages(params):
     return (_MJCF_EXPORT_STAGES if params.get("target") == "mujoco"
             else _EXPORT_STAGES)
 _export_out = {"data": None, "fname": None}
+_export_log = {}
+_EXPORT_LOG_SECONDS = 300
 _export_lock = threading.Lock()
+
+
+def _discard_export_log(token):
+    with _export_lock:
+        _export_log.pop(token, None)
 # cooperative cancel for the async export (checked between links/meshes; CoACD
 # is not interruptible mid-link, so a cancel lands at the next boundary)
 _export_cancel = threading.Event()
@@ -1247,7 +1264,7 @@ def _export_fname(robot_name, pkg, params):
 
 
 def _export_target(pkg_dir, robot_name, colors, params, progress=None,
-                   should_cancel=None):
+                   should_cancel=None, diagnostic=None):
     """Run whichever export ``params['target']`` names; return ``(pkg, bytes)``.
 
     Keeps the target choice in one place, so the sync endpoint, the async job
@@ -1264,9 +1281,9 @@ def _export_target(pkg_dir, robot_name, colors, params, progress=None,
         # no should_cancel: the MuJoCo builder is a single call, with nothing to
         # interrupt between -- claiming otherwise would just ignore the request
         return _export_mjcf_zip(pkg_dir, robot_name, colors=colors,
-                                progress=progress, **params)
+                                progress=progress, diagnostic=diagnostic, **params)
     return _export_zip(pkg_dir, robot_name, colors=colors, progress=progress,
-                       should_cancel=should_cancel, **params)
+                       should_cancel=should_cancel, diagnostic=diagnostic, **params)
 
 
 class _VariantExportError(ValueError):
@@ -1346,21 +1363,46 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     return variant_robot, out
 
 
-def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
+def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
     """Background ZIP export; stashes the bytes for /api/export/zip/download.
     ``gen`` is this job's progress generation: cancelling abandons in-flight
     CoACD parts, so their late progress reports must not touch a newer job."""
     from sw2robot.exporter.ros_export import ExportCancelled, MeshPreflightError
     _stage_map = {"collision": "collision", "meshes": "convert meshes",
                   "mjcf": "build MJCF", "zip": "package + zip"}
+    started = time.monotonic()
+    lines = [f"Export started: {robot_name} ({', '.join(_export_stages(params))})"]
+    if capture_log:
+        lines.extend(f"Hidden component omitted: {name}"
+                     for name in params.get("dropped_hidden_components", []))
+    last_stage = None
+
+    def finish(message, *, result=None, **status):
+        if capture_log:
+            lines.append(message)
+            token = secrets.token_urlsafe()
+            with _export_lock:
+                _export_log[token] = ("\n".join(lines) + "\n").encode("utf-8")
+            expiry = threading.Timer(_EXPORT_LOG_SECONDS, _discard_export_log, args=(token,))
+            expiry.daemon = True
+            expiry.start()
+            result = {**(result or {}), "log_download": f"/api/export/log?token={token}",
+                      "log_expires_at": time.time() + _EXPORT_LOG_SECONDS}
+        _prog_finish(result=result, **status)
 
     def _bp(stage, done, total, detail=""):
+        nonlocal last_stage
         if _prog_gen() != gen:      # a newer job owns the panel; drop stale ticks
             return
         # title = the (i18n) stage name (renderProgress maps it), count in the
         # sub line; keep the bar animated (indeterminate) until the first item
         # of a stage completes, so a slow first CoACD part never looks frozen
         name = _stage_map.get(stage, stage)
+        if capture_log and (name != last_stage or detail or done == total):
+            elapsed = time.monotonic() - started
+            count = f" {done}/{total}" if total else ""
+            lines.append(f"+{elapsed:.2f}s {name}{count} {detail}".rstrip())
+            last_stage = name
         _prog_stage(name, frac=((done / total) if (total and done) else None))
         _prog_update(sub=(f"{done}/{total}" if total else (detail or "")))
     try:
@@ -1371,26 +1413,30 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         with _um_materialized(pkg_dir, urdf_rel):
             pkg, data = _export_target(pkg_dir, robot_name, colors, params,
                                        progress=_bp,
-                                       should_cancel=_export_cancel.is_set)
+                                       should_cancel=_export_cancel.is_set,
+                                       diagnostic=lines.append if capture_log else None)
         fname = _export_fname(robot_name, pkg, params)
+        result = {"ready": True, "fname": fname,
+                  "download": "/api/export/zip/download",
+                  "dropped_hidden_components": params.get("dropped_hidden_components", [])}
         with _export_lock:
             _export_out.update(data=data, fname=fname)
-        _prog_finish(result={"ready": True, "fname": fname,
-                             "download": "/api/export/zip/download",
-                             "dropped_hidden_components": params.get(
-                                 "dropped_hidden_components", [])})
+        finish(f"Export complete: {fname} ({len(data)} bytes)", result=result)
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
     except ExportCancelled:
-        _prog_finish(cancelled=True)
+        finish("Export cancelled", cancelled=True)
         print("[sw2robot.web] export CANCELLED by user")
     except MeshPreflightError as e:
-        _prog_finish(result={"mesh_issues": e.issues, "can_continue": e.can_continue})
+        if capture_log:
+            lines.extend(f"{issue['reason']}: {issue['filename']}" for issue in e.issues)
+        finish(str(e), result={"mesh_issues": e.issues, "can_continue": e.can_continue})
     except ValueError as e:
-        _prog_finish(error=str(e))
+        finish(str(e), error=str(e))
     except Exception as e:
         import traceback
         traceback.print_exc()
-        _prog_finish(error=f"{type(e).__name__}: {e}")
+        message = f"{type(e).__name__}: {e}"
+        finish(message, error=message)
 
 
 # --- joint/link rename overlay (joints.yaml link_names / joint_names) --------
@@ -6534,11 +6580,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _export_cancel.clear()
                 with _export_lock:
                     _export_out.update(data=None, fname=None)
+                    _export_log.clear()
                 try:
                     threading.Thread(
                         target=_run_export,
                         args=(cls.pkg_dir, robot_name, cls.urdf_rel,
-                              params, gen),
+                              params, gen, query.get("log") == ["1"]),
                         daemon=True).start()
                 except Exception as e:
                     # the worker never ran, so it can't release the guard --
@@ -6556,6 +6603,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if running:
                     _export_cancel.set()
                 return self._send_json({"cancelling": running})
+            if path == "/api/export/log":
+                token = query.get("token", [""])[0]
+                with _export_lock:
+                    data = _export_log.pop(token, None)
+                if data is None:
+                    return self._send_json({"error": "no export log to download"}, 404)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="export.log"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return None
             if path == "/api/export/zip/download":
                 with _export_lock:
                     data, fname = _export_out["data"], _export_out["fname"]
