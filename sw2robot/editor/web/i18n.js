@@ -3,6 +3,20 @@
   // name -- those are real on-disk identifiers (they carry the SolidWorks
   // paths) and are resolved server-side; we only translate UI chrome. --------
   const I18N = {
+    'jointConfig.title': { en: 'Joint configuration', ja: '関節コンフィギュレーション' },
+    'jointConfig.inheritance': { en: 'Mapping keys inherit shared values. Lists and scalar values replace shared settings.',
+      ja: 'マッピングはキーごとに共有設定を継承します。リストとスカラー値は共有設定を置き換えます。' },
+    'jointConfig.edit': { en: 'Edit settings for', ja: '編集する設定' },
+    'jointConfig.shared': { en: 'Shared defaults', ja: '共有の既定値' },
+    'jointConfig.override': { en: 'Active configuration override', ja: '現在のコンフィギュレーションの上書き' },
+    'jointConfig.effective': { en: 'Effective settings', ja: '適用される設定' },
+    'jointConfig.recovery': { en: 'Reassign settings from a missing configuration', ja: '見つからないコンフィギュレーションの設定を再割り当て' },
+    'jointConfig.from': { en: 'From', ja: '移動元' },
+    'jointConfig.to': { en: 'To', ja: '移動先' },
+    'jointConfig.move': { en: 'Reassign', ja: '再割り当て' },
+    'jointConfig.save': { en: 'Save settings', ja: '設定を保存' },
+    'jointConfig.close': { en: 'Close', ja: '閉じる' },
+    'jointConfig.saved': { en: 'Settings saved.', ja: '設定を保存しました。' },
     'cadMotion.title': { en: 'CAD motion', ja: 'CAD の動作' },
     'cadMotion.solving': { en: 'Solve as', ja: 'サブアセンブリの解決方法' },
     'cadMotion.lock_rotation': { en: 'Lock rotation', ja: '回転をロック' },
@@ -1125,6 +1139,19 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
       ja: 'リンクごとに表示用メッシュを1つに統合します。衝突形状が「ビジュアルメッシュ」の場合は、衝突用メッシュも1つに統合します。ROS 1／ROS 2パッケージに適用されます。' },
     't.expros2': { en: 'portable ROS 2 (ament_cmake) package (<name>_description): package:// URLs, meshes in the chosen format, plus launch/display.launch.py + rviz config (run: ros2 launch <name>_description display.launch.py)',
                   ja: 'ポータブルな ROS 2 (ament_cmake) パッケージ (<name>_description): package:// URL、選択した形式のメッシュ、launch/display.launch.py + rviz 設定付き（実行: ros2 launch <name>_description display.launch.py）' },
+    'ui.expdescriptiononly': { en: 'ROS description only', ja: 'ROS 記述のみ' },
+    't.expdescriptiononly': {
+      en: 'Check meshes in the sibling ROS package and download a ZIP of description and configuration files.',
+      ja: '同じ親フォルダーの ROS パッケージのメッシュを確認し、記述と設定の ZIP をダウンロードします。'
+    },
+    'export.meshPreflight': {
+      en: 'Mesh preflight found these problems. Continue with the description-only export?',
+      ja: 'メッシュの事前確認で問題が見つかりました。記述のみのエクスポートを続行しますか？'
+    },
+    'export.meshLayoutUnavailable': {
+      en: 'Restore the source meshes or run a full export.',
+      ja: '元のメッシュを復元するか、完全なエクスポートを実行してください。'
+    },
     'ui.expros2': { en: '⬇ ROS2 package', ja: '⬇ ROS2 パッケージ' },
     't.expmjcf': { en: "MuJoCo package (<name>_mjcf): an MJCF model + binary-STL assets. Fixed links are always merged; each joint gets the viscous damping its own effort/velocity limits imply, each foot a contact sphere sized from its own contact patch, the base an IMU site + gyro/velocimeter/accelerometer/subtree-angular-momentum sensors, and the model a 'home' keyframe standing on the floor. The collision selector applies; the mesh format / ROS version / mesh dir do not.",
                    ja: 'MuJoCo パッケージ (<name>_mjcf): MJCF モデル + バイナリ STL アセット。fixed リンクは常に統合され、各関節には effort/velocity から導いた粘性ダンピング、各足には接地面から寸法を決めた接触球、ベースには IMU site と gyro/velocimeter/accelerometer/subtree角運動量センサ、そして床に立つ home キーフレームが付きます。衝突形状の選択は反映されますが、メッシュ形式 / ROS バージョン / メッシュディレクトリは対象外です。' },

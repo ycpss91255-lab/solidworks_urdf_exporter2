@@ -889,7 +889,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
-          collision_format="stl", package_revision=None, combine_link_meshes=False):
+          collision_format="stl", package_revision=None, combine_link_meshes=False,
+          description_only=False, allow_incomplete_meshes=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -903,7 +904,21 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 
-    config = jointcfg.load(config_path) if config_path else None
+    tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
+    config = None
+    if config_path is None and os.path.isfile(tmpl):
+        saved = jointcfg.load(tmpl)
+        if isinstance(saved, dict) and "configurations" in saved:
+            config_path = tmpl
+            config = saved
+    if config_path:
+        shared, sections = jointcfg.configuration_layers(
+            config if config is not None else jointcfg.load(config_path)
+        )
+        for name in jointcfg.configuration_orphans(sections, graph):
+            print(f"      WARN: joint settings for missing SolidWorks configuration {name!r}; "
+                  "reassign the section in the editor or joints.yaml")
+        config = jointcfg.merge_settings(shared, sections.get(graph.configuration, {}))
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):
@@ -925,7 +940,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         print(f"[build] root link {urdf_kwargs['world_link_name']!r} at the "
               f"coordinate system {urdf_kwargs['world_frame_ref']!r}")
     package_opts = {
-        "ros_pkg": ros_pkg,
+        "ros_pkg": ros_pkg or description_only,
+        "description_only": description_only,
+        "allow_incomplete_meshes": allow_incomplete_meshes,
         "package_revision": package_revision,
         "ros_version": ros_version,
         "ros_pkg_name": ros_pkg_name,
@@ -1014,7 +1031,6 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         except Exception as _e:
             print(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
-    tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not config_path:
         jointcfg.write_template(model, tmpl)
     elif not os.path.exists(tmpl) or not os.path.samefile(config_path, tmpl):
@@ -1094,7 +1110,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
-                    package_revision=None, combine_link_meshes=False):
+                    package_revision=None, combine_link_meshes=False,
+                    description_only=False, allow_incomplete_meshes=False):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -1122,6 +1139,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
             mass_only=mass_only, package_revision=package_revision,
+            description_only=description_only,
+            allow_incomplete_meshes=allow_incomplete_meshes,
             combine_link_meshes=combine_link_meshes)
 
     isaac_dir = None
