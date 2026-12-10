@@ -6197,11 +6197,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 cfg = _package_joint_settings(yml, cls.pkg_dir) if os.path.exists(yml) else {}
                 meta = _root_frame_metadata(cls.pkg_dir, cls.urdf_rel)
                 editable = meta.get("editable", True)
-                rpy, xyz, z0 = _read_root_pose(cfg) if editable else ([0] * 3, [0] * 3, 0)
-                xyz = [xyz[0], xyz[1], xyz[2] + z0]
+                if editable:
+                    rpy, xyz, z0 = _read_root_pose(cfg)
+                    xyz[2] += z0
+                else:
+                    pose = meta.get("locked_pose", {})
+                    rpy, xyz = pose.get("rpy"), pose.get("xyz")
                 return self._send_json({"rpy": rpy, "xyz": xyz,
                                         "base": cfg.get("base"),
                                         "mapping": meta.get("mapping"),
+                                        "mapping_details": meta.get("mapping_details"),
                                         "editable": editable,
                                         "up_axis": meta.get("up_axis", str(cfg.get("up_axis") or "y").lower())})
             if path == "/api/mirror_attach_suggest":

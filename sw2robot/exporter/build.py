@@ -8,6 +8,7 @@ import argparse
 
 from .export import _add_ros_layout_args, _add_ros_mesh_format_args, build
 from .export_log import add_export_log_arg, export_transcript
+from .package_mounts import PackageJointConfigError
 from .ros_export import MeshPreflightError, RosPackageLayoutError
 
 
@@ -107,7 +108,7 @@ def main():
                   ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore,
                   description_only=args.description_only,
                   allow_incomplete_meshes=args.allow_incomplete_meshes)
-        except (MeshPreflightError, RosPackageLayoutError) as e:
+        except (MeshPreflightError, PackageJointConfigError, RosPackageLayoutError) as e:
             ap.exit(1, f"{e}\n")
 
 
