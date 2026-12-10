@@ -904,7 +904,21 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 
-    config = jointcfg.load(config_path) if config_path else None
+    tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
+    config = None
+    if config_path is None and os.path.isfile(tmpl):
+        saved = jointcfg.load(tmpl)
+        if isinstance(saved, dict) and "configurations" in saved:
+            config_path = tmpl
+            config = saved
+    if config_path:
+        shared, sections = jointcfg.configuration_layers(
+            config if config is not None else jointcfg.load(config_path)
+        )
+        for name in jointcfg.configuration_orphans(sections, graph):
+            print(f"      WARN: joint settings for missing SolidWorks configuration {name!r}; "
+                  "reassign the section in the editor or joints.yaml")
+        config = jointcfg.merge_settings(shared, sections.get(graph.configuration, {}))
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):
@@ -1017,7 +1031,6 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         except Exception as _e:
             print(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
-    tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not config_path:
         jointcfg.write_template(model, tmpl)
     elif not os.path.exists(tmpl) or not os.path.samefile(config_path, tmpl):
