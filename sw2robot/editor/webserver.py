@@ -6166,6 +6166,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path in _LIVE_CAD_EDIT_PATHS:
+            if _job["running"] and _cad_mode(type(self).pkg_dir):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                return self._send_json({"error": "an extraction is running"}, 409)
             with _cad_config_lock, _ros2_package_lock:
                 return self._handle_post(parsed)
         return self._handle_post(parsed)

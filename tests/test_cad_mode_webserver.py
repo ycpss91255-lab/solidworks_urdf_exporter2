@@ -330,6 +330,18 @@ def test_ros2_status_detects_source_mesh_changes(server):
     assert not _get_json(base, "/api/ros2_package")["up_to_date"]
 
 
+def test_live_cad_edit_during_extract_is_rejected(server, monkeypatch):
+    from sw2robot.editor import webserver
+
+    base, pkg = server
+    config = _joints_yaml(pkg)
+    monkeypatch.setitem(webserver._job, "running", True)
+    code, _ = _post(base, "/api/set_limits",
+                    {"limits": [{"child": TIP_LINK, "lower": -0.1, "upper": 0.2}]})
+    assert code == 409
+    assert _joints_yaml(pkg) == config
+
+
 def test_set_limits_reflected_without_rebuild(server):
     base, pkg = server
     # capture the link inertia before, to confirm the edit did NOT recompute it
