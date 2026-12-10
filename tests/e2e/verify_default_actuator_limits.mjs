@@ -40,6 +40,13 @@ try {
   assert.equal(physics.damping, 0.5);
   assert.equal(physics.effort ?? null, null, 'Apply must preserve placeholder effort');
   assert.equal(physics.velocity ?? null, null, 'Apply must preserve placeholder velocity');
+  const savedPhysics = await page.evaluate(async () => {
+    const { effective } = await fetch('/api/joint_config').then(response => response.json());
+    return effective.joints.find(entry => entry.child === 'fingertip_back_1');
+  });
+  assert.equal(savedPhysics.dynamics.damping, 0.5);
+  assert.equal(savedPhysics.effort, undefined);
+  assert.equal(savedPhysics.velocity, undefined);
   const urdf = await page.evaluate(async () => {
     const info = await fetch('/api/info').then(response => response.json());
     return fetch(info.urdf, { cache: 'no-store' }).then(response => response.text());

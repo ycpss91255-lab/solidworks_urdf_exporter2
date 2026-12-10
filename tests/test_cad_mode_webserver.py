@@ -874,6 +874,15 @@ def test_continuous_limit_edit_clears_actuator_diagnostics_without_rebuild(
     assert _get_json(base, "/api/info")["default_actuator_limits"] == []
 
 
+def test_continuous_limit_edit_omits_placeholder_only_limit(server):
+    base, _ = server
+    status, result = _post(base, "/api/set_limits", {
+        "limits": [{"child": TIP_LINK, "lower": 0, "upper": 0, "continuous": True}],
+    })
+    assert status == 200 and result["applied"] == [TIP_LINK], result
+    assert _joint(_served_urdf(base), REV_JOINT).find("limit") is None
+
+
 def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monkeypatch):
     from sw2robot.editor import webserver
     from sw2robot.exporter import check
