@@ -10,6 +10,7 @@ through the merge queue.  For that to work the workflow must:
 * run no macOS job: the fork does not require (or run) macOS CI (see #40).
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -137,6 +138,34 @@ def test_pull_request_activities_and_no_push_trigger(wf):
         "opened", "synchronize", "reopened", "ready_for_review",
     }
     assert "push" not in triggers
+
+
+def test_reported_focused_editor_checks_run_in_ci(wf):
+    commands = {
+        r"sh tests/e2e/verify_fixture\.sh \S+ \d+": {
+            "verify_mesh_material.mjs",
+            "verify_multi_box.mjs",
+            "verify_obj_materials.mjs",
+            "verify_type_optimistic.mjs",
+        },
+        "node --test": {"wait-for-editor.test.mjs"},
+        "sh": {"verify_cad_frames.sh"},
+    }
+    runs = "\n".join(
+        step.get("run", "")
+        for job in ("e2e", "e2e-focused", "e2e-urdf")
+        for step in wf["jobs"][job]["steps"]
+    )
+    missing = sorted(
+        script
+        for command, scripts in commands.items()
+        for script in scripts
+        if not re.search(
+            rf"(?m)^\s*(?:E2E_PORT=\d+ )?{command}\s+(?:tests/e2e/)?{re.escape(script)}\b",
+            runs,
+        )
+    )
+    assert not missing, f"Missing focused editor checks: {', '.join(missing)}"
 
 
 @pytest.mark.parametrize("event,draft,expected", [
