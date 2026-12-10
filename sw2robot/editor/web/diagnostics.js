@@ -1,5 +1,6 @@
 import { axesOn, axisGlyphs } from './axis-markers.js';
 import { boxSelected, selectLinksInBox } from './box-select.js';
+import { translateCadSource } from './cad-source.js';
 import { reRoot } from './camera-reroot.js';
 import {
   _rec, refreshCompMeta, startScreenRecording, stopScreenRecording,
@@ -135,6 +136,7 @@ document.getElementById('record').addEventListener('click', async e => {
 // data-i18n static chrome is handled by applyStaticI18n in the loader script.
 window.onLangChange = () => {
   translateFrameLinkPicker();
+  translateCadSource();
   renderCadRoot();
   refreshHistory();              // undo/redo titles
   renderSwStatus();             // SolidWorks status line

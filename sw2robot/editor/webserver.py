@@ -99,6 +99,7 @@ _PRELOAD_MODULES = (
     "sw2robot.editor.package_uri",
     "sw2robot.editor.update",
     "sw2robot.exporter.cad_motion",
+    "sw2robot.exporter.cad_source",
     "sw2robot.exporter.collision",
     "sw2robot.exporter.collision_fit",
     "sw2robot.exporter.export",
@@ -1246,6 +1247,9 @@ def _export_target(pkg_dir, robot_name, colors, params, progress=None,
     Keeps the target choice in one place, so the sync endpoint, the async job
     and the filename all agree on it.
     """
+    from sw2robot.exporter.cad_source import warn_before_build
+
+    warn_before_build(pkg_dir, robot_name)
     params = dict(params)
     target = params.pop("target", "ros")
     params.pop("variant", None)
@@ -5649,6 +5653,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return None
         return full
 
+    def _cad_source_report(self, source_root=None, last=False):
+        from sw2robot.exporter import cad_source
+
+        cls = type(self)
+        if not cls.urdf_rel:
+            return {"status": "no_manifest", "changes": [], "mounts": {}}
+        if source_root is not None:
+            return cad_source.check_package(cls.pkg_dir, cls.robot_name, source_root=source_root)
+        if last:
+            report = cad_source.last_operation_report(cls.pkg_dir)
+            if report is not None:
+                return report
+        return cad_source.operation_report(cls.pkg_dir, cls.robot_name)
+
     def _diagnostics(self):
         from sw2robot.exporter.export import read_hidden_export_diagnostics
 
@@ -5674,7 +5692,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 "configuration": cfg,
                 "sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
                 "ros2_package": self._ros2_package_status(),
-                "variant": cls.default_variant}
+                "variant": cls.default_variant,
+                "cad_source": self._cad_source_report()}
 
     def _ros2_package_status(self):
         from sw2robot.exporter.ros2_package_state import package_status
@@ -5944,6 +5963,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(self._info())
             if path == "/api/ros2_package":
                 return self._send_json(self._ros2_package_status())
+            if path == "/api/cad_source":
+                return self._send_json(self._cad_source_report(
+                    (query.get("source_root") or [None])[0],
+                    last=query.get("last") == ["1"]))
             if path == "/api/joint_config":
                 return self._joint_config()
             if path == "/api/cad_motion":

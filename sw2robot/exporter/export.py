@@ -129,6 +129,30 @@ def _stamp_headers(pkg_dir, _say):
 
 
 # ---------------------------------------------------------------- extract
+def _save_cad_manifest(sw, pkg_dir, source_path, doc, configuration, loaded=()):
+    from pathlib import Path
+
+    from sw2robot import __version__
+
+    from .cad_source import make_manifest, save_manifest
+
+    if configuration is None:
+        manager = safe_prop(as_iface(doc, "IModelDoc2"), "ConfigurationManager")
+        configuration = safe_prop(safe_prop(manager, "ActiveConfiguration"), "Name")
+    references = []
+    snapshots = {}
+    top = safe_call(doc, "GetPathName")
+    if top:
+        snapshots[Path(source_path).resolve()] = top
+    for actual, config in sorted(loaded, key=lambda item: (item[0], item[1] or "")):
+        original = sw.source_original(actual)
+        references.append((original, config))
+        snapshots[Path(original).resolve()] = actual
+    save_manifest(pkg_dir, make_manifest(
+        pkg_dir, source_path, configuration, references,
+        safe_call(sw.app, "RevisionNumber"), __version__, snapshots=snapshots))
+
+
 def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
     """Extraction body for a single ``.SLDPRT``: one link, no joints.
 
@@ -159,6 +183,7 @@ def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
         sw2urdf_config_xml=sw2urdf_config_xml)
     graph.sw2urdf_pid_names = resolve_sw2urdf_pids(doc, sw2urdf_config_xml)
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
+    _save_cad_manifest(sw, pkg_dir, part_path, doc, None)
     sw.close_doc(doc)
     return pkg_dir
 
@@ -308,12 +333,13 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     frames_out = part_coordinate_systems if scan_part_frames else None
     axes_out = part_reference_axes if scan_part_frames else None
     part_sw2urdf_out = part_sw2urdf_config_xml if scan_part_frames else None
+    cad_sources = set()
     comps, adjacency, ground = extract_graph(
         doc, robot_name, assembly_path, progress=_part,
         part_coordinate_systems_out=frames_out,
         part_frames_scanned=part_frames_scanned,
         part_reference_axes_out=axes_out,
-        part_sw2urdf_out=part_sw2urdf_out)
+        part_sw2urdf_out=part_sw2urdf_out, cad_sources=cad_sources)
     (coordinate_systems,
      reference_axes,
      sw2urdf_marker,
@@ -342,7 +368,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     deep_colors = {}
     deep_solving = {}
     deep_worlds, hidden = capture_deep_worlds(
-        doc, colors_out=deep_colors, solving_out=deep_solving)
+        doc, colors_out=deep_colors, solving_out=deep_solving, cad_sources=cad_sources)
 
     _say("reading sub-assembly internals ...")
     subassembly_coordinate_systems = {}
@@ -357,7 +383,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         reference_axes_out=subassembly_reference_axes,
         part_reference_axes_out=axes_out,
         part_sw2urdf_out=part_sw2urdf_out,
-        sw2urdf_out=subassembly_sw2urdf)
+        sw2urdf_out=subassembly_sw2urdf, cad_sources=cad_sources)
 
     # A SolidWorks mirror copy inherits geometry but not per-body materials or
     # an Override Mass Properties value, so its weight silently falls back to
@@ -440,6 +466,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                            configuration=used_cfg, configurations=cfgs)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
+    _save_cad_manifest(sw, pkg_dir, assembly_path, doc, used_cfg, cad_sources)
     _part_frames_cache_save(pkg_dir, part_coordinate_systems,
                             part_frames_scanned, part_reference_axes,
                             part_sw2urdf_config_xml)
@@ -919,6 +946,10 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
             print(f"      WARN: joint settings for missing SolidWorks configuration {name!r}; "
                   "reassign the section in the editor or joints.yaml")
         config = jointcfg.merge_settings(shared, sections.get(graph.configuration, {}))
+
+    from .cad_source import warn_before_build
+
+    warn_before_build(pkg_dir, robot_name, config)
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):
