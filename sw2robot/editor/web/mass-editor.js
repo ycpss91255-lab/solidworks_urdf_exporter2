@@ -135,7 +135,7 @@ function inertialEditor(meta) {
   const current = meta.current_inertial;
   const input = (key, value, fallback, label) =>
     `<input class="rn-input mass-num" name="${key}" type="number" step="any" `
-    + `aria-label="${label}" placeholder="${fallback ?? ''}" value="${value ?? ''}">`;
+    + `aria-label="${label}" placeholder="${value == null ? fallback ?? '' : ''}" value="${value ?? ''}">`;
   const vector = (key, axes) => axes.map((axis, i) =>
     input(`${key}${i}`, active[key]?.[i], current[key]?.[i], axis)).join('');
   return '<details class="mass-inertial">'
@@ -145,7 +145,7 @@ function inertialEditor(meta) {
     + `<label>${t('li.editMass')}${input('mass', active.mass, current.mass, 'kg')}</label>`
     + `<div>${t('li.editCom')}<div class="inertial-values">${vector('com', ['x', 'y', 'z'])}</div></div>`
     + `<div>RPY (rad)<div class="inertial-values">${vector('rpy', ['roll', 'pitch', 'yaw'])}</div></div>`
-    + '<div>${t('li.editInertia')}<div class="inertial-values">'
+    + `<div>${t('li.editInertia')}<div class="inertial-values">`
     + tensorKeys.map(key => `<label>${key}${input(key, active[key], current[key], key)}</label>`).join('')
     + '</div></div>'
     + `<button type="submit">${t('li.inertialApply')}</button>`
@@ -257,13 +257,15 @@ function _renderMassList(data) {
       e.preventDefault();
       const field = key => form.elements.namedItem(key);
       const scalar = key => field(key).value === '' ? null : field(key).valueAsNumber;
-      const vector = key => {
-        const inputs = [0, 1, 2].map(i => field(`${key}${i}`));
-        return inputs.some(input => input.value !== '')
-          ? inputs.map(input => input.value === '' ? Number(input.placeholder) : input.valueAsNumber)
-          : null;
-      };
-      const body = { link: ln, mass: scalar('mass'), com: vector('com'), rpy: vector('rpy') };
+      const com = [0, 1, 2].map(i => scalar(`com${i}`));
+      const rpy = [0, 1, 2].map(i => scalar(`rpy${i}`));
+      const empty = values => values.every(value => value === null);
+      if ([com, rpy].some(values => !empty(values) && values.includes(null))) {
+        log(t('mass.inertialVector'), 'err');
+        return;
+      }
+      const body = { link: ln, mass: scalar('mass'),
+        com: empty(com) ? null : com, rpy: empty(rpy) ? null : rpy };
       for (const key of tensorKeys) { body[key] = scalar(key); }
       await apply(post('/api/set_inertial', body), { rebuild: true });
     });

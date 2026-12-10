@@ -44,8 +44,10 @@ Omitted fields retain the computed values. The mass panel displays stored
 overrides and the current exported values. In CAD mode, POST the same fields
 with a displayed ``link`` name to ``/api/set_inertial``. Omitted fields keep their
 stored settings, null removes a field override, and ``clear: true`` removes all
-overrides for that link. The resulting tensor must be positive definite and
-its principal moments must satisfy the triangle inequality.
+overrides for that link. Selecting a target mass or density in the editor releases an
+explicit inertial mass. Generated mirror links can have their own overrides.
+The resulting tensor must be positive definite and its principal moments must
+satisfy the triangle inequality.
 
 An authored base coordinate system supplies the root position and rotation
 as drawn. With no authored base frame, the root uses the assembly axes at the

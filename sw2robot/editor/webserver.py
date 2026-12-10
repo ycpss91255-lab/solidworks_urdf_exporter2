@@ -1597,15 +1597,16 @@ def _default_mass_links(pkg_dir, urdf_rel):
     masses = cfg.get("masses") if isinstance(cfg.get("masses"), dict) else {}
     reviewed = set(cfg.get("mass_reviewed") or [])
     inertial = cfg.get("inertial")
-    inertial = inertial if isinstance(inertial, dict) else {}
+    canonical = _cad_inertial_aliases(gs)
+    inertial = {canonical.get(k, k): v for k, v in inertial.items()} if isinstance(inertial, dict) else {}
 
     def _resolved(c):
         # override / acknowledgement keys may be the link name OR the SW name
+        fields = inertial.get(c.link_name)
+        if isinstance(fields, dict) and "mass" in fields:
+            return True
         for k in (c.link_name, c.name):
-            fields = inertial.get(k)
-            if k in densities or k in masses or k in reviewed or (
-                isinstance(fields, dict) and "mass" in fields
-            ):
+            if k in densities or k in masses or k in reviewed:
                 return True
         if getattr(c, "mass_inherited_from", None):
             return True
@@ -1994,6 +1995,48 @@ def _urdf_child_joint_types(pkg_dir, urdf_rel):
         if child is not None and child.get("link"):
             out[child.get("link")] = j.get("type")
     return out
+
+
+def _cad_inertial_aliases(graph):
+    from sw2robot.exporter.model import legacy_link_aliases
+
+    aliases = {c.name: c.link_name for c in graph.components}
+    aliases.update({c.link_name: c.link_name for c in graph.components})
+    aliases.update({name: c.link_name for name, c in legacy_link_aliases(graph.components).items()})
+    return aliases
+
+
+def _replace_cad_inertial_block(txt, config, overrides):
+    import yaml
+
+    block = yaml.safe_dump({"inertial": overrides}, sort_keys=False,
+                           allow_unicode=True) if overrides else None
+    new_txt = _set_top_level_block(txt, "inertial", block)
+    expected = {key: value for key, value in config.items() if key != "inertial"}
+    if overrides:
+        expected["inertial"] = overrides
+    if _yaml_config(new_txt) != expected:
+        raise ValueError("could not update the inertial block in joints.yaml")
+    return new_txt
+
+
+def _release_cad_inertial_mass(txt, pkg_dir, link):
+    """Selecting a different mass source releases the explicit inertial mass."""
+    config = _yaml_config(txt)
+    overrides = config.get("inertial")
+    if not overrides:
+        return txt
+
+    from sw2robot.exporter.state import GraphState
+
+    graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    aliases = _cad_inertial_aliases(graph)
+    for key in list(overrides):
+        if aliases.get(key, key) == link:
+            overrides[key].pop("mass", None)
+            if not overrides[key]:
+                del overrides[key]
+    return _replace_cad_inertial_block(txt, config, overrides)
 
 
 def _cad_inertial_link_keys(pkg_dir, urdf_rel, txt):
@@ -5079,8 +5122,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return None
 
     def _set_cad_inertial(self, body):
-        import yaml
-
         from sw2robot.exporter.inertia import (
             INERTIA_KEYS,
             normalize_inertial_override,
@@ -5099,17 +5140,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 overrides = dict(config.get("inertial") or {})
                 link_keys = _cad_inertial_link_keys(cls.pkg_dir, cls.urdf_rel, txt)
                 key = link_keys.get(link, link)
-                component = next((c for c in graph.components
-                                  if key in (c.link_name, c.name)), None)
-                aliases = {component.link_name, component.name} if component else {key}
+                canonical = _cad_inertial_aliases(graph)
+                key = canonical.get(key, key)
+                known = link in link_keys or key in canonical
                 clear = body.get("clear", False)
                 if not isinstance(clear, bool):
                     raise ValueError("clear must be a boolean")
                 active = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
-                generated = _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
-                if (link not in active or not (link in link_keys or component or link in generated)) and not (
-                    clear and aliases.intersection(overrides)
-                ):
+                if not known:
+                    known = link in _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
+                stored = {}
+                for alias in list(overrides):
+                    if canonical.get(alias, alias) == key:
+                        stored = overrides.pop(alias)
+                if (link not in active or not known) and not (clear and stored):
                     raise ValueError("choose an editable CAD link with an inertial")
                 fields = {k: v for k, v in body.items() if k not in ("link", "clear")}
                 if "inertia" in fields:
@@ -5123,10 +5167,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     raise ValueError("provide inertial fields or clear: true")
                 if fields.keys() - {"mass", "com", "rpy", *INERTIA_KEYS}:
                     raise ValueError("unknown inertial override field")
-                stored = {}
-                for alias in list(overrides):
-                    if alias in aliases:
-                        stored.update(overrides.pop(alias))
                 if clear:
                     stored = {}
                 else:
@@ -5137,15 +5177,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             stored[name] = value
                     stored = normalize_inertial_override(stored)
                 if stored:
-                    overrides[component.link_name if component else key] = stored
-                block = yaml.safe_dump({"inertial": overrides}, sort_keys=False,
-                                       allow_unicode=True) if overrides else None
-                new_txt = _set_top_level_block(txt, "inertial", block)
-                expected = {k: v for k, v in config.items() if k != "inertial"}
-                if overrides:
-                    expected["inertial"] = overrides
-                if _yaml_config(new_txt) != expected:
-                    raise ValueError("could not update the inertial block in joints.yaml")
+                    overrides[key] = stored
+                new_txt = _replace_cad_inertial_block(txt, config, overrides)
             except (TypeError, ValueError, OSError) as exc:
                 return self._send_json({"error": str(exc)}, 400)
 
@@ -5610,7 +5643,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # target-mass resolution) + which links still need review
                 current_inertials = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
                 urdf_masses = {link: row["mass"] for link, row in current_inertials.items()}
-                inertial_overrides = _yaml_config(yml_txt).get("inertial") or {}
+                canonical = _cad_inertial_aliases(gs)
+                inertial_overrides = {
+                    canonical.get(key, key): value
+                    for key, value in (_yaml_config(yml_txt).get("inertial") or {}).items()
+                }
                 mesh_bytes, mesh_missing = _urdf_link_mesh_bytes(
                     cls.pkg_dir, cls.urdf_rel)
                 joint_types = _urdf_child_joint_types(cls.pkg_dir, cls.urdf_rel)
@@ -5649,8 +5686,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "sw_mass": c.sw_mass if c else None,
                         "current_mass": cur,
                         "current_inertial": current_inertials.get(dl),
-                        "inertial": inertial_overrides.get(
-                            key, inertial_overrides.get(c.name) if c else None),
+                        "inertial": inertial_overrides.get(canonical.get(key, key)),
                         "inertial_editable": dl in current_inertials and bool(
                             dl in inertial_keys or c or dl in mirror_sources),
                         "mass": mass_overrides.get(c.link_name) if c else None,
@@ -6957,6 +6993,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     new_txt = _set_number_override(txt, "densities", link, density)
                     if density:
                         new_txt = _set_number_override(new_txt, "masses", link, None)
+                        new_txt = _release_cad_inertial_mass(new_txt, cls.pkg_dir, link)
                     error = self._rebuild_cad_inertial_edit(yml, txt, new_txt, f"material of {link[:30]}")
                     if error:
                         status, message = error
@@ -7001,6 +7038,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     new_txt = _set_number_override(txt, "masses", link, mass)
                     if mass is not None:
                         new_txt = _set_number_override(new_txt, "densities", link, None)
+                        new_txt = _release_cad_inertial_mass(new_txt, cls.pkg_dir, link)
                     error = self._rebuild_cad_inertial_edit(yml, txt, new_txt, f"mass of {link[:30]}")
                     if error:
                         status, message = error

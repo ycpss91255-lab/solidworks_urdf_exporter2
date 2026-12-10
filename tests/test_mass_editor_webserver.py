@@ -312,6 +312,13 @@ def test_cad_inertial_override_round_trip(server):
     assert _get_json(base, "/api/components")["links"]["guess"]["default_mass"]
     assert _yaml(pkg)["inertial"]["guess"] == {k: v for k, v in override.items() if k != "mass"}
 
+    assert _post(base, "/api/set_inertial", {"link": "guess", "mass": 3.5})[0] == 200
+    code, response = _post(base, "/api/set_masses", {"link": "guess", "mass": 0.25})
+    assert code == 200, response
+    assert "mass" not in _yaml(pkg)["inertial"]["guess"]
+    assert _link_mass(base, "guess") == 0.25
+    assert _post(base, "/api/set_masses", {"link": "guess", "mass": None})[0] == 200
+
     code, response = _post(base, "/api/set_inertial", {"link": "guess", "clear": True})
     assert code == 200, response
     assert "guess" not in _yaml(pkg).get("inertial", {})

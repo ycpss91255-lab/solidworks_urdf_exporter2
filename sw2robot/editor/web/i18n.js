@@ -336,6 +336,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'mass.inertial': { en: 'Inertial properties', ja: '慣性特性' },
     'mass.inertialReset': { en: 'Clear overrides', ja: '上書きを解除' },
     'mass.inertialCad': { en: 'CAD', ja: 'CAD' },
+    'mass.inertialVector': { en: 'Fill all three values or clear all three.',
+      ja: '3 つすべて入力するか、すべて空欄にしてください。' },
     'mass.inertialHelp': { en: 'Blank fields use the computed CAD values shown in grey.',
       ja: '空欄には灰色で表示された CAD の計算値を使用します。' },
     'mass.thMass': { en: 'mass', ja: '質量' },
