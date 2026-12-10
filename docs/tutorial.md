@@ -371,6 +371,58 @@ bash -c 'for H in localhost:8090 $(ip route show default 2>/dev/null | cut -d" "
 RViz2 opens already framed on the robot. Dragging a slider moves its joint.
 Measured on WSL 2 with ROS 2 Jazzy, the build took 3.4 s.
 
+
+### Keep the working folder and ROS 2 description together
+
+Keep both folders under one asset directory. Store the editable graph, joint
+settings and source meshes in the working folder. Build and install the
+description package with colcon.
+
+```text
+ros_ws/src/fingertip_asset/
+  fingertip/                  # graph.json, fingertip.joints.yaml, source meshes
+    COLCON_IGNORE
+  fingertip_description/      # package.xml, urdf/, meshes/, launch/
+```
+
+For an existing working folder, run the following from the repository root
+with the workspace paths adjusted for your machine.
+
+```bash
+uv run python -m sw2robot.exporter.build ros_ws/src/fingertip_asset/fingertip \
+    --config ros_ws/src/fingertip_asset/fingertip/fingertip.joints.yaml \
+    --ros2 --ros-pkg-dir ros_ws/src/fingertip_asset --colcon-ignore
+colcon list --base-paths ros_ws/src/fingertip_asset
+```
+
+The full CAD `export` command takes the same options. The destination is the
+**parent** of the generated package. The default CLI destination is beside the
+working folder. `COLCON_IGNORE` is opt-in. It leaves the working folder's
+manifest available for direct use and keeps colcon's discovery limited to the
+description package. With the marker requested or already present, choose a
+description package destination outside the working folder. Move any ROS 2
+description package already written inside the working folder before enabling
+the marker.
+
+In the editor, enter the **ROS 2 destination** on the server (an absolute path,
+or `..` for the working folder's parent), select **Write COLCON_IGNORE in the
+working folder**, and export the ROS 2 package. You still receive the ZIP.
+The editor remembers the destination in the working folder, using a relative
+path when both folders are on the same drive. After editing,
+export ROS 2 again to regenerate the description there. For a CLI rebuild, run
+`build --ros2` with the same joint config and any custom package name, URDF
+name or mesh options used in the original export.
+Clear the destination and export to return to ZIP-only behavior in the editor.
+Select **ROS description only** in the editor (or use `build --ros2
+--description-only`) to reuse meshes at the selected destination. Run a full
+ROS 2 export there first so the meshes are present.
+The marker stays in place until you remove it from the working folder.
+The checkbox starts unchecked each time you open the package. The marker only
+affects colcon discovery. Parent exports can still mount the separate
+description package through `packages:` or expand the original CAD sub-assembly.
+For exports that write files on the server, open the editor using `localhost`,
+the server's hostname, or its IP address.
+
 ## Where to go next
 
 - [Make it walk in MuJoCo](walk.md): export this robot to MuJoCo and

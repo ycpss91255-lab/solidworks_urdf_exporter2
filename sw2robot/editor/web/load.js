@@ -281,6 +281,8 @@ function renderHiddenExportDiagnostics(info) {
 export function loadRobot(info, { drop = false, keepPose = false,
                            followCamera = false, previewOnly = false,
                            restoreAngles = null } = {}) {
+  const resetExportLayout = !keepPose && !previewOnly
+    && (drop || info !== packageState.currentInfo);
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
   // fresh package -> drop the old actions/camera so they can't replay onto it
   if (!keepPose) { _resetSessionLogs(); }
@@ -330,7 +332,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   syncClearMeshButton();
   if (!previewOnly) { refreshRos2Package(packageState.currentInfo); }
   if (!previewOnly && !keepPose) syncJointConfigButton(drop ? null : info);
-  refreshExportName();          // export field placeholder follows the open pkg
+  refreshExportName({ resetLayout: resetExportLayout });
   // cover the reload gap with a display-only clone of the current robot
   // (same world pose -> the swap is pixel-invisible); geometry/materials
   // are shared so this costs milliseconds

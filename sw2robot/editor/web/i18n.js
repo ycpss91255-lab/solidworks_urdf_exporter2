@@ -1153,6 +1153,9 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'ui.expmeshdir': { en: 'mesh dir', ja: 'メッシュ' },
     't.expmeshdir': { en: "package-relative directory the meshes go in, and that the URDF's package:// refs point at (default 'meshes'). Set it to match a robot whose mesh layout differs, e.g. 'urdf/mesh'. A '/' makes subdirectories.",
                       ja: 'メッシュを置くパッケージ相対ディレクトリ。URDF の package:// 参照もここを指します（既定: meshes）。メッシュ配置がロボットによって異なる場合に設定（例: urdf/mesh）。/ でサブディレクトリ。' },
+    'ui.exprospkgdir': { en: 'ROS 2 destination', ja: 'ROS 2 保存先' },
+    't.exprospkgdir': { en: 'ZIP download only', ja: 'ZIP ダウンロードのみ' },
+    'ui.expcolconignore': { en: 'Write COLCON_IGNORE in the working folder', ja: '作業フォルダーに COLCON_IGNORE を作成' },
     'ui.expvariant': { en: 'robot', ja: 'ロボット' },
     't.expvariant': { en: "export the normal robot, or one of the joint config's build variants (CAD sub-assemblies as single links)",
                       ja: '通常のロボット、またはjoint configのbuild variant（CADサブアセンブリを1リンクにしたもの）をexportします' },
@@ -1173,8 +1176,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
                   ja: 'ポータブルな ROS 2 (ament_cmake) パッケージ (<name>_description): package:// URL、選択した形式のメッシュ、launch/display.launch.py + rviz 設定付き（実行: ros2 launch <name>_description display.launch.py）' },
     'ui.expdescriptiononly': { en: 'ROS description only', ja: 'ROS 記述のみ' },
     't.expdescriptiononly': {
-      en: 'Check meshes in the sibling ROS package and download a ZIP of description and configuration files.',
-      ja: '同じ親フォルダーの ROS パッケージのメッシュを確認し、記述と設定の ZIP をダウンロードします。'
+      en: 'Reuse meshes in the destination ROS package and export description and configuration files.',
+      ja: '出力先の ROS パッケージにあるメッシュを再利用し、記述と設定ファイルをエクスポートします。'
     },
     'export.meshPreflight': {
       en: 'Mesh preflight found these problems. Continue with the description-only export?',
