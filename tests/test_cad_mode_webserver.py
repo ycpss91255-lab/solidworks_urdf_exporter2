@@ -11,6 +11,7 @@ committed fingertip example (which HAS a graph.json, so it is a CAD package).
 import json
 import shutil
 import threading
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -114,7 +115,7 @@ def _link(root, name):
     return next(l for l in root.findall("link") if l.get("name") == name)
 
 
-def test_cad_motion_override_api(server):
+def _add_free_concentric_hinge(pkg):
     import yaml
     from test_classify_geo import O, Z, coinc_planes, conc, dup
     from test_expand import _edge
@@ -122,8 +123,6 @@ def test_cad_motion_override_api(server):
     from sw2robot.exporter.export import build
     from sw2robot.exporter.state import GraphState
 
-    base, pkg = server
-    path = "/api/cad_motion"
     # Give the fingertip hinge a synthetic concentric mate in the disposable
     # package so the HTTP round trip also exercises actual motion inference.
     graph_path = pkg / "graph.json"
@@ -138,6 +137,14 @@ def test_cad_motion_override_api(server):
     del cfg["joints"]
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
     build(str(pkg), config_path=str(cfg_path))
+
+
+def test_cad_motion_override_api(server):
+    import yaml
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    _add_free_concentric_hinge(pkg)
     urdf = _get_json(base, "/api/info")["urdf"]
     before = _get(base, urdf)
     assert _joint(ET.fromstring(before), REV_JOINT).get("type") == "revolute"
@@ -403,3 +410,85 @@ def test_joint_drives_are_read_from_the_urdf(tmp_path):
         '</joint></robot>', encoding="utf-8")
     assert _joint_drives_from_urdf(str(tmp_path), "r.urdf") == {
         "b": {"drive": "motor", "why": "turned by a motor (XL430_1)"}}
+
+
+def test_hidden_component_export_diagnostics(server, capsys):
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    name = "screwlock_male_hard_jointbase_v4-1"
+    graph_path = pkg / "graph.json"
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph["hidden"] = [name]
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+
+    urdf = build(str(pkg))
+    assert SCREW_LINK not in {link.get("name") for link in ET.parse(urdf).findall("link")}
+    expected = [{"name": name, "subassembly_path": ""}]
+    assert _get_json(base, "/api/info").get("dropped_hidden_components") == expected
+    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": expected}
+    assert f"Hidden component omitted from export: {name}" in capsys.readouterr().out
+
+    start = _get_json(base, "/api/export/zip/start?ack=1&ros=2&meshes=stl")
+    assert start.get("started") is True
+    deadline = time.monotonic() + 30
+    progress = _get_json(base, "/api/progress")
+    while not progress.get("done") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        progress = _get_json(base, "/api/progress")
+    assert progress.get("done") and not progress.get("error"), progress
+    assert progress["result"]["dropped_hidden_components"] == expected
+
+    graph["hidden"] = []
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+    build(str(pkg))
+    assert _get_json(base, "/api/diagnostics") == {"dropped_hidden_components": []}
+
+
+def test_cad_motion_top_level_rigid(server):
+    import yaml
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    before = _served_urdf(base)
+    assert any(j.get("type") != "fixed" for j in before.findall("joint"))
+    assert any(not row["cad"] for row in _get_json(base, path)["lock_rotation"])
+    edit = {"kind": "solving", "key": ""}
+    code, row = _post(base, path, {**edit, "value": "rigid"})
+    assert code == 200, row
+    assert row["effective"] == "rigid"
+    assert yaml.safe_load(_joints_yaml(pkg))["solving"][""] == "rigid"
+    joints = _served_urdf(base).findall("joint")
+    assert joints and {j.get("type") for j in joints} == {"fixed"}
+    assert _post(base, path, {**edit, "value": None})[0] == 200
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "revolute"
+
+
+def test_cad_motion_bulk_lock_rebuilds_once(server, monkeypatch):
+    import yaml
+
+    from sw2robot.exporter import export
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    _add_free_concentric_hinge(pkg)
+    rows = _get_json(base, path)["lock_rotation"]
+    assert len(rows) > 1
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "revolute"
+    build = export.build
+    rebuilt = []
+
+    def record_build(*args, **kwargs):
+        rebuilt.append(yaml.safe_load(_joints_yaml(pkg))["lock_rotation"])
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(export, "build", record_build)
+    edit = {"action": "lock_all_concentric"}
+    code, result = _post(base, path, edit)
+    assert code == 200, result
+    assert rebuilt == [{row["key"]: True for row in rows}]
+    assert all(row["effective"] is True and row["source"] == "override"
+               for row in result["lock_rotation"])
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
+    assert _post(base, path, edit)[0] == 200
+    assert len(rebuilt) == 1

@@ -338,6 +338,10 @@
       <input id="replayfile" type="file" accept=".json,application/json"
              style="display:none">
     </div>
+    <details id="hidden-export-diagnostics" open hidden>
+      <summary data-i18n="diagnostics.hiddenExport">Hidden components omitted from export</summary>
+      <ul></ul>
+    </details>
     <div id="autorow">
       <button id="autolimits" style="width:100%" data-i18n="ui.autolimits"
               data-i18n-title="t.autolimits"
@@ -603,6 +607,12 @@ colour-coded) on top of the visual meshes.">
                title="Lump fixed-joint child links (with geometry) into their parents in the exported URDF -- one rigid link per moving body. Mesh-less coordinate frames are kept. Applies to the ROS1/ROS2 packages.">
           <input id="mergefixed" type="checkbox">
           <span data-i18n="ui.mergefixed">merge fixed links</span>
+        </label>
+        <label style="display:flex;gap:4px;align-items:center;color:#8a93a3;cursor:pointer"
+               data-i18n-title="t.combinelinkmeshes"
+               title="Bake one visual mesh per link and one collision mesh in Mesh copy mode. Applies to ROS 1 and ROS 2 packages.">
+          <input id="combinelinkmeshes" type="checkbox">
+          <span data-i18n="ui.combinelinkmeshes">one mesh per link</span>
         </label>
       </div>
       <div style="display:flex;gap:6px;align-items:center;margin-bottom:4px;flex-wrap:wrap">

@@ -35,8 +35,14 @@ from skrobot.utils.inertia import (
 from sw2robot._text_io import open_lf
 
 from .collision import collision_xml_lines
-from .geometry import fmt_urdf_num, fmt_urdf_vec, matrix_to_xyz_rpy
-from .inertia import link_inertial, scale_to_density, solidworks_solid_volume
+from .geometry import fmt_urdf_num, fmt_urdf_vec, matrix_to_xyz_rpy, rpy2homogeneous
+from .inertia import (
+    INERTIA_KEYS,
+    InertialOverrideError,
+    link_inertial,
+    scale_to_density,
+    solidworks_solid_volume,
+)
 from .model import (
     _up_axis_matrix,
     canonical_link_overrides,
@@ -100,8 +106,8 @@ def _provenance_comment(comp, method):
     return f'    <!-- sw2robot {" ".join(fields)} -->'
 
 
-def _inertial_xml(comp, mesh_dir, density):
-    """Compute and format a link's ``<inertial>``.
+def _computed_inertial(comp, mesh_dir, density):
+    """Compute the baseline link inertial.
 
     Source priority:
 
@@ -124,11 +130,7 @@ def _inertial_xml(comp, mesh_dir, density):
 
     Finally, if the link carries a per-link target mass (``comp.mass_target``,
     the ``masses:`` override), whatever inertial the above produced is rescaled
-    to that exact weight (mass + tensor scale together, com unchanged).
-
-    Returns ``(xml_lines, method, problems)`` so the caller can report which
-    source / approximation each link used and flag any physically invalid
-    inertial (``problems`` is a list of sanity-check failures, empty if OK)."""
+    to that exact weight (mass + tensor scale together, com unchanged)."""
     info = None
     # 0. an authored inertial: link-frame values to emit unchanged
     override = getattr(comp, "inertial_override", None)
@@ -178,20 +180,41 @@ def _inertial_xml(comp, mesh_dir, density):
     mass_target = getattr(comp, "mass_target", None)
     if mass_target:
         info = rescale_inertial_to_mass(info, mass_target)
-    ixx, ixy, ixz, iyy, iyz, izz = info["inertia"]
+    return info
+
+
+def _inertial_xml(comp, mesh_dir, density):
+    cad = getattr(comp, "cad_inertial", None) or {}
+    reframe = getattr(comp, "cad_inertial_reframe", None)
+    source, transform = reframe if reframe else (comp, None)
+    info = _computed_inertial(source, mesh_dir, density)
+    mass = cad.get("mass", info["mass"])
+    com = cad.get("com", info["com"])
+    rpy = cad.get("rpy", (0, 0, 0))
+    tensor = tuple(cad.get(key, value) for key, value in zip(INERTIA_KEYS, info["inertia"]))
+    if transform is not None:
+        pose = rpy2homogeneous(*rpy)
+        pose[:3, 3] = com
+        com, rpy = matrix_to_xyz_rpy(transform @ pose)
+    problems = validate_inertia(mass, tensor)
+    if cad and problems:
+        raise InertialOverrideError(f"{comp.link_name}: " + "; ".join(problems))
     # 6 significant digits is plenty for a value we computed; an AUTHORED one
     # is copied, not derived, so print enough digits to round-trip it.
     g = ".12g" if info["method"] == "sw2urdf" else ".6g"
     lines = [
         "    <inertial>",
-        f'      <origin xyz="{fmt_urdf_vec(info["com"])}" rpy="0 0 0"/>',
-        f'      <mass value="{info["mass"]:{g}}"/>',
-        f'      <inertia ixx="{ixx:{g}}" ixy="{ixy:{g}}" ixz="{ixz:{g}}" '
-        f'iyy="{iyy:{g}}" iyz="{iyz:{g}}" izz="{izz:{g}}"/>',
+        f'      <origin xyz="{fmt_urdf_vec(com)}" rpy="{fmt_urdf_vec(rpy)}"/>',
+        f'      <mass value="{mass:{".16g" if "mass" in cad else g}}"/>',
+        '      <inertia ' + " ".join(
+            f'{key}="{value:{".16g" if key in cad else g}}"'
+            for key, value in zip(INERTIA_KEYS, tensor)) + '/>',
         "    </inertial>",
     ]
-    problems = validate_inertia(info["mass"], info["inertia"])
-    return lines, info["method"], problems
+    method = info["method"]
+    if cad:
+        method = "override" if cad.keys() >= {"mass", *INERTIA_KEYS} else f"{method}->inertial"
+    return lines, method, problems
 
 
 def _report_inertia(methods):
@@ -203,9 +226,9 @@ def _report_inertia(methods):
     ``hull``/``bbox``/``placeholder`` are approximations."""
     if not methods:
         return
-    _EXACT = ("solidworks", "solidworks_volume", "sw2urdf", "mesh")
-    exact = {k: v for k, v in methods.items() if k in _EXACT}
-    approx = {k: v for k, v in methods.items() if k not in _EXACT}
+    _EXACT = ("solidworks", "solidworks_volume", "sw2urdf", "mesh", "override")
+    exact = {k: v for k, v in methods.items() if k.removesuffix("->inertial") in _EXACT}
+    approx = {k: v for k, v in methods.items() if k not in exact}
     msg = "      inertia: " + (", ".join(f"{v} from {k}"
                                          for k, v in sorted(exact.items()))
                                or "0 exact")
@@ -591,13 +614,29 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
     return renamed
 
 
+def root_axis_path(urdf_path):
+    """Locate the CAD root-frame metadata consumed during ROS 2 packaging."""
+    path = Path(urdf_path)
+    if path.parent.name == "urdf":
+        return path.parent.parent / ".root-axis" / f"{path.stem}.json"
+    return path.with_name(f".{path.name}.root-axis.json")
+
+
 def write_urdf(model, urdf_path, **kwargs):
-    """Write :func:`render_urdf`'s URDF to ``urdf_path``; return the set of
-    emitted mass-only link names (see :func:`render_urdf`)."""
+    """Write the URDF and its root-frame metadata, and return mass-only link names."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
+    emitted = kwargs.get("emitted_names")
+    if emitted is None:
+        kwargs["emitted_names"] = emitted = {}
     text, mass_only_links = render_urdf(model, urdf_path, copy_renamed_meshes=True, **kwargs)
     with open_lf(urdf_path) as f:
         f.write(text)
+    root_axis = (getattr(model, "up_axis", "y"), emitted["links"][model.base_link])
+    axis_path = root_axis_path(urdf_path)
+    axis_path.parent.mkdir(parents=True, exist_ok=True)
+    with open_lf(axis_path) as f:
+        json.dump(root_axis, f)
+        f.write("\n")
     return mass_only_links
 
 

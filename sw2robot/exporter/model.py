@@ -29,8 +29,13 @@ from skrobot.coordinates.math import (
     rpy2homogeneous,
 )
 
+from .cad_motion import TOP_LEVEL, apply_locks, locks_by_instance, read_overrides
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
-from .inertia import solidworks_solid_volume
+from .inertia import (
+    InertialOverrideError,
+    normalize_inertial_override,
+    solidworks_solid_volume,
+)
 from .state import (
     ComponentState,
     CoordinateSystemState,
@@ -902,6 +907,9 @@ class Component:
     # Set by `sw2urdf_config: sw2urdf_compat` from the add-in's own payload so
     # migrated URDF keeps SW2URDF's physics instead of a mesh estimate.
     inertial_override: dict | None = None
+    # Partial joints.yaml settings in the final working link frame.
+    cad_inertial: dict | None = None
+    cad_inertial_reframe: tuple | None = None
     # standard hardware (screw/bolt/nut/washer/pin): weld it FIXED to whatever it
     # fastens and never let it be a tree parent -- see is_fastener_part
     is_fastener: bool = False
@@ -1025,6 +1033,7 @@ class RobotModel:
     # CAD reference lines expressed in the owning URDF link frame.
     reference_axes: list = field(default_factory=list)
     authored_root_frame_name: str | None = None
+    dropped_hidden: list[str] = field(default_factory=list)
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
@@ -5108,7 +5117,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
 
 def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
                root_z_offset=0.0, root_xyz=None, closures_out=None,
-               anchor_frames=None, anchors_out=None, up_axis="y"):
+               anchor_frames=None, anchors_out=None, up_axis="y", rigid=False):
     anchor_frames = anchor_frames or {}
     base_anchor = anchor_frames.get(base.name)
     if base_anchor is None:
@@ -5118,10 +5127,15 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
                                                   directed)
     else:
         parent_of, edge_info = _auto_parent_map(comps, adjacency, base)
-        _auto_mimic(comps, adjacency, parent_of, edge_info)
-        _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base)
+        if not rigid:
+            _auto_mimic(comps, adjacency, parent_of, edge_info)
+            _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base)
+    if rigid:
+        # Keep the tree's links and authored topology, welded at the saved poses.
+        for info in edge_info.values():
+            info.update(type="fixed", mimic=None, note="top-level assembly solved as rigid")
     # The relay receives its closure geometry in the exported root frame.
-    if closures_out is not None:
+    if closures_out is not None and not rigid:
         saved = base.world
         try:
             base.world = base_anchor
@@ -6586,7 +6600,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                strict_min_radius_cfg=None,
                force_no_expand=None, use_limit_joints=True,
                fasteners=(None, None), force_expand=None, base_held_out=None,
-               *, weld_fasteners=True, keep_hidden=False, motion_config=None):
+               *, weld_fasteners=True, keep_hidden=False, motion_config=None,
+               dropped_hidden=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`; ``force_expand`` names instances, by
@@ -6600,8 +6615,6 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     ``base_held_out`` collects limit mates whose excluded side no mate holds
     (see :func:`_attach_limit_joints`). ``motion_config`` can override CAD
     solving modes and concentric lock rotation for individual occurrences."""
-    from .cad_motion import apply_locks, locks_by_instance, read_overrides
-
     overrides = read_overrides(motion_config or {})
     solving = overrides["solving"]
     locks = locks_by_instance(overrides["lock_rotation"])
@@ -6620,6 +6633,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     comps = []
     for cs in included:
         if cs.name in hidden and cs.name not in anchors:
+            if dropped_hidden is not None:
+                dropped_hidden.append(cs.name)
             continue
         comps.append(Component(
             name=cs.name, link_name=cs.link_name, part_path=cs.part_path,
@@ -6648,7 +6663,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             continue
         adjacency[frozenset((e.a, e.b))] = _edge_rec(e)
     ground = {g for g in graph.ground if g in names}
-    _snap_unsolved_mates(comps, adjacency)
+    if solving.get(TOP_LEVEL) != "rigid":
+        _snap_unsolved_mates(comps, adjacency)
     limit_specs = []
     comps, adjacency, ground = _expand_subassemblies(
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
@@ -6656,7 +6672,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         use_limit_joints=use_limit_joints, limit_specs=limit_specs,
         fasteners=fasteners, force_expand=force_expand,
         weld_fasteners=weld_fasteners, keep_hidden=keep_hidden,
-        solving=solving, locks=locks)
+        solving=solving, locks=locks, dropped_hidden=dropped_hidden)
     if exclude:
         # Apply `exclude` AGAIN after expansion: the filter at the top of this
         # function only sees top-level graph.components, so a part excluded from
@@ -6968,7 +6984,8 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
 def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 min_radius=None, use_limit_joints=True, limit_specs=None,
                 turning=None, fasteners=None, deep_colors=None,
-                *, weld_fasteners=True, keep_hidden=False, deep_solving=None):
+                *, weld_fasteners=True, keep_hidden=False, deep_solving=None,
+                dropped_hidden=None):
     T = inst.world
     rigid = inst.solving == "rigid"
     turning = turning or set()
@@ -6993,6 +7010,8 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     for cs in sub.components:
         gname = f"{inst.name}/{cs.name}"
         if gname in hidden and cs.name not in anchors:
+            if dropped_hidden is not None:
+                dropped_hidden.append(gname)
             continue
         ln = safe_name(f"{inst.link_name}__{cs.link_name}")
         base, i = ln, 1
@@ -7171,7 +7190,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
                           use_limit_joints=True, limit_specs=None,
                           fasteners=(None, None), force_expand=None,
                           *, weld_fasteners=True, keep_hidden=False,
-                          solving=None, locks=None):
+                          solving=None, locks=None, dropped_hidden=None):
     """Expand instances whose internals move.  The limit mates inside them
     are appended to ``limit_specs`` for :func:`from_graph` to attach.
 
@@ -7190,8 +7209,6 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     force_no_expand = {s.lower() for s in (force_no_expand or [])}
     force_expand = {s.lower() for s in (force_expand or [])}
     movable = {}
-    from .cad_motion import apply_locks
-
     deep_solving = {**graph.deep_solving, **(solving or {})}
     instance_subgraphs = {}
     if locks:
@@ -7254,7 +7271,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
             deep_colors=deep_colors, weld_fasteners=weld_fasteners,
-            keep_hidden=keep_hidden, deep_solving=deep_solving)
+            keep_hidden=keep_hidden, deep_solving=deep_solving,
+            dropped_hidden=dropped_hidden)
 
 
 # ====================================================================
@@ -7326,6 +7344,18 @@ def apply_link_overrides(comps, config, warn=True):
                 c.density_override = False   # mass wins over any density override
             else:
                 warn_(f"      WARN: masses: '{k}' matched no link")
+
+    if config and "inertial" in config:
+        settings = config["inertial"]
+        if not isinstance(settings, dict):
+            raise InertialOverrideError("inertial must map link names to overrides")
+        for key, fields in settings.items():
+            values = normalize_inertial_override(fields)
+            c = component(key)
+            if c is not None:
+                c.cad_inertial = values
+            else:
+                warn_(f"      WARN: inertial: '{key}' matched no link")
 
     if config and config.get("mass_only"):
         # mass-only links: keep the weight, drop the geometry.  Same name
@@ -7589,6 +7619,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     fastener_rule = (config.get("fastener") if config else None,
                      config.get("not_fastener") if config else None)
 
+    dropped_hidden = []
     base_held = []         # limit mates on excluded parts that nothing holds
     # `strict_min_radius:` (metres) moves the fastener/bearing cut-off that
     # welds a small free axis inside a sub-assembly.  A robot built from hobby
@@ -7603,7 +7634,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
         force_expand=sw2_force_expand, base_held_out=base_held,
         weld_fasteners=weld, keep_hidden=bool((config or {}).get("keep_hidden", False)),
-        motion_config=config)
+        motion_config=config, dropped_hidden=dropped_hidden)
 
     if sw2cfg is not None and sw2_link_names is not None:
         # links the configuration defines by a coordinate system alone
@@ -7807,7 +7838,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                         root_rpy=root_rpy, root_z_offset=root_z_offset,
                         root_xyz=root_xyz, closures_out=closures_out,
                         anchor_frames=anchor_frames, anchors_out=anchors,
-                        up_axis=up_axis)
+                        up_axis=up_axis,
+                        rigid=(config or {}).get("solving", {}).get(TOP_LEVEL) == "rigid")
 
     mapping = _root_axis_mapping(anchors[base.name])
     if authored_name is not None:
@@ -7907,6 +7939,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        authored_root=authored_name is not None,
                        authored_root_frame_name=authored_name if base.name != frame_root else None,
                        configured_components=configured_components,
+                       dropped_hidden=sorted(dropped_hidden),
                        reference_axes=model_reference_axes(
                            graph, comps, joints, anchors, base))
     # `mirror_limbs:` builds the side that was never modelled.  It runs HERE --
