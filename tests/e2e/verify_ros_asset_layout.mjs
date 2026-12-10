@@ -54,6 +54,12 @@ try {
       ]);
       return new URL(start.url()).searchParams;
     };
+    await page.type('#exppkg', 'typed_pkg');
+    await page.click('#expdescriptiononly');
+    const descriptionOnly = await exportAgain();
+    assert.equal(descriptionOnly.get('description_only'), '1');
+    assert.equal(descriptionOnly.get('ros_pkg_dir').replaceAll('\\', '/'), '../ROS packages');
+    await page.click('#expdescriptiononly');
     await page.$eval('#exprospkgdir', input => { input.value = ''; });
     assert.equal((await exportAgain()).get('ros_pkg_dir'), '');
     const zipOnly = await exportAgain();

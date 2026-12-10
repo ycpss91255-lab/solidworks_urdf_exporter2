@@ -49,6 +49,15 @@ def test_build_cli_places_description_in_workspace(tmp_path, monkeypatch):
     assert (working / "COLCON_IGNORE").is_file()
     assert (working / "package.xml").is_file()
     assert not (working.parent / description.name).exists()
+    meshes = {p: p.stat().st_mtime_ns for p in (description / "meshes").iterdir()}
+    assert meshes
+    monkeypatch.setattr(sys, "argv", [
+        "build", str(working), "--ros2", "--description-only", "--ros-robot-name", "updated",
+    ])
+    build.main()
+    assert 'name="updated"' in (description / "urdf/fingertip_description.urdf").read_text()
+    assert meshes == {p: p.stat().st_mtime_ns for p in meshes}
+
     manifest = description / "package.xml"
     manifest.unlink()
     monkeypatch.setattr(sys, "argv", ["build", str(working), "--ros2", "--package-revision"])
@@ -120,6 +129,35 @@ def test_variant_export_keeps_mount_axis_in_zip_and_custom_destination(tmp_path)
             macro = ET.fromstring(module).find("{http://ros.org/wiki/xacro}macro")
             assert "sw2robot_mount_up_axis:=^|native" in macro.get("params").split()
         assert (config.parent / "COLCON_IGNORE").is_file()
+
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_description_only_http_reuses_custom_destination(tmp_path, explicit):
+    graph = GraphState.load(EXAMPLE / "graph.json")
+    graph.robot_name = "t"
+    with _server(tmp_path, graph, "") as (base, config):
+        shutil.copytree(EXAMPLE / "meshes", config.parent / "meshes")
+        build.build(str(config.parent), config_path=str(config))
+        destination = tmp_path / "custom"
+        initial = {"ros": 2, "ack": 1, "ros_pkg_dir": destination}
+        with _export_layout(base, urllib.parse.urlencode(initial)):
+            pass
+        output = destination / "t_description"
+        meshes = {p: p.stat().st_mtime_ns for p in (output / "meshes").iterdir()}
+        assert meshes
+        query = dict(ros=2, ack=1, description_only=1, robotname="description_updated")
+        if explicit:
+            query["ros_pkg_dir"] = destination
+        with _export_layout(base, urllib.parse.urlencode(query)) as archive:
+            assert not any("/meshes/" in name for name in archive.namelist())
+            relative = "t_description/urdf/t_description.urdf"
+            urdf = archive.read(relative)
+            assert b'name="description_updated"' in urdf
+            if explicit:
+                assert (destination / relative).read_bytes() == urdf
+        assert meshes == {p: p.stat().st_mtime_ns for p in meshes}
+        assert not (config.parent.parent / "t_description").exists()
 
 
 def test_full_export_cli_uses_extracted_working_folder(tmp_path, monkeypatch):
