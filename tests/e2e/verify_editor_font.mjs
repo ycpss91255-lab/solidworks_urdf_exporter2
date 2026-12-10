@@ -43,7 +43,13 @@ try {
           overflowingElements: [...panel.querySelectorAll('*')]
             .filter(element => element.getBoundingClientRect().right >
               panel.getBoundingClientRect().left + panel.clientWidth + panel.clientLeft + 1)
-            .map(element => element.id ? `#${element.id}` : element.tagName),
+            .map(element => ({
+              tag: element.tagName,
+              id: element.id,
+              classes: element.getAttribute('class'),
+              parent: element.parentElement.id || element.parentElement.getAttribute('class'),
+              label: element.getAttribute('data-i18n') || element.textContent.trim(),
+            })),
         };
       });
       if (process.env.FONT_SCREENSHOT && viewport.width === 1366 && lang === 'zh-TW') {
