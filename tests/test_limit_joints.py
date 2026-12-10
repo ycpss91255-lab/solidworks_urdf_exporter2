@@ -134,13 +134,15 @@ def test_without_limit_joint_the_distance_mate_fixes_it():
 
 @pytest.mark.parametrize("jtype", ["revolute", "prismatic"])
 @pytest.mark.parametrize("locked_in_cad", [True, False], ids=["all-locked", "locked-later"])
-def test_configured_movable_joint_keeps_locked_concentric_axis(jtype, locked_in_cad):
+@pytest.mark.parametrize("cached_axis", [True, False], ids=["cached", "geometry-only"])
+def test_configured_movable_joint_keeps_locked_concentric_axis(jtype, locked_in_cad, cached_axis):
     graph = _graph(None)
     point = [0.05, 0, 0]
     axis = [0, 1, 0]
     graph.edges = [MateEdge(
         a="base", b="slider", types=["CONCENTRIC"],
-        axis_point=point, axis_dir=axis,
+        axis_point=point if cached_axis else None,
+        axis_dir=axis if cached_axis else None,
         mates=[MateGeo(type="CONCENTRIC", etypes=[4, 4],
                        points=[point, [0.05, 0.02, 0]], dirs=[axis, axis],
                        radii=[0.01, 0.01], lock_rotation=locked_in_cad)],
