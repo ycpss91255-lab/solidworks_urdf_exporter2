@@ -286,6 +286,24 @@ def test_opt_in_after_saving_an_internal_destination_is_refused(tmp_path):
         assert (working / "COLCON_IGNORE").is_file()
 
 
+def test_regeneration_refuses_destination_hidden_by_an_existing_marker(tmp_path):
+    graph = GraphState.load(EXAMPLE / "graph.json")
+    with _server(tmp_path, graph, "") as (base, config):
+        _export_layout(base, "ros=2&ack=1&ros_pkg_dir=internal")
+        working = config.parent
+        manifest = working / "internal/t_description/package.xml"
+        original = manifest.stat().st_mtime_ns
+        marker = working / "COLCON_IGNORE"
+        marker.touch()
+
+        code, response = _post_json(base, "/api/ros2_package", {})
+
+        assert code == 400
+        assert "COLCON_IGNORE" in response["error"]
+        assert manifest.stat().st_mtime_ns == original
+        assert marker.is_file()
+
+
 def test_ignored_jefy_subassembly_can_still_be_mounted_or_expanded(tmp_path, monkeypatch):
     graph = GraphState.load(JEFY / "graph.json")
     instance = next(c for c in graph.components if c.name == "leg_right_krs-1")
