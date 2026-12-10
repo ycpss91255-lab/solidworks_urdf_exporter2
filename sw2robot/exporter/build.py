@@ -34,7 +34,7 @@ def main():
     _add_ros_mesh_format_args(ap)
     _add_ros_layout_args(ap)
     ap.add_argument("--description-only", action="store_true",
-                    help="update the sibling ROS package using its existing meshes")
+                    help="update the ROS package using meshes at the selected destination")
     ap.add_argument("--allow-incomplete-meshes", action="store_true",
                     help="continue a description-only export with missing or stale meshes")
     ap.add_argument("--package-revision", action="store_true", default=None,

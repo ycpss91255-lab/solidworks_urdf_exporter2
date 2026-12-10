@@ -409,6 +409,9 @@ export ROS 2 again to regenerate the description there. For a CLI rebuild, run
 `build --ros2` with the same joint config and any custom package name, URDF
 name or mesh options used in the original export.
 Clear the destination and export to return to ZIP-only behavior in the editor.
+Select **ROS description only** in the editor (or use `build --ros2
+--description-only`) to reuse meshes at the selected destination. Run a full
+ROS 2 export there first so the meshes are present.
 The marker stays in place until you remove it from the working folder.
 For exports that write files on the server, open the editor using `localhost`,
 the server's hostname, or its IP address.
