@@ -4,6 +4,7 @@ Built around the same committed ``.3dxml`` sample mesh the ROS export tests use,
 so no SolidWorks and no MuJoCo install are needed for the structural checks; the
 one test that actually compiles the model skips when ``mujoco`` is absent.
 """
+import importlib
 import math
 import os
 import shutil
@@ -341,7 +342,11 @@ def test_ros2_actuator_does_not_command_mimic_joint(tmp_path):
 def test_isaac_actuator_readback(tmp_path):
     from pathlib import Path
 
-    usd = pytest.importorskip("pxr.Usd")
+    required = os.environ.get("SW2ROBOT_REQUIRE_EXTRAS", "").split(",")
+    if "pxr.Usd" in required:
+        usd = importlib.import_module("pxr.Usd")
+    else:
+        usd = pytest.importorskip("pxr.Usd")
     from pxr import UsdGeom, UsdPhysics
 
     from sw2robot.exporter.ros_export import write_isaac_package
