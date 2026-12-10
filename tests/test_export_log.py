@@ -95,3 +95,12 @@ def test_cli_records_the_error_on_failure(fingertip, tmp_path, monkeypatch):
         build.main()
 
     assert "VariantError: no variant 'missing'" in log.read_text(encoding="utf-8")
+
+
+def test_cli_rejects_visual_format_without_ros_package(fingertip, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['build', str(fingertip), '--visual-format', 'stl'])
+
+    with pytest.raises(SystemExit, match='2'):
+        build.main()
+
+    assert '--visual-format requires --ros-pkg or --ros2' in capsys.readouterr().err
