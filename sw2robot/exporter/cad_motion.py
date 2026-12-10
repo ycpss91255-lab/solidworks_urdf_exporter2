@@ -77,7 +77,7 @@ def apply_locks(level, instance, overrides):
 
 
 def inventory(graph, overrides):
-    """List settings from the extracted graph and overrides with no CAD target."""
+    """List settings and overrides with no target in the extracted configuration."""
     result = {kind: [] for kind in KINDS}
     solving = overrides["solving"]
     result["top_level"] = {
@@ -124,5 +124,5 @@ def warn_stale_overrides(graph, config):
         return
     for kind, entries in inventory(graph, overrides)["stale_overrides"].items():
         for key in sorted(entries):
-            print(f"      WARN: stale CAD motion override {kind} {key!r}; "
-                  "remove or retarget the entry in joints.yaml")
+            print(f"      WARN: stale CAD motion override {kind} {key!r} has no target "
+                  "in the current CAD configuration. Review the entry in joints.yaml.")

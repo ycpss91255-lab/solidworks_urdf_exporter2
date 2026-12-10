@@ -52,7 +52,7 @@
   'cadMotion.unknown': '未指定',
   'cadMotion.empty': '没有可用的设置。',
   'cadMotion.staleTitle': '找不到目标的覆盖设置',
-  'cadMotion.staleHelp': '请在 joints.yaml 中移除这些条目，或更改其目标。',
+  'cadMotion.staleHelp': '当前 CAD 配置中找不到这些目标。请检查 joints.yaml 中的条目。共享覆盖设置可能仍适用于其他配置。',
   'boot.pageLoaded': '页面已加载；正在加载随附的 three.js + urdf-loader …',
   'boot.jsError': a => `JS 错误：${a.msg} (${a.file}:${a.line})`,
   'boot.promiseRejected': a => `Promise 被拒绝：${a.reason}`,

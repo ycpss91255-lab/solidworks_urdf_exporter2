@@ -52,7 +52,7 @@
   'cadMotion.unknown': '未指定',
   'cadMotion.empty': '沒有可用的設定。',
   'cadMotion.staleTitle': '找不到目標的覆寫設定',
-  'cadMotion.staleHelp': '請在 joints.yaml 中移除這些項目，或變更其目標。',
+  'cadMotion.staleHelp': '目前的 CAD 組態中找不到這些目標。請檢查 joints.yaml 中的項目。共用覆寫設定可能仍適用於其他組態。',
   'boot.pageLoaded': '頁面已載入；正在載入內附的 three.js + urdf-loader …',
   'boot.jsError': a => `JS 錯誤：${a.msg} (${a.file}:${a.line})`,
   'boot.promiseRejected': a => `Promise 遭拒絕：${a.reason}`,

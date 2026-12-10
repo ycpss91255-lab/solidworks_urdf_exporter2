@@ -50,8 +50,9 @@
     'cadMotion.unknown': { en: 'Unspecified', ja: '未指定' },
     'cadMotion.empty': { en: 'No settings available.', ja: '利用できる設定はありません。' },
     'cadMotion.staleTitle': { en: 'Stale overrides', ja: '参照先が見つからない上書き設定' },
-    'cadMotion.staleHelp': { en: 'Remove or retarget these entries in joints.yaml.',
-      ja: 'joints.yaml で該当項目を削除するか、参照先を変更してください。' },
+    'cadMotion.staleHelp': {
+      en: 'These targets are missing from the current CAD configuration. Review the entries in joints.yaml. Shared overrides can still apply in other configurations.',
+      ja: '現在の CAD コンフィギュレーションに参照先がありません。joints.yaml の該当項目を確認してください。共有の上書き設定は他のコンフィギュレーションで有効な場合があります。' },
     // boot / module load
     'boot.pageLoaded': { en: 'page loaded; loading bundled three.js + urdf-loader …',
                          ja: 'ページを読み込みました。同梱の three.js + urdf-loader を読み込み中 …' },
