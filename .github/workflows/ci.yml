@@ -327,6 +327,7 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
         run: |
+          node verify_editor_font.mjs http://localhost:8090
           node verify_frameonly.mjs http://localhost:8090
           node verify_logexport.mjs http://localhost:8090
           node verify_record.mjs    http://localhost:8090
@@ -338,7 +339,6 @@ jobs:
           node verify_obj_export.mjs http://localhost:8090
           node verify_offline.mjs http://localhost:8090
           node verify_shortcuts.mjs http://localhost:8090
-          node verify_editor_font.mjs http://localhost:8090
           # Run last on this copy: the asset-layout test edits the model and
           # writes a marker in the working folder.
           node verify_ros_asset_layout.mjs http://localhost:8090
