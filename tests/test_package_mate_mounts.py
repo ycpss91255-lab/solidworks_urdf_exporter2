@@ -139,6 +139,7 @@ def test_absent_annotated_ancestor_uses_installed_containing_link():
 @pytest.mark.parametrize(("axis", "rename", "ambiguous"), [
     ("z", False, False),
     ("y", True, False),
+    ("z", "editor", False),
     ("y", "missing-metadata", False),
     ("y", False, True),
 ])
@@ -210,21 +211,42 @@ def test_installed_mate_matches_flat_export(
     config = {"base": support.name, "up_axis": axis}
     names = {"arm": "Attachment Bracket"} if rename else {}
     flat_path = build(tmp_path / "flat", parent, {**config, "expand": [instance.name]}, names)
-    parent_dir = tmp_path / "parent"
     collapsed_config = {**config, "no_expand": [instance.name]}
-    parent_path = build(parent_dir, parent, collapsed_config, names)
-    (parent_dir / "parent.joints.yaml").write_text(
-        f"base: {support.name}\nup_axis: {axis}\nno_expand: [{instance.name}]\n",
-        encoding="utf-8",
-    )
-    if rename == "missing-metadata":
-        root_axis_path(parent_path).unlink()
     prefix = "module__"
-    unpack(tmp_path, build_ros_description(
-        parent_dir, "parent", ros_version=2, zero_origins=False,
-        packages={instance.name: {"package": "module_description", "prefix": prefix}},
-    ))
-    display = tmp_path / "parent_description/urdf/parent_description.display.xacro"
+    if rename == "editor":
+        from test_expand import _post_json, _server
+        from test_variant_editor_export import _zip
+
+        settings = (
+            f"base: {support.name}\nup_axis: {axis}\nno_expand: [{instance.name}]\n"
+            "packages:\n  module: {package: module_description, prefix: module__}\n"
+        )
+        with _server(tmp_path, parent, settings) as (url, config_path):
+            write_urdf(build_model(parent, config=collapsed_config),
+                       str(config_path.parent / "urdf/t.urdf"))
+            for old, new in (("base_link", "mount_support"), ("arm", "bracket"),
+                             ("bracket", "Attachment_Bracket")):
+                code, result = _post_json(url, "/api/rename", {
+                    "kind": "link", "old": old, "new": new,
+                })
+                assert code == 200, result
+            with _zip(url, "ros=2&ack=1") as archive:
+                unpack(tmp_path, [(name, archive.read(name)) for name in archive.namelist()])
+        display = tmp_path / "t_description/urdf/t_description.display.xacro"
+    else:
+        parent_dir = tmp_path / "parent"
+        parent_path = build(parent_dir, parent, collapsed_config, names)
+        (parent_dir / "parent.joints.yaml").write_text(
+            f"base: {support.name}\nup_axis: {axis}\nno_expand: [{instance.name}]\n",
+            encoding="utf-8",
+        )
+        if rename == "missing-metadata":
+            root_axis_path(parent_path).unlink()
+        unpack(tmp_path, build_ros_description(
+            parent_dir, "parent", ros_version=2, zero_origins=False,
+            packages={instance.name: {"package": "module_description", "prefix": prefix}},
+        ))
+        display = tmp_path / "parent_description/urdf/parent_description.display.xacro"
     flat = etree.parse(str(flat_path)).getroot()
     composed = etree.fromstring(process_file(str(display)).toxml())
     child_name = "Attachment_Bracket" if rename else arm.name
