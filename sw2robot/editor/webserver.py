@@ -1239,6 +1239,7 @@ def _export_target(pkg_dir, robot_name, colors, params, progress=None,
     params = dict(params)
     target = params.pop("target", "ros")
     params.pop("variant", None)
+    params.pop("dropped_hidden_components", None)
     if target == "mujoco":
         # no should_cancel: the MuJoCo builder is a single call, with nothing to
         # interrupt between -- claiming otherwise would just ignore the request
@@ -1283,13 +1284,19 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
         When the joint config does not define the variant, as
         ``build --variant`` refuses it.
     """
-    from sw2robot.exporter.export import _loop_closures_cfg
+    from sw2robot.exporter.export import (
+        _loop_closures_cfg,
+        hidden_export_diagnostics,
+        read_hidden_export_diagnostics,
+    )
     from sw2robot.exporter.state import GraphState
     from sw2robot.exporter.variant import variant_robot_name
 
     name = params.get("variant") or ""
     if not name:
-        return robot_name, params
+        return robot_name, dict(params, dropped_hidden_components=(
+            read_hidden_export_diagnostics(os.path.join(pkg_dir, urdf_rel))
+            if _cad_mode(pkg_dir) else []))
     _require_variant(pkg_dir, urdf_rel, name)
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     stem = os.path.splitext(os.path.basename(urdf_rel))[0]
@@ -1310,7 +1317,8 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     closures = _loop_closures_cfg(preview["model"],
                                   cfg.get("joint_names") or {}) or {}
     out = dict(params, urdf_text=preview["urdf"],
-               mass_only=set(preview["mass_only"]), loop_closures=closures)
+               mass_only=set(preview["mass_only"]), loop_closures=closures,
+               dropped_hidden_components=hidden_export_diagnostics(preview["model"]))
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
     return variant_robot, out
@@ -1346,7 +1354,9 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         with _export_lock:
             _export_out.update(data=data, fname=fname)
         _prog_finish(result={"ready": True, "fname": fname,
-                             "download": "/api/export/zip/download"})
+                             "download": "/api/export/zip/download",
+                             "dropped_hidden_components": params.get(
+                                 "dropped_hidden_components", [])})
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
     except ExportCancelled:
         _prog_finish(cancelled=True)
@@ -5384,6 +5394,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return None
         return full
 
+    def _diagnostics(self):
+        from sw2robot.exporter.export import read_hidden_export_diagnostics
+
+        cls = type(self)
+        return {"dropped_hidden_components": (
+            read_hidden_export_diagnostics(os.path.join(cls.pkg_dir, cls.urdf_rel))
+            if cls.urdf_rel and _cad_mode(cls.pkg_dir) else [])}
+
     def _info(self):
         cls = type(self)
         if not cls.urdf_rel:
@@ -5393,6 +5411,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         src, cfg = _graph_origin(cls.pkg_dir)   # one graph.json read, not two
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
                 "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
+                **self._diagnostics(),
                 # what a re-extract would re-open, and on which configuration.
                 # A null source disables the clear-mesh-cache control -- there
                 # would be nothing to rebuild the meshes from.
@@ -5512,6 +5531,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 return self._send_file(os.path.join(WEB_DIR, "index.html"))
+            if path == "/api/diagnostics":
+                return self._send_json(self._diagnostics())
             if path == "/api/info":
                 return self._send_json(self._info())
             if path == "/api/cad_motion":

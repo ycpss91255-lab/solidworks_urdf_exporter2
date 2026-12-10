@@ -1649,7 +1649,7 @@ def variant_model(model, plan, name=None, joint_names=None):
         root_link_name=root_link_name, loop_closures=closures,
         lumped_links=lumped, up_axis=model.up_axis,
         configured_components=model.configured_components,
-        reference_axes=reference_axes)
+        reference_axes=reference_axes, dropped_hidden=model.dropped_hidden)
 
 
 def _variant_loop_closures(model, plan, movable):
