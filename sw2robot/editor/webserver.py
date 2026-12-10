@@ -2229,20 +2229,24 @@ def _split_configuration_block(txt):
     return _set_top_level_block(txt, "configurations", None), txt[start:end].rstrip() + "\n"
 
 
-def _configuration_nodes(section):
+def _yaml_layout(txt):
     import yaml
 
     class LayoutLoader(yaml.SafeLoader):
         def compose_node(self, parent, index):
             if self.check_event(yaml.AliasEvent):
                 event = self.get_event()
-                return yaml.ScalarNode("tag:yaml.org,2002:str", event.anchor,
+                return yaml.ScalarNode("!alias", event.anchor,
                                        event.start_mark, event.end_mark)
             return super().compose_node(parent, index)
 
     # This reader only uses source locations. Aliases may refer to an anchor
     # outside the configurations block, where the full YAML parser resolves it.
-    return yaml.compose(section, Loader=LayoutLoader).value[0][1]
+    return yaml.compose(txt, Loader=LayoutLoader)
+
+
+def _configuration_nodes(section):
+    return _yaml_layout(section).value[0][1]
 
 
 def _configuration_entry(section, name):
@@ -5584,23 +5588,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             raise ValueError("the active configuration changed")
                         if not isinstance(body["yaml"], str):
                             raise ValueError("expected YAML text")
-                        edited = _yaml_config(body["yaml"])
-                        if "configurations" in edited:
-                            raise ValueError("edit configuration sections separately")
                         if body["scope"] == "shared":
+                            edited = _yaml_config(body["yaml"])
+                            if "configurations" in edited:
+                                raise ValueError("edit configuration sections separately")
                             shared = edited
                             shared_text = body["yaml"]
                         elif body["scope"] == "override" and name:
                             content = body["yaml"] if body["yaml"].strip() else None
-                            comments_only = False
-                            if content and not edited:
-                                node = yaml.compose(content)
-                                comments_only = node is None
-                                if node is not None and not isinstance(node, yaml.MappingNode):
-                                    content = None
+                            node = _yaml_layout(content) if content else None
+                            if node is not None and node.tag == "tag:yaml.org,2002:null":
+                                content = None
                             section_text = _edit_configuration_yaml(
-                                section_text, name, content, empty=comments_only)
+                                section_text, name, content, empty=node is None)
                             if content is not None:
+                                candidate = shared_text.rstrip() + "\n\n" + section_text
+                                _, candidate_sections = jointcfg.configuration_layers(
+                                    _yaml_config(candidate))
+                                edited = candidate_sections[name]
+                                if "configurations" in edited:
+                                    raise ValueError("edit configuration sections separately")
                                 sections[name] = edited
                             else:
                                 sections.pop(name, None)
@@ -5631,11 +5638,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 override = sections.get(name, {})
                 effective = jointcfg.merge_settings(shared, override)
                 override_text = _configuration_yaml(section_text, name) if name in sections else ""
-                try:
-                    if _yaml_config(override_text) != override:
-                        override_text = dump(override)
-                except ValueError:
-                    override_text = dump(override)
                 return self._send_json({
                     "configuration": name, "configurations": names,
                     "revision": revision,
@@ -5645,7 +5647,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     "override_yaml": override_text,
                     "effective_yaml": dump(effective),
                 })
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, yaml.YAMLError) as error:
             return self._send_json({"error": str(error)}, 400)
 
     # -- routes -----------------------------------------------------------
