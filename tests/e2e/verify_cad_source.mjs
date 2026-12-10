@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve, join } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 
 const base = process.argv[2] ?? 'http://localhost:8090';
@@ -17,23 +18,7 @@ const browser = await puppeteer.launch({
   args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
 });
 try {
-  execFileSync('python', ['-c', `
-import sys
-from pathlib import Path
-from shutil import copytree
-from sw2robot.exporter.cad_source import make_manifest, save_manifest
-from sw2robot.exporter.export import build
-
-fixture, work, part = map(Path, sys.argv[1:])
-copytree(fixture, work)
-root = part.with_name("fingertip.SLDASM")
-root.write_bytes(b"CAD")
-part.write_bytes(b"CAD")
-build(work, check_geometry=False)
-save_manifest(work, make_manifest(
-    work, root, "Default", [(part, "Machined")], "34.0", "0.1",
-))
-`, resolve('../../examples/fingertip'), work, part]);
+  execFileSync('python', [fileURLToPath(new URL('./cad_source_fixture.py', import.meta.url)), work, part]);
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 900 });
   await page.evaluateOnNewDocument(() => localStorage.setItem('sw2robot.lang', 'en'));
