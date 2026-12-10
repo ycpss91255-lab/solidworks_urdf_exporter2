@@ -93,8 +93,8 @@ def test_limit_joint_axis_flips_for_the_other_side():
     np.testing.assert_allclose([round(x) for x in j.axis], [0, -1, 0])
 
 
-@pytest.mark.parametrize("locked_first", [False, True])
-def test_revolute_limit_joint_pivots_on_concentric_axis(locked_first):
+@pytest.mark.parametrize("mate_state", ["unlocked", "locked-first", "all-locked-configured"])
+def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
     # a LimitAngle mate stores its plane point, which is NOT on the rotation
     # axis; the hinge is the concentric mate.  build_model must pivot the
     # revolute on the concentric axis line, not the (offset) angle point.
@@ -104,11 +104,13 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(locked_first):
                    points=[[0.05, 0.0, 0.0], [0.05, 0.0, 0.02]],
                    dirs=[[0, 0, 1], [0, 0, 1]], radii=[None, None])
     mates = [conc]
-    if locked_first:
+    if mate_state == "locked-first":
         mates.insert(0, conc.model_copy(update={
             "lock_rotation": True,
             "points": [[0.15, 0, 0], [0.15, 0, 0.02]],
         }))
+    elif mate_state == "all-locked-configured":
+        conc.lock_rotation = True
     edge = MateEdge(a="base", b="door", types=["CONCENTRIC"] * len(mates),
                     axis_point=None, axis_dir=None, mates=mates)
     lj = LimitJoint(a="door", b="base", type="revolute",
@@ -117,7 +119,12 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(locked_first):
     g = GraphState(robot_name="t", source_assembly="t.SLDASM",
                    components=[base, door], edges=[edge], ground=["base"],
                    limit_joints=[lj])
-    model = build_model(g)
+    config = None
+    if mate_state == "all-locked-configured":
+        config = {"base": "base", "joints": [
+            {"parent": "base", "child": "door", "type": "revolute"},
+        ]}
+    model = build_model(g, config=config)
     j = next(jj for jj in model.joints if jj.child == "door")
     assert j.jtype == "revolute"
     # the axis line goes through the concentric point (x=0.05, y=0), NOT (0.3,0.4)
