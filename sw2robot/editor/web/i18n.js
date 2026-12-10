@@ -1144,8 +1144,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
                   ja: 'ポータブルな ROS 2 (ament_cmake) パッケージ (<name>_description): package:// URL、選択した形式のメッシュ、launch/display.launch.py + rviz 設定付き（実行: ros2 launch <name>_description display.launch.py）' },
     'ui.expdescriptiononly': { en: 'ROS description only', ja: 'ROS 記述のみ' },
     't.expdescriptiononly': {
-      en: 'Check meshes in the sibling ROS package and download a ZIP of description and configuration files.',
-      ja: '同じ親フォルダーの ROS パッケージのメッシュを確認し、記述と設定の ZIP をダウンロードします。'
+      en: 'Reuse meshes in the destination ROS package and export description and configuration files.',
+      ja: '出力先の ROS パッケージにあるメッシュを再利用し、記述と設定ファイルをエクスポートします。'
     },
     'export.meshPreflight': {
       en: 'Mesh preflight found these problems. Continue with the description-only export?',

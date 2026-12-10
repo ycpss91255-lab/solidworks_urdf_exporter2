@@ -146,7 +146,8 @@ def test_description_only_http_reuses_custom_destination(tmp_path, explicit):
         output = destination / "t_description"
         meshes = {p: p.stat().st_mtime_ns for p in (output / "meshes").iterdir()}
         assert meshes
-        query = dict(ros=2, ack=1, description_only=1, robotname="description_updated")
+        query = {"ros": 2, "ack": 1, "description_only": 1,
+                 "robotname": "description_updated"}
         if explicit:
             query["ros_pkg_dir"] = destination
         with _export_layout(base, urllib.parse.urlencode(query)) as archive:
