@@ -2424,6 +2424,14 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     used_names = set()
     errors = []
 
+    def _allocate_name(base, fmt):
+        name, i = f"{base}.{fmt}", 1
+        while any(n.casefold() in used_names for n in _output_names(name, fmt)):
+            i += 1
+            name = f"{base}_{i}.{fmt}"
+        used_names.update(n.casefold() for n in _output_names(name, fmt))
+        return name
+
     def _report(stage, done, total, detail=""):
         # progress(stage, done, total, detail): stage in {"collision", "meshes"}.
         # Optional; a caller (the editor's async export) maps it onto its UI.
@@ -2465,11 +2473,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             # keep their indexed names
             stem = f"{base}_collision_hull" if collision == "hull" \
                 else f"{base}_collision_{i}"
-            name, j = f"{stem}.stl", 1
-            while name in used_names:
-                j += 1
-                name = f"{stem}_{j}.stl"
-            used_names.add(name)
+            name = _allocate_name(stem, "stl")
             files.append((f"{pkg}/{mesh_rel}/{name}", data))
             names.append(name)
         coll_done[key] = names
@@ -2643,14 +2647,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 and not job["color"] and job["transform"] is None
                 and not job.get("pbr"))
 
-    def _allocate_name(base, fmt):
-        name, i = f"{base}.{fmt}", 1
-        while any(n in used_names for n in _output_names(name, fmt)):
-            i += 1
-            name = f"{base}_{i}.{fmt}"
-        used_names.update(_output_names(name, fmt))
-        return name
-
     sensor_collisions = {
         (sensor.link, name)
         for sensor in gz_sensors
@@ -2659,7 +2655,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     named_materials = {}
     if combine_link_meshes:
         for material in root.findall("material") + root.findall("link/visual/material"):
-            if material.get("name") and material.find("color") is not None:
+            if material.get("name") and len(material):
                 named_materials.setdefault(material.get("name"), material)
 
     # ---- phase 1: plan conversions, allocating names in tree order -----------
@@ -2783,7 +2779,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
             if link_parts:
                 base = re.sub(r"[^\w.-]", "_", link.get("name"))
-                if ctx == "collision" and f"{base}.{fmt}" in used_names:
+                if ctx == "collision" and f"{base}.{fmt}".casefold() in used_names:
                     base += "_collision"
                 name = _allocate_name(base, fmt)
                 parts = [part for _, part in link_parts]
@@ -2813,6 +2809,15 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 for part_block, _ in link_parts:
                     link.remove(part_block)
 
+    if named_materials:
+        materials_in_urdf = root.findall("material") + root.findall("link/visual/material")
+        defined = {material.get("name") for material in materials_in_urdf if len(material)}
+        for material in root.findall("link/visual/material"):
+            name = material.get("name")
+            if name in named_materials and name not in defined:
+                root.insert(0, copy.deepcopy(named_materials[name]))
+                defined.add(name)
+
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
 
@@ -2820,6 +2825,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # each unique job converts once; the disk cache makes a re-export near-instant
     # and the in-memory load-once means visual + collision share a single load
     _n_jobs = len(job_order)
+    texture_arcs = set()
     for _i, key in enumerate(job_order):
         _ckcancel()
         job = jobs[key]
@@ -2839,10 +2845,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     for rel in _dae_sidecar_images(src):
                         img = os.path.normpath(os.path.join(dae_dir, rel))
                         arc = f"{pkg}/{mesh_rel}/{rel}"
-                        if os.path.exists(img) and arc not in used_names:
+                        if os.path.exists(img) and arc not in texture_arcs:
                             with open(img, "rb") as fh:
                                 files.append((arc, fh.read()))
-                            used_names.add(arc)
+                            texture_arcs.add(arc)
             else:
                 data = cache.convert(job["src"], fmt, job["color"], job["transform"],
                                      pbr=job.get("pbr"), stem=stem)
