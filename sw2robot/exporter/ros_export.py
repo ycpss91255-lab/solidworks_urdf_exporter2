@@ -2680,8 +2680,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             meshes = list(block.iter("mesh"))
             if len(meshes) != 1:
                 continue                   # primitive or multi-mesh -- leave it
-            base, src, _ext = _resolve_mesh(pkg_dir, meshes[0].get("filename"),
-                                            own_pkgs=own_pkgs)
+            base, src, _ext = _resolve_source(meshes[0].get("filename"))
             if base is None:
                 continue                   # external ref -- leave as-is
             if src is None:
@@ -2764,9 +2763,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # primitive fitting voxelises the mesh (auto mode scores several
         # candidates by IoU) -- a few hundred ms per unique source; warm them in
         # parallel so the serial expansion below is all cache hits
-        _prim_srcs = list(set(
-            _iter_sources(root, pkg_dir, own_pkgs, ("collision",),
-                          skip_configured=True)))
+        _prim_srcs = {aliases.get(src, src) for src in _iter_sources(
+            root, pkg_dir, own_pkgs, ("collision",), skip_configured=True)}
         _report("collision", 0, len(_prim_srcs))
 
         def _warm_prim(src):

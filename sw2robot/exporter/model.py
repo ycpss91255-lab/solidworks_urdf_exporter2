@@ -3812,7 +3812,7 @@ def _auto_parent_map(comps, adjacency, base):
             if tree_edge(current, parent)[0] in _MOVABLE_TYPES:
                 break
             current = parent
-        return float(np.sum(offset ** 2)), current != base.name, name
+        return float(np.sum(offset ** 2)), name not in visited, current != base.name, name
 
     def _twin_host(root, rpos):
         """Mirror/copy rule for a mate-less part: SolidWorks 'Mirror Components'
