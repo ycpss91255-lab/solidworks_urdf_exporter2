@@ -89,7 +89,11 @@ def test_scikit_robot_minimum_job_tracks_packaging(wf):
     dependencies = map(Requirement, project["project"]["dependencies"])
     scikit_robot = next(dep for dep in dependencies if dep.name == "scikit-robot")
     minimum, = (bound.version for bound in scikit_robot.specifier if bound.operator == ">=")
-    assert jobs["test-skrobot-minimum"]["env"]["SCIKIT_ROBOT_MINIMUM"] == minimum
+    job = jobs["test-skrobot-minimum"]
+    assert job["env"]["SCIKIT_ROBOT_MINIMUM"] == minimum
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    assert '"scikit-robot==$SCIKIT_ROBOT_MINIMUM"' in commands
+    assert re.search(r"(?m)^pytest\s", commands)
 
 
 def _runs_on_values(job):
