@@ -81,6 +81,20 @@ mirror_limbs:
 _SHIFT = (0.3, 0.2, 0.1)
 
 
+def test_package_reads_utf8_fixtures_under_cp950(tmp_path, monkeypatch):
+    read_text = Path.read_text
+    fixture = EXAMPLES / "quadruped"
+
+    def read_with_cp950_default(path, encoding=None, **kwargs):
+        if path.parent == fixture and encoding is None:
+            encoding = "cp950"
+        return read_text(path, encoding=encoding, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_with_cp950_default)
+    pkg = _package(tmp_path, "quadruped")
+    assert (pkg / "urdf" / "quadruped.urdf").is_file()
+
+
 def _check(pkg, drop=(), lump=()):
     """The parts the check reports MISSING on the built URDF, after the links
     in ``lump`` are lumped into their parent the way an SW2URDF config's
