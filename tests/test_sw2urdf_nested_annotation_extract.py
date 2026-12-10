@@ -5,6 +5,7 @@ it: the attribute of every sub-assembly document lands in its ``SubGraph``,
 with the PIDs resolved inside that document, and a part document's own
 attribute lands in ``GraphState.part_sw2urdf_config_xml``.
 """
+from copy import copy
 from types import SimpleNamespace
 
 import pytest
@@ -91,6 +92,7 @@ class _MultiConfigDocument(_SubDocument):
 @pytest.mark.parametrize(("configuration", "active", "expected"), [
     ("Folded", "Default", "<Link>folded</Link>"),
     ("Missing", "Missing", "<Link>shared</Link>"),
+    ("Missing", "Default", "<Link>shared</Link>"),
 ])
 def test_subgraph_annotation_uses_instance_configuration(configuration, active, expected):
     default = _add_in_attribute("<Link>default</Link>")
@@ -102,7 +104,8 @@ def test_subgraph_annotation_uses_instance_configuration(configuration, active, 
     shared.GetID = lambda: 3
     folder = _Feature("URDF Export Configuration", "FtrFolder",
                       _ConfigurationFolder([default, folded]))
-    sub_doc = _MultiConfigDocument([folder, default, folded, shared])
+    # The flat scan can return separate wrappers for the same folder features.
+    sub_doc = _MultiConfigDocument([folder, copy(default), copy(folded), shared])
     sub_doc.ConfigurationManager = SimpleNamespace(
         ActiveConfiguration=SimpleNamespace(Name=active))
     top = _Assembly([_Component("carts-1", sub_doc)])

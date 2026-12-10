@@ -6056,12 +6056,17 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         # saved-active state then extracts the wrong internals.  Switch first.
         if cfg:
             try:
-                as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
+                switched = as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
                 out_cfg[path] = cfg
             except Exception as e:
                 print(f"      WARN: could not switch "
                       f"{os.path.basename(path)} to configuration "
                       f"{cfg!r}: {e!r}")
+            else:
+                if switched is False:
+                    print(f"      WARN: could not switch "
+                          f"{os.path.basename(path)} to configuration {cfg!r}; "
+                          "geometry and persistent ID resolution may use the active configuration")
         _record_cad_source(cad_sources, md, cfg)
         subcomps = extract_components(
             md, progress=progress,
