@@ -24,6 +24,7 @@ from sw2robot.exporter.ros_export import (
 from sw2robot.exporter.state import GraphState
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
+JEFY = EXAMPLE.parent / "jefy"
 LAYOUT_HEADER = {"X-Sw2robot-Export-Layout": "1"}
 
 
@@ -185,3 +186,107 @@ def test_destination_is_relative_to_physical_working_folder(tmp_path):
         pytest.skip(f"directory symlinks unavailable: {error}")
     save_ros_package_destination(alias, working.parent)
     assert read_ros_package_destination(alias) == ".."
+
+
+@pytest.mark.parametrize("cli", [build, export])
+@pytest.mark.parametrize("nested", [".", "output"])
+def test_cli_refuses_ignored_destination(tmp_path, monkeypatch, capsys, cli, nested):
+    working = tmp_path / "fingertip"
+    shutil.copytree(EXAMPLE, working)
+    monkeypatch.setattr(export, "extract", lambda *args, **kwargs: working)
+    source = str(working) if cli is build else "fingertip.SLDASM"
+    destination = working / nested
+    monkeypatch.setattr(sys, "argv", [
+        cli.__name__, source, "--ros2", "--ros-pkg-dir", str(destination),
+        "--colcon-ignore",
+    ])
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code
+    assert "COLCON_IGNORE" in capsys.readouterr().err
+    assert not (working / "COLCON_IGNORE").exists()
+    assert not (destination / "fingertip_description").exists()
+
+
+@pytest.mark.parametrize("endpoint", ["zip", "zip/start"])
+@pytest.mark.parametrize("destination", [".", "output"])
+def test_http_refuses_ignored_destination(tmp_path, endpoint, destination):
+    graph = GraphState.load(EXAMPLE / "graph.json")
+    with _server(tmp_path, graph, "") as (base, config):
+        query = urllib.parse.urlencode({
+            "ros": 2, "ack": 1, "ros_pkg_dir": destination, "colcon_ignore": 1,
+        })
+        request = urllib.request.Request(
+            f"{base}/api/export/{endpoint}?{query}", headers=LAYOUT_HEADER)
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request)
+        assert error.value.code == 400
+        assert "COLCON_IGNORE" in json.load(error.value)["error"]
+        assert not (config.parent / "COLCON_IGNORE").exists()
+        assert not (config.parent / destination / "t_description").exists()
+
+
+def test_opt_in_after_saving_an_internal_destination_is_refused(tmp_path):
+    graph = GraphState.load(EXAMPLE / "graph.json")
+    with _server(tmp_path, graph, "") as (base, config):
+        _export_layout(base, "ros=2&ack=1&ros_pkg_dir=internal")
+        working = config.parent
+        assert (working / "internal/t_description/package.xml").is_file()
+        assert not (working / "COLCON_IGNORE").exists()
+        with pytest.raises(urllib.error.HTTPError) as error:
+            _export_layout(base, "ros=2&ack=1&ros_pkg_dir=&colcon_ignore=1")
+        assert error.value.code == 400
+        assert "COLCON_IGNORE" in json.load(error.value)["error"]
+        assert not (working / "COLCON_IGNORE").exists()
+        assert read_ros_package_destination(working) == "internal"
+
+
+def test_ignored_jefy_subassembly_can_still_be_mounted_or_expanded(tmp_path, monkeypatch):
+    graph = GraphState.load(JEFY / "graph.json")
+    instance = next(c for c in graph.components if c.name == "leg_right_krs-1")
+    sub = graph.subassemblies[instance.part_path]
+    asset = tmp_path / "asset"
+    working = asset / "leg"
+    working.mkdir(parents=True)
+    shutil.copytree(JEFY / "meshes", working / "meshes")
+    GraphState(robot_name="leg", source_assembly=instance.part_path,
+               **sub.model_dump()).save(working / "graph.json")
+    share = asset / "share"
+    build.build(str(working), ros_pkg=True, ros_version=2, ros_pkg_dir=share,
+                package_revision=True)
+    marker = working / "COLCON_IGNORE"
+    assert not marker.exists()
+    package = share / "leg_description"
+    assert (package / "urdf/sw2robot_revision.json").is_file()
+    index = share / "ament_index/resource_index/packages"
+    index.mkdir(parents=True)
+    (index / "leg_description").touch()
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(asset))
+
+    parent = tmp_path / "jefy"
+    shutil.copytree(JEFY, parent)
+    config = parent / "reuse.yaml"
+
+    def export_parent(settings, output):
+        config.write_text(settings, encoding="utf-8")
+        build.build(str(parent), config_path=str(config), ros_pkg=True,
+                    ros_version=2, ros_pkg_dir=output)
+        urdf_dir = output / "jefy_description/urdf"
+        return {file.name: file.read_bytes() for file in urdf_dir.glob("*.xacro")} | {
+            "package.xml": (urdf_dir.parent / "package.xml").read_bytes(),
+        }
+
+    mounted = f"no_expand: [{instance.name}]\npackages:\n  {instance.name}: leg_description\n"
+    expanded = f"expand: [{instance.name}]\n"
+    before_mount = export_parent(mounted, tmp_path / "mount-before")
+    before_expand = export_parent(expanded, tmp_path / "expand-before")
+    assert b"leg_description" in before_mount["package.xml"]
+    assert any(b"$(find leg_description)" in data for data in before_mount.values())
+    assert b"leg_description" not in before_expand["package.xml"]
+    assert any(f'{instance.link_name}_'.encode() in data for data in before_expand.values())
+
+    build.build(str(working), ros_pkg=True, ros_version=2, ros_pkg_dir=share,
+                package_revision=True, colcon_ignore=True)
+    assert marker.is_file()
+    assert export_parent(mounted, tmp_path / "mount-after") == before_mount
+    assert export_parent(expanded, tmp_path / "expand-after") == before_expand

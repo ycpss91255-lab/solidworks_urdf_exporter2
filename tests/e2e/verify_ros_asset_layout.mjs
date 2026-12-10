@@ -19,8 +19,20 @@ try {
     await page.waitForSelector('#exprospkgdir', { visible: true });
     await page.waitForFunction(() =>
       document.querySelector('#exppkg').placeholder === 'fingertip_description');
-    await page.type('#exprospkgdir', '../ROS packages');
+    assert.equal(await page.$eval('#expcolconignore', input => input.checked), false);
+    await page.type('#exprospkgdir', '.');
     await page.click('#expcolconignore');
+    const [rejected] = await Promise.all([
+      page.waitForResponse(r => r.url().includes('/api/export/zip/start?')),
+      page.click('#expros2 button'),
+    ]);
+    assert.equal(rejected.status(), 400);
+    await page.waitForFunction(() => [...document.querySelectorAll('#log .wrn')]
+      .some(line => line.textContent.includes('COLCON_IGNORE')));
+    assert.equal(await (await fetch(base + '/api/info')).json().then(info => info.colcon_ignore),
+      false);
+    await page.$eval('#exprospkgdir', input => { input.value = ''; });
+    await page.type('#exprospkgdir', '../ROS packages');
     await page.type('#exppkg', 'typed_pkg');
     const name = await page.waitForSelector('.joint .jname.renamable', { visible: true });
     await name.click({ clickCount: 2 });
@@ -41,7 +53,8 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() =>
       document.querySelector('#exprospkgdir').value.replaceAll('\\', '/') === '../ROS packages'
-      && document.querySelector('#expcolconignore').checked);
+      && !document.querySelector('#expcolconignore').checked);
+    assert.equal((await (await fetch(base + '/api/info')).json()).colcon_ignore, true);
     if (screenshot) {
       const reloadedPanel = await page.$('#exportbox');
       await reloadedPanel.screenshot({ path: screenshot });
@@ -59,6 +72,7 @@ try {
     const descriptionOnly = await exportAgain();
     assert.equal(descriptionOnly.get('description_only'), '1');
     assert.equal(descriptionOnly.get('ros_pkg_dir').replaceAll('\\', '/'), '../ROS packages');
+    assert.equal(descriptionOnly.has('colcon_ignore'), false);
     await page.click('#expdescriptiononly');
     await page.$eval('#exprospkgdir', input => { input.value = ''; });
     assert.equal((await exportAgain()).get('ros_pkg_dir'), '');
