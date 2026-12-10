@@ -1281,13 +1281,19 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
         When the joint config does not define the variant, as
         ``build --variant`` refuses it.
     """
-    from sw2robot.exporter.export import _loop_closures_cfg
+    from sw2robot.exporter.export import (
+        _loop_closures_cfg,
+        hidden_export_diagnostics,
+        read_hidden_export_diagnostics,
+    )
     from sw2robot.exporter.state import GraphState
     from sw2robot.exporter.variant import variant_robot_name
 
     name = params.get("variant") or ""
     if not name:
-        return robot_name, params
+        return robot_name, dict(params, dropped_hidden_components=(
+            read_hidden_export_diagnostics(os.path.join(pkg_dir, urdf_rel))
+            if _cad_mode(pkg_dir) else []))
     _require_variant(pkg_dir, urdf_rel, name)
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     stem = os.path.splitext(os.path.basename(urdf_rel))[0]
@@ -1308,7 +1314,8 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     closures = _loop_closures_cfg(preview["model"],
                                   cfg.get("joint_names") or {}) or {}
     out = dict(params, urdf_text=preview["urdf"],
-               mass_only=set(preview["mass_only"]), loop_closures=closures)
+               mass_only=set(preview["mass_only"]), loop_closures=closures,
+               dropped_hidden_components=hidden_export_diagnostics(preview["model"]))
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
     return variant_robot, out
@@ -1344,7 +1351,8 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         with _export_lock:
             _export_out.update(data=data, fname=fname)
         _prog_finish(result={"ready": True, "fname": fname,
-                             "download": "/api/export/zip/download"})
+                             "download": "/api/export/zip/download",
+                             "dropped_hidden_components": params["dropped_hidden_components"]})
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
     except ExportCancelled:
         _prog_finish(cancelled=True)
@@ -5215,9 +5223,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return {"name": None, "urdf": None, "mode": None}
         # 'cad' = joints.yaml + build() path; 'urdf' = direct overlay editing
         # (the frontend gates URDF-only controls such as inertial editing on this)
+        from sw2robot.exporter.export import read_hidden_export_diagnostics
+
         src, cfg = _graph_origin(cls.pkg_dir)   # one graph.json read, not two
+        cad = _cad_mode(cls.pkg_dir)
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
-                "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
+                "mode": "cad" if cad else "urdf",
+                "dropped_hidden_components": read_hidden_export_diagnostics(
+                    os.path.join(cls.pkg_dir, cls.urdf_rel)) if cad else [],
                 # what a re-extract would re-open, and on which configuration.
                 # A null source disables the clear-mesh-cache control -- there
                 # would be nothing to rebuild the meshes from.

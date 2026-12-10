@@ -61,6 +61,7 @@
   'status.starting': '正在啟動…',
   'status.rebuilding': '⏳ 正在重建 URDF …',
   'status.loadingUrdf': '正在載入 URDF …',
+  'diagnostics.hiddenExport': '匯出時略過的隱藏元件',
   'status.summary': a => `${a.links} 個連桿 · ${a.joints} 個可動關節 · 網格 ${a.done}/${a.want}${a.tail}`,
   'status.summaryFail': a => `（${a.n} 個失敗）`,
   'status.summaryOk': ' ✓',

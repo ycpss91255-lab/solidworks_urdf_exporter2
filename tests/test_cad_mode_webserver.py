@@ -11,6 +11,7 @@ committed fingertip example (which HAS a graph.json, so it is a CAD package).
 import json
 import shutil
 import threading
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -417,7 +418,16 @@ def test_hidden_component_export_diagnostics(server, capsys):
 
     urdf = build(str(pkg))
     assert SCREW_LINK not in {link.get("name") for link in ET.parse(urdf).findall("link")}
-    assert _get_json(base, "/api/info").get("dropped_hidden_components") == [
-        {"name": name, "subassembly_path": ""}
-    ]
+    expected = [{"name": name, "subassembly_path": ""}]
+    assert _get_json(base, "/api/info").get("dropped_hidden_components") == expected
     assert f"Hidden component omitted from export: {name}" in capsys.readouterr().out
+
+    start = _get_json(base, "/api/export/zip/start?ack=1&ros=2&meshes=stl")
+    assert start.get("started") is True
+    deadline = time.monotonic() + 30
+    progress = _get_json(base, "/api/progress")
+    while not progress.get("done") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        progress = _get_json(base, "/api/progress")
+    assert progress.get("done") and not progress.get("error"), progress
+    assert progress["result"]["dropped_hidden_components"] == expected

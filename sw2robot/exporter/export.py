@@ -804,11 +804,32 @@ def world_link_kwargs(graph, config, world_link=None):
     return out
 
 
+def hidden_export_diagnostics(model):
+    """Split CAD occurrence paths into the component name and its parent path."""
+    rows = []
+    for occurrence in model.dropped_hidden:
+        parent, _, name = occurrence.rpartition("/")
+        rows.append({"name": name, "subassembly_path": parent})
+    return rows
+
+
+def read_hidden_export_diagnostics(urdf_path):
+    try:
+        with open(os.fspath(urdf_path) + ".diagnostics.json", encoding="utf-8") as stream:
+            return json.load(stream).get("dropped_hidden_components", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
     from .validate import warn_link_pose_mismatches
 
     emitted_names = {}
     mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
+    with open_lf(os.fspath(urdf_path) + ".diagnostics.json") as stream:
+        json.dump({"dropped_hidden_components": hidden_export_diagnostics(model)}, stream)
+    for occurrence in model.dropped_hidden:
+        print(f"      Hidden component omitted from export: {occurrence}")
     world_options = {key: urdf_kwargs[key] for key in
                      ("world_link", "world_link_name", "world_frame") if key in urdf_kwargs}
     try:
