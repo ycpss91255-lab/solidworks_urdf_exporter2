@@ -3926,6 +3926,26 @@ def _parse_urdf(pkg_dir, urdf_rel):
         return None
 
 
+def _renamed_urdf_metadata(path, old, new):
+    """Return updated build metadata if the old link occurs in it."""
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    axis = metadata.get("root_axis") if isinstance(metadata, dict) else metadata
+    names = metadata.get("occurrence_links") if isinstance(metadata, dict) else None
+    changed = False
+    if isinstance(axis, list) and len(axis) == 2 and axis[1] == old:
+        axis[1] = new
+        changed = True
+    if isinstance(names, dict):
+        for occurrence, name in names.items():
+            if name == old:
+                names[occurrence] = new
+                changed = True
+    return (json.dumps(metadata) + "\n").encode("utf-8") if changed else None
+
+
 def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     """Apply a cosmetic link/joint rename DIRECTLY in the served URDF -- rewrite
     just the name and its references, no full rebuild.
@@ -3937,9 +3957,13 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     this only makes the IMMEDIATE update instant.  Targets the exact ``name="..."``
     / ``link="..."`` attributes (quote-delimited) so it never hits a substring."""
     import re
-    path = os.path.join(pkg_dir, urdf_rel)
-    with open(path, encoding="utf-8") as f:
-        txt = f.read()
+
+    from sw2robot.exporter.ros_export import _atomic_write
+    from sw2robot.exporter.urdf_writer import root_axis_path
+
+    path = Path(pkg_dir) / urdf_rel
+    original = path.read_bytes()
+    txt = original.decode("utf-8")
     o = re.escape(old)
     if kind == "link":
         pats = [rf'(<link\s+name="){o}(")',
@@ -3951,8 +3975,16 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     for pat in pats:
         txt, k = re.subn(pat, lambda m: m.group(1) + new + m.group(2), txt)
         n += k
-    with open_lf(path) as f:
-        f.write(txt)
+    if n:
+        metadata_path = root_axis_path(path)
+        metadata = _renamed_urdf_metadata(metadata_path, old, new) if kind == "link" else None
+        _atomic_write(path, txt.encode("utf-8"))
+        if metadata is not None:
+            try:
+                _atomic_write(metadata_path, metadata)
+            except OSError:
+                _atomic_write(path, original)
+                raise
     return n
 
 
