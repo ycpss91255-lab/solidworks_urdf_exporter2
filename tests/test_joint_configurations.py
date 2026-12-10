@@ -255,4 +255,21 @@ def test_edit_keeps_inactive_layer_aliases_to_shared_settings(server):  # noqa: 
     assert inactive in path.read_text(encoding="utf-8")
 
 
+def test_active_layer_can_edit_settings_referencing_shared_anchors(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, None)
+    original = path.read_text(encoding="utf-8") + (
+        "\ncolors: &shared_colors {fingertip_back_1: '#ff0000'}\n"
+        "configurations:\n  Closed:\n    # keep the shared anchor\n"
+        "    colors: *shared_colors\n    root_link_name: closed_base\n")
+    path.write_text(original, encoding="utf-8")
+    overlay = _get_json(base, ENDPOINT)["override_yaml"]
+    assert overlay == "# keep the shared anchor\ncolors: *shared_colors\nroot_link_name: closed_base\n"
+    assert _post(base, ENDPOINT, {
+        "configuration": "Closed", "scope": "override",
+        "yaml": overlay.replace("closed_base", "edited_base"),
+    })[0] == 200
+    assert "    # keep the shared anchor\n    colors: *shared_colors\n" in path.read_text(encoding="utf-8")
+
+
 
