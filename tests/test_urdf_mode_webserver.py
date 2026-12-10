@@ -1285,6 +1285,29 @@ def test_async_export_progress_and_download(server, monkeypatch, capture_log):
     assert async_names == sync_names
 
 
+def test_failed_export_offers_a_log_without_a_zip(server, monkeypatch):
+    import time
+
+    from sw2robot.editor import webserver
+
+    def fail(*args, **kwargs):
+        raise ValueError("example export failed")
+
+    monkeypatch.setattr(webserver, "_export_target", fail)
+    assert _get_json(server, "/api/export/zip/start?log=1")["started"]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        status = _get_json(server, "/api/progress")
+        if status["done"]:
+            break
+        time.sleep(0.05)
+    assert status["error"] == "example export failed"
+    assert _get_status(server, "/api/export/zip/download")[0] == 404
+    code, transcript = _get_status(server, status["result"]["log_download"])
+    assert code == 200
+    assert b"example export failed" in transcript
+
+
 def test_export_start_rejects_second_job(server):
     """_prog_start is a single global busy-guard: any heavy job while another
     holds it is refused with 409.  Assert this deterministically by holding the
