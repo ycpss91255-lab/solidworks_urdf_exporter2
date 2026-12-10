@@ -123,3 +123,77 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch):
         "status": "changed",
         "changes": [{"path": "horn.SLDPRT", "status": "changed", "configurations": ["Short"]}],
     }}
+
+def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from sw2robot.exporter import export, model
+    from sw2robot.exporter.cad_source import load_manifest
+    from sw2robot.exporter.swcom import SolidWorks
+
+    sources = tmp_path / "cad"
+    copies = tmp_path / "copies"
+    sources.mkdir()
+    copies.mkdir()
+    docs = {}
+    originals = {}
+
+    def document(filename, config):
+        original = sources / filename
+        original.write_text(f"original {filename}", encoding="utf-8")
+        copied = copies / filename
+        copied.write_text(f"loaded {filename}", encoding="utf-8")
+        active = SimpleNamespace(Name=config)
+        doc = SimpleNamespace(
+            GetPathName=lambda: str(copied),
+            ConfigurationManager=SimpleNamespace(ActiveConfiguration=active),
+            ShowConfiguration2=lambda name: setattr(active, "Name", name) is None,
+            GetComponents=lambda _top_only: [],
+        )
+        docs[original] = doc
+        originals[str(copied)] = str(original)
+        return original, doc
+
+    def component(name, doc, config):
+        return SimpleNamespace(
+            Name2=name, GetModelDoc2=lambda: doc, GetPathName=doc.GetPathName,
+            ReferencedConfiguration=config, GetSuppression=lambda: 2, Visible=True,
+        )
+
+    assembly, root = document("fingertip.SLDASM", "Default")
+    _, module = document("hinge.SLDASM", "Idle")
+    part, finger = document("finger.SLDPRT", "Saved")
+    module_instance = component("hinge-1", module, "Active")
+    root.GetComponents = lambda top_only: [module_instance] if top_only else [
+        module_instance, component("hinge-1/finger-2", finger, "Polished"),
+    ]
+    module.GetComponents = lambda _top_only: [component("finger-1", finger, "Machined")]
+
+    sw = SolidWorks.__new__(SolidWorks)
+    sw._source_copies = originals
+    sw.app = SimpleNamespace(RevisionNumber=lambda: "34.0")
+    sw.open_copy = lambda path: docs[Path(path)]
+    sw.close_doc = lambda _doc: None
+    for namespace in (export, model):
+        monkeypatch.setattr(namespace, "as_iface", lambda obj, _iface: obj)
+    for name in ("export_meshes", "export_subgraph_meshes"):
+        monkeypatch.setattr(export, name, lambda *args, **kwargs: 0)
+    monkeypatch.setattr(export, "export_part_mesh", lambda *args: None)
+
+    for source, expected in [
+        (assembly, {"finger.SLDPRT": ["Machined", "Polished"],
+                    "fingertip.SLDASM": ["Default"], "hinge.SLDASM": ["Active"]}),
+        (part, {"finger.SLDPRT": ["Saved"]}),
+    ]:
+        # The part extractor opens a fresh document with its saved configuration.
+        finger.ConfigurationManager.ActiveConfiguration.Name = "Saved"
+        out = tmp_path / (source.stem + "-output")
+        export.extract(str(source), out_dir=str(out), sw=sw)
+        work = out / source.stem
+        manifest = load_manifest(work / MANIFEST_FILE)
+        assert manifest["header"]["cad_version"] == "34.0"
+        assert {item["path"]: item["configurations"] for item in manifest["files"]} == expected
+        for item in manifest["files"]:
+            loaded_bytes = (copies / item["path"]).read_bytes()
+            assert item["sha256"] == hashlib.sha256(loaded_bytes).hexdigest()
+            assert "external" not in item

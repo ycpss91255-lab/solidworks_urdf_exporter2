@@ -37,25 +37,43 @@ save_manifest(work, make_manifest(
   await page.setViewport({ width: 1500, height: 900 });
   await page.evaluateOnNewDocument(() => localStorage.setItem('sw2robot.lang', 'en'));
   await page.goto(base, { waitUntil: 'domcontentloaded' });
-  // Change only one byte and then open the new package through the editor.
-  writeFileSync(part, 'CaD');
   const response = await fetch(base + '/api/open?path=' + encodeURIComponent(work));
   assert.equal(response.status, 200);
   const info = await response.json();
+  assert.equal(info.cad_source.status, 'unchanged');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.getElementById('viewer')?.robot
+    && document.querySelector('#cad-source-status span')?.textContent === 'CAD source: unchanged');
+
+  writeFileSync(part, 'CaD');
   const api = await (await fetch(base + '/api/cad_source')).json();
-  assert.deepEqual(info.cad_source, api);
   assert.deepEqual(api.changes, [
     { path: 'finger.SLDPRT', status: 'changed', configurations: ['Machined'] },
   ]);
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => {
+  // Refresh the report while retaining the package-open info, just as a rebuild does.
+  const observed = await page.evaluate(async () => {
+    const { refreshCadSource } = await import('/cad-source.js');
+    const { loadRobot } = await import('/load.js');
+    const { packageState } = await import('/state.js');
     const panel = document.getElementById('cad-source-status');
-    return panel && !panel.hidden && panel.textContent.includes('finger.SLDPRT (Machined)')
-      && panel.querySelectorAll('li').length === 1;
+    await refreshCadSource();
+    const changed = panel.querySelector('li')?.textContent;
+    window.setLang('zh-TW');
+    const localized = panel.querySelector('span').textContent;
+    const localizedFile = panel.querySelector('li')?.textContent;
+    window.setLang('en');
+    loadRobot(packageState.currentInfo, { keepPose: false });
+    return { changed, localized, localizedFile, normal: panel.querySelector('span').textContent };
+  });
+  assert.deepEqual(observed, {
+    changed: 'finger.SLDPRT (Machined) \u2014 changed',
+    localized: 'CAD \u4f86\u6e90\uff1a\u5df2\u8b8a\u66f4',
+    localizedFile: 'finger.SLDPRT (Machined) \u2014 \u5df2\u8b8a\u66f4',
+    normal: 'CAD source: changed',
   });
   await page.waitForFunction(() => document.getElementById('viewer')?.robot);
   if (screenshot) await page.screenshot({ path: screenshot });
-  console.log('PASS  package open, API and editor show exactly one changed file and its configuration');
+  console.log('PASS  CAD change stays visible across language switches and return to the normal robot');
 } finally {
   await browser.close();
   rmSync(temp, { recursive: true, force: true });
