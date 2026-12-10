@@ -2084,3 +2084,43 @@ def test_combined_export_keeps_named_material_for_retained_visual(tmp_path, late
     if resolved is None:
         resolved = exported.find("material[@name='red']/color")
     assert resolved is not None and resolved.get("rgba") == "1 0 0 1"
+
+
+def test_primitive_collision_fits_shared_source_once(tmp_path, monkeypatch):
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter import ros_export
+
+    meshes = tmp_path / "meshes"
+    meshes.mkdir()
+    trimesh.creation.box(extents=[0.1, 0.2, 0.3]).export(meshes / "part.stl")
+    shutil.copyfile(meshes / "part.stl", meshes / "renamed.stl")
+    source = '''<robot name="repeat">
+      <link name="base"><collision><origin xyz="1 0 0"/>
+        <geometry><mesh filename="../meshes/part.stl"/></geometry></collision></link>
+      <link name="second"><visual name="source_mesh:part.stl">
+        <geometry><mesh filename="../meshes/renamed.stl"/></geometry></visual>
+        <collision><origin xyz="0 2 0"/>
+        <geometry><mesh filename="../meshes/renamed.stl"/></geometry></collision></link>
+      <joint name="mount" type="fixed"><parent link="base"/><child link="second"/></joint>
+    </robot>'''
+    calls = []
+    fit = ros_export._fit_collision_primitive
+
+    def counted_fit(path, mode):
+        calls.append(path)
+        return fit(path, mode)
+
+    monkeypatch.setattr(ros_export, "_fit_collision_primitive", counted_fit)
+    files = dict(ros_export.build_ros_description(
+        str(tmp_path), "repeat", collision="primitive", urdf_text=source))
+    root = ET.fromstring(files["repeat_description/urdf/repeat_description.urdf"])
+    blocks = root.findall("link/collision")
+    assert len(blocks) == 2
+    assert all(block.find("geometry/mesh") is None for block in blocks)
+    xyz = [np.fromstring(block.find("origin").get("xyz"), sep=" ") for block in blocks]
+    np.testing.assert_allclose(xyz[1] - xyz[0], [-1, 2, 0], atol=1e-6)
+    assert len(calls) == 1
