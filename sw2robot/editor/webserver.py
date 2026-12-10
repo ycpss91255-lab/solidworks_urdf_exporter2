@@ -5268,6 +5268,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         import yaml
 
         from sw2robot.exporter.cad_motion import (
+            KINDS,
+            TOP_LEVEL,
             inventory,
             read_overrides,
             validate_value,
@@ -5278,10 +5280,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
         try:
             body = None
+            bulk = False
             if write:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                if not isinstance(body, dict) or set(body) != {"kind", "key", "value"}:
-                    raise ValueError("expected kind, key and value")
+                bulk = body == {"action": "lock_all_concentric"}
+                if not bulk and (not isinstance(body, dict) or set(body) != {"kind", "key", "value"}):
+                    raise ValueError("expected kind, key and value or action lock_all_concentric")
             with _cad_config_lock:
                 cls = type(self)
                 pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
@@ -5297,22 +5301,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 rows = inventory(graph, overrides)
                 if not write:
                     return self._send_json(rows)
-                kind, key, value = body["kind"], body["key"], body["value"]
-                if kind not in ("solving", "lock_rotation") or not isinstance(key, str):
-                    raise ValueError("expected a supported kind and string key")
-                row = next((row for row in rows[kind] if row["key"] == key), None)
-                if row is None:
-                    raise ValueError(f"unknown {kind} key: {key!r}")
-                block = overrides[kind]
-                if value is not None:
-                    validate_value(kind, value)
-                    if key in block and block[key] == value:
-                        return self._send_json(row)
-                    block[key] = value
+                if bulk:
+                    kind = "lock_rotation"
+                    edits = dict.fromkeys((row["key"] for row in rows[kind]), True)
+                    label = "Lock all concentric mates"
                 else:
-                    if key not in block:
-                        return self._send_json(row)
-                    del block[key]
+                    kind, key, value = body["kind"], body["key"], body["value"]
+                    if kind not in KINDS or not isinstance(key, str):
+                        raise ValueError("expected a supported kind and string key")
+                    if kind == "solving" and key == TOP_LEVEL:
+                        row = rows["top_level"]
+                    else:
+                        row = next((row for row in rows[kind] if row["key"] == key), None)
+                    if row is None:
+                        raise ValueError(f"unknown {kind} key: {key!r}")
+                    if value is not None:
+                        validate_value(kind, value)
+                    edits = {key: value}
+                    label = "Top-level solving" if row is rows["top_level"] else f"{kind}: {key}"
+                block = overrides[kind]
+                if all(block.get(key) == value for key, value in edits.items()):
+                    return self._send_json(rows if bulk else row)
+                for edit_key, edit_value in edits.items():
+                    if edit_value is None:
+                        block.pop(edit_key, None)
+                    else:
+                        block[edit_key] = edit_value
                 section = yaml.safe_dump({kind: block}, allow_unicode=True) if block else None
                 updated = _set_top_level_block(txt, kind, section)
                 _atomic_write(yml, updated.encode("utf-8"))
@@ -5325,7 +5339,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     except Exception as restore_error:
                         print(f"[sw2robot.web] restoring CAD motion build failed: {restore_error!r}")
                     raise ValueError(f"CAD motion rebuild failed: {error}") from error
-                _remember_snapshot(pkg_dir, f"{kind}: {key}", txt)
+                _remember_snapshot(pkg_dir, label, txt)
+                if bulk:
+                    return self._send_json(inventory(graph, overrides))
                 row["source"] = "cad" if value is None else "override"
                 row["effective"] = row["cad"] if value is None else value
                 return self._send_json(row)
