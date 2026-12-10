@@ -1094,7 +1094,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             loop_closures=closures,
             ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
-            mass_only=mass_only, package_revision=package_revision)
+            mass_only=mass_only, package_revision=package_revision,
+            colcon_ignore=colcon_ignore)
         if ros_version == 2 and ros_pkg_dir:
             save_ros_package_destination(pkg_dir, Path(ros_pkg_dir).resolve())
 

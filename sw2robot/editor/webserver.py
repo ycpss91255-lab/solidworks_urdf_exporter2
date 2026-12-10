@@ -1116,7 +1116,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
         with _export_lock:
             destination = Path(pkg_dir, ros_pkg_dir).resolve() if ros_pkg_dir else None
             if destination is not None:
-                write_ros_description_files(pkg_dir, destination, pkg, files, ros_version)
+                write_ros_description_files(
+                    pkg_dir, destination, pkg, files, ros_version, colcon_ignore=colcon_ignore)
             if colcon_ignore:
                 Path(pkg_dir, "COLCON_IGNORE").touch(exist_ok=True)
             if ros_pkg_dir is not None:

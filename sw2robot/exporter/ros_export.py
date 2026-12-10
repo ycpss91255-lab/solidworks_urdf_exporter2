@@ -2853,7 +2853,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   loop_closures=None, zero_origins=True,
                                   ctx_fmt=None, materials=None, glb_up="z",
                                   gazebo_sensors=None, mass_only=None,
-                                  urdf_text=None, package_revision=None):
+                                  urdf_text=None, package_revision=None,
+                                  colcon_ignore=False):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -2883,7 +2884,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   gazebo_sensors=gazebo_sensors,
                                   mass_only=mass_only, urdf_text=urdf_text,
                                   package_revision=package_revision)
-    return write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version)
+    return write_ros_description_files(
+        pkg_dir, dest_dir, pkg, files, ros_version, colcon_ignore=colcon_ignore)
 
 
 _ROS_DESTINATION_FILE = ".ros-package-destination"
@@ -2904,11 +2906,15 @@ def save_ros_package_destination(pkg_dir, destination):
         path.unlink(missing_ok=True)
 
 
-def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version):
+def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version, *,
+                                colcon_ignore=False):
     working = Path(pkg_dir).resolve()
     output = Path(dest_dir, pkg).resolve()
-    if output.is_relative_to(working) or working.is_relative_to(output):
-        raise ValueError("the description package must be separate from the working folder")
+    if working.is_relative_to(output):
+        raise ValueError("the description package would overwrite the working folder")
+    if output.is_relative_to(working) and (
+            colcon_ignore or (working / "COLCON_IGNORE").exists()):
+        raise ValueError("the description package must be outside the ignored working folder")
     _write_files(dest_dir, files)
     if ros_version == 2:
         from .package_revision import REVISION_FILE

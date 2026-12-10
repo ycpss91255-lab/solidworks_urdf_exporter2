@@ -644,7 +644,10 @@ def test_ros2_package_mount_preserves_parent_xacro_comment(tmp_path):
 
 
 def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
-    from sw2robot.exporter.ros_export import build_ros_description, write_ros_description_package
+    from sw2robot.exporter.ros_export import (
+        build_ros_description,
+        write_ros_description_package,
+    )
     from sw2robot.exporter.state import MateEdge
 
     graph = _graph(_parent_payload())
