@@ -928,18 +928,25 @@ def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
     """Record the applied root rule alongside the URDF for the editor."""
     import numpy as np
 
+    from .geometry import matrix_to_xyz_rpy
     from .model import _root_axis_mapping, _up_axis_matrix
 
     up_axis = model.up_axis
     mapping = model.root_frame
     editable = not model.authored_root
+    frame = model.cad_from_root
+    name = model.root_frame_name
+    rule = "baseFrame" if model.authored_root else "upZ" if up_axis == "z" else "assemblyAxes"
     if world_options.get("world_link"):
         frame = world_options.get("world_frame")
         if frame is None:
-            mapping = f"world link; URDF {_root_axis_mapping(_up_axis_matrix(up_axis))}"
+            frame = _up_axis_matrix(up_axis)
+            rule = "worldLink"
+            mapping = f"world link; URDF {_root_axis_mapping(frame)}"
         else:
             frame = np.asarray(frame, float).reshape(4, 4)
             name = world_options["world_frame_ref"]
+            rule = "worldFrame"
             mapping = f"authored world frame {name!r}; URDF {_root_axis_mapping(frame)}"
             up_axis = "y"
         editable = False
@@ -947,12 +954,18 @@ def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
     from .urdf_writer import emitted_link_names
 
     names = emitted_link_names(model, world_options.get("link_overrides"))
+    details = {}
+    if frame is not None:
+        details["mapping_details"] = {"rule": rule, "name": name, "axes": _root_axis_mapping(frame)}
+        if not editable:
+            xyz, rpy = matrix_to_xyz_rpy(frame)
+            details["locked_pose"] = {"xyz": list(xyz), "rpy": list(rpy)}
     with open_lf(os.path.join(pkg_dir, ROOT_FRAME_FILE)) as stream:
         json.dump({"urdf": os.path.basename(urdf_path), "mapping": mapping,
                    "editable": editable, "up_axis": up_axis,
                    "base_component": model.base_link,
                    "component_links": {names[c.link_name]: c.link_name
-                                       for c in model.components}}, stream)
+                                       for c in model.components}, **details}, stream)
 
 
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
@@ -982,23 +995,37 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
 
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     config = None
-    if config_path is None and os.path.isfile(tmpl):
-        saved = jointcfg.load(tmpl)
-        if isinstance(saved, dict) and "configurations" in saved:
-            config_path = tmpl
-            config = saved
+    settings_path = config_path
+    if settings_path is None and os.path.isfile(tmpl):
+        settings_path = tmpl
+    if settings_path:
+        if ros_pkg and ros_version == 2:
+            from .package_mounts import package_joint_config_errors
+            from .ros_export import ros_pkg_name as description_package_name
+            from .variant import variant_robot_name
+
+            stem = variant_robot_name(robot_name, variant) if variant else robot_name
+            with package_joint_config_errors(description_package_name(stem, ros_pkg_name),
+                                             settings_path):
+                config = jointcfg.load(settings_path)
+        else:
+            config = jointcfg.load(settings_path)
+        if config_path is None and isinstance(config, dict) and "configurations" in config:
+            config_path = settings_path
     if config_path:
-        shared, sections = jointcfg.configuration_layers(
-            config if config is not None else jointcfg.load(config_path)
-        )
+        shared, sections = jointcfg.configuration_layers(config)
         for name in jointcfg.configuration_orphans(sections, graph):
             print(f"      WARN: joint settings for missing SolidWorks configuration {name!r}; "
                   "reassign the section in the editor or joints.yaml")
         config = jointcfg.merge_settings(shared, sections.get(graph.configuration, {}))
+    else:
+        config = None
 
+    from .cad_motion import warn_stale_overrides
     from .cad_source import warn_before_build
 
     warn_before_build(pkg_dir, robot_name, config)
+    warn_stale_overrides(graph, config or {})
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):

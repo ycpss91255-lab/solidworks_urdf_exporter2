@@ -441,16 +441,23 @@ def gz_plugin_findings(urdf, source=None):
 
 
 def _urdf_gz_findings(pkg_dir):
-    """``gz-plugin`` findings for every ``urdf/*.urdf`` in the package; a
-    URDF that does not parse is left to the build, which reads it."""
-    import glob
+    """Check flattened URDFs and explain displays that require xacro."""
     import xml.etree.ElementTree as ET
+    from pathlib import Path
 
+    directory = Path(pkg_dir, "urdf")
     findings = []
-    for urdf_path in sorted(glob.glob(os.path.join(pkg_dir, "urdf", "*.urdf"))):
+    for display in sorted(directory.glob("*.display.xacro")):
+        flat = directory / (display.name.removesuffix(".display.xacro") + ".urdf")
+        if not flat.is_file():
+            from .package_mounts import mapped_urdf_notice
+
+            findings.append(Finding("xacro-only", "info", mapped_urdf_notice(display.name),
+                                    [str(display)]))
+    for urdf_path in sorted(directory.glob("*.urdf")):
         try:
             with open(urdf_path, encoding="utf-8") as f:
-                findings += gz_plugin_findings(f.read(), urdf_path)
+                findings += gz_plugin_findings(f.read(), str(urdf_path))
         except (OSError, ET.ParseError):
             continue
     return findings
@@ -480,14 +487,13 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
     """
     graph_path = path if path.endswith(".json") else os.path.join(path, GRAPH_FILE)
     pkg_dir = os.path.dirname(os.path.abspath(graph_path))
-    findings = []
+    findings = _urdf_gz_findings(pkg_dir)
     try:
         graph = GraphState.load(graph_path)
     except (OSError, ValueError) as e:
         findings.append(Finding("graph-invalid", "error", str(e), [graph_path]))
         return _report(graph_path, None, findings, None)
     findings += check_graph(graph, pkg_dir)
-    findings += _urdf_gz_findings(pkg_dir)
     config, config_error = None, None
     try:
         config = jointcfg.for_graph(jointcfg.load(config_path), graph) if config_path else None

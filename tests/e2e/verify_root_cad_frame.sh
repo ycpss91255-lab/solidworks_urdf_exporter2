@@ -14,6 +14,10 @@ from pathlib import Path
 
 path = Path(sys.argv[1]) / "graph.json"
 graph = json.loads(path.read_text(encoding="utf-8"))
+graph["coordinate_systems"] = [{
+    "name": "PanelMount",
+    "document_from_frame": [0, -1, 0, 0.02, 1, 0, 0, 0.01, 0, 0, 1, 0.03, 0, 0, 0, 1],
+}]
 part = graph["components"][0]
 graph["part_coordinate_systems"] = {part["part_path"]: [{
     "name": "InspectionMount",
