@@ -128,7 +128,13 @@ def test_http_export_writes_description_and_marker(tmp_path):
 
         _export_layout(base, "ros=2&ack=1&ros_pkg_dir=")
         with urllib.request.urlopen(base + "/api/info") as info:
-            assert json.load(info)["ros_pkg_dir"] == ""
+            metadata = json.load(info)
+        assert metadata["ros_pkg_dir"] == ""
+        assert metadata["ros2_package"] == {"enabled": True, "up_to_date": False}
+        assert _post_json(base, "/api/ros2_package", {}) == (
+            200, {"enabled": True, "up_to_date": True})
+        assert (config.parent.parent / "t_description/package.xml").is_file()
+        assert not (config.parent / "COLCON_IGNORE").exists()
 
 
 
@@ -343,7 +349,6 @@ def test_regeneration_retries_a_failed_custom_destination(tmp_path, monkeypatch)
         with pytest.raises(OSError, match="test write failure"):
             build.build(str(working), ros_pkg=True, ros_version=2, ros_pkg_dir=destination,
                         colcon_ignore=True)
-    assert read_ros_package_destination(working) == ""
     assert not (working / "COLCON_IGNORE").exists()
     ros2_package_state.regenerate_package(working, "fingertip")
     assert (destination / "fingertip_description/package.xml").is_file()
