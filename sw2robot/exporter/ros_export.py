@@ -682,7 +682,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             '</robot>\n'
         )
         display_files.append((f"{pkg}/urdf/{urdf_stem}.display.xacro", display.encode("utf-8")))
-    return [
+    files = [
         *display_files,
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
         (f"{pkg}/urdf/{pkg}.module.xacro", package_module(xacro_root, pkg, root_link)),
@@ -703,6 +703,14 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         (f"{pkg}/{_GZ_BRIDGE_YAML}",
          generate_ros_gz_bridge_yaml(gz_sensor_bridge_topics(gz_sensors))
          .encode("utf-8")),
+    ]
+    # xacro opens entry points and includes with the locale's default encoding.
+    # Character references preserve Unicode in XML attributes and text while
+    # keeping diagnostic comments readable as ASCII.
+    return [
+        (name, data.decode("utf-8").encode("ascii", "xmlcharrefreplace")
+         if name.endswith(".xacro") else data)
+        for name, data in files
     ]
 
 
