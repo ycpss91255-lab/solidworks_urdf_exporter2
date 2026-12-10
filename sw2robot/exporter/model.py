@@ -3079,7 +3079,9 @@ def _attach_limit_joint(adjacency, a, b, jtype, ax_pt, ax_dir, lower, upper):
         # around an offset centre (the screen hinge was ~5 cm off); use the
         # concentric axis line so it rotates in place.  Keep the limit's
         # direction SIGN (lower/upper + ref are relative to it).
-        cax = _concentric_axis_of(rec)
+        # Prefer an unlocked axis. A locked cylinder still locates the pivot
+        # when the LimitAngle already defines the revolute joint.
+        cax = _concentric_axis_of(rec) or _concentric_axis_of(rec, locked=True)
         if cax is not None:
             cp, cd = cax
             n = np.linalg.norm(ax_dir) or 1.0
@@ -4542,16 +4544,6 @@ def _row_axis(rec, jtype, child, parent):
         # TYPE but not the axis, so without this the limit joint silently
         # falls back to the world +Z default), oriented parent -> child
         ax, _lo, _hi = _oriented_limit(lj, child, parent)
-        if (jtype == "revolute" and lj.get("mate") and not lj.get("carried")
-                and _concentric_axis_of(rec) is None):
-            # A configured LimitAngle joint can reuse a locked cylinder's
-            # pivot. Keep the limit's direction convention and travel range.
-            locked_axis = _concentric_axis_of(rec, locked=True)
-            if locked_axis is not None:
-                point, direction = locked_axis
-                alignment = float(direction @ ax[1])
-                if abs(alignment) > 0.99 * np.linalg.norm(ax[1]):
-                    ax = (point, direction if alignment > 0 else -direction)
         return ax
     ax = rec.get("axis")
     if ax is None and rec.get("mates"):
