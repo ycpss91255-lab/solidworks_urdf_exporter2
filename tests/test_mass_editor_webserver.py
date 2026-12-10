@@ -356,3 +356,44 @@ def test_cad_partial_inertial_from_official_fingertip(tmp_path):
     assert updated.find("origin").get("rpy") == "0.1 0.2 0.3"
     assert updated.find("origin").get("xyz") == original.find("origin").get("xyz")
     assert updated.find("inertia").attrib == original.find("inertia").attrib
+
+
+@pytest.mark.parametrize(
+    ("old", "key", "original_mass", "original_density"),
+    [("guess", "guess", 0.2, 1000), ("base_link", "base", 1.0, 1040)],
+)
+@pytest.mark.parametrize("source", ["masses", "material", "inertial"])
+def test_mass_settings_follow_in_place_link_rename(
+    server, old, key, original_mass, original_density, source
+):
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    if old == "base_link":
+        config = _yaml(pkg)
+        del config["base"]
+        path = pkg / "demo.joints.yaml"
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        build(str(pkg), config_path=str(path))
+
+    name = "renamed_link"
+    status, response = _post(base, "/api/rename", {"kind": "link", "old": old, "new": name})
+    assert status == 200, response
+    assert _link_mass(base, name) == original_mass
+
+    if source == "material":
+        status, response = _post(base, "/api/set_material", {"link": name, "density": 2000})
+        assert status == 200, response
+        assert _yaml(pkg)["densities"] == {key: 2000}
+        assert _link_mass(base, name) == pytest.approx(original_mass * 2000 / original_density)
+    elif source == "masses":
+        status, response = _post(base, "/api/set_masses", {"link": name, "mass": 0.75})
+        assert status == 200, response
+        assert _yaml(pkg)["masses"] == {key: 0.75}
+        assert _link_mass(base, name) == 0.75
+    else:
+        assert _get_json(base, "/api/components")["links"][name]["inertial_editable"]
+        status, response = _post(base, "/api/set_inertial", {"link": name, "mass": 0.75})
+        assert status == 200, response
+        assert _yaml(pkg)["inertial"] == {key: {"mass": 0.75}}
+        assert _link_mass(base, name) == 0.75
