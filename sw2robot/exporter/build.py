@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 
 from .export import _add_ros_mesh_format_args, build
+from .export_log import add_export_log_arg, export_transcript
 from .ros_export import MeshPreflightError
 
 
@@ -79,31 +80,33 @@ def main():
                          "`variants:` instead (CAD sub-assemblies as single "
                          "links): writes urdf/<robot>_<NAME>.urdf, and the "
                          "requested packages from it")
+    add_export_log_arg(ap)
     args = ap.parse_args()
     if args.allow_incomplete_meshes and not args.description_only:
         ap.error("--allow-incomplete-meshes requires --description-only")
     exclude = [x.strip() for x in args.exclude.split(",")] if args.exclude else None
-    try:
-        build(args.pkg_dir, config_path=args.config, base_hint=args.base,
-              exclude=exclude, ros_pkg=args.ros_pkg or args.ros2,
-              ros_version=2 if args.ros2 else 1, ros_pkg_name=args.ros_pkg_name,
-              ros_urdf_name=args.ros_urdf_name, ros_robot_name=args.ros_robot_name,
-              ros_mesh_dir=args.ros_mesh_dir,
-              visual_format=args.visual_format, collision_format=args.collision_format,
-              collision=args.collision, coacd_quality=args.coacd_quality,
-              merge_fixed=args.merge_fixed, combine_link_meshes=args.combine_link_meshes,
-              mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
-              mujoco_name=args.mujoco_name,
-              mujoco_fixed_base=args.mujoco_fixed_base,
-              mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
-              mujoco_armature=args.mujoco_armature,
-              mujoco_self_collision=args.mujoco_self_collision,
-              mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-              variant=args.variant, package_revision=args.package_revision,
-              description_only=args.description_only,
-              allow_incomplete_meshes=args.allow_incomplete_meshes)
-    except MeshPreflightError as e:
-        ap.exit(1, f"{e}\n")
+    with export_transcript(ap, args.export_log, args.pkg_dir):
+        try:
+            build(args.pkg_dir, config_path=args.config, base_hint=args.base,
+                  exclude=exclude, ros_pkg=args.ros_pkg or args.ros2,
+                  ros_version=2 if args.ros2 else 1, ros_pkg_name=args.ros_pkg_name,
+                  ros_urdf_name=args.ros_urdf_name, ros_robot_name=args.ros_robot_name,
+                  ros_mesh_dir=args.ros_mesh_dir,
+                  visual_format=args.visual_format, collision_format=args.collision_format,
+                  collision=args.collision, coacd_quality=args.coacd_quality,
+                  merge_fixed=args.merge_fixed, combine_link_meshes=args.combine_link_meshes,
+                  mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
+                  mujoco_name=args.mujoco_name,
+                  mujoco_fixed_base=args.mujoco_fixed_base,
+                  mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
+                  mujoco_armature=args.mujoco_armature,
+                  mujoco_self_collision=args.mujoco_self_collision,
+                  mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
+                  variant=args.variant, package_revision=args.package_revision,
+                  description_only=args.description_only,
+                  allow_incomplete_meshes=args.allow_incomplete_meshes)
+        except MeshPreflightError as e:
+            ap.exit(1, f"{e}\n")
 
 
 if __name__ == "__main__":

@@ -2,18 +2,39 @@ import shutil
 import sys
 from pathlib import Path
 
+import pytest
+
 from sw2robot.exporter import build
 
 
-def test_cli_writes_export_log_outside_package(tmp_path, monkeypatch):
+@pytest.fixture
+def fingertip(tmp_path):
     source = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
     package = tmp_path / "fingertip"
     shutil.copytree(source, package)
+    return package
+
+
+def test_cli_writes_export_log_outside_package(fingertip, tmp_path, monkeypatch):
     log = tmp_path / "requested.log"
-    monkeypatch.setattr(sys, "argv", ["build", str(package), "--export-log", str(log)])
+    monkeypatch.setattr(sys, "argv", ["build", str(fingertip), "--export-log", str(log)])
 
     build.main()
 
-    assert (package / "urdf" / "fingertip.urdf").is_file()
+    assert (fingertip / "urdf" / "fingertip.urdf").is_file()
     assert "fingertip.urdf" in log.read_text(encoding="utf-8")
-    assert not list(package.rglob("*.log"))
+    assert not list(fingertip.rglob("*.log"))
+
+
+@pytest.mark.parametrize("package_name", ["fingertip", "fingertip_description"])
+def test_cli_rejects_log_inside_package(fingertip, tmp_path, monkeypatch, package_name):
+    log = tmp_path / package_name / "export.log"
+    log.parent.mkdir(exist_ok=True)
+    monkeypatch.setattr(sys, "argv", [
+        "build", str(fingertip), "--ros2", "--visual-format", "stl", "--export-log", str(log),
+    ])
+
+    with pytest.raises(SystemExit, match="2"):
+        build.main()
+
+    assert not log.exists()

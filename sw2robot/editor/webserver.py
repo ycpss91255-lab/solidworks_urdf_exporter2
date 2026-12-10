@@ -31,6 +31,7 @@ import math
 import os
 import posixpath
 import re
+import secrets
 import socket
 import socketserver
 import sys
@@ -1132,6 +1133,13 @@ def _export_stages(params):
     return (_MJCF_EXPORT_STAGES if params.get("target") == "mujoco"
             else _EXPORT_STAGES)
 _export_out = {"data": None, "fname": None}
+_export_log = {}
+_EXPORT_LOG_SECONDS = 300
+
+
+def _discard_export_log(token):
+    with _export_lock:
+        _export_log.pop(token, None)
 _export_lock = threading.Lock()
 # cooperative cancel for the async export (checked between links/meshes; CoACD
 # is not interruptible mid-link, so a cancel lands at the next boundary)
@@ -1342,21 +1350,30 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     return variant_robot, out
 
 
-def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
+def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
     """Background ZIP export; stashes the bytes for /api/export/zip/download.
     ``gen`` is this job's progress generation: cancelling abandons in-flight
     CoACD parts, so their late progress reports must not touch a newer job."""
     from sw2robot.exporter.ros_export import ExportCancelled, MeshPreflightError
     _stage_map = {"collision": "collision", "meshes": "convert meshes",
                   "mjcf": "build MJCF", "zip": "package + zip"}
+    started = time.monotonic()
+    lines = [f"Export started: {robot_name} ({', '.join(_export_stages(params))})"]
+    last_stage = None
 
     def _bp(stage, done, total, detail=""):
+        nonlocal last_stage
         if _prog_gen() != gen:      # a newer job owns the panel; drop stale ticks
             return
         # title = the (i18n) stage name (renderProgress maps it), count in the
         # sub line; keep the bar animated (indeterminate) until the first item
         # of a stage completes, so a slow first CoACD part never looks frozen
         name = _stage_map.get(stage, stage)
+        if capture_log and (name != last_stage or detail or done == total):
+            elapsed = time.monotonic() - started
+            count = f" {done}/{total}" if total else ""
+            lines.append(f"+{elapsed:.2f}s {name}{count} {detail}".rstrip())
+            last_stage = name
         _prog_stage(name, frac=((done / total) if (total and done) else None))
         _prog_update(sub=(f"{done}/{total}" if total else (detail or "")))
     try:
@@ -1369,12 +1386,23 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
                                        progress=_bp,
                                        should_cancel=_export_cancel.is_set)
         fname = _export_fname(robot_name, pkg, params)
+        result = {"ready": True, "fname": fname,
+                  "download": "/api/export/zip/download",
+                  "dropped_hidden_components": params.get("dropped_hidden_components", [])}
         with _export_lock:
             _export_out.update(data=data, fname=fname)
-        _prog_finish(result={"ready": True, "fname": fname,
-                             "download": "/api/export/zip/download",
-                             "dropped_hidden_components": params.get(
-                                 "dropped_hidden_components", [])})
+            if capture_log:
+                lines.extend(f"Hidden component omitted: {name}"
+                             for name in result["dropped_hidden_components"])
+                lines.append(f"Export complete: {fname} ({len(data)} bytes)")
+                token = secrets.token_urlsafe()
+                _export_log[token] = ("\n".join(lines) + "\n").encode("utf-8")
+                result["log_download"] = f"/api/export/log?token={token}"
+                expiry = threading.Timer(_EXPORT_LOG_SECONDS, _discard_export_log,
+                                         args=(token,))
+                expiry.daemon = True
+                expiry.start()
+        _prog_finish(result=result)
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
     except ExportCancelled:
         _prog_finish(cancelled=True)
@@ -6604,11 +6632,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _export_cancel.clear()
                 with _export_lock:
                     _export_out.update(data=None, fname=None)
+                    _export_log.clear()
                 try:
                     threading.Thread(
                         target=_run_export,
                         args=(cls.pkg_dir, robot_name, cls.urdf_rel,
-                              params, gen),
+                              params, gen, query.get("log") == ["1"]),
                         daemon=True).start()
                 except Exception as e:
                     # the worker never ran, so it can't release the guard --
@@ -6626,6 +6655,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if running:
                     _export_cancel.set()
                 return self._send_json({"cancelling": running})
+            if path == "/api/export/log":
+                token = query.get("token", [""])[0]
+                with _export_lock:
+                    data = _export_log.pop(token, None)
+                if data is None:
+                    return self._send_json({"error": "no export log to download"}, 404)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="export.log"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return None
             if path == "/api/export/zip/download":
                 with _export_lock:
                     data, fname = _export_out["data"], _export_out["fname"]

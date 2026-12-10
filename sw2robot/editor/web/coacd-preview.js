@@ -284,6 +284,18 @@ mergeViewBtn?.addEventListener('click', () => {
   log(t(viewState.mergedView ? 'merge.on' : 'merge.off'));
   loadRobot(packageState.currentInfo, { keepPose: true });
 });
+const captureExportLog = document.getElementById('expcapturelog');
+const downloadExportLog = document.getElementById('expdownloadlog');
+let exportLogExpiry;
+
+function clearExportLog() {
+  clearTimeout(exportLogExpiry);
+  downloadExportLog.hidden = true;
+  downloadExportLog.removeAttribute('href');
+}
+
+downloadExportLog.addEventListener('click', () => setTimeout(clearExportLog, 0));
+
 expLinks.forEach(a => a.addEventListener('click', async ev => {
   ev.preventDefault();
   // mesh format is orthogonal to ROS version: the button picks the version,
@@ -320,7 +332,8 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
   // a build variant is packaged from its in-memory build, named after it
   const variant = expvariant?.value || '';
   let fullQuery = query +
-    (variant ? `&variant=${encodeURIComponent(variant)}` : '');
+    (variant ? `&variant=${encodeURIComponent(variant)}` : '') +
+    (captureExportLog.checked ? '&log=1' : '');
   const what = (mujoco ? 'MuJoCo' : (ros === 2 ? 'ROS 2' : 'ROS 1')) +
     (variant ? ` [${variant}]` : '');
   showLoadbar(t('export.bar', { what }), { indet: true });
@@ -344,6 +357,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       if (issue.severity === 'error') { log(`  ${issue.message}`, 'err'); }
     }
     if (r0.error) { throw new Error(r0.error); }
+    clearExportLog();
     setProgressStop(() => {                     // stop -> cooperative cancel
       log(t('export.cancelling'), 'wrn');
       fetch('/api/export/zip/cancel').catch(() => { /* ignore */ });
@@ -377,6 +391,11 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     tmp.href = objurl; tmp.download = fn;
     document.body.appendChild(tmp); tmp.click(); tmp.remove();
     URL.revokeObjectURL(objurl);
+    if (status.result?.log_download) {
+      downloadExportLog.href = status.result.log_download;
+      downloadExportLog.hidden = false;
+      exportLogExpiry = setTimeout(clearExportLog, 300000);
+    }
     log(t('export.done', { file: fn }), 'ok');
   } catch (e) {
     log(t('export.fail', { e: e.message ?? e }), 'err');

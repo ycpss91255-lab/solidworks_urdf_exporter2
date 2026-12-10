@@ -28,6 +28,7 @@ from pathlib import Path
 from sw2robot._text_io import open_lf
 
 from . import jointcfg
+from .export_log import add_export_log_arg, export_transcript, record_export_packages
 from .mesh import (
     _SAVE_OPTS,
     _unique_part_names,
@@ -1238,6 +1239,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             progress=lambda stage, detail: print(f"[mujoco] {detail}"),
             mass_only=mass_only)
 
+    record_export_packages(desc_dir, isaac_dir, mjcf_dir)
     return desc_dir, isaac_dir, mjcf_dir
 
 
@@ -1506,30 +1508,33 @@ def main():
                          "instead of the normal robot: writes "
                          "urdf/<name>_<NAME>.urdf, and the requested "
                          "packages from it")
+    add_export_log_arg(ap)
     args = ap.parse_args()
-    export(args.assembly, args.out, args.name, args.visible,
-           configuration=args.configuration, attach=args.attach,
-           config_path=args.config, base_hint=args.base,
-           exclude=_exclude_list(args.exclude),
-           ros_pkg=args.ros_pkg or args.ros2,
-           ros_version=2 if args.ros2 else 1,
-           ros_pkg_name=args.ros_pkg_name, ros_urdf_name=args.ros_urdf_name,
-           ros_robot_name=args.ros_robot_name,
-           collision=args.collision, coacd_quality=args.coacd_quality,
-           merge_fixed=args.merge_fixed, ros_mesh_dir=args.ros_mesh_dir,
-           scan_part_frames=args.part_frames,
-           mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
-           mujoco_name=args.mujoco_name,
-           mujoco_fixed_base=args.mujoco_fixed_base,
-           mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
-           mujoco_armature=args.mujoco_armature,
-           mujoco_self_collision=args.mujoco_self_collision,
-           mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-           visual_format=args.visual_format, collision_format=args.collision_format,
-           isaac=args.isaac,
-           isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
-           glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
-           combine_link_meshes=args.combine_link_meshes)
+    pkg_dir = _pkg_paths(args.assembly, args.out, args.name)[1]
+    with export_transcript(ap, args.export_log, pkg_dir):
+        export(args.assembly, args.out, args.name, args.visible,
+               configuration=args.configuration, attach=args.attach,
+               config_path=args.config, base_hint=args.base,
+               exclude=_exclude_list(args.exclude),
+               ros_pkg=args.ros_pkg or args.ros2,
+               ros_version=2 if args.ros2 else 1,
+               ros_pkg_name=args.ros_pkg_name, ros_urdf_name=args.ros_urdf_name,
+               ros_robot_name=args.ros_robot_name,
+               collision=args.collision, coacd_quality=args.coacd_quality,
+               merge_fixed=args.merge_fixed, ros_mesh_dir=args.ros_mesh_dir,
+               scan_part_frames=args.part_frames,
+               mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
+               mujoco_name=args.mujoco_name,
+               mujoco_fixed_base=args.mujoco_fixed_base,
+               mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
+               mujoco_armature=args.mujoco_armature,
+               mujoco_self_collision=args.mujoco_self_collision,
+               mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
+               visual_format=args.visual_format, collision_format=args.collision_format,
+               isaac=args.isaac,
+               isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
+               glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
+               combine_link_meshes=args.combine_link_meshes)
 
 
 if __name__ == "__main__":
