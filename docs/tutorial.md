@@ -410,6 +410,8 @@ export ROS 2 again to regenerate the description there. For a CLI rebuild, run
 name or mesh options used in the original export.
 Clear the destination and export to return to ZIP-only behavior in the editor.
 The marker stays in place until you remove it from the working folder.
+For exports that write files on the server, open the editor using `localhost`,
+the server's hostname, or its IP address.
 
 ## Where to go next
 

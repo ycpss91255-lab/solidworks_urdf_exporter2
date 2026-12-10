@@ -35,12 +35,14 @@ function refreshNamePlaceholders() {
   if (expurdf) { expurdf.placeholder = effectivePkgName(); }  // urdf = pkg name
   if (exprobot) { exprobot.placeholder = effectiveUrdfName(); }  // robot = urdf
 }
-export function refreshExportName() {
+export function refreshExportName({ resetLayout }) {
   if (exppkg) { exppkg.placeholder = exportDefaultName(); }
   refreshNamePlaceholders();
   refreshExportVariants();
-  if (exprospkgdir) { exprospkgdir.value = packageState.currentInfo?.ros_pkg_dir || ''; }
-  if (expcolconignore) { expcolconignore.checked = !!packageState.currentInfo?.colcon_ignore; }
+  if (resetLayout) {
+    if (exprospkgdir) { exprospkgdir.value = packageState.currentInfo?.ros_pkg_dir || ''; }
+    if (expcolconignore) { expcolconignore.checked = !!packageState.currentInfo?.colcon_ignore; }
+  }
 }
 
 // the build variants the export box offers: the joint config's, re-read when
