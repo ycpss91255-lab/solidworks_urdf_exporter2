@@ -2152,10 +2152,13 @@ def _description_mesh_issues(existing_package, mesh_rel, sources, plans, previou
     for name, source in sorted(sources.items()):
         rel = f"{mesh_rel}/{name}"
         dst = existing_package / rel
-        if not dst.is_file():
+        exists = dst.is_file()
+        if source is None or not os.path.isfile(source):
+            issues.append({"filename": rel, "reason": "missing source"})
+            if exists:
+                continue
+        if not exists:
             reason = "missing"
-        elif source is None or not os.path.isfile(source):
-            reason = "missing source"
         elif (os.stat(source).st_mtime_ns > dst.stat().st_mtime_ns
               or (previous and plans[name] != previous.get(name))):
             reason = "stale"
@@ -2829,8 +2832,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 reused_meshes[name] = src
             if src and job["fmt"] == "dae" and _verbatim(job):
                 for rel in _dae_sidecar_images(src):
-                    reused_meshes[rel] = os.path.join(os.path.dirname(src), rel)
-                    mesh_plans[rel] = [_source_rel(reused_meshes[rel])]
+                    image = os.path.join(os.path.dirname(src), rel)
+                    if os.path.isfile(image):
+                        reused_meshes[rel] = image
+                        mesh_plans[rel] = [_source_rel(image)]
         issues = _description_mesh_issues(existing_package, mesh_rel, reused_meshes,
                                           mesh_plans, previous_layout.get("meshes"))
         # A retained mesh may have been baked around the missing source's
