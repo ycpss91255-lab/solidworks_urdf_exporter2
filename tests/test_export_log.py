@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from sw2robot.exporter import build
+from sw2robot.exporter.variant import VariantError
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def test_cli_records_the_error_on_failure(fingertip, tmp_path, monkeypatch):
         "build", str(fingertip), "--variant", "missing", "--export-log", str(log),
     ])
 
-    with pytest.raises(ValueError, match="missing"):
+    with pytest.raises(VariantError, match="missing"):
         build.main()
 
-    assert "ValueError" in log.read_text(encoding="utf-8")
+    assert "VariantError: no variant 'missing'" in log.read_text(encoding="utf-8")
