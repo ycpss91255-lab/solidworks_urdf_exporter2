@@ -211,9 +211,9 @@ def test_equal_distance_mirror_hosts_prefer_the_fixed_instance(copy_part):
 def test_equal_distance_mirror_hosts_prefer_a_placed_moving_instance():
     base = _c("base", "base.SLDPRT", (0, 0, 0))
     placed = _c("z_placed", "mount.SLDPRT", (4, 0, 0))
-    unplaced = _c("a_unplaced", "mount.SLDPRT", (2, 0, 0))
+    unplaced = _c("a_unplaced", "mount.SLDPRT", (6, 0, 0))
     original = _c("original", "bracket.SLDPRT", (4, 0, 3))
-    copy = _c("copy", "bracket.SLDPRT", (3, 0, 0))
+    copy = _c("copy", "bracket.SLDPRT", (5, 0, 0))
     adjacency = {
         frozenset((base.name, placed.name)): {
             "types": ["CONCENTRIC"],
