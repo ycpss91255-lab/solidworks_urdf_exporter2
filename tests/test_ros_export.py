@@ -1902,3 +1902,63 @@ def test_combining_meshes_keeps_scale_named_material_and_contact_collision(tmp_p
     assert root.find("link/collision[@name='instrumented']/geometry/mesh") is not None
     assert root.find("link/collision/geometry/box").get("size") == "0.1 0.2 0.3"
     assert len(root.findall("link/collision/geometry/mesh")) == 2
+
+
+def test_combined_export_uses_case_insensitive_mesh_and_mtl_names(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg = _make_pkg(tmp_path)
+    path = tmp_path / "urdf/robot.urdf"
+    robot = ET.parse(path)
+    arm = robot.find("link")
+    arm.set("name", "Arm")
+    other = ET.fromstring(ET.tostring(arm))
+    other.set("name", "arm")
+    for mesh in other.iter("mesh"):
+        mesh.set("scale", "2 2 2")
+    robot.getroot().append(other)
+    robot.write(path, encoding="utf-8")
+
+    files = dict(build_ros_description(
+        pkg, "robot", combine_link_meshes=True,
+        ctx_fmt=(("visual", "obj"), ("collision", "obj"))))
+    exported = ET.fromstring(files["robot_description/urdf/robot_description.urdf"])
+    mesh_files = [name for name in files if "/meshes/" in name]
+    assert len(mesh_files) == len({name.casefold() for name in mesh_files}) == 8
+    for mesh in exported.findall(".//mesh"):
+        ref = mesh.get("filename").removeprefix("package://")
+        mtl = ref[:-4] + ".mtl"
+        assert mtl in files
+        assert files[ref].startswith(f"mtllib {os.path.basename(mtl)}\n".encode())
+
+
+def test_combined_export_keeps_named_material_for_retained_visual(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg = _make_pkg(tmp_path)
+    path = tmp_path / "urdf/robot.urdf"
+    robot = ET.parse(path)
+    mesh_visual = robot.find("link/visual")
+    definition = ET.SubElement(mesh_visual, "material", name="red")
+    ET.SubElement(definition, "color", rgba="1 0 0 1")
+    box = ET.SubElement(robot.find("link"), "visual")
+    ET.SubElement(ET.SubElement(box, "geometry"), "box", size="1 1 1")
+    ET.SubElement(box, "material", name="red")
+    robot.write(path, encoding="utf-8")
+
+    files = dict(build_ros_description(
+        pkg, "robot", combine_link_meshes=True,
+        ctx_fmt=(("visual", "obj"), ("collision", "stl"))))
+    exported = ET.fromstring(files["robot_description/urdf/robot_description.urdf"])
+    retained, = [visual for visual in exported.findall("link/visual")
+                 if visual.find("geometry/box") is not None]
+    material = retained.find("material")
+    assert material.get("name") == "red"
+    resolved = material.find("color")
+    if resolved is None:
+        resolved = exported.find("material[@name='red']/color")
+    assert resolved is not None and resolved.get("rgba") == "1 0 0 1"
