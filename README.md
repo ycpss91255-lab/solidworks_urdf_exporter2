@@ -571,6 +571,25 @@ For a ROS package with OBJ meshes and companion MTL colour files, use
 OBJ for consumers such as MuJoCo or Drake that read OBJ, DAE for the usual
 ROS visual workflow, or GLB when the consumer supports glTF PBR materials.
 
+**Updating a ROS description with existing meshes.** Run
+`python -m sw2robot.exporter.build <source> --description-only` to update
+the ROS package beside the source directory. Add `--ros2` for ROS 2. Use the
+same package name, mesh directory, formats and collision settings as the full
+export. Preflight lists missing files and files older than their source mesh.
+Packages with a saved mesh layout also flag changes to the mesh conversion
+settings, including baked frames and colors. Use `--allow-incomplete-meshes`
+to proceed after reviewing that list. CoACD reuse needs a known part count
+from an earlier full export or its cache. Run a full export if the part layout
+is unavailable. Restore missing source meshes needed to place retained meshes
+before continuing.
+
+In the editor, select **ROS description only** before exporting ROS 1 or ROS 2.
+The editor checks the sibling package and downloads a ZIP to extract over it.
+The HTTP endpoints `/api/export/zip` and `/api/export/zip/start` accept
+`description_only=1` and `allow_incomplete_meshes=1`. A blocked synchronous
+export returns HTTP 409 with `mesh_issues`. A blocked asynchronous export
+reports that list in the `/api/progress` result and produces no download.
+
 The `.glb` vertices are in the link frame, Z up, which trimesh-based loaders
 (scikit-robot, and Isaac Sim through its URDF-to-USD conversion) take as they
 are. glTF itself is Y up, and some loaders turn glTF content from Y up to Z up
