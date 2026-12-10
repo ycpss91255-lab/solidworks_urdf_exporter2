@@ -16,12 +16,11 @@ import pytest
 from test_expand import _post_json, _server, make_coordinate_frame_graph
 from test_variant_editor_export import CONFIG
 
-from sw2robot.exporter import build, export
+from sw2robot.exporter import build, export, ros2_package_state
 from sw2robot.exporter.ros_export import (
     read_ros_package_destination,
     save_ros_package_destination,
 )
-from sw2robot.exporter.ros2_package_state import package_status, regenerate_package
 from sw2robot.exporter.state import GraphState
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
@@ -66,7 +65,8 @@ def test_build_cli_places_description_in_workspace(tmp_path, monkeypatch):
     build.main()
     assert manifest.is_file()
     build.build(str(working), ros_pkg=True)
-    assert package_status(working, "fingertip") == {"enabled": True, "up_to_date": True}
+    assert ros2_package_state.package_status(working, "fingertip") == {
+        "enabled": True, "up_to_date": True}
     assert (working.parent / "fingertip_description/package.xml").is_file()
     shutil.rmtree(working.parent / "fingertip_description")
     colcon = shutil.which("colcon")
@@ -332,8 +332,6 @@ def test_ignored_jefy_subassembly_can_still_be_mounted_or_expanded(tmp_path, mon
 
 
 def test_regeneration_retries_a_failed_custom_destination(tmp_path, monkeypatch):
-    from sw2robot.exporter import ros2_package_state
-
     working = tmp_path / "fingertip"
     shutil.copytree(EXAMPLE, working)
     destination = tmp_path / "ros"
@@ -347,8 +345,9 @@ def test_regeneration_retries_a_failed_custom_destination(tmp_path, monkeypatch)
                         colcon_ignore=True)
     assert read_ros_package_destination(working) == ""
     assert not (working / "COLCON_IGNORE").exists()
-    regenerate_package(working, "fingertip")
+    ros2_package_state.regenerate_package(working, "fingertip")
     assert (destination / "fingertip_description/package.xml").is_file()
     assert not (tmp_path / "fingertip_description").exists()
     assert not (working / "COLCON_IGNORE").exists()
-    assert package_status(working, "fingertip") == {"enabled": True, "up_to_date": True}
+    assert ros2_package_state.package_status(working, "fingertip") == {
+        "enabled": True, "up_to_date": True}
