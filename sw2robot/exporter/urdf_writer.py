@@ -678,8 +678,8 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     # which may hold `&`, `<` or a quote), unlike the safe_name'd links/joints
     parts = ['<?xml version="1.0"?>',
              f'<robot name={quoteattr(str(model.name))}>']
-    if getattr(model, "up_axis", "y") == "z":
-        parts.append(f"  <!-- sw2robot-z-up-root: {rn(model.base_link)} -->")
+    up_axis = getattr(model, "up_axis", "y")
+    parts.append(f"  <!-- sw2robot-up-axis: {up_axis} {rn(model.base_link)} -->")
     if world_link and world_link_name in set(link_names.values()):
         raise ValueError(
             f"root link name {world_link_name!r} is already a link of the "

@@ -10,6 +10,8 @@ place when any parent assembly is built, without annotating it again there:
 - whatever the parent itself annotates wins over the child's annotation.
 """
 
+from itertools import product
+
 import numpy as np
 import pytest
 from test_sw2urdf_nested_links import _comp, _pids
@@ -575,10 +577,13 @@ packages:
             assert expanded.find(end).get("link") == renamed(joint.find(end).get("link"))
 
 
-@pytest.mark.parametrize("parent_axis", ["y", "z"])
-@pytest.mark.parametrize("child_axis", ["y", "z"])
-@pytest.mark.parametrize("at_root", [False, True])
-def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, child_axis, at_root):
+@pytest.mark.parametrize(("parent_axis", "child_axis", "at_root", "legacy_source"), [
+    *product(("y", "z"), ("y", "z"), (False, True), (None,)),
+    ("z", "z", True, "parent"),
+    ("z", "z", True, "child"),
+])
+def test_fingertip_package_mount_up_axis(
+        tmp_path, monkeypatch, parent_axis, child_axis, at_root, legacy_source):
     import shutil
     from pathlib import Path
 
@@ -589,6 +594,11 @@ def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, chi
     from sw2robot.exporter.geometry import urdf_link_world_poses
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.urdf_writer import write_urdf
+
+    def remove_axis_metadata(path):
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        path.write_text("".join(line for line in lines if "sw2robot-up-axis:" not in line),
+                        encoding="utf-8")
 
     example_dir = Path(__file__).resolve().parents[1] / "examples/fingertip"
     example = GraphState.load(example_dir / "graph.json")
@@ -608,6 +618,8 @@ def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, chi
     shutil.copytree(example_dir / "meshes", child_dir / "meshes")
     child_urdf = child_dir / "urdf/fingertip.urdf"
     write_urdf(_build(child, up_axis=child_axis), str(child_urdf))
+    if legacy_source == "child":
+        remove_axis_metadata(child_urdf)
     for arc, data in build_ros_description(child_dir, "fingertip", ros_version=2):
         path = installed / arc
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -633,6 +645,8 @@ def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, chi
     parent_urdf = parent_dir / "urdf/parent.urdf"
     model = _build(parent, up_axis=parent_axis, root_link_name="finger_1" if at_root else "")
     write_urdf(model, str(parent_urdf), world_link=True)
+    if legacy_source == "parent":
+        remove_axis_metadata(parent_urdf)
     flat = urdf_link_world_poses(etree.parse(str(parent_urdf)).getroot())
     files = dict(build_ros_description(
         parent_dir, "parent", ros_version=2,
@@ -712,7 +726,9 @@ def test_ros2_package_mount_preserves_parent_xacro_comment(tmp_path):
         tmp_path, "line", ros_version=2, packages={"carts-1": "installed_description"}))
     parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
     macro = parent.find("x:macro", _XACRO_NS)
-    assert [node.text.strip() for node in macro.xpath("comment()")] == [comment]
+    assert [node.text.strip() for node in macro.xpath("comment()")] == [
+        comment, "sw2robot-up-axis: y base_link",
+    ]
     assert macro.find(
         "x:sw2robot_import_installed_description.installed_description_module", _XACRO_NS
     ) is not None

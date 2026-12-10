@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <robot name="fingertip">
+  <!-- sw2robot-up-axis: y base_link -->
   <link name="tip">
     <!-- sw2robot inertia="mesh" -->
     <visual name="source_mesh:fingertip_back_1.3dxml">

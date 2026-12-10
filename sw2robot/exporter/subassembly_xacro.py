@@ -29,9 +29,11 @@ def _include(root, name):
                                 filename=f"{name}.urdf.xacro"))
 
 
-def _reframe_package_root(macro, root_link, up_axis):
+def _reframe_package_root(macro, package_name, root_link, up_axis):
     """Express root-owned origins in the frame selected by the importing parent."""
     other_axis = "y" if up_axis == "z" else "z"
+    # An origin block can expand inside another package's macro scope.
+    reframe = f"sw2robot_reframe_{package_name}_root"
     correction = _up_axis_matrix(other_axis).T @ _up_axis_matrix(up_axis)
     root = next(link for link in macro.findall("link") if link.get("name") == root_link)
     blocks = [block for block in root if block.tag in ("visual", "collision", "inertial")]
@@ -47,29 +49,31 @@ def _reframe_package_root(macro, root_link, up_axis):
             block.insert(0, original)
         for attr, value in (("xyz", fmt_urdf_vec(xyz)), ("rpy", fmt_urdf_vec(rpy))):
             native = original.get(attr, "0 0 0")
-            original.set(attr, (
-                "${" + repr(value) + " if sw2robot_reframe_root else " + repr(native) + "}"
-            ))
+            original.set(attr, "${" + f"{value!r} if {reframe} else {native!r}" + "}")
     macro.insert(0, etree.Element(
-        _XACRO + "property", name="sw2robot_reframe_root",
+        _XACRO + "property", name=reframe,
         value="${sw2robot_mount_up_axis == '" + other_axis + "'}", lazy_eval="false"))
 
 
-def package_module(robot_xacro, package_name, root_link, up_axis="y"):
+def package_module(robot_xacro, package_name, root_link, up_axis=None):
     """Expose the standalone robot with the same mount interface as a subassembly."""
     entry = etree.Element("robot", nsmap=robot_xacro.nsmap, name=package_name)
     entry.extend(copy.deepcopy(include) for include in robot_xacro.findall(_XACRO + "include"))
     macro = copy.deepcopy(robot_xacro.find(_XACRO + "macro"))
     entry.append(macro)
     macro.set("name", f"{package_name}_module")
-    macro.set("params", "parent prefix *origin sw2robot_mount_up_axis:=^|native")
-    _reframe_package_root(macro, _PREFIX + root_link, up_axis)
+    params = "parent prefix *origin"
+    if up_axis is not None:
+        params += " sw2robot_mount_up_axis:=^|native"
+    macro.set("params", params)
     joints = macro.findall("joint")
     connector = next((joint for joint in joints
                       if _joint_link(joint, "parent") == "${parent_link}"
                       and _joint_link(joint, "child") == _PREFIX + root_link), None)
     if connector is None or connector.find("origin") is None:
         raise ValueError("ROS 2 robot xacro is missing its root connector")
+    if up_axis is not None:
+        _reframe_package_root(macro, package_name, _PREFIX + root_link, up_axis)
     joint_names = {joint.get("name") for joint in joints}
     name = _PREFIX + "mount_joint"
     suffix = 2
