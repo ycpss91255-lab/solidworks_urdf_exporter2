@@ -713,12 +713,14 @@ the IMU sensors, which are legged-robot features.">
           <span data-i18n="ui.expfixedbase">fixed base</span>
         </label>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
-        <label>
+      <div style="display:flex;gap:4px 8px;flex-wrap:wrap;align-items:center;
+                  margin-top:4px;font-size:var(--text-compact)">
+        <label style="display:inline-flex;gap:3px;align-items:center;white-space:nowrap">
           <input id="expcapturelog" type="checkbox">
           <span data-i18n="ui.expcapturelog">Capture export log</span>
         </label>
-        <a id="expdownloadlog" data-i18n="ui.expdownloadlog" download hidden>Download export log</a>
+        <a id="expdownloadlog" data-i18n="ui.expdownloadlog"
+           style="color:#9ccaff;white-space:nowrap" download hidden>Download export log</a>
       </div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin-top:4px">
         <button id="redetectmimic" data-i18n="ui.redetectmimic"
