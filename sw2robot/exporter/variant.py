@@ -89,7 +89,7 @@ _LIMITED = ("revolute", "prismatic")
 
 # the joint config's per-link settings, keyed by a link's name or its
 # SolidWorks name (model.apply_link_overrides, collision, ros_export)
-LINK_SETTING_KEYS = ("densities", "masses", "mass_only", "frame_only",
+LINK_SETTING_KEYS = ("densities", "masses", "inertial", "mass_only", "frame_only",
                      "collision", "colors", "materials")
 # those a variant link's own name answers to as well (pbr.part_keys)
 VARIANT_LINK_SETTING_KEYS = ("colors", "materials")
@@ -1564,6 +1564,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         # re-express the mesh (and everything placed by it) in the new frame
         T = np.linalg.inv(F) @ W[c.link_name]
         if not np.allclose(T, np.eye(4)):
+            if c.cad_inertial:
+                nc.cad_inertial_reframe = (c, T)
             nc.visual_xyz, nc.visual_rpy = matrix_to_xyz_rpy(
                 T @ _visual_matrix(c))
             if c.collision is not None:
@@ -1647,7 +1649,7 @@ def variant_model(model, plan, name=None, joint_names=None):
         root_link_name=root_link_name, loop_closures=closures,
         lumped_links=lumped, up_axis=model.up_axis,
         configured_components=model.configured_components,
-        reference_axes=reference_axes)
+        reference_axes=reference_axes, dropped_hidden=model.dropped_hidden)
 
 
 def _variant_loop_closures(model, plan, movable):
