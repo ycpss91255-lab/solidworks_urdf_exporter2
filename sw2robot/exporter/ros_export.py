@@ -3206,6 +3206,22 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     return os.path.join(os.path.abspath(dest_dir), pkg)
 
 
+def _retained_mesh_prefixes(package, previous, mesh_dir):
+    """Find the current mesh directory and directories used by the full layout."""
+    prefixes = {os.path.normcase(mesh_dir + "/")}
+    meshes = _read_mesh_layout(package).get("meshes")
+    if not isinstance(meshes, dict):
+        return tuple(prefixes)
+    names = {os.path.normcase(name) for name in meshes}
+    for relative in previous:
+        parts = relative.split("/")
+        for index in range(1, len(parts)):
+            if os.path.normcase("/".join(parts[index:])) in names:
+                prefixes.add(os.path.normcase("/".join(parts[:index]) + "/"))
+                break
+    return tuple(prefixes)
+
+
 def _update_generated_manifest(manifest, files, *, retained_mesh_dir=None):
     """Remove unchanged, previously generated files absent from this export."""
     try:
@@ -3219,14 +3235,15 @@ def _update_generated_manifest(manifest, files, *, retained_mesh_dir=None):
     generated = {arc.partition("/")[2]: hashlib.sha256(data).hexdigest()
                  for arc, data in files}
     current_names = {os.path.normcase(relative) for relative in generated}
-    mesh_prefix = os.path.normcase(retained_mesh_dir + "/") if retained_mesh_dir else None
+    mesh_prefixes = (_retained_mesh_prefixes(package, previous, retained_mesh_dir)
+                     if retained_mesh_dir else ())
     retained = []
     for relative in sorted(previous.keys() - generated.keys()):
         if os.path.normcase(relative) in current_names:
             continue  # a case-only rename can address the same file on Windows
         path = package / relative
-        if mesh_prefix and (relative == _MESH_LAYOUT_FILE
-                            or os.path.normcase(relative).startswith(mesh_prefix)):
+        if mesh_prefixes and (relative == _MESH_LAYOUT_FILE
+                              or os.path.normcase(relative).startswith(mesh_prefixes)):
             # Reused assets were not written by this export. Preserve the
             # original ownership digest and the full export's bake layout.
             generated[relative] = previous[relative]
