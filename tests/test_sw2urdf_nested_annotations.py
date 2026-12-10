@@ -848,7 +848,10 @@ def test_ros2_package_mount_preserves_parent_xacro_comment(tmp_path):
 
 
 def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
-    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.ros_export import (
+        build_ros_description,
+        write_ros_description_package,
+    )
     from sw2robot.exporter.state import MateEdge
 
     graph = _graph(_parent_payload())
@@ -886,13 +889,13 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     sub = graph.subassemblies[CART]
     GraphState(robot_name="child", source_assembly=CART, **sub.model_dump()).save(
         source / "graph.json")
-    files = dict(build_ros_description(source, "child", ros_version=2, package_revision=True))
+    assert write_ros_description_package(
+        source, "child", prefix / "share", ros_version=2, package_revision=True,
+    ) == str(child)
     edge = sub.edges[0]
     edge.a, edge.b = edge.b, edge.a
     edge.types.reverse()
     graph.save(tmp_path / "graph.json")
-    (child / "urdf/sw2robot_revision.json").write_bytes(
-        files["child_description/urdf/sw2robot_revision.json"])
     export_parent()
     assert "child_description" not in caplog.text
 

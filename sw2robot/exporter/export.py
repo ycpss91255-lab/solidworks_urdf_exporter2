@@ -917,6 +917,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
           collision_format="stl", package_revision=None, combine_link_meshes=False,
+          ros_pkg_dir=None, colcon_ignore=False,
           description_only=False, allow_incomplete_meshes=False, refresh_ros2=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
@@ -974,6 +975,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "ros_pkg": ros_pkg or description_only,
         "description_only": description_only,
         "allow_incomplete_meshes": allow_incomplete_meshes,
+        "ros_pkg_dir": ros_pkg_dir,
+        "colcon_ignore": colcon_ignore,
         "package_revision": package_revision,
         "refresh_ros2": refresh_ros2,
         "ros_version": ros_version,
@@ -1145,6 +1148,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
                     package_revision=None, combine_link_meshes=False,
+                    ros_pkg_dir=None, colcon_ignore=False,
                     description_only=False, allow_incomplete_meshes=False,
                     refresh_ros2=False, variant_base=None):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
@@ -1152,6 +1156,15 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
     the sidecar files build() leaves beside the package."""
     desc_dir = None
+    if colcon_ignore and not ros_pkg:
+        from .ros_export import (
+            read_ros_package_destination,
+            validate_ros_package_layout,
+        )
+
+        saved = read_ros_package_destination(pkg_dir)
+        destination = ros_pkg_dir or (Path(pkg_dir).resolve() / saved if saved else None)
+        validate_ros_package_layout(pkg_dir, destination, colcon_ignore=True)
     cfg = config if isinstance(config, dict) else {}
     current = {"loop_closures": closures, "gazebo_sensors": gazebo_sensors,
                "mass_only": mass_only}
@@ -1159,10 +1172,17 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         # a standalone package next to pkg_dir (default <robot_name>_description,
         # or --ros-pkg-name): package:// URLs + COLLADA .dae meshes
         # (RViz/Gazebo-ready).  ros_version 2 also bundles launch/ + rviz/.
-        from .ros_export import write_ros_description_package
+        from .ros_export import (
+            read_ros_package_destination,
+            write_ros_description_package,
+        )
         # per-link colour overrides (joints.yaml `colors:`) repaint <visual>
         # meshes in the exported package; `materials:` sets the PBR finish of
         # glb visuals (see exporter.pbr)
+        saved = read_ros_package_destination(pkg_dir) if ros_version == 2 else ""
+        working = Path(pkg_dir).resolve()
+        destination = (ros_pkg_dir or
+                       (working / saved if saved else Path(os.path.abspath(pkg_dir)).parent))
         options = {
             "pkg_name": ros_pkg_name, "urdf_name": ros_urdf_name,
             "robot_tag": ros_robot_name, "collision": collision,
@@ -1178,17 +1198,20 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             from .ros2_package_state import write_tracked_package
 
             desc_dir = write_tracked_package(
-                pkg_dir, stem, options, cfg, variant_base=variant_base, **current)
+                pkg_dir, stem, options, cfg, variant_base=variant_base,
+                destination=destination, colcon_ignore=colcon_ignore,
+                remember_destination=bool(ros_pkg_dir), **current)
         else:
             from .ros2_package_state import forget_overwritten_package
 
             if package_revision is None:
                 options["package_revision"] = cfg.get("package_revision")
             desc_dir = write_ros_description_package(
-                pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
+                pkg_dir, stem, destination,
                 ros_version=ros_version, colors=cfg.get("colors"),
-                materials=cfg.get("materials"), **options, **current)
-            forget_overwritten_package(pkg_dir, stem, ros_pkg_name)
+                materials=cfg.get("materials"), colcon_ignore=colcon_ignore,
+                **options, **current)
+            forget_overwritten_package(pkg_dir, stem, ros_pkg_name, destination)
     elif refresh_ros2:
         from .ros2_package_state import regenerate_package
 
@@ -1238,6 +1261,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             progress=lambda stage, detail: print(f"[mujoco] {detail}"),
             mass_only=mass_only)
 
+    if colcon_ignore:
+        Path(pkg_dir, "COLCON_IGNORE").touch(exist_ok=True)
     return desc_dir, isaac_dir, mjcf_dir
 
 
@@ -1311,7 +1336,8 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
-           collision_format="stl", package_revision=None, combine_link_meshes=False):
+           collision_format="stl", package_revision=None, combine_link_meshes=False,
+           ros_pkg_dir=None, colcon_ignore=False):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames)
@@ -1332,7 +1358,8 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  isaac=isaac,
                  isaac_pkg_name=isaac_pkg_name, world_link=world_link,
                  glb_up=glb_up, variant=variant, package_revision=package_revision,
-                 combine_link_meshes=combine_link_meshes)
+                 combine_link_meshes=combine_link_meshes,
+                 ros_pkg_dir=ros_pkg_dir, colcon_ignore=colcon_ignore)
 
 
 def _exclude_list(s):
@@ -1352,6 +1379,14 @@ def _add_ros_mesh_format_args(parser):
     parser.add_argument("--collision-format", choices=("stl", "glb", "obj"),
                         default="stl", help="ROS collision mesh format (default: stl); "
                         "generated convex hull and CoACD pieces use STL")
+
+
+def _add_ros_layout_args(parser):
+    parser.add_argument("--ros-pkg-dir", metavar="DIR",
+                        help="parent directory for the generated description package "
+                             "(default: beside the working folder)")
+    parser.add_argument("--colcon-ignore", action="store_true",
+                        help="write COLCON_IGNORE in the working folder")
 
 
 def main():
@@ -1412,6 +1447,7 @@ def main():
                          "and that the URDF's package:// refs point at (default: "
                          "'meshes'); e.g. 'urdf/mesh' for a different layout")
     _add_ros_mesh_format_args(ap)
+    _add_ros_layout_args(ap)
     ap.add_argument("--package-revision", action="store_true", default=None,
                     help="include CAD graph revision metadata in a reusable ROS 2 package")
     ap.add_argument("--glb-up", choices=("z", "y"), default="z",
@@ -1507,29 +1543,35 @@ def main():
                          "urdf/<name>_<NAME>.urdf, and the requested "
                          "packages from it")
     args = ap.parse_args()
-    export(args.assembly, args.out, args.name, args.visible,
-           configuration=args.configuration, attach=args.attach,
-           config_path=args.config, base_hint=args.base,
-           exclude=_exclude_list(args.exclude),
-           ros_pkg=args.ros_pkg or args.ros2,
-           ros_version=2 if args.ros2 else 1,
-           ros_pkg_name=args.ros_pkg_name, ros_urdf_name=args.ros_urdf_name,
-           ros_robot_name=args.ros_robot_name,
-           collision=args.collision, coacd_quality=args.coacd_quality,
-           merge_fixed=args.merge_fixed, ros_mesh_dir=args.ros_mesh_dir,
-           scan_part_frames=args.part_frames,
-           mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
-           mujoco_name=args.mujoco_name,
-           mujoco_fixed_base=args.mujoco_fixed_base,
-           mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
-           mujoco_armature=args.mujoco_armature,
-           mujoco_self_collision=args.mujoco_self_collision,
-           mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-           visual_format=args.visual_format, collision_format=args.collision_format,
-           isaac=args.isaac,
-           isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
-           glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
-           combine_link_meshes=args.combine_link_meshes)
+    from .ros_export import RosPackageLayoutError
+
+    try:
+        export(args.assembly, args.out, args.name, args.visible,
+               configuration=args.configuration, attach=args.attach,
+               config_path=args.config, base_hint=args.base,
+               exclude=_exclude_list(args.exclude),
+               ros_pkg=args.ros_pkg or args.ros2,
+               ros_version=2 if args.ros2 else 1,
+               ros_pkg_name=args.ros_pkg_name, ros_urdf_name=args.ros_urdf_name,
+               ros_robot_name=args.ros_robot_name,
+               collision=args.collision, coacd_quality=args.coacd_quality,
+               merge_fixed=args.merge_fixed, ros_mesh_dir=args.ros_mesh_dir,
+               scan_part_frames=args.part_frames,
+               mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
+               mujoco_name=args.mujoco_name,
+               mujoco_fixed_base=args.mujoco_fixed_base,
+               mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
+               mujoco_armature=args.mujoco_armature,
+               mujoco_self_collision=args.mujoco_self_collision,
+               mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
+               visual_format=args.visual_format, collision_format=args.collision_format,
+               isaac=args.isaac,
+               isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
+               glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
+               combine_link_meshes=args.combine_link_meshes,
+               ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore)
+    except RosPackageLayoutError as e:
+        ap.exit(1, f"{e}\n")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@ import {
 } from './capture-progress.js';
 import {
   collModeSel, cqualitySel, expColFmt, expFixedBase, expLinks, expVisFmt,
-  expmeshdir, exppkg, exprobot, expurdf, expvariant, mergeFixedBox, viewer,
+  expcolconignore, expmeshdir, exppkg, exprobot, exprospkgdir, expurdf, expvariant,
+  mergeFixedBox, viewer,
 } from './dom.js';
 import { updateCollUI } from './export-names.js';
 import { highlightLink } from './frames.js';
@@ -319,7 +320,16 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     + (collMode === 'coacd' ? `&cquality=${cqualitySel?.value || 'balanced'}` : '');
   // a build variant is packaged from its in-memory build, named after it
   const variant = expvariant?.value || '';
-  let fullQuery = query +
+  const rosPkgDir = (exprospkgdir?.value || '').trim();
+  const packageInfo = packageState.currentInfo;
+  const colconIgnore = !!expcolconignore?.checked;
+  const layout = !mujoco && ros === 2
+    && (rosPkgDir || (colconIgnore && !packageInfo?.colcon_ignore) || packageInfo?.ros_pkg_dir)
+    ? '&ros_pkg_dir=' + encodeURIComponent(rosPkgDir)
+      + (colconIgnore ? '&colcon_ignore=1' : '')
+    : '';
+  const requestOptions = layout ? { headers: { 'X-Sw2robot-Export-Layout': '1' } } : {};
+  let fullQuery = query + layout +
     (variant ? `&variant=${encodeURIComponent(variant)}` : '');
   const what = (mujoco ? 'MuJoCo' : (ros === 2 ? 'ROS 2' : 'ROS 1')) +
     (variant ? ` [${variant}]` : '');
@@ -328,7 +338,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
   try {
     // ASYNC export: start the build (reports into _prog), watch the unified
     // progress panel live, then download the finished bytes
-    let r0 = await (await fetch('/api/export/zip/start?' + fullQuery)).json();
+    let r0 = await (await fetch('/api/export/zip/start?' + fullQuery, requestOptions)).json();
     // default-mass gate: some links still use a guessed SolidWorks mass. Let the
     // user fix them in the mass editor, or knowingly export anyway (&ack=1).
     if (r0.default_mass_links && r0.default_mass_links.length) {
@@ -337,11 +347,15 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
         + '\n\n' + links.join('\n') + '\n\n' + t('mass.exportAnyway');
       if (!confirm(msg)) { openMassList(); return; }
       fullQuery += '&ack=1';
-      r0 = await (await fetch('/api/export/zip/start?' + fullQuery)).json();
+      r0 = await (await fetch('/api/export/zip/start?' + fullQuery, requestOptions)).json();
     }
     // an unresolvable variant: list its problems, package nothing
     for (const issue of (r0.validation?.issues || [])) {
       if (issue.severity === 'error') { log(`  ${issue.message}`, 'err'); }
+    }
+    if (r0.code === 'ros_package_layout') {
+      log(r0.error, 'wrn');
+      return;
     }
     if (r0.error) { throw new Error(r0.error); }
     setProgressStop(() => {                     // stop -> cooperative cancel
@@ -356,7 +370,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       }
       if (!confirm(t('export.meshPreflight') + '\n\n' + issues.join('\n'))) { return; }
       const retry = await (await fetch('/api/export/zip/start?' + fullQuery
-        + '&allow_incomplete_meshes=1')).json();
+        + '&allow_incomplete_meshes=1', requestOptions)).json();
       if (retry.error) { throw new Error(retry.error); }
       status = await pollProgress();
     }
@@ -367,6 +381,10 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       let msg = resp.status;
       try { msg = (await resp.json()).error ?? msg; } catch (_e) { /* not json */ }
       throw new Error(msg);
+    }
+    if (layout && packageInfo) {
+      packageInfo.ros_pkg_dir = rosPkgDir;
+      packageInfo.colcon_ignore ||= colconIgnore;
     }
     const blob = await resp.blob();
     const cd = resp.headers.get('Content-Disposition') || '';
