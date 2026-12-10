@@ -5298,6 +5298,11 @@ _SW2URDF_ATTRIBUTE_NAMES = (
 )
 
 
+def _active_configuration_name(doc):
+    manager = safe_prop(doc, "ConfigurationManager")
+    return safe_prop(safe_prop(manager, "ActiveConfiguration"), "Name")
+
+
 def _find_sw2urdf_attribute(doc, features, *, configuration=None):
     """Prefer the requested configuration's folder entry, then shared attributes."""
     scoped_features = []
@@ -5316,8 +5321,7 @@ def _find_sw2urdf_attribute(doc, features, *, configuration=None):
     scoped_ids = set()
     if scoped_features:
         if not configuration:
-            manager = safe_prop(doc, "ConfigurationManager")
-            configuration = safe_prop(safe_prop(manager, "ActiveConfiguration"), "Name")
+            configuration = _active_configuration_name(doc)
         for fi in scoped_features:
             feature_id = safe_call(fi, "GetID")
             if feature_id is not None:
@@ -5331,16 +5335,15 @@ def _find_sw2urdf_attribute(doc, features, *, configuration=None):
     found = {}
     unnamed = []
     for fi in attribute_features:
-        # GetFeatures(False) also returns folder members, potentially as
-        # separate wrappers. Their document-local IDs identify those members.
-        if scoped_features and (safe_call(fi, "GetID") in scoped_ids or fi in scoped_features):
-            continue
         attribute = as_iface(
             safe_call(fi, "GetSpecificFeature2"), "IAttribute")
         name = str(safe_call(attribute, "GetName") or "")
         if name in _SW2URDF_ATTRIBUTE_NAMES:
             found.setdefault(name, attribute)
-        else:
+        elif not scoped_features or (
+                safe_call(fi, "GetID") not in scoped_ids and fi not in scoped_features):
+            # Only shared attributes are eligible for the parameter fallback.
+            # The flat scan can return separate wrappers for folder members.
             unnamed.append(attribute)
     for name in _SW2URDF_ATTRIBUTE_NAMES:
         if name in found:
@@ -6058,7 +6061,10 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         # saved-active state then extracts the wrong internals.  Switch first.
         if cfg:
             try:
-                switched = as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
+                switched = True
+                model_doc = as_iface(md, "IModelDoc2")
+                if _active_configuration_name(model_doc) != cfg:
+                    switched = model_doc.ShowConfiguration2(cfg)
                 out_cfg[path] = cfg
             except Exception as e:
                 print(f"      WARN: could not switch "

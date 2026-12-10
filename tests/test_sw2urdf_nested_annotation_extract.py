@@ -85,7 +85,12 @@ def test_a_sub_assembly_without_an_attribute_records_none():
 
 
 class _MultiConfigDocument(_SubDocument):
-    def ShowConfiguration2(self, _configuration):
+    def __init__(self, features):
+        super().__init__(features)
+        self.switch_requests = []
+
+    def ShowConfiguration2(self, configuration):
+        self.switch_requests.append(configuration)
         return False
 
 
@@ -119,6 +124,7 @@ def test_subgraph_annotation_uses_instance_configuration(configuration, active, 
         subassembly_sw2urdf=annotations)
 
     assert graph.subassemblies[CART].sw2urdf_config_xml == expected
+    assert sub_doc.switch_requests == ([] if active == configuration else [configuration])
 
 
 def test_the_graph_keeps_every_nested_annotation():
