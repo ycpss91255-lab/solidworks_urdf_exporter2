@@ -21,6 +21,19 @@ try {
       document.querySelector('#exppkg').placeholder === 'fingertip_description');
     await page.type('#exprospkgdir', '../ROS packages');
     await page.click('#expcolconignore');
+    await page.type('#exppkg', 'typed_pkg');
+    const name = await page.waitForSelector('.joint .jname.renamable', { visible: true });
+    await name.click({ clickCount: 2 });
+    await page.waitForSelector('.joint .jname[contenteditable="true"]');
+    await page.keyboard.type('renamed_for_asset_export');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => [...document.querySelectorAll('.joint .jname')]
+      .some(node => node.textContent === 'renamed_for_asset_export'));
+    assert.deepEqual(await page.evaluate(() => ({
+      pkg: document.querySelector('#exppkg').value,
+      destination: document.querySelector('#exprospkgdir').value,
+      ignore: document.querySelector('#expcolconignore').checked,
+    })), { pkg: 'typed_pkg', destination: '../ROS packages', ignore: true });
     await Promise.all([
       page.waitForResponse(r => r.url().endsWith('/api/export/zip/download') && r.ok()),
       page.click('#expros2 button'),
