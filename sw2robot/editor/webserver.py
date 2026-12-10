@@ -3963,7 +3963,7 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
 
     path = Path(pkg_dir) / urdf_rel
     original = path.read_bytes()
-    txt = original.decode("utf-8")
+    txt = original.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     o = re.escape(old)
     if kind == "link":
         pats = [rf'(<link\s+name="){o}(")',
