@@ -2031,6 +2031,7 @@ def _release_cad_inertial_mass(txt, pkg_dir, link):
 
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     aliases = _cad_inertial_aliases(graph)
+    link = aliases.get(link, link)
     for key in list(overrides):
         if aliases.get(key, key) == link:
             overrides[key].pop("mass", None)
@@ -6989,7 +6990,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with _cad_config_lock:
                     with open(yml, encoding="utf-8") as f:
                         txt = f.read()
-                    link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                    link = _cad_inertial_link_keys(cls.pkg_dir, cls.urdf_rel, txt).get(link, link)
                     new_txt = _set_number_override(txt, "densities", link, density)
                     if density:
                         new_txt = _set_number_override(new_txt, "masses", link, None)
@@ -7034,7 +7035,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with _cad_config_lock:
                     with open(yml, encoding="utf-8") as f:
                         txt = f.read()
-                    link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                    link = _cad_inertial_link_keys(cls.pkg_dir, cls.urdf_rel, txt).get(link, link)
                     new_txt = _set_number_override(txt, "masses", link, mass)
                     if mass is not None:
                         new_txt = _set_number_override(new_txt, "densities", link, None)

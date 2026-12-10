@@ -144,7 +144,7 @@ def test_default_mass_review_includes_an_automatically_selected_root(server):
     from sw2robot.exporter.export import build
     from sw2robot.exporter.state import GraphState
 
-    _base, pkg = server
+    base, pkg = server
     graph_path = str(pkg / "graph.json")
     graph = GraphState.load(graph_path)
     graph.components[0].material = None
@@ -159,6 +159,16 @@ def test_default_mass_review_includes_an_automatically_selected_root(server):
     root_link = ET.parse(pkg / urdf_path).find("link[@name='base_link']")
     assert root_link.find("inertial") is not None
     assert _default_mass_links(str(pkg), urdf_path) == {"base", "guess"}
+
+    code, response = _post(base, "/api/set_inertial", {"link": "base_link", "mass": 3.0})
+    assert code == 200, response
+    assert _yaml(pkg)["inertial"]["base"] == {"mass": 3.0}
+    assert _link_mass(base, "base_link") == 3.0
+    code, response = _post(base, "/api/set_masses", {"link": "base_link", "mass": 4.0})
+    assert code == 200, response
+    assert not _yaml(pkg).get("inertial")
+    assert _yaml(pkg)["masses"] == {"base": 4.0}
+    assert _link_mass(base, "base_link") == 4.0
 
 
 # --------------------------------------------------------------- /api/set_masses
