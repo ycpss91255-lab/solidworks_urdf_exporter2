@@ -1061,7 +1061,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
-                    package_revision=None, refresh_ros2=False, variant=False):
+                    package_revision=None, refresh_ros2=False, variant_base=None):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -1090,7 +1090,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             from .ros2_package_state import write_tracked_package
 
             desc_dir = write_tracked_package(
-                pkg_dir, stem, options, cfg, variant=variant, **current)
+                pkg_dir, stem, options, cfg, variant_base=variant_base, **current)
         else:
             from .ros2_package_state import forget_overwritten_package
 
@@ -1110,6 +1110,10 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             # The working URDF has already been rebuilt. Keep the CAD edit
             # and leave the ROS package available for a separate retry.
             print(f"[build] ROS 2 package refresh failed: {e}", file=sys.stderr)
+    elif variant_base:
+        from .ros2_package_state import remember_variant_build
+
+        remember_variant_build(pkg_dir, stem, cfg, current)
 
     isaac_dir = None
     if isaac:
@@ -1196,7 +1200,7 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
     closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,
-        gazebo_sensors=sensors, variant=True, **package_opts)
+        gazebo_sensors=sensors, variant_base=graph.robot_name, **package_opts)
     print(f"\nDONE. Variant {name!r} of {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
     for label, path in (("ROS pkg", desc_dir), ("Isaac Sim", isaac_dir),

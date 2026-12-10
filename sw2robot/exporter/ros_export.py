@@ -2914,7 +2914,10 @@ def _update_generated_manifest(manifest, files):
     package = manifest.parent.resolve()
     generated = {arc.partition("/")[2]: hashlib.sha256(data).hexdigest()
                  for arc, data in files}
+    current_names = {os.path.normcase(relative) for relative in generated}
     for relative in previous.keys() - generated.keys():
+        if os.path.normcase(relative) in current_names:
+            continue  # a case-only rename can address the same file on Windows
         path = package / relative
         try:
             # Do not follow directory or file symlinks when removing old files.
