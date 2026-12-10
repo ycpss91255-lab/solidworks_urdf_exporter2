@@ -291,6 +291,27 @@ def _build_ros2(pkg):
     return pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
 
 
+def test_ros2_refresh_preserves_description_only_options(server):
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+    meshes = ros_urdf.parents[1] / "meshes"
+    missing = next(meshes.glob("*.dae"))
+    missing.unlink()
+    remaining = {path: (path.stat().st_mtime_ns, path.read_bytes())
+                 for path in meshes.iterdir() if path.is_file()}
+    build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"), ros_version=2,
+          description_only=True, allow_incomplete_meshes=True)
+    assert _post(base, "/api/set_masses", {"link": TIP_LINK, "mass": 0.42})[0] == 200
+    assert float(_link(ET.parse(ros_urdf).getroot(), TIP_LINK).find("inertial/mass")
+                 .get("value")) == 0.42
+    assert not missing.exists()
+    assert remaining == {path: (path.stat().st_mtime_ns, path.read_bytes())
+                         for path in meshes.iterdir() if path.is_file()}
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
 @pytest.mark.parametrize(("route", "edit"), [
     ("set_masses", {"mass": 0.42}),
     ("set_material", {"density": 5000}),
