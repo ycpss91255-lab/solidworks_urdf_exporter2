@@ -42,20 +42,31 @@ def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, fol
     edge = next(e for e in graph.edges if {e.a, e.b} == {instance.name, screw.name})
     owner = next(o for o in edge.mates[0].owners if o.startswith(instance.name + "/"))
     inner = next(c for c in sub.components if c.name == owner.split("/", 1)[1])
-    instance_pose = instance.world_matrix()
-    inner_pose = inner.world_matrix()
+    root_pose = sub.components[0].world_matrix()
+    instance_pose = instance.world_matrix() @ root_pose
+    inner_pose = np.linalg.solve(root_pose, inner.world_matrix())
     screw_pose = screw.world_matrix()
 
     child = etree.Element("robot", name="leg")
     _link(child, "base_link")
-    if not folded:
-        _link(child, inner.link_name)
+    _link(child, inner.link_name)
+    if folded:
+        _link(child, "carrier")
+        carrier_pose = np.eye(4)
+        carrier_pose[:3, 3] = [0.03, -0.02, 0.01]
+        _joint(child, "carrier_hinge", "base_link", "carrier", carrier_pose, "continuous")
+        _joint(child, "inner_attachment", "carrier", inner.link_name,
+               np.linalg.solve(carrier_pose, inner_pose))
+        for link in ("carrier", inner.link_name):
+            visual = etree.SubElement(child.find(f"link[@name='{link}']"), "visual")
+            etree.SubElement(etree.SubElement(visual, "geometry"), "box", size="0.01 0.02 0.03")
+    else:
         _joint(child, "inner_attachment", "base_link", inner.link_name, inner_pose)
     child_source = tmp_path / "child"
     _write_urdf(child_source, child)
     installed = tmp_path / "share"
     for arc, data in build_ros_description(child_source, "leg", ros_version=2,
-                                            zero_origins=False):
+                                            zero_origins=False, merge_fixed=folded):
         path = installed / arc
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -76,10 +87,19 @@ def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, fol
     _write_urdf(tmp_path, parent)
 
     flat = etree.Element("robot", name="flat")
-    owner_link = instance.link_name + "_" + ("base_link" if folded else inner.link_name)
-    owner_pose = instance_pose if folded else instance_pose @ inner_pose
-    expected = _joint(flat, "screw_attachment", owner_link, screw.link_name,
-                      np.linalg.solve(owner_pose, screw_pose))
+    owner_link = instance.link_name + "_" + ("carrier" if folded else inner.link_name)
+    for name in ["body", owner_link, screw.link_name]:
+        _link(flat, name)
+    frame = carrier_pose if folded else inner_pose
+    _joint(flat, "inner_attachment", "body", owner_link, instance_pose @ frame)
+    _joint(flat, "screw_attachment", owner_link, screw.link_name,
+           np.linalg.solve(instance_pose @ frame, screw_pose))
+    flat_source = tmp_path / "flat"
+    _write_urdf(flat_source, flat)
+    flat_files = dict(build_ros_description(flat_source, "flat", ros_version=2,
+                                            zero_origins=False))
+    flat_urdf = etree.fromstring(flat_files["flat_description/urdf/flat_description.urdf"])
+    expected = flat_urdf.find("joint[@name='screw_attachment']")
 
     for arc, data in build_ros_description(
         tmp_path, "parent", ros_version=2, zero_origins=False,
