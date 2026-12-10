@@ -21,6 +21,7 @@ from sw2robot.exporter.ros_export import (
     read_ros_package_destination,
     save_ros_package_destination,
 )
+from sw2robot.exporter.ros2_package_state import package_status, regenerate_package
 from sw2robot.exporter.state import GraphState
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
@@ -64,6 +65,10 @@ def test_build_cli_places_description_in_workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["build", str(working), "--ros2", "--package-revision"])
     build.main()
     assert manifest.is_file()
+    build.build(str(working), ros_pkg=True)
+    assert package_status(working, "fingertip") == {"enabled": True, "up_to_date": True}
+    assert (working.parent / "fingertip_description/package.xml").is_file()
+    shutil.rmtree(working.parent / "fingertip_description")
     colcon = shutil.which("colcon")
     if colcon:
         import subprocess
@@ -265,6 +270,11 @@ def test_opt_in_after_saving_an_internal_destination_is_refused(tmp_path):
         assert not (working / "COLCON_IGNORE").exists()
 
         shutil.move(working / "internal/t_description", tmp_path / "relocated")
+        save_ros_package_destination(working, working / "internal")
+        with pytest.raises(urllib.error.HTTPError) as error:
+            _export_layout(base, "ros=2&ack=1&colcon_ignore=1")
+        assert error.value.code == 400
+        assert not (working / "COLCON_IGNORE").exists()
         _export_layout(base, "ros=2&ack=1&ros_pkg_dir=../external&colcon_ignore=1")
         assert (working.parent / "external/t_description/package.xml").is_file()
         assert (working / "COLCON_IGNORE").is_file()
@@ -319,3 +329,26 @@ def test_ignored_jefy_subassembly_can_still_be_mounted_or_expanded(tmp_path, mon
     assert marker.is_file()
     assert export_parent(mounted, tmp_path / "mount-after") == before_mount
     assert export_parent(expanded, tmp_path / "expand-after") == before_expand
+
+
+def test_regeneration_retries_a_failed_custom_destination(tmp_path, monkeypatch):
+    from sw2robot.exporter import ros2_package_state
+
+    working = tmp_path / "fingertip"
+    shutil.copytree(EXAMPLE, working)
+    destination = tmp_path / "ros"
+    with monkeypatch.context() as patch:
+        def fail_write(*args, **kwargs):
+            raise OSError("test write failure")
+
+        patch.setattr(ros2_package_state, "write_ros_description_package", fail_write)
+        with pytest.raises(OSError, match="test write failure"):
+            build.build(str(working), ros_pkg=True, ros_version=2, ros_pkg_dir=destination,
+                        colcon_ignore=True)
+    assert read_ros_package_destination(working) == ""
+    assert not (working / "COLCON_IGNORE").exists()
+    regenerate_package(working, "fingertip")
+    assert (destination / "fingertip_description/package.xml").is_file()
+    assert not (tmp_path / "fingertip_description").exists()
+    assert not (working / "COLCON_IGNORE").exists()
+    assert package_status(working, "fingertip") == {"enabled": True, "up_to_date": True}
