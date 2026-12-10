@@ -117,6 +117,24 @@ def test_description_only_flags_mesh_bake_changes(exported):
                for issue in error.value.issues)
 
 
+def test_description_only_blocks_reuse_when_source_placement_is_unknown(exported):
+    from sw2robot.exporter.ros_export import MeshPreflightError
+
+    source, dest = exported
+    for mesh in (source / "meshes").iterdir():
+        if mesh.is_file():
+            mesh.unlink()
+    urdf = next((dest / "urdf").glob("*.urdf"))
+    before = urdf.read_bytes()
+    with pytest.raises(MeshPreflightError) as error:
+        write_ros_description_package(
+            str(source), "fingertip", dest.parent, robot_tag="updated_fingertip",
+            description_only=True, allow_incomplete_meshes=True)
+    assert not error.value.can_continue
+    assert any(issue["reason"] == "missing source" for issue in error.value.issues)
+    assert urdf.read_bytes() == before
+
+
 def test_description_only_reuses_recorded_coacd_layout(exported, monkeypatch):
     from sw2robot.exporter import ros_export
 

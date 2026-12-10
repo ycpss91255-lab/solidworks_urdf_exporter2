@@ -2128,7 +2128,7 @@ class MeshPreflightError(ValueError):
         self.can_continue = can_continue
         heading = "Description-only mesh preflight failed"
         if not can_continue:
-            heading += " (run a full export to determine the collision layout)"
+            heading += " (restore the source meshes or run a full export)"
         super().__init__(heading + ":\n" + "\n".join(
             f"  {issue['reason']}: {issue['filename']}" for issue in issues))
 
@@ -2774,8 +2774,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         used_names.update(output_names)
                         # Save the conversion inputs alongside a full export so a
                         # description update can detect changes beyond source mtime.
-                        plan = [_source_rel(src), fmt, color, list(tkey) if tkey else None,
-                                list(pkey) if pkey else None]
+                        mesh_color = None if fmt == "stl" else color
+                        plan = [_source_rel(src), fmt, mesh_color,
+                                list(tkey) if tkey else None, list(pkey) if pkey else None]
                         mesh_plans.update(dict.fromkeys(output_names, plan))
                         job = jobs[key] = {"base": base, "src": src, "fmt": fmt,
                                            "color": color, "transform": transform,
@@ -2832,8 +2833,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     mesh_plans[rel] = [_source_rel(reused_meshes[rel])]
         issues = _description_mesh_issues(existing_package, mesh_rel, reused_meshes,
                                           mesh_plans, previous_layout.get("meshes"))
-        if layout_issues or (issues and not allow_incomplete_meshes):
-            raise MeshPreflightError([*issues, *layout_issues], can_continue=not layout_issues)
+        # A retained mesh may have been baked around the missing source's
+        # centroid. Its placement cannot be reconstructed without that source.
+        can_continue = not layout_issues and all(i["reason"] != "missing source" for i in issues)
+        if not can_continue or (issues and not allow_incomplete_meshes):
+            raise MeshPreflightError([*issues, *layout_issues], can_continue=can_continue)
         job_order = []
 
     _n_jobs = len(job_order)
@@ -2876,7 +2880,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
 
-    if existing_package is None and url_style == "package":
+    if mesh_plans and existing_package is None and url_style == "package":
         layout = {"version": 1, "meshes": mesh_plans, "coacd_counts": coacd_counts}
         files.append((f"{pkg}/{_MESH_LAYOUT_FILE}",
                       (json.dumps(layout, sort_keys=True) + "\n").encode("utf-8")))

@@ -580,7 +580,8 @@ Packages with a saved mesh layout also flag changes to the mesh conversion
 settings, including baked frames and colors. Use `--allow-incomplete-meshes`
 to proceed after reviewing that list. CoACD reuse needs a known part count
 from an earlier full export or its cache. Run a full export if the part layout
-is unavailable.
+is unavailable. Restore missing source meshes needed to place retained meshes
+before continuing.
 
 In the editor, select **ROS description only** before exporting ROS 1 or ROS 2.
 The editor checks the sibling package and downloads a ZIP to extract over it.
