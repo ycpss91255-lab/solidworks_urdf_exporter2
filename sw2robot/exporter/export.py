@@ -813,9 +813,14 @@ def hidden_export_diagnostics(model):
     return rows
 
 
+def _hidden_export_diagnostics_path(urdf_path):
+    urdf = Path(urdf_path)
+    return urdf.parent.parent / (urdf.stem + ".diagnostics.json")
+
+
 def read_hidden_export_diagnostics(urdf_path):
     try:
-        with open(os.fspath(urdf_path) + ".diagnostics.json", encoding="utf-8") as stream:
+        with open(_hidden_export_diagnostics_path(urdf_path), encoding="utf-8") as stream:
             return json.load(stream).get("dropped_hidden_components", [])
     except (OSError, ValueError, AttributeError):
         return []
@@ -826,7 +831,7 @@ def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
 
     emitted_names = {}
     mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
-    with open_lf(os.fspath(urdf_path) + ".diagnostics.json") as stream:
+    with open_lf(_hidden_export_diagnostics_path(urdf_path)) as stream:
         json.dump({"dropped_hidden_components": hidden_export_diagnostics(model)}, stream)
     for occurrence in model.dropped_hidden:
         print(f"      Hidden component omitted from export: {occurrence}")
