@@ -2656,8 +2656,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         for sensor in gz_sensors
         for name in (gz_placements.get(sensor.name, {}).get("collisions") or ())
     } if combine_link_meshes else set()
-    named_materials = {material.get("name"): material for material in root.findall("material")
-                       if material.get("name")} if combine_link_meshes else {}
+    named_materials = {}
+    if combine_link_meshes:
+        for material in root.findall("material") + root.findall("link/visual/material"):
+            if material.get("name") and material.find("color") is not None:
+                named_materials.setdefault(material.get("name"), material)
 
     # ---- phase 1: plan conversions, allocating names in tree order -----------
     # Mesh elements sharing a key (source, format, appearance and transform)

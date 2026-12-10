@@ -1864,7 +1864,11 @@ def test_combining_meshes_keeps_scale_named_material_and_contact_collision(tmp_p
         <visual><material name="green"/><geometry>
           <mesh filename="../meshes/box.stl"/>
         </geometry></visual>
-        <visual><origin xyz="10 0 0" rpy="0 0 1.5707963267948966"/><geometry>
+        <visual><material name="blue"><color rgba="0 0 1 1"/></material><geometry>
+          <mesh filename="../meshes/box.stl"/>
+        </geometry></visual>
+        <visual><origin xyz="10 0 0" rpy="0 0 1.5707963267948966"/>
+          <material name="blue"/><geometry>
           <mesh filename="../meshes/box.stl" scale="-2 0.5 1"/>
         </geometry></visual>
         <collision name="instrumented"><geometry>
@@ -1892,6 +1896,8 @@ def test_combining_meshes_keeps_scale_named_material_and_contact_collision(tmp_p
     np.testing.assert_allclose(vertices.min(0), [-1, -2, -3], atol=1e-8)
     np.testing.assert_allclose(vertices.max(0), [11, 2, 3], atol=1e-8)
     assert "usemtl base_00FF00" in obj
+    blue_faces = obj.split("usemtl base_0000FF\n")[1].split("usemtl")[0]
+    assert sum(line.startswith("f ") for line in blue_faces.splitlines()) == 24
     assert b"newmtl base_00FF00" in files["fixture_description/meshes/base.mtl"]
     assert root.find("link/collision[@name='instrumented']/geometry/mesh") is not None
     assert root.find("link/collision/geometry/box").get("size") == "0.1 0.2 0.3"
