@@ -761,15 +761,48 @@ def test_default_actuator_export_diagnostics(server, capsys):
     assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
     assert "effort=10, velocity=3.14" in capsys.readouterr().out
 
-    for physics, remaining in [({"effort": 10, "velocity": None}, {"velocity": 3.14}),
-                               ({"effort": 10, "velocity": 3.14}, {})]:
+def test_physics_edits_update_actuator_diagnostics_without_rebuild(server, monkeypatch):
+    from sw2robot.editor import webserver
+
+    base, _ = server
+    monkeypatch.setattr(webserver, "_rebuild_cad",
+                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    for physics, remaining, values in [
+        ({"effort": 10, "velocity": None}, {"velocity": 3.14}, (10, 3.14)),
+        ({"effort": 42, "velocity": 7}, {}, (42, 7)),
+        ({"effort": None, "velocity": 0}, {"effort": 10}, (10, 0)),
+    ]:
         status, result = _post(base, "/api/set_physics", {
             "physics": [{"child": TIP_LINK, **physics}],
         })
         assert status == 200 and result["applied"] == [TIP_LINK], result
-        build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"))
+        limit = _joint(_served_urdf(base), REV_JOINT).find("limit")
+        assert tuple(float(limit.get(field)) for field in ("effort", "velocity")) == values
         expected = [{"joint": REV_JOINT, "limits": remaining}] if remaining else []
         assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
+        assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
+
+
+def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monkeypatch):
+    from sw2robot.editor import webserver
+    from sw2robot.exporter import check
+
+    base, pkg = server
+    monkeypatch.setattr(webserver, "_rebuild_cad",
+                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    status, result = _post(base, "/api/rename", {
+        "kind": "joint", "old": REV_JOINT, "new": "tip_hinge",
+    })
+    assert status == 200 and result["ok"], result
+    assert _joint(_served_urdf(base), "tip_hinge") is not None
+    expected = [{"joint": "tip_hinge", "limits": {"effort": 10, "velocity": 3.14}}]
+    assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
+    assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
+    report = check.check_package(str(pkg), str(pkg / "fingertip.joints.yaml"), screw_check=False)
+    finding, = [item for item in report["findings"]
+                if item["code"] == "joint-default-actuator-limits"]
+    assert finding["subjects"] == ["tip_hinge"]
+    assert finding["message"].startswith("tip_hinge:")
 
 
 def test_hidden_component_export_diagnostics(server, capsys):
