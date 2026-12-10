@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
 
 const browser = await puppeteer.launch({
@@ -39,10 +40,19 @@ try {
           controlFamily: getComputedStyle(control).fontFamily,
           controlSize: parseFloat(getComputedStyle(control).fontSize),
           overflow: panel.scrollWidth - panel.clientWidth,
+          overflowingElements: [...panel.querySelectorAll('*')]
+            .filter(element => element.getBoundingClientRect().right >
+              panel.getBoundingClientRect().left + panel.clientWidth + panel.clientLeft + 1)
+            .map(element => element.id ? `#${element.id}` : element.tagName),
         };
       });
       if (process.env.FONT_SCREENSHOT && viewport.width === 1366 && lang === 'zh-TW') {
         await page.screenshot({ path: process.env.FONT_SCREENSHOT });
+      }
+      if (process.env.FONT_SCREENSHOT_DIR && lang !== 'en') {
+        await page.screenshot({
+          path: join(process.env.FONT_SCREENSHOT_DIR, `${viewport.width}-${lang}.png`),
+        });
       }
       try {
         assert.equal(result.lang, lang);
