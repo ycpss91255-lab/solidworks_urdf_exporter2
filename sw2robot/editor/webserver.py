@@ -6377,7 +6377,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 multi_dof = [j for j in (parsed_urdf or {}).get("joints", [])
                              if j["type"] in MULTI_DOF_URDF_JOINT_TYPES]
                 multi_names = {j["name"] for j in multi_dof}
-                multi_children = {j["child"] for j in multi_dof}
+                multi_children = {j["child_link"] for j in multi_dof}
                 jkeys = _mimic_master_keys(txt)
                 txt, n_old = _repoint_mimic_masters(txt, jkeys)
                 applied, missed = [], []
