@@ -1034,6 +1034,8 @@ class RobotModel:
     reference_axes: list = field(default_factory=list)
     authored_root_frame_name: str | None = None
     dropped_hidden: list[str] = field(default_factory=list)
+    cad_from_root: np.ndarray | None = None
+    root_frame_name: str | None = None
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
@@ -7992,6 +7994,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        loop_closures=closures_out[0] if closures_out else None,
                        lumped_links=lumped, up_axis=up_axis, root_frame=root_frame,
                        authored_root=authored_name is not None,
+                       cad_from_root=anchors[base.name], root_frame_name=authored_name,
                        authored_root_frame_name=authored_name if base.name != frame_root else None,
                        configured_components=configured_components,
                        dropped_hidden=sorted(dropped_hidden),
