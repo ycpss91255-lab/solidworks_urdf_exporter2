@@ -46,8 +46,8 @@ export async function refreshCadSource() {
     const response = await fetch('/api/cad_source?last=1');
     if (!response.ok) return;
     const report = await response.json();
-    if (id === request) {
-      if (packageState.currentInfo) packageState.currentInfo.cad_source = report;
+    if (id === request && packageState.currentInfo) {
+      packageState.currentInfo.cad_source = report;
       showCadSource(report);
     }
   } catch {
