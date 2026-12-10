@@ -2810,11 +2810,14 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     link.remove(part_block)
 
     if named_materials:
-        materials_in_urdf = root.findall("material") + root.findall("link/visual/material")
-        defined = {material.get("name") for material in materials_in_urdf if len(material)}
+        # URDF loaders can resolve an inline definition only after reading it.
+        defined = {material.get("name") for material in root.findall("material")
+                   if len(material)}
         for material in root.findall("link/visual/material"):
             name = material.get("name")
-            if name in named_materials and name not in defined:
+            if len(material):
+                defined.add(name)
+            elif name in named_materials and name not in defined:
                 root.insert(0, copy.deepcopy(named_materials[name]))
                 defined.add(name)
 

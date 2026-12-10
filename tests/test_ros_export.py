@@ -1934,7 +1934,8 @@ def test_combined_export_uses_case_insensitive_mesh_and_mtl_names(tmp_path):
         assert files[ref].startswith(f"mtllib {os.path.basename(mtl)}\n".encode())
 
 
-def test_combined_export_keeps_named_material_for_retained_visual(tmp_path):
+@pytest.mark.parametrize("later_definition", [False, True])
+def test_combined_export_keeps_named_material_for_retained_visual(tmp_path, later_definition):
     from xml.etree import ElementTree as ET
 
     from sw2robot.exporter.ros_export import build_ros_description
@@ -1948,6 +1949,11 @@ def test_combined_export_keeps_named_material_for_retained_visual(tmp_path):
     box = ET.SubElement(robot.find("link"), "visual")
     ET.SubElement(ET.SubElement(box, "geometry"), "box", size="1 1 1")
     ET.SubElement(box, "material", name="red")
+    if later_definition:
+        later = ET.SubElement(robot.find("link"), "visual")
+        ET.SubElement(ET.SubElement(later, "geometry"), "sphere", radius="1")
+        ET.SubElement(later, "material", name="red").append(ET.fromstring(
+            '<color rgba="1 0 0 1"/>'))
     robot.write(path, encoding="utf-8")
 
     files = dict(build_ros_description(
