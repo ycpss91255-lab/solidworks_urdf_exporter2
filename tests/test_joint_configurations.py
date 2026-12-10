@@ -218,4 +218,28 @@ def test_reassign_keeps_section_text(server):  # noqa: F811
         "# reassignment note\nroot_link_name: reassigned_base\n")
 
 
+def test_edit_flow_override_keeps_wrapper_comment(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, None)
+    path.write_text(path.read_text(encoding="utf-8")
+                    + "\nconfigurations: {Closed: {root_link_name: stale_base}}  # keep wrapper\n",
+                    encoding="utf-8")
+    assert _post(base, ENDPOINT, {
+        "configuration": "Closed", "scope": "override", "yaml": "root_link_name: edited_base",
+    })[0] == 200
+    assert "# keep wrapper" in path.read_text(encoding="utf-8")
+
+
+def test_edit_comments_only_override_keeps_text(server):  # noqa: F811
+    base, pkg = server
+    _setup_review(pkg, {"root_link_name": "stale_base"})
+    text = "# restore root_link_name later\n"
+    assert _post(base, ENDPOINT, {
+        "configuration": "Closed", "scope": "override", "yaml": text,
+    })[0] == 200
+    data = _get_json(base, ENDPOINT)
+    assert data["override"] == {}
+    assert data["override_yaml"] == text
+
+
 
