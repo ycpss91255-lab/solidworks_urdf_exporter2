@@ -234,6 +234,7 @@ function clearViewer() {
   hideLoadbar();
   document.getElementById('emptyprompt').style.display = '';
   packageState.currentInfo = null;
+  showCadSource(null);
   renderHiddenExportDiagnostics(null);
   refreshCadRoot();
   syncSubassemblyAccessButton();
