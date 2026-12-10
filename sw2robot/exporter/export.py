@@ -916,7 +916,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
-          collision_format="stl", package_revision=None, combine_link_meshes=False):
+          collision_format="stl", package_revision=None, combine_link_meshes=False,
+          description_only=False, allow_incomplete_meshes=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -970,7 +971,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         print(f"[build] root link {urdf_kwargs['world_link_name']!r} at the "
               f"coordinate system {urdf_kwargs['world_frame_ref']!r}")
     package_opts = {
-        "ros_pkg": ros_pkg,
+        "ros_pkg": ros_pkg or description_only,
+        "description_only": description_only,
+        "allow_incomplete_meshes": allow_incomplete_meshes,
         "package_revision": package_revision,
         "ros_version": ros_version,
         "ros_pkg_name": ros_pkg_name,
@@ -1138,7 +1141,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
-                    package_revision=None, combine_link_meshes=False):
+                    package_revision=None, combine_link_meshes=False,
+                    description_only=False, allow_incomplete_meshes=False):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -1166,6 +1170,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             ctx_fmt=(("visual", visual_format), ("collision", collision_format)),
             materials=materials, glb_up=glb_up, gazebo_sensors=gazebo_sensors,
             mass_only=mass_only, package_revision=package_revision,
+            description_only=description_only,
+            allow_incomplete_meshes=allow_incomplete_meshes,
             combine_link_meshes=combine_link_meshes)
 
     isaac_dir = None

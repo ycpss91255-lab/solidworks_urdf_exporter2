@@ -300,6 +300,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
   // separate uniform-glb button is gone -- format is now a visual selector)
   const collMode = collModeSel?.value || 'copy';
   const mergeFixed = !!mergeFixedBox?.checked;
+  const descriptionOnly = !mujoco && document.getElementById('expdescriptiononly').checked;
   // MJCF assets are always binary STL and the package carries no ROS manifest,
   // so the format/version/mesh-dir controls have nothing to say about it; the
   // collision mode still does, and fixed links are always merged.
@@ -310,6 +311,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       + (robot ? `&robotname=${encodeURIComponent(robot)}` : '')
       + (meshdir ? `&meshdir=${encodeURIComponent(meshdir)}` : '')
       + (mergeFixed ? '&mergefixed=1' : '')
+      + (descriptionOnly ? '&description_only=1' : '')
       + (document.getElementById('combinelinkmeshes')?.checked ? '&combine_link_meshes=1' : ''))
     + (name ? `&name=${encodeURIComponent(name)}` : '')
     + (urdf ? `&urdf=${encodeURIComponent(urdf)}` : '')
@@ -317,7 +319,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     + (collMode === 'coacd' ? `&cquality=${cqualitySel?.value || 'balanced'}` : '');
   // a build variant is packaged from its in-memory build, named after it
   const variant = expvariant?.value || '';
-  const fullQuery = query +
+  let fullQuery = query +
     (variant ? `&variant=${encodeURIComponent(variant)}` : '');
   const what = (mujoco ? 'MuJoCo' : (ros === 2 ? 'ROS 2' : 'ROS 1')) +
     (variant ? ` [${variant}]` : '');
@@ -334,19 +336,31 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       const msg = t('mass.exportBlockedTitle', { n: links.length })
         + '\n\n' + links.join('\n') + '\n\n' + t('mass.exportAnyway');
       if (!confirm(msg)) { openMassList(); return; }
-      r0 = await (await fetch('/api/export/zip/start?' + fullQuery + '&ack=1')).json();
+      fullQuery += '&ack=1';
+      r0 = await (await fetch('/api/export/zip/start?' + fullQuery)).json();
     }
     // an unresolvable variant: list its problems, package nothing
     for (const issue of (r0.validation?.issues || [])) {
       if (issue.severity === 'error') { log(`  ${issue.message}`, 'err'); }
     }
     if (r0.error) { throw new Error(r0.error); }
-    setProgressStop(() => {                     // ■ stop -> cooperative cancel
+    setProgressStop(() => {                     // stop -> cooperative cancel
       log(t('export.cancelling'), 'wrn');
       fetch('/api/export/zip/cancel').catch(() => { /* ignore */ });
     });
-    const { cancelled } = await pollProgress();
-    if (cancelled) { log(t('export.cancelled'), 'wrn'); return; }
+    let status = await pollProgress();
+    if (status.result?.mesh_issues?.length) {
+      const issues = status.result.mesh_issues.map(issue => `${issue.reason}: ${issue.filename}`);
+      if (!status.result.can_continue) {
+        throw new Error(t('export.meshLayoutUnavailable') + '\n' + issues.join('\n'));
+      }
+      if (!confirm(t('export.meshPreflight') + '\n\n' + issues.join('\n'))) { return; }
+      const retry = await (await fetch('/api/export/zip/start?' + fullQuery
+        + '&allow_incomplete_meshes=1')).json();
+      if (retry.error) { throw new Error(retry.error); }
+      status = await pollProgress();
+    }
+    if (status.cancelled) { log(t('export.cancelled'), 'wrn'); return; }
     void refreshCadSource();
     const resp = await fetch('/api/export/zip/download');
     if (!resp.ok) {
