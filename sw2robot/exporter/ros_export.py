@@ -3189,9 +3189,6 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``generated_paths`` receives written and retained generated paths relative
     to ``dest_dir``, including combined mesh and material files."""
     pkg = ros_pkg_name(robot_name, pkg_name)
-    from .export_log import check_export_log_package
-
-    check_export_log_package(Path(dest_dir, pkg))
     validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore)
     existing_package = Path(dest_dir, pkg) if description_only else None
     files = build_ros_description(pkg_dir, robot_name, email=email,
@@ -3243,6 +3240,8 @@ class RosPackageLayoutError(ValueError):
 
 
 def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=False):
+    from .export_log import check_export_log_package
+
     working = Path(pkg_dir).resolve()
     ignored = colcon_ignore or (working / "COLCON_IGNORE").exists()
     destination = Path(dest_dir).resolve() if dest_dir is not None else None
@@ -3257,6 +3256,8 @@ def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=Fa
             "before enabling COLCON_IGNORE.")
     if output is not None and working.is_relative_to(output):
         raise RosPackageLayoutError("the description package would overwrite the working folder")
+    if output is not None:
+        check_export_log_package(output)
 
 
 def _has_nested_ros_description(working):

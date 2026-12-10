@@ -34,6 +34,24 @@ def add_export_log_arg(parser):
                         help="save the export transcript to a new file outside the packages")
 
 
+def _is_export_package(directory):
+    if any((directory / marker).is_file() for marker in (
+            "package.xml", ".sw2robot-generated.json", "sw2robot-mesh-layout.json")):
+        return True
+    if (directory / "mjcf" / "assets").is_dir():
+        return True
+    if not (directory / "urdf").is_dir():
+        return False
+    if (directory / "graph.json").is_file():
+        return True
+    # Isaac Sim exports have a URDF and README but no ROS manifest.
+    readme = directory / "README.md"
+    if readme.is_file():
+        with readme.open("rb") as stream:
+            return b"A URDF for NVIDIA Isaac Sim, written by sw2robot." in stream.read(512)
+    return False
+
+
 @contextmanager
 def export_transcript(parser, destination, working_package):
     if destination is None:
@@ -43,7 +61,9 @@ def export_transcript(parser, destination, working_package):
     destination = destination.absolute()
 
     def validate_destination():
-        if any(destination.resolve().is_relative_to(path.resolve()) for path in packages):
+        resolved = destination.resolve()
+        if (any(resolved.is_relative_to(path.resolve()) for path in packages)
+                or any(_is_export_package(parent) for parent in resolved.parents)):
             raise ValueError("--export-log must be outside the export packages")
         if destination.exists() or destination.is_symlink():
             raise ValueError("--export-log must point to a new file")
