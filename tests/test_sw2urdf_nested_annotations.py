@@ -647,7 +647,7 @@ def _assert_mounted_link_contents(installed, actual, expected, actual_pose, expe
                                    for key in ("xx", "xy", "xz", "yy", "yz", "zz"))
         tensor = np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]])
         rotation = pose[:3, :3]
-        return float(block.find("mass").get("value")), pose, rotation @ tensor @ rotation.T
+        return float(block.find("mass").get("value")), pose[:3, 3], rotation @ tensor @ rotation.T
 
     for label in ("visual", "collision", "inertial"):
         actual_blocks, expected_blocks = actual.findall(label), expected.findall(label)
@@ -655,10 +655,10 @@ def _assert_mounted_link_contents(installed, actual, expected, actual_pose, expe
         for mounted, flat in zip(actual_blocks, expected_blocks, strict=True):
             message = f"{actual.get('name')} {label}"
             if label == "inertial":
-                actual_mass, actual_frame, actual_tensor = inertia(mounted, actual_pose)
-                mass, frame, tensor = inertia(flat, expected_pose)
+                actual_mass, actual_com, actual_tensor = inertia(mounted, actual_pose)
+                mass, com, tensor = inertia(flat, expected_pose)
                 assert actual_mass == pytest.approx(mass)
-                np.testing.assert_allclose(actual_frame, frame, atol=1e-6, err_msg=message)
+                np.testing.assert_allclose(actual_com, com, atol=1e-6, err_msg=message)
                 np.testing.assert_allclose(actual_tensor, tensor, atol=1e-10, err_msg=message)
             else:
                 placed = actual_pose @ urdf_origin_matrix(mounted.find("origin"))
