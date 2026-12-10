@@ -5121,7 +5121,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _rebuild_cad_inertial_edit(self, yml, txt, new_txt, label):
         """Commit a mass-property edit, or restore the working files on failure."""
-        from sw2robot.exporter.export import ROOT_FRAME_FILE, build
+        from sw2robot.exporter.export import ROOT_FRAME_FILE
         from sw2robot.exporter.inertia import InertialOverrideError
         from sw2robot.exporter.ros_export import _atomic_write
 
@@ -5134,7 +5134,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             originals[path] = path.read_bytes() if path.is_file() else None
         _atomic_write(yml, new_txt.encode("utf-8"))
         try:
-            build(cls.pkg_dir, config_path=yml, check_geometry=False)
+            _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
         except Exception as exc:
             for path, data in originals.items():
                 if data is None:
