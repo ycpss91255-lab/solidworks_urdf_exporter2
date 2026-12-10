@@ -61,6 +61,31 @@ try {
     assert.equal(await urdf(), initial);
     console.log('PASS: CAD package without authored frames can select and restore origin');
   } else {
+    await page.select('#langbar', 'zh-TW');
+    await save(() => page.select(picker, JSON.stringify('PanelMount')));
+    await page.waitForSelector('#r_r:disabled');
+    const panel = () => page.evaluate(() => ({
+      values: Array.from(document.querySelectorAll('#rootbox .rnum'), input => Number(input.value)),
+      locked: Array.from(document.querySelectorAll('#rootbox .rot, #rootbox .rnum'))
+        .every(control => control.disabled),
+      mapping: document.getElementById('root-frame-mapping').textContent,
+    }));
+    if (screenshot) {
+      const rootBox = await page.$('#rootbox');
+      await rootBox.screenshot({ path: screenshot });
+    }
+    const traditional = await panel();
+    assert.deepEqual(traditional, {
+      values: [0, 0, 90, 20, 10, 30], locked: true,
+      mapping: 'CAD 世界座標系 PanelMount。URDF X = CAD +Y, Y = CAD -X, Z = CAD +Z',
+    });
+    await page.select('#langbar', 'zh-CN');
+    assert.equal((await panel()).mapping,
+      'CAD 世界坐标系 PanelMount。URDF X = CAD +Y, Y = CAD -X, Z = CAD +Z');
+    await page.select('#langbar', 'en');
+    await save(() => page.select(picker, 'null'));
+    assert.equal((await panel()).locked, false);
+
     const [group, frame] = await page.$eval(picker, select => {
       const option = [...select.options].find(option => option.text === 'InspectionMount');
       return [option.parentElement.label, option.value];
@@ -69,11 +94,6 @@ try {
     await save(() => page.select(picker, frame));
     assert.notEqual(await urdf(), initial);
     await page.waitForFunction(() => document.querySelector('#origin').classList.contains('active'));
-    if (screenshot) {
-      await page.$eval('#rootbox', box => box.scrollIntoView({ block: 'center' }));
-      await page.screenshot({ path: screenshot });
-    }
-
     await save(async () => {
       await page.type(nameInput, 'inspection_root');
       await page.keyboard.press('Tab');
