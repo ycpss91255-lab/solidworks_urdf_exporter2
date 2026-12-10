@@ -280,8 +280,10 @@ def test_export_gate_helper_blocks_and_ack_bypasses(server):
 
 def test_cad_inertial_override_round_trip(server):
     base, pkg = server
+    entries = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
+    values = [2, 0.1, 0.2, 3, 0.3, 4]
     override = {"mass": 3.5, "com": [0.1, -0.2, 0.3],
-                "rpy": [0.2, -0.4, 0.1], "inertia": [2, 0.1, 0.2, 3, 0.3, 4]}
+                "rpy": [0.2, -0.4, 0.1], **dict(zip(entries, values))}
     code, response = _post(base, "/api/set_inertial", {"link": "guess", **override})
     assert code == 200, response
     assert _yaml(pkg)["inertial"]["guess"] == override
@@ -293,14 +295,22 @@ def test_cad_inertial_override_round_trip(server):
     for attr, key in [("xyz", "com"), ("rpy", "rpy")]:
         assert [float(x) for x in item.find("origin").get(attr).split()] == override[key]
     tensor = item.find("inertia")
-    assert [float(tensor.get(key)) for key in (
-        "ixx", "ixy", "ixz", "iyy", "iyz", "izz")] == override["inertia"]
+    assert [float(tensor.get(key)) for key in entries] == values
 
-    bad = {**override, "link": "guess", "inertia": [1, 0, 0, 1, 0, 10]}
-    code, _ = _post(base, "/api/set_inertial", bad)
-    assert code == 400
-    assert _yaml(pkg)["inertial"]["guess"] == override
-    assert _link_mass(base, "guess") == override["mass"]
+    for bad, reason in [({"izz": 10}, "triangle inequality"),
+                        ({"ixx": -1}, "positive definite"),
+                        ({"rpy": [0, 0]}, "three numbers")]:
+        code, response = _post(base, "/api/set_inertial", {"link": "guess", **bad})
+        assert code == 400
+        assert reason in response["error"]
+        assert _yaml(pkg)["inertial"]["guess"] == override
+        assert _link_mass(base, "guess") == override["mass"]
+
+    code, response = _post(base, "/api/set_inertial", {"link": "guess", "mass": None})
+    assert code == 200, response
+    assert _link_mass(base, "guess") == 0.2
+    assert _get_json(base, "/api/components")["links"]["guess"]["default_mass"]
+    assert _yaml(pkg)["inertial"]["guess"] == {k: v for k, v in override.items() if k != "mass"}
 
     code, response = _post(base, "/api/set_inertial", {"link": "guess", "clear": True})
     assert code == 200, response

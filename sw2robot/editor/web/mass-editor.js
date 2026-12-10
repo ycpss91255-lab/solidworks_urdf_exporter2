@@ -127,6 +127,32 @@ export function postArgs(path, body) { return [path, {
   body: JSON.stringify(body) }]; }
 
 
+const tensorKeys = ['ixx', 'ixy', 'ixz', 'iyy', 'iyz', 'izz'];
+
+function inertialEditor(meta) {
+  if (!meta.inertial_editable) { return ''; }
+  const active = meta.inertial ?? {};
+  const current = meta.current_inertial;
+  const input = (key, value, fallback, label) =>
+    `<input class="rn-input mass-num" name="${key}" type="number" step="any" `
+    + `aria-label="${label}" placeholder="${fallback ?? ''}" value="${value ?? ''}">`;
+  const vector = (key, axes) => axes.map((axis, i) =>
+    input(`${key}${i}`, active[key]?.[i], current[key]?.[i], axis)).join('');
+  return '<details class="mass-inertial">'
+    + `<summary>${t('mass.inertial')} · ${t(meta.inertial ? 'li.override' : 'mass.inertialCad')}</summary>`
+    + '<form>'
+    + `<p class="mass-note">${t('mass.inertialHelp')}</p>`
+    + `<label>${t('li.editMass')}${input('mass', active.mass, current.mass, 'kg')}</label>`
+    + `<div>${t('li.editCom')}<div class="inertial-values">${vector('com', ['x', 'y', 'z'])}</div></div>`
+    + `<div>RPY (rad)<div class="inertial-values">${vector('rpy', ['roll', 'pitch', 'yaw'])}</div></div>`
+    + '<div>${t('li.editInertia')}<div class="inertial-values">'
+    + tensorKeys.map(key => `<label>${key}${input(key, active[key], current[key], key)}</label>`).join('')
+    + '</div></div>'
+    + `<button type="submit">${t('li.inertialApply')}</button>`
+    + ` <button type="button" class="inertial-clear"${meta.inertial ? '' : ' disabled'}>`
+    + `${t('mass.inertialReset')}</button></form></details>`;
+}
+
 function _renderMassList(data) {
   document.getElementById('renamelist')?.remove();  // the two panels are exclusive
   document.getElementById('masslist')?.remove();
@@ -190,7 +216,7 @@ function _renderMassList(data) {
       `<td>${_fmtMass(cur)}</td>` +
       `<td style="text-align:center"><input type="checkbox" class="bm" ` +
       `${byMass ? 'checked' : ''} title="${t('mass.byMassTitle')}"></td>` +
-      `<td>${valueCell}</td>` +
+      `<td>${valueCell}${inertialEditor(m)}</td>` +
       `<td style="text-align:center">${fixed
         ? `<input type="checkbox" class="mo" ${massOnly.has(ln) ? 'checked' : ''}>`
         : `<span class="mass-note" title="${t('mass.massOnlyFixedOnly')}">—</span>`
@@ -226,6 +252,24 @@ function _renderMassList(data) {
 
   card.querySelectorAll('tr[data-link]').forEach(tr => {
     const ln = tr.dataset.link;
+    const form = tr.querySelector('.mass-inertial form');
+    form?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const field = key => form.elements.namedItem(key);
+      const scalar = key => field(key).value === '' ? null : field(key).valueAsNumber;
+      const vector = key => {
+        const inputs = [0, 1, 2].map(i => field(`${key}${i}`));
+        return inputs.some(input => input.value !== '')
+          ? inputs.map(input => input.value === '' ? Number(input.placeholder) : input.valueAsNumber)
+          : null;
+      };
+      const body = { link: ln, mass: scalar('mass'), com: vector('com'), rpy: vector('rpy') };
+      for (const key of tensorKeys) { body[key] = scalar(key); }
+      await apply(post('/api/set_inertial', body), { rebuild: true });
+    });
+    form?.querySelector('.inertial-clear')?.addEventListener('click', () => {
+      apply(post('/api/set_inertial', { link: ln, clear: true }), { rebuild: true });
+    });
     // the source toggle: check -> pin an explicit target mass at the current
     // computed mass (user then edits it); uncheck -> clear it, back to material
     tr.querySelector('.bm')?.addEventListener('change', e => {

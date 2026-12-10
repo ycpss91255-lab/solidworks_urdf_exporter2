@@ -26,6 +26,27 @@ Format::
         #                              # editor's `f`; lower/upper and mimic
         #                              # here are then in the flipped sense)
 
+CAD link inertial overrides use URDF link coordinates and SI units::
+
+    inertial:
+      fingertip_back_1:
+        mass: 0.42                # kg
+        com: [0.01, 0.02, 0.03]  # metres
+        rpy: [0, 0, 0.1]         # radians
+        ixx: 0.002               # kg m^2, about the CoM in the inertial frame
+        ixy: 0.0001
+        ixz: 0
+        iyy: 0.003
+        iyz: 0
+        izz: 0.004
+
+Omitted fields retain the computed values. The mass panel displays stored
+overrides and the current exported values. In CAD mode, POST the same fields
+with a displayed ``link`` name to ``/api/set_inertial``. Omitted fields keep their
+stored settings, null removes a field override, and ``clear: true`` removes all
+overrides for that link. The resulting tensor must be positive definite and
+its principal moments must satisfy the triangle inequality.
+
 An authored base coordinate system supplies the root position and rotation
 as drawn. With no authored base frame, the root uses the assembly axes at the
 base component's origin. The default is ``up_axis: y``. Opt in with
