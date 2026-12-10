@@ -1079,9 +1079,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     destination = (working / ros_pkg_dir).resolve() if ros_pkg_dir else None
     source = None
     if destination is not None and ros_version == 2 and urdf_text is None and _cad_mode(pkg_dir):
-        from sw2robot.exporter.ros2_package_state import capture_package_source
+        from sw2robot.exporter import ros2_package_state
 
-        source = capture_package_source(pkg_dir, robot_name)
+        source = ros2_package_state.capture_package_source(pkg_dir, robot_name)
     existing_package = None
     if description_only:
         saved = (read_ros_package_destination(pkg_dir)
@@ -1146,8 +1146,6 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
             if ros_pkg_dir is not None:
                 save_ros_package_destination(pkg_dir, destination)
             if source is not None:
-                from sw2robot.exporter.ros2_package_state import remember_written_package
-
                 options = {
                     "pkg_name": pkg_name, "urdf_name": urdf_name, "robot_tag": robot_tag,
                     "collision": collision, "coacd_quality": coacd_quality,
@@ -1156,8 +1154,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                     "allow_incomplete_meshes": allow_incomplete_meshes,
                     "mesh_dir": mesh_dir, "ctx_fmt": ctx_fmt, "package_revision": None,
                 }
-                remember_written_package(pkg_dir, robot_name, destination, options,
-                                         generated, source)
+                ros2_package_state.remember_written_package(
+                    pkg_dir, robot_name, destination, options, generated, source)
     return pkg, buf.getvalue()
 
 

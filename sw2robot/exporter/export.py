@@ -1157,7 +1157,10 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
     the sidecar files build() leaves beside the package."""
     desc_dir = None
     if colcon_ignore and not ros_pkg:
-        from .ros_export import read_ros_package_destination, validate_ros_package_layout
+        from .ros_export import (
+            read_ros_package_destination,
+            validate_ros_package_layout,
+        )
 
         saved = read_ros_package_destination(pkg_dir)
         destination = ros_pkg_dir or (Path(pkg_dir).resolve() / saved if saved else None)
