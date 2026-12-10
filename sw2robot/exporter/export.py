@@ -97,7 +97,7 @@ def configuration_names(cad_path, sw=None, visible=False):
 
 
 def _tolerant_console():
-    """Don't let a non-ASCII component name (e.g. a Turkish 'g繹vde') crash a
+    """Don't let a non-ASCII component name (e.g. a Turkish 'gövde') crash a
     print on a legacy console code page (Japanese cp932, ...)."""
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -368,7 +368,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     deep_colors = {}
     deep_solving = {}
     deep_worlds, hidden = capture_deep_worlds(
-        doc, colors_out=deep_colors, solving_out=deep_solving)
+        doc, colors_out=deep_colors, solving_out=deep_solving, cad_sources=cad_sources)
 
     _say("reading sub-assembly internals ...")
     subassembly_coordinate_systems = {}

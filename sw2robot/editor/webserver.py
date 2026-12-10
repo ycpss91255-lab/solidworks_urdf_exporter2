@@ -5213,12 +5213,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return None
         return full
 
-    def _cad_source_report(self, source_root=None):
-        from sw2robot.exporter.cad_source import check_package
+    def _cad_source_report(self, source_root=None, last=False):
+        from sw2robot.exporter.cad_source import check_package, last_operation_report
 
         cls = type(self)
         if not cls.urdf_rel:
             return {"status": "no_manifest", "changes": [], "mounts": {}}
+        if last and source_root is None:
+            report = last_operation_report(cls.pkg_dir)
+            if report is not None:
+                return report
         return check_package(cls.pkg_dir, cls.robot_name, source_root=source_root)
 
     def _info(self):
@@ -5354,7 +5358,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(self._info())
             if path == "/api/cad_source":
                 return self._send_json(self._cad_source_report(
-                    (query.get("source_root") or [None])[0]))
+                    (query.get("source_root") or [None])[0],
+                    last=query.get("last") == ["1"]))
             if path == "/api/cad_motion":
                 return self._cad_motion()
             if path == "/api/list":

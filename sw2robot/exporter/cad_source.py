@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+import sys
+from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
 
@@ -13,6 +14,7 @@ from yaml import YAMLError
 
 MANIFEST_FILE = "sw2robot_cad_source.json"
 _CAD_SUFFIXES = {".sldasm", ".sldprt"}
+_last_operation = (None, None)
 
 
 def _fingerprint(path):
@@ -81,7 +83,7 @@ def make_manifest(work_dir, assembly, configuration, references, cad_version,
         "header": {
             "cad_version": cad_version,
             "extractor_version": extractor_version,
-            "extracted_at": datetime.now(timezone.utc).isoformat(),
+            "extracted_at": datetime.now(UTC).isoformat(),
         },
         "source_root": _relative(root, work_dir),
         "files": files,
@@ -117,6 +119,9 @@ def description_manifest(pkg_dir):
             return manifest_bytes(public_manifest(load_manifest(path)))
         except FileNotFoundError:
             continue
+        except (OSError, ValueError, TypeError, KeyError):
+            print_report("CAD source: invalid manifest, skipping the package copy")
+            break
     return None
 
 
@@ -300,8 +305,20 @@ def format_report(report):
     return "\n".join(lines)
 
 
+def print_report(text):
+    encoding = sys.stdout.encoding or "utf-8"
+    print(text.encode(encoding, errors="backslashreplace").decode(encoding))
+
+
+def last_operation_report(pkg_dir):
+    path, report = _last_operation
+    return report if path == Path(pkg_dir).resolve() else None
+
+
 def warn_before_build(pkg_dir, robot_name, config=None):
+    global _last_operation
     report = check_package(pkg_dir, robot_name, config=config)
+    _last_operation = (Path(pkg_dir).resolve(), report)
     results = [report, *report["mounts"].values()]
     if any(result["status"] not in {"unchanged", "no_manifest"} for result in results):
-        print(format_report(report))
+        print_report(format_report(report))

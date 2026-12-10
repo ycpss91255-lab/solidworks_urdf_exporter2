@@ -34,7 +34,7 @@ export function showCadSource(report) {
 export async function refreshCadSource() {
   const id = ++request;
   try {
-    const response = await fetch('/api/cad_source');
+    const response = await fetch('/api/cad_source?last=1');
     if (!response.ok) return;
     const report = await response.json();
     if (id === request) showCadSource(report);

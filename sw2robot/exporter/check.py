@@ -542,7 +542,8 @@ def main(argv=None):
             package = package.parent
         config = jointcfg.load(args.config) if args.config else None
         report = cad_source.check_package(package, source_root=args.source_root, config=config)
-        print(json.dumps(report, indent=2) if args.json else cad_source.format_report(report))
+        cad_source.print_report(
+            json.dumps(report, indent=2) if args.json else cad_source.format_report(report))
         return int(any(item["status"] != "unchanged"
                        for item in (report, *report["mounts"].values())))
     # the build narrates on stdout; keep stdout for the report alone

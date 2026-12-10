@@ -316,7 +316,6 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     + (collMode === 'coacd' ? `&cquality=${cqualitySel?.value || 'balanced'}` : '');
   // a build variant is packaged from its in-memory build, named after it
   const variant = expvariant?.value || '';
-  await refreshCadSource();
   const fullQuery = query +
     (variant ? `&variant=${encodeURIComponent(variant)}` : '');
   const what = (mujoco ? 'MuJoCo' : (ros === 2 ? 'ROS 2' : 'ROS 1')) +
@@ -347,6 +346,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     });
     const { cancelled } = await pollProgress();
     if (cancelled) { log(t('export.cancelled'), 'wrn'); return; }
+    void refreshCadSource();
     const resp = await fetch('/api/export/zip/download');
     if (!resp.ok) {
       let msg = resp.status;

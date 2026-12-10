@@ -1847,9 +1847,9 @@ def model_reference_axes(graph, comps, joints, anchors, base):
     return result
 
 
-def _record_cad_source(sources, doc, configuration):
+def _record_cad_source(sources, doc, configuration, referenced_path=None):
     if sources is not None:
-        path = safe_call(doc, "GetPathName")
+        path = safe_call(doc, "GetPathName") or referenced_path
         if path:
             sources.add((path, configuration))
 
@@ -1906,8 +1906,8 @@ def extract_components(doc, exclude=None, progress=None,
         md = None
         try:
             md = safe_call(ct, "GetModelDoc2")
+            _record_cad_source(cad_sources, md, config, path)
             if md is not None:
-                _record_cad_source(cad_sources, md, config)
                 # read on the config this INSTANCE references, not on whatever
                 # the shared doc happens to show
                 _show_config(md, config)
@@ -5901,7 +5901,7 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc, colors_out=None, solving_out=None):
+def capture_deep_worlds(doc, colors_out=None, solving_out=None, cad_sources=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
@@ -5920,6 +5920,12 @@ def capture_deep_worlds(doc, colors_out=None, solving_out=None):
         if not name:
             continue
         if "/" in name:
+            # The flattened tree includes occurrences of alternate subassembly
+            # configurations that share one extracted mate graph.
+            if cad_sources is not None and safe_call(ct, "GetSuppression") != 0:
+                md = safe_call(ct, "GetModelDoc2")
+                _record_cad_source(cad_sources, md, safe_prop(ct, "ReferencedConfiguration"),
+                                   safe_prop(ct, "GetPathName") if md is None else None)
             if colors_out is not None:
                 colors_out[name] = component_appearance_color(ct)
             if solving_out is not None:
