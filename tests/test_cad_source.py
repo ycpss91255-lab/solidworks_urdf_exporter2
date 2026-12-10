@@ -125,6 +125,7 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch):
     }}
 
 def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
+    from contextlib import nullcontext
     from types import SimpleNamespace
 
     from sw2robot.exporter import export, model
@@ -163,9 +164,11 @@ def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
     assembly, root = document("fingertip.SLDASM", "Default")
     _, module = document("hinge.SLDASM", "Idle")
     part, finger = document("finger.SLDPRT", "Saved")
+    _, base = document("base.SLDPRT", "Default")
     module_instance = component("hinge-1", module, "Active")
-    root.GetComponents = lambda top_only: [module_instance] if top_only else [
-        module_instance, component("hinge-1/finger-2", finger, "Polished"),
+    top_components = [module_instance, component("base-1", base, "Cast")]
+    root.GetComponents = lambda top_only: top_components if top_only else [
+        *top_components, component("hinge-1/finger-2", finger, "Polished"),
     ]
     module.GetComponents = lambda _top_only: [component("finger-1", finger, "Machined")]
 
@@ -179,9 +182,10 @@ def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
     for name in ("export_meshes", "export_subgraph_meshes"):
         monkeypatch.setattr(export, name, lambda *args, **kwargs: 0)
     monkeypatch.setattr(export, "export_part_mesh", lambda *args: None)
+    monkeypatch.setattr(export, "solidworks_job_lock", lambda **kwargs: nullcontext())
 
     for source, expected in [
-        (assembly, {"finger.SLDPRT": ["Machined", "Polished"],
+        (assembly, {"base.SLDPRT": ["Cast"], "finger.SLDPRT": ["Machined", "Polished"],
                     "fingertip.SLDASM": ["Default"], "hinge.SLDASM": ["Active"]}),
         (part, {"finger.SLDPRT": ["Saved"]}),
     ]:
