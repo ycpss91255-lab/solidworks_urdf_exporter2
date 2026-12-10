@@ -3,6 +3,20 @@
   // name -- those are real on-disk identifiers (they carry the SolidWorks
   // paths) and are resolved server-side; we only translate UI chrome. --------
   const I18N = {
+    'jointConfig.title': { en: 'Joint configuration', ja: '関節コンフィギュレーション' },
+    'jointConfig.inheritance': { en: 'Mapping keys inherit shared values. Lists and scalar values replace shared settings.',
+      ja: 'マッピングはキーごとに共有設定を継承します。リストとスカラー値は共有設定を置き換えます。' },
+    'jointConfig.edit': { en: 'Edit settings for', ja: '編集する設定' },
+    'jointConfig.shared': { en: 'Shared defaults', ja: '共有の既定値' },
+    'jointConfig.override': { en: 'Active configuration override', ja: '現在のコンフィギュレーションの上書き' },
+    'jointConfig.effective': { en: 'Effective settings', ja: '適用される設定' },
+    'jointConfig.recovery': { en: 'Reassign settings from a missing configuration', ja: '見つからないコンフィギュレーションの設定を再割り当て' },
+    'jointConfig.from': { en: 'From', ja: '移動元' },
+    'jointConfig.to': { en: 'To', ja: '移動先' },
+    'jointConfig.move': { en: 'Reassign', ja: '再割り当て' },
+    'jointConfig.save': { en: 'Save settings', ja: '設定を保存' },
+    'jointConfig.close': { en: 'Close', ja: '閉じる' },
+    'jointConfig.saved': { en: 'Settings saved.', ja: '設定を保存しました。' },
     'cadMotion.title': { en: 'CAD motion', ja: 'CAD の動作' },
     'cadMotion.solving': { en: 'Solve as', ja: 'サブアセンブリの解決方法' },
     'cadMotion.lock_rotation': { en: 'Lock rotation', ja: '回転をロック' },

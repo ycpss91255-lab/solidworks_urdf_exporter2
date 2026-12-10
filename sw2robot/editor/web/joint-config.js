@@ -16,8 +16,7 @@ let data;
 
 export function syncJointConfigButton(info) {
   button.hidden = info?.mode !== 'cad';
-  button.textContent = info?.configuration
-    ? `Joint configuration · ${info.configuration}` : 'Joint configuration';
+  byId('button-name').textContent = info?.configuration ? ` · ${info.configuration}` : '';
   if (dialog.open) dialog.close();
 }
 
@@ -38,7 +37,8 @@ function renderLayer() {
 
 function render(result) {
   data = result;
-  byId('name').textContent = result.configuration || 'Shared defaults';
+  byId('name').textContent = result.configuration || '';
+  byId('default').hidden = !!result.configuration;
   scope.options[1].disabled = !result.configuration;
   if (!result.configuration) scope.value = 'shared';
   byId('effective').textContent = result.effective_yaml;
@@ -55,14 +55,16 @@ async function edit(body) {
   move.disabled = true;
   scope.disabled = true;
   yaml.readOnly = true;
+  delete message.dataset.i18n;
   message.textContent = '';
   try {
     const result = await request(body && { ...body, revision: data.revision });
     if (body) {
-      drafts.delete(body.scope);
+      drafts.delete(body.scope ?? (body.to === result.configuration ? 'override' : undefined));
       const info = await (await fetch('/api/info')).json();
       loadRobot(info, { keepPose: true });
-      message.textContent = 'Settings saved.';
+      message.dataset.i18n = 'jointConfig.saved';
+      message.textContent = window.t('jointConfig.saved');
     } else if (result.sections.includes(result.configuration)) {
       scope.value = 'override';
     }
@@ -83,6 +85,7 @@ button.addEventListener('click', () => {
   scope.value = 'shared';
   yaml.value = '';
   byId('name').textContent = '';
+  byId('default').hidden = true;
   byId('effective').textContent = '';
   byId('recovery').hidden = true;
   dialog.showModal();

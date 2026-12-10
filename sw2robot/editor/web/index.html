@@ -273,31 +273,31 @@
          their initial localized value is set in JS instead. -->
     <h1 id="title">sw2robot viewer</h1>
     <div id="status">starting…</div>
-    <button id="joint-config-button" type="button" hidden>Joint configuration</button>
+    <button id="joint-config-button" type="button" hidden><span data-i18n="jointConfig.title">Joint configuration</span><span id="joint-config-button-name"></span></button>
     <dialog id="joint-config-dialog" class="joint-config-dialog" aria-labelledby="joint-config-title">
       <form method="dialog">
-        <h2 id="joint-config-title">Joint configuration</h2>
-        <p id="joint-config-name"></p>
-        <p>Mapping keys inherit shared values. Lists and scalar values replace shared settings.</p>
-        <label for="joint-config-scope">Edit settings for</label>
+        <h2 id="joint-config-title" data-i18n="jointConfig.title">Joint configuration</h2>
+        <p><span id="joint-config-name"></span><span id="joint-config-default" data-i18n="jointConfig.shared" hidden>Shared defaults</span></p>
+        <p data-i18n="jointConfig.inheritance">Mapping keys inherit shared values. Lists and scalar values replace shared settings.</p>
+        <label for="joint-config-scope" data-i18n="jointConfig.edit">Edit settings for</label>
         <select id="joint-config-scope">
-          <option value="shared">Shared defaults</option>
-          <option value="override">Active configuration override</option>
+          <option value="shared" data-i18n="jointConfig.shared">Shared defaults</option>
+          <option value="override" data-i18n="jointConfig.override">Active configuration override</option>
         </select>
-        <textarea id="joint-config-yaml" aria-label="Settings YAML" rows="12" spellcheck="false"></textarea>
+        <textarea id="joint-config-yaml" aria-labelledby="joint-config-title" rows="12" spellcheck="false"></textarea>
         <details>
-          <summary>Effective settings</summary>
+          <summary data-i18n="jointConfig.effective">Effective settings</summary>
           <pre id="joint-config-effective"></pre>
         </details>
         <fieldset id="joint-config-recovery" hidden>
-          <legend>Reassign settings from a missing configuration</legend>
-          <label>From <select id="joint-config-from"></select></label>
-          <label>To <select id="joint-config-to"></select></label>
-          <button id="joint-config-move" type="button">Reassign</button>
+          <legend data-i18n="jointConfig.recovery">Reassign settings from a missing configuration</legend>
+          <label><span data-i18n="jointConfig.from">From</span> <select id="joint-config-from"></select></label>
+          <label><span data-i18n="jointConfig.to">To</span> <select id="joint-config-to"></select></label>
+          <button id="joint-config-move" type="button" data-i18n="jointConfig.move">Reassign</button>
         </fieldset>
         <p id="joint-config-message" role="status"></p>
-        <button id="joint-config-save" type="button">Save settings</button>
-        <button>Close</button>
+        <button id="joint-config-save" type="button" data-i18n="jointConfig.save">Save settings</button>
+        <button data-i18n="jointConfig.close">Close</button>
       </form>
     </dialog>
     <div id="picker">

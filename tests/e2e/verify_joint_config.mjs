@@ -1,6 +1,6 @@
 // Prepare the package with python tests/e2e/joint_config_fixture.py <package>.
 // Serve it with python -m sw2robot.editor.webserver <package> --port 18401 --no-browser.
-// Run with node tests/e2e/verify_joint_config.mjs [URL] [screenshot.png].
+// Run with node tests/e2e/verify_joint_config.mjs [URL] [screenshot.png] [zh-TW.png].
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
@@ -87,6 +87,9 @@ try {
     await page.click('#joint-config-button');
     await page.waitForSelector('#joint-config-save:enabled');
     assert.equal(await page.$eval('#joint-config-save', el => el.textContent), save);
+    if (lang === 'zh-TW' && process.argv[4]) {
+      await page.screenshot({ path: process.argv[4] });
+    }
   }
   console.log('PASS joint configuration translations');
 } finally {
