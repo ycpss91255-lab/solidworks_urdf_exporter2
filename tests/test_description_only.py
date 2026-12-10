@@ -146,6 +146,11 @@ def test_description_only_preflights_missing_primitive_source(
 
     source, dest = exported
     write_ros_description_package(str(source), "fingertip", dest.parent, collision=collision)
+    source_urdf = ET.parse(source / "urdf" / "fingertip.urdf")
+    collision_ref = next(
+        mesh.attrib["filename"] for mesh in source_urdf.findall(".//collision/geometry/mesh")
+        if Path(mesh.attrib["filename"]).stem == "fingertip_back_1"
+    )
     source_meshes = list((source / "meshes").glob("fingertip_back_1.*"))
     assert source_meshes
     for mesh in source_meshes:
@@ -162,8 +167,7 @@ def test_description_only_preflights_missing_primitive_source(
 
     assert not error.value.can_continue
     assert {"filename": f"meshes/{missing.name}", "reason": "missing"} in error.value.issues
-    assert any(issue["reason"] == "missing source" and "fingertip_back_1" in issue["filename"]
-               for issue in error.value.issues)
+    assert {"filename": collision_ref, "reason": "missing source"} in error.value.issues
     assert urdf.read_bytes() == before
 
 
