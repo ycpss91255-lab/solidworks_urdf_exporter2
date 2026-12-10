@@ -8,6 +8,7 @@ import puppeteer from 'puppeteer-core';
 
 const base = process.argv[2] ?? 'http://localhost:8090';
 const screenshot = process.argv[3];
+const clearedScreenshot = process.argv[4];
 const temp = mkdtempSync(join(tmpdir(), 'cad-source-'));
 const work = join(temp, 'fingertip');
 const part = join(temp, 'finger.SLDPRT');
@@ -77,6 +78,28 @@ save_manifest(work, make_manifest(
     await page.screenshot({ path: screenshot });
   }
   console.log('PASS  CAD change stays visible across language switches and return to the normal robot');
+  await page.evaluate(() => window.setLang('en'));
+  await page.click('#clearview');
+  const cleared = await page.evaluate(async () => {
+    const { packageState } = await import('/state.js');
+    const panel = document.getElementById('cad-source-status');
+    const clearedBeforeTranslation = panel.hidden && !panel.textContent.trim();
+    window.setLang('zh-TW');
+    return {
+      robotCleared: !document.getElementById('viewer').robot,
+      packageCleared: packageState.currentInfo === null,
+      clearedBeforeTranslation,
+      clearedAfterTranslation: panel.hidden && !panel.textContent.trim(),
+    };
+  });
+  assert.deepEqual(cleared, {
+    robotCleared: true,
+    packageCleared: true,
+    clearedBeforeTranslation: true,
+    clearedAfterTranslation: true,
+  });
+  if (clearedScreenshot) await page.screenshot({ path: clearedScreenshot });
+  console.log('PASS  clearing the viewer removes the CAD report across language switches');
 } finally {
   await browser.close();
   rmSync(temp, { recursive: true, force: true });
