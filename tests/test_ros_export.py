@@ -165,6 +165,44 @@ def test_package_keeps_scaled_reflected_and_separate_sources_distinct(tmp_path, 
     assert [mesh.get("scale") for mesh in meshes] == ["1 1 1", "2 1 1", "-1 1 1", "1 1 1"]
 
 
+def test_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    xacro = pytest.importorskip("xacro")
+    substitutions = pytest.importorskip("xacro.substitution_args")
+    pkg_dir = _make_fixed_pkg(tmp_path)
+    source = tmp_path / "urdf" / "rb.urdf"
+    instance = "\u96f6\u4ef6\U0001f600"
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(
+            '<link name="b">', f'<!-- CAD instance {instance} --><link name="b">'
+        ).replace('name="b"', f'name="{instance}"').replace(
+            'link="b"', f'link="{instance}"'
+        ),
+        encoding="utf-8",
+    )
+    files = build_ros_description(
+        pkg_dir, "rb", ros_version=2, urdf_name="rb", zero_origins=False)
+    for name, data in files:
+        if name.endswith(".xacro"):
+            output = tmp_path / name
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(data)
+
+    # xacro opens entrypoints and includes with the platform default encoding.
+    def open_cp950(filename):
+        return open(filename, encoding="cp950")
+
+    monkeypatch.setattr(xacro, "open", open_cp950, raising=False)
+    package = tmp_path / "rb_description"
+    monkeypatch.setattr(substitutions, "_eval_find", lambda pkg: str(tmp_path / pkg))
+    entry = package / "urdf" / "rb_control.urdf.xacro"
+    robot = ET.fromstring(xacro.process_file(str(entry)).toxml())
+    assert robot.find(f"link[@name='{instance}']") is not None
+
+
 def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
     from xml.etree import ElementTree as ET
 
@@ -1774,3 +1812,225 @@ def test_build_ros_description_cancels_during_collision_warm(tmp_path):
     with _pytest.raises(ExportCancelled):
         build_ros_description(pkg_dir, "rw", collision="coacd",
                               should_cancel=lambda: True)
+
+
+@pytest.mark.parametrize("fmt", ["stl", "obj", "dae", "glb"])
+@pytest.mark.parametrize("zero_origins", [False, True])
+def test_combined_link_meshes_on_fingertip(tmp_path, fmt, zero_origins):
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    shutil.copytree("examples/fingertip", tmp_path / "source")
+    source = tmp_path / "source"
+    robot = Path(build(str(source))).stem
+    options = {
+        "merge_fixed": True, "ros_version": 2, "zero_origins": zero_origins,
+        "colors": {"fingertip_front_2": "#ff0000",
+                   "screwlock_male_hard_jointbase_v4_1": "#0000ff"},
+        "ctx_fmt": (("visual", fmt), ("collision", "stl")),
+    }
+    baseline = dict(build_ros_description(str(source), robot, **options))
+    combined = dict(build_ros_description(
+        str(source), robot, **options, combine_link_meshes=True))
+    urdf = next(path for path in baseline if path.endswith(".urdf"))
+    before, after = [ET.fromstring(files[urdf]) for files in (baseline, combined)]
+    assert [link.get("name") for link in before.findall("link")] == [
+        link.get("name") for link in after.findall("link")]
+    assert [ET.tostring(el) for el in before.findall("link/inertial")] == [
+        ET.tostring(el) for el in after.findall("link/inertial")]
+    assert any(len(link.findall("visual")) > 1 for link in before.findall("link"))
+
+    def vertices(files, block):
+        mesh = block.find("geometry/mesh")
+        ref = mesh.get("filename").removeprefix("package://")
+        path = tmp_path / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(files[ref])
+        if ref.endswith(".obj"):
+            path.with_suffix(".mtl").write_bytes(files[ref[:-4] + ".mtl"])
+        loaded = trimesh.load(path, force="mesh")
+        return trimesh.transform_points(
+            loaded.vertices, urdf_origin_matrix(block.find("origin")))
+
+    for old, new in zip(before.findall("link"), after.findall("link")):
+        for context in ("visual", "collision"):
+            parts = old.findall(context)
+            if not parts:
+                assert new.find(context) is None
+                continue
+            block, = new.findall(context)
+            np.testing.assert_allclose(urdf_origin_matrix(block.find("origin")), np.eye(4))
+            union = np.vstack([vertices(baseline, part) for part in parts])
+            actual = vertices(combined, block)
+            np.testing.assert_allclose([actual.min(0), actual.max(0)],
+                                       [union.min(0), union.max(0)], atol=1e-8)
+            if fmt == "obj" and context == "visual" and len(parts) > 1:
+                ref = block.find("geometry/mesh").get("filename").removeprefix("package://")
+                mtl = ref[:-4] + ".mtl"
+                assert f"mtllib {Path(mtl).name}\n".encode() in combined[ref]
+                for color in ("FF0000", "0000FF"):
+                    material = f"{Path(mtl).stem}_{color}\n".encode()
+                    assert b"usemtl " + material in combined[ref]
+                    assert b"newmtl " + material in combined[mtl]
+    display_launch = combined[next(path for path in combined
+                                   if path.endswith("/launch/display.launch.py"))]
+    assert f'"urdf", "{Path(urdf).name}"'.encode() in display_launch
+    refs = {mesh.get("filename") for mesh in after.findall(".//mesh")}
+    xacros = [ET.fromstring(data) for path, data in combined.items()
+              if path.endswith(".xacro")]
+    assert any(refs <= {mesh.get("filename") for mesh in root.findall(".//mesh")}
+               for root in xacros)
+
+
+def test_combine_link_meshes_after_variant_collapse(tmp_path):
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    source = tmp_path / "jefy"
+    shutil.copytree("examples/jefy", source)
+    robot = Path(build(str(source), config_path=str(source / "jefy.joints.yaml"),
+                       variant="modules")).stem
+    baseline, combined = [
+        dict(build_ros_description(str(source), robot, combine_link_meshes=enabled))
+        for enabled in (False, True)
+    ]
+    urdf = next(path for path in baseline if path.endswith(".urdf"))
+    before, after = [ET.fromstring(files[urdf]) for files in (baseline, combined)]
+    assert any(len(link.findall("visual")) > 1 for link in before.findall("link"))
+    for old, new in zip(before.findall("link"), after.findall("link"), strict=True):
+        assert old.get("name") == new.get("name")
+        for context in ("visual", "collision"):
+            assert len(new.findall(context)) == bool(old.findall(context))
+
+
+def test_combining_meshes_keeps_scale_named_material_and_contact_collision(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    import numpy as np
+    import trimesh
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    (tmp_path / "meshes").mkdir()
+    (tmp_path / "urdf").mkdir()
+    trimesh.creation.box(extents=(2, 4, 6)).export(tmp_path / "meshes/box.stl")
+    urdf = """<robot name="fixture">
+      <material name="green"><color rgba="0 1 0 1"/></material>
+      <link name="base">
+        <visual><material name="green"/><geometry>
+          <mesh filename="../meshes/box.stl"/>
+        </geometry></visual>
+        <visual><material name="blue"><color rgba="0 0 1 1"/></material><geometry>
+          <mesh filename="../meshes/box.stl"/>
+        </geometry></visual>
+        <visual><origin xyz="10 0 0" rpy="0 0 1.5707963267948966"/>
+          <material name="blue"/><geometry>
+          <mesh filename="../meshes/box.stl" scale="-2 0.5 1"/>
+        </geometry></visual>
+        <collision name="instrumented"><geometry>
+          <mesh filename="../meshes/box.stl"/>
+        </geometry></collision>
+        <collision><geometry><box size="0.1 0.2 0.3"/></geometry></collision>
+        <collision><origin xyz="10 0 0"/><geometry>
+          <mesh filename="../meshes/box.stl"/>
+        </geometry></collision>
+      </link>
+    </robot>"""
+    (tmp_path / "urdf/fixture.urdf").write_text(urdf, encoding="utf-8")
+    files = dict(build_ros_description(
+        str(tmp_path), "fixture", ros_version=2, combine_link_meshes=True,
+        ctx_fmt=(("visual", "obj"), ("collision", "stl")),
+        gazebo_sensors=[{"type": "contact", "name": "probe", "link": "base",
+                         "collisions": ["instrumented"]}]))
+    root = ET.fromstring(files["fixture_description/urdf/fixture_description.urdf"])
+    visual, = root.findall("link/visual")
+    mesh = visual.find("geometry/mesh")
+    assert mesh.get("scale") is None
+    obj = files[mesh.get("filename").removeprefix("package://")].decode()
+    vertices = np.array([line.split()[1:] for line in obj.splitlines()
+                         if line.startswith("v ")], dtype=float)
+    np.testing.assert_allclose(vertices.min(0), [-1, -2, -3], atol=1e-8)
+    np.testing.assert_allclose(vertices.max(0), [11, 2, 3], atol=1e-8)
+    assert "usemtl base_00FF00" in obj
+    blue_faces = obj.split("usemtl base_0000FF\n")[1].split("usemtl")[0]
+    assert sum(line.startswith("f ") for line in blue_faces.splitlines()) == 24
+    assert b"newmtl base_00FF00" in files["fixture_description/meshes/base.mtl"]
+    assert root.find("link/collision[@name='instrumented']/geometry/mesh") is not None
+    assert root.find("link/collision/geometry/box").get("size") == "0.1 0.2 0.3"
+    assert len(root.findall("link/collision/geometry/mesh")) == 2
+
+
+def test_combined_export_uses_case_insensitive_mesh_and_mtl_names(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg = _make_pkg(tmp_path)
+    path = tmp_path / "urdf/robot.urdf"
+    robot = ET.parse(path)
+    arm = robot.find("link")
+    arm.set("name", "Arm")
+    other = ET.fromstring(ET.tostring(arm))
+    other.set("name", "arm")
+    for mesh in other.iter("mesh"):
+        mesh.set("scale", "2 2 2")
+    robot.getroot().append(other)
+    robot.write(path, encoding="utf-8")
+
+    files = dict(build_ros_description(
+        pkg, "robot", combine_link_meshes=True,
+        ctx_fmt=(("visual", "obj"), ("collision", "obj"))))
+    exported = ET.fromstring(files["robot_description/urdf/robot_description.urdf"])
+    mesh_files = [name for name in files if "/meshes/" in name]
+    assert len(mesh_files) == len({name.casefold() for name in mesh_files}) == 8
+    for mesh in exported.findall(".//mesh"):
+        ref = mesh.get("filename").removeprefix("package://")
+        mtl = ref[:-4] + ".mtl"
+        assert mtl in files
+        assert files[ref].startswith(f"mtllib {os.path.basename(mtl)}\n".encode())
+
+
+@pytest.mark.parametrize("later_definition", [False, True])
+def test_combined_export_keeps_named_material_for_retained_visual(tmp_path, later_definition):
+    from xml.etree import ElementTree as ET
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg = _make_pkg(tmp_path)
+    path = tmp_path / "urdf/robot.urdf"
+    robot = ET.parse(path)
+    mesh_visual = robot.find("link/visual")
+    definition = ET.SubElement(mesh_visual, "material", name="red")
+    ET.SubElement(definition, "color", rgba="1 0 0 1")
+    box = ET.SubElement(robot.find("link"), "visual")
+    ET.SubElement(ET.SubElement(box, "geometry"), "box", size="1 1 1")
+    ET.SubElement(box, "material", name="red")
+    if later_definition:
+        later = ET.SubElement(robot.find("link"), "visual")
+        ET.SubElement(ET.SubElement(later, "geometry"), "sphere", radius="1")
+        ET.SubElement(later, "material", name="red").append(ET.fromstring(
+            '<color rgba="1 0 0 1"/>'))
+    robot.write(path, encoding="utf-8")
+
+    files = dict(build_ros_description(
+        pkg, "robot", combine_link_meshes=True,
+        ctx_fmt=(("visual", "obj"), ("collision", "stl"))))
+    exported = ET.fromstring(files["robot_description/urdf/robot_description.urdf"])
+    retained, = [visual for visual in exported.findall("link/visual")
+                 if visual.find("geometry/box") is not None]
+    material = retained.find("material")
+    assert material.get("name") == "red"
+    resolved = material.find("color")
+    if resolved is None:
+        resolved = exported.find("material[@name='red']/color")
+    assert resolved is not None and resolved.get("rgba") == "1 0 0 1"

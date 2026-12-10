@@ -854,7 +854,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
-          collision_format="stl", package_revision=None, refresh_ros2=False):
+          collision_format="stl", package_revision=None, combine_link_meshes=False,
+          refresh_ros2=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -900,6 +901,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "collision": collision,
         "coacd_quality": coacd_quality,
         "merge_fixed": merge_fixed,
+        "combine_link_meshes": combine_link_meshes,
         "ros_mesh_dir": ros_mesh_dir,
         "mujoco": mujoco,
         "mujoco_pkg_name": mujoco_pkg_name,
@@ -1061,7 +1063,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
-                    package_revision=None, refresh_ros2=False, variant_base=None):
+                    package_revision=None, combine_link_meshes=False,
+                    refresh_ros2=False, variant_base=None):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
     ``urdf/<stem>.urdf`` of ``pkg_dir``; return their directories (None for
     the ones not asked for).  ``mass_only`` / ``gazebo_sensors`` of None read
@@ -1090,7 +1093,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             from .ros2_package_state import write_tracked_package
 
             desc_dir = write_tracked_package(
-                pkg_dir, stem, options, cfg, variant_base=variant_base, **current)
+                pkg_dir, stem, options, cfg, variant_base=variant_base,
+                combine_link_meshes=combine_link_meshes, **current)
         else:
             from .ros2_package_state import forget_overwritten_package
 
@@ -1099,7 +1103,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             desc_dir = write_ros_description_package(
                 pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
                 ros_version=ros_version, colors=cfg.get("colors"),
-                materials=cfg.get("materials"), **options, **current)
+                materials=cfg.get("materials"), combine_link_meshes=combine_link_meshes,
+                **options, **current)
             forget_overwritten_package(pkg_dir, stem, ros_pkg_name)
     elif refresh_ros2:
         from .ros2_package_state import regenerate_package
@@ -1223,7 +1228,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
-           collision_format="stl", package_revision=None):
+           collision_format="stl", package_revision=None, combine_link_meshes=False):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames)
@@ -1243,7 +1248,8 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  visual_format=visual_format, collision_format=collision_format,
                  isaac=isaac,
                  isaac_pkg_name=isaac_pkg_name, world_link=world_link,
-                 glb_up=glb_up, variant=variant, package_revision=package_revision)
+                 glb_up=glb_up, variant=variant, package_revision=package_revision,
+                 combine_link_meshes=combine_link_meshes)
 
 
 def _exclude_list(s):
@@ -1251,6 +1257,12 @@ def _exclude_list(s):
 
 
 def _add_ros_mesh_format_args(parser):
+    parser.add_argument("--combine-link-meshes", action="store_true",
+                        help="write one visual mesh and one mesh-copy collision "
+                             "mesh per link in ROS packages")
+    parser.add_argument("--merge-fixed", action="store_true",
+                        help="lump fixed-joint child links (with geometry) into "
+                             "their parents in ROS packages")
     parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
                         default="dae", help="ROS visual mesh format (default: dae); "
                         "obj includes a companion MTL with mesh colours")
@@ -1362,10 +1374,6 @@ def main():
                     help="CoACD preset for --collision coacd: 'balanced' "
                          "(default, ~5-6 parts/link, ~8-60s) or 'fine' "
                          "(~8 parts, tighter fit, ~2-3x slower)")
-    ap.add_argument("--merge-fixed", action="store_true",
-                    help="lump fixed-joint child links (with geometry) into "
-                         "their parents in the --ros-pkg URDF -- one rigid link "
-                         "per moving body; mesh-less coordinate frames are kept")
     ap.add_argument("--mujoco", action="store_true",
                     help="also write a standalone <name>_mjcf package: an MJCF "
                          "MuJoCo model plus binary-STL assets, with fixed links "
@@ -1437,7 +1445,8 @@ def main():
            visual_format=args.visual_format, collision_format=args.collision_format,
            isaac=args.isaac,
            isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
-           glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision)
+           glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
+           combine_link_meshes=args.combine_link_meshes)
 
 
 if __name__ == "__main__":
