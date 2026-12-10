@@ -385,7 +385,9 @@ def test_mass_settings_follow_in_place_link_rename(
         status, response = _post(base, "/api/set_material", {"link": name, "density": 2000})
         assert status == 200, response
         assert _yaml(pkg)["densities"] == {key: 2000}
-        assert _link_mass(base, name) == pytest.approx(original_mass * 2000 / original_density)
+        # Derived masses are emitted with six significant digits.
+        expected = original_mass * 2000 / original_density
+        assert _link_mass(base, name) == pytest.approx(expected, rel=5e-6)
     elif source == "masses":
         status, response = _post(base, "/api/set_masses", {"link": name, "mass": 0.75})
         assert status == 200, response
