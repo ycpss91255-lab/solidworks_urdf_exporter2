@@ -725,6 +725,8 @@ def test_package_mapping_and_loop_closures(tmp_path):
 
 
 def test_ros2_revision_metadata_is_opt_in(tmp_path):
+    import json
+
     from sw2robot.exporter.ros_export import (
         build_ros_description,
         write_ros_description_package,
@@ -771,5 +773,8 @@ def test_ros2_revision_metadata_is_opt_in(tmp_path):
     write_ros_description_package(tmp_path, "line", output, ros_version=2,
                                   package_revision=False)
     assert not (output / metadata).exists()
-    assert {path.relative_to(output).as_posix(): path.read_bytes()
-            for path in output.rglob("*") if path.is_file()} == defaults
+    actual = {path.relative_to(output).as_posix(): path.read_bytes()
+              for path in output.rglob("*") if path.is_file()}
+    ownership = json.loads(actual.pop(f"{pkg}/.sw2robot-generated.json"))
+    assert {f"{pkg}/{path}" for path in ownership} == defaults.keys()
+    assert actual == defaults
