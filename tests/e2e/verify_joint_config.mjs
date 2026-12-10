@@ -1,6 +1,7 @@
 // Prepare the package with python tests/e2e/joint_config_fixture.py <package>.
 // Serve it with python -m sw2robot.editor.webserver <package> --port 18401 --no-browser.
 // Run with node tests/e2e/verify_joint_config.mjs [URL] [screenshot.png] [zh-TW.png].
+// Set CHROME_PATH to a Chrome or Chromium executable. CHROME_ARGS is optional.
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
@@ -8,7 +9,7 @@ const url = process.argv[2] ?? 'http://127.0.0.1:18401';
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   headless: true,
-  args: process.env.CHROME_ARGS.split(','),
+  args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
   defaultViewport: { width: 1500, height: 900 },
 });
 try {

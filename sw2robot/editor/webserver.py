@@ -2230,7 +2230,17 @@ def _split_configuration_block(txt):
 def _configuration_nodes(section):
     import yaml
 
-    return yaml.compose(section).value[0][1]
+    class LayoutLoader(yaml.SafeLoader):
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.AliasEvent):
+                event = self.get_event()
+                return yaml.ScalarNode("tag:yaml.org,2002:str", event.anchor,
+                                       event.start_mark, event.end_mark)
+            return super().compose_node(parent, index)
+
+    # This reader only uses source locations. Aliases may refer to an anchor
+    # outside the configurations block, where the full YAML parser resolves it.
+    return yaml.compose(section, Loader=LayoutLoader).value[0][1]
 
 
 def _configuration_entry(section, name):
@@ -2272,10 +2282,12 @@ def _configuration_yaml(section, name):
     _, stop, key, _ = entry
     tail = section[key.end_mark.index:stop].partition(":")[2]
     first, _, rest = tail.partition("\n")
+    if first.strip() == "{}" and rest.strip():
+        return dedent(rest)
     return (first.strip() + "\n" if first.strip() else "") + dedent(rest)
 
 
-def _edit_configuration_yaml(section, name, content, *, rename=None):
+def _edit_configuration_yaml(section, name, content, *, rename=None, empty=False):
     from textwrap import indent
 
     if rename is not None:
@@ -2294,7 +2306,8 @@ def _edit_configuration_yaml(section, name, content, *, rename=None):
         start, stop = node.start_mark.index, node.end_mark.index
         separators = {token.start_mark.index for token in yaml.scan(section)
                       if isinstance(token, yaml.tokens.FlowEntryToken)}
-        lines = [section[:start].rstrip() + "\n"]
+        trailing, _, rest = section[stop:].partition("\n")
+        lines = [section[:start].rstrip() + trailing + "\n"]
         cursor = start + 1
         for index, (key, value) in enumerate(node.value):
             key_start = key.start_mark.index
@@ -2311,14 +2324,15 @@ def _edit_configuration_yaml(section, name, content, *, rename=None):
         tail = section[cursor:stop - 1].lstrip(" ,\t")
         if tail.strip():
             lines.append(indent(tail.lstrip() + "\n", "  "))
-        section = "".join(lines)
+        section = "".join(lines) + rest
 
     entry = _configuration_entry(section, name)
     nodes = _configuration_nodes(section).value
     col = nodes[0][0].start_mark.column if nodes else 2
     replacement = ""
     if content:
-        replacement = (" " * col + json.dumps(name, ensure_ascii=False) + ":\n"
+        header = ": {}\n" if empty else ":\n"
+        replacement = (" " * col + json.dumps(name, ensure_ascii=False) + header
                        + indent(content.rstrip() + "\n", " " * (col + 2)))
     if entry is None:
         return section.rstrip() + "\n" + replacement
@@ -5547,7 +5561,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 shared_text, section_text = _split_configuration_block(txt)
                 if _yaml_config(shared_text) != shared:
                     shared_text = dump(shared)
-                if sections and not section_text:
+                if sections and (not section_text or not isinstance(
+                    _configuration_nodes(section_text), yaml.MappingNode
+                )):
                     section_text = dump({"configurations": sections})
                 name = graph.configuration
                 names = list(dict.fromkeys([*graph.configurations, *([name] if name else [])]))
@@ -5573,9 +5589,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             shared = edited
                             shared_text = body["yaml"]
                         elif body["scope"] == "override" and name:
+                            content = body["yaml"] if body["yaml"].strip() else None
+                            comments_only = False
+                            if content and not edited:
+                                node = yaml.compose(content)
+                                comments_only = node is None
+                                if node is not None and not isinstance(node, yaml.MappingNode):
+                                    content = None
                             section_text = _edit_configuration_yaml(
-                                section_text, name, body["yaml"] if edited else None)
-                            if edited:
+                                section_text, name, content, empty=comments_only)
+                            if content is not None:
                                 sections[name] = edited
                             else:
                                 sections.pop(name, None)
@@ -5605,13 +5628,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                               + updated.encode("utf-8")).hexdigest()
                 override = sections.get(name, {})
                 effective = jointcfg.merge_settings(shared, override)
+                override_text = _configuration_yaml(section_text, name) if name in sections else ""
+                try:
+                    if _yaml_config(override_text) != override:
+                        override_text = dump(override)
+                except ValueError:
+                    override_text = dump(override)
                 return self._send_json({
                     "configuration": name, "configurations": names,
                     "revision": revision,
                     "orphans": jointcfg.configuration_orphans(sections, graph),
                     "sections": sorted(sections), "shared": shared, "override": override,
                     "effective": effective, "shared_yaml": shared_text,
-                    "override_yaml": _configuration_yaml(section_text, name) if override else "",
+                    "override_yaml": override_text,
                     "effective_yaml": dump(effective),
                 })
         except (OSError, ValueError) as error:
