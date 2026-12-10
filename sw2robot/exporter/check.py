@@ -475,7 +475,7 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
     findings += _urdf_gz_findings(pkg_dir)
     config, config_error = None, None
     try:
-        config = jointcfg.load(config_path) if config_path else None
+        config = jointcfg.for_graph(jointcfg.load(config_path), graph) if config_path else None
     except Exception as e:
         config_error = e
     extra_counts = {}
