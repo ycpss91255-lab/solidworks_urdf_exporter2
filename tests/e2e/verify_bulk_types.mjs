@@ -10,7 +10,7 @@ if (!configPath) {
 
 function readConfig() {
   return JSON.parse(execFileSync('python', [
-    '-c', 'import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin)))',
+    '-c', 'import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin.buffer)))',
   ], { input: readFileSync(configPath), encoding: 'utf8' }));
 }
 
@@ -45,13 +45,18 @@ try {
   async function checkSave(label, pending, expectedCount) {
     const response = await pending;
     const result = await response.json();
-    const requested = response.request().postDataJSON().changes.map(change => change.name);
+    const request = JSON.parse(await response.request().fetchPostData());
+    const requested = request.changes.map(change => change.name);
     const applied = result.applied ?? [];
     check(`${label}: server saved the complete batch`,
       response.ok() && requested.length === expectedCount
       && applied.length === expectedCount && !(result.missed?.length)
       && requested.every(name => applied.includes(name)),
       JSON.stringify({ status: response.status(), ...result }));
+    await page.evaluate(async () => {
+      const { typePersistChain } = await import('/joint-type.js');
+      await typePersistChain;
+    });
   }
 
   const sidebarSave = waitForSave();
