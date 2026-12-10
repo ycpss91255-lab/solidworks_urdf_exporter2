@@ -316,8 +316,8 @@ jobs:
       # run.mjs does not touch the op-log / replay / recording / frame-only
       # paths.  Those live in focused scripts next to it.
       #
-      # The other three scripts in that directory stay out for now:
-      # verify_bulk_types, verify_shiftclick and verify_type_optimistic
+      # Two scripts in that directory stay out for now:
+      # verify_bulk_types and verify_type_optimistic
       # hard-code their Chrome args instead of reading CHROME_ARGS (so they
       # cannot launch on a headless runner), need a fixture with more than one
       # movable joint, and verify_type_optimistic edits the tracked
@@ -334,6 +334,7 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
         run: |
+          node verify_shiftclick.mjs http://localhost:8090
           node verify_frameonly.mjs http://localhost:8090
           node verify_logexport.mjs http://localhost:8090
           node verify_record.mjs    http://localhost:8090
