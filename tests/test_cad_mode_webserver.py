@@ -276,6 +276,60 @@ def test_set_frame_only_exports_a_bare_frame_and_toggles_back(server):
 
 
 # --------------------------------------------------------------- set_limits
+def _build_ros2(pkg):
+    from sw2robot.exporter.export import build
+
+    build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"),
+          ros_pkg=True, ros_version=2)
+    return pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
+
+
+@pytest.mark.parametrize(("route", "body"), [
+    ("set_limits", {"limits": [{"child": TIP_LINK, "lower": -0.1, "upper": 0.2}]}),
+    ("set_physics", {"physics": [{"child": TIP_LINK, "effort": 12}]}),
+    ("set_axis", {"joints": [REV_JOINT]}),
+    ("set_mimic", {"changes": [{"child": TIP_LINK, "master": FIXED_JOINT}]}),
+    ("rename", {"kind": "joint", "old": REV_JOINT, "new": "renamed_hinge"}),
+    ("set_color", {"link": TIP_LINK, "color": "#ff00ff"}),
+])
+def test_live_cad_edits_refresh_ros2_package(server, route, body):
+    base, pkg = server
+    if route == "set_mimic":
+        assert _post(base, "/api/set_types",
+                     {"changes": [{"child": SCREW_LINK, "type": "revolute"}]})[0] == 200
+    ros_urdf = _build_ros2(pkg)
+    before = ros_urdf.stat().st_mtime_ns
+    assert _post(base, f"/api/{route}", body)[0] == 200
+    if route == "set_limits":
+        assert float(_joint(ET.parse(ros_urdf).getroot(), REV_JOINT).find("limit")
+                     .get("lower")) == -0.1
+    assert ros_urdf.stat().st_mtime_ns != before
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+def test_reextract_refreshes_ros2_package(server, monkeypatch):
+    from sw2robot.editor.core import extract_and_import
+    from sw2robot.exporter import export
+
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+    before = ros_urdf.stat().st_mtime_ns
+    monkeypatch.setattr(export, "extract", lambda *args, **kwargs: str(pkg))
+    extract_and_import("fingertip.SLDASM")
+    assert ros_urdf.stat().st_mtime_ns != before
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
+def test_ros2_status_detects_source_mesh_changes(server):
+    base, pkg = server
+    _build_ros2(pkg)
+    assert _get_json(base, "/api/ros2_package")["up_to_date"]
+    mesh = next((pkg / "meshes").glob("*.3dxml"))
+    with mesh.open("ab") as stream:
+        stream.write(b"changed")
+    assert not _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
 def test_set_limits_reflected_without_rebuild(server):
     base, pkg = server
     # capture the link inertia before, to confirm the edit did NOT recompute it
