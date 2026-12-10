@@ -15,6 +15,7 @@ from .ros_export import (
     _own_pkg_names,
     read_ros_package_destination,
     ros_pkg_name,
+    save_ros_package_destination,
     validate_ros_package_layout,
     write_ros_description_package,
 )
@@ -93,15 +94,21 @@ def _relative_destination(pkg_dir, destination):
         return str(destination)
 
 
+def _tracked_destination(pkg_dir, state):
+    destination = state.get("destination")
+    if destination is None:
+        return _destination(pkg_dir)
+    return (Path(pkg_dir).resolve() / destination).resolve()
+
+
 def package_status(pkg_dir, stem):
     try:
         state = _read_state(pkg_dir, stem)
         if state is None:
             return {"enabled": False, "up_to_date": False}
-        destination = (Path(pkg_dir).resolve() / state.get("destination", "..")).resolve()
+        destination = _tracked_destination(pkg_dir, state)
         current = (
-            destination == _destination(pkg_dir)
-            and state["source"] == _source_fingerprint(pkg_dir, stem, state["config_stem"])
+            state["source"] == _source_fingerprint(pkg_dir, stem, state["config_stem"])
             and bool(state["paths"])
             and state["generated"] == _generated_fingerprint(destination, state["paths"])
         )
@@ -175,9 +182,10 @@ def write_tracked_package(pkg_dir, stem, options, config, *, variant_base=None,
     return result
 
 
-def forget_overwritten_package(pkg_dir, stem, pkg_name):
+def forget_overwritten_package(pkg_dir, stem, pkg_name, destination):
     state = _read_state(pkg_dir, stem)
-    if state and ros_pkg_name(stem, state["options"]["pkg_name"]) == ros_pkg_name(stem, pkg_name):
+    if (state and _tracked_destination(pkg_dir, state) == Path(destination).resolve()
+            and ros_pkg_name(stem, state["options"]["pkg_name"]) == ros_pkg_name(stem, pkg_name)):
         _state_path(pkg_dir, stem).unlink(missing_ok=True)
 
 
@@ -191,7 +199,12 @@ def regenerate_package(pkg_dir, stem, *, config=None, **current):
         config_path = Path(pkg_dir, f"{config_stem}.joints.yaml")
         config = (_load_export_config(config_path) if config_path.is_file()
                   else state.get("variant_config", {}))
-    return write_tracked_package(
+    destination = _tracked_destination(pkg_dir, state)
+    result = write_tracked_package(
         pkg_dir, stem, state["options"], config or {},
         variant_base=config_stem if variant else None,
+        destination=destination,
         **(current or state.get("variant_data", {})))
+    if "paths" not in state and destination != _destination(pkg_dir):
+        save_ros_package_destination(pkg_dir, destination)
+    return result

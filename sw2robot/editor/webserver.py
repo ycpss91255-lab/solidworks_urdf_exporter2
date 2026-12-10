@@ -1141,7 +1141,9 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                     generated_paths=generated if source is not None else None)
             if colcon_ignore:
                 if destination is None:
-                    validate_ros_package_layout(pkg_dir, None, colcon_ignore=True)
+                    saved = read_ros_package_destination(pkg_dir) if ros_pkg_dir is None else ""
+                    validate_ros_package_layout(
+                        pkg_dir, working / saved if saved else None, colcon_ignore=True)
                 Path(pkg_dir, "COLCON_IGNORE").touch(exist_ok=True)
             if ros_pkg_dir is not None:
                 save_ros_package_destination(pkg_dir, destination)
@@ -1271,10 +1273,13 @@ def _export_layout_error(pkg_dir, robot_name, params):
         return None
     from sw2robot.exporter.ros_export import (
         RosPackageLayoutError,
+        read_ros_package_destination,
         ros_pkg_name,
         validate_ros_package_layout,
     )
 
+    if destination is None:
+        destination = read_ros_package_destination(pkg_dir)
     try:
         validate_ros_package_layout(
             pkg_dir, Path(pkg_dir).resolve() / destination if destination else None,

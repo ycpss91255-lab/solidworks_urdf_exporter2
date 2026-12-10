@@ -1213,7 +1213,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                 ros_version=ros_version, colors=cfg.get("colors"),
                 materials=cfg.get("materials"), colcon_ignore=colcon_ignore,
                 **options, **current)
-            forget_overwritten_package(pkg_dir, stem, ros_pkg_name)
+            forget_overwritten_package(pkg_dir, stem, ros_pkg_name, destination)
     elif refresh_ros2:
         from .ros2_package_state import regenerate_package
 
