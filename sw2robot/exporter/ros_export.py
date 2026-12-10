@@ -2123,13 +2123,31 @@ class ExportCancelled(Exception):
 class MeshPreflightError(ValueError):
     """All mesh issues found before a description-only export."""
 
-    def __init__(self, issues):
+    def __init__(self, issues, *, can_continue=True):
         self.issues = issues
-        super().__init__("Description-only mesh preflight failed:\n" + "\n".join(
+        self.can_continue = can_continue
+        heading = "Description-only mesh preflight failed"
+        if not can_continue:
+            heading += " (run a full export to determine the collision layout)"
+        super().__init__(heading + ":\n" + "\n".join(
             f"  {issue['reason']}: {issue['filename']}" for issue in issues))
 
 
-def _description_mesh_issues(existing_package, mesh_rel, sources):
+_MESH_LAYOUT_FILE = "sw2robot-mesh-layout.json"
+
+
+def _read_mesh_layout(existing_package):
+    try:
+        raw = (existing_package / _MESH_LAYOUT_FILE).read_text(encoding="utf-8")
+        layout = json.loads(raw)
+        if isinstance(layout, dict) and layout.get("version") == 1:
+            return layout
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _description_mesh_issues(existing_package, mesh_rel, sources, plans, previous):
     issues = []
     for name, source in sorted(sources.items()):
         rel = f"{mesh_rel}/{name}"
@@ -2138,7 +2156,8 @@ def _description_mesh_issues(existing_package, mesh_rel, sources):
             reason = "missing"
         elif source is None or not os.path.isfile(source):
             reason = "missing source"
-        elif os.stat(source).st_mtime_ns > dst.stat().st_mtime_ns:
+        elif (os.stat(source).st_mtime_ns > dst.stat().st_mtime_ns
+              or (previous and plans[name] != previous.get(name))):
             reason = "stale"
         else:
             continue
@@ -2268,8 +2287,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if glb_up not in GLB_UP_AXES:
         raise ValueError(f"unsupported glb_up: {glb_up!r} "
                          f"(use one of {GLB_UP_AXES})")
+    previous_layout = {}
     if existing_package is not None:
         existing_package = Path(existing_package)
+        previous_layout = _read_mesh_layout(existing_package)
     materials = materials or {}
     if gazebo_sensors is None:
         gazebo_sensors = _read_gz_sensors(pkg_dir)
@@ -2425,6 +2446,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
     files = []
     reused_meshes = {}
+    mesh_plans = {}
+    coacd_counts = {}
+    layout_issues = []
     used_names = set()
     errors = []
 
@@ -2450,6 +2474,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # source + mode so a source shared by several links is fitted once
     prim_done = {}
 
+    def _source_rel(src):
+        return Path(os.path.relpath(src, pkg_dir)).as_posix() if src else None
+
     def _emit_collision(base, src, mesh):
         # build the convex collision part STL(s) for a source mesh per the
         # selected `collision` mode; returns the emitted mesh names (one per
@@ -2458,18 +2485,30 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         key = (source_key, id(mesh) if _is_scaled(mesh) else None)
         if key in coll_done:
             return coll_done[key]
+        source_rel = _source_rel(src)
+        coacd_key = json.dumps([source_rel, coacd_quality], separators=(",", ":"))
         try:
             if existing_package is None:
                 blobs = _collision_part_stls(src, collision, coacd_quality, coacd_cache_dir)
             elif collision == "hull":
                 blobs = (None,)
             else:
-                blobs = _coacd_part_stls(src, coacd_quality, coacd_cache_dir, reuse_only=True)
+                count = previous_layout.get("coacd_counts", {}).get(coacd_key)
+                if isinstance(count, int) and count > 0:
+                    blobs = [None] * count
+                elif src is not None:
+                    blobs = _coacd_part_stls(src, coacd_quality, coacd_cache_dir, reuse_only=True)
+                else:
+                    raise ValueError("collision source is missing")
         except Exception as e:
             if existing_package is not None:
-                raise ValueError(f"{base}: {collision} collision layout unavailable ({e})") from e
-            errors.append(f"{base}: {collision} collision failed ({e!r})")
+                layout_issues.append({"filename": mesh.get("filename"),
+                                      "reason": "CoACD part layout unavailable"})
+            else:
+                errors.append(f"{base}: {collision} collision failed ({e!r})")
             return None
+        if collision == "coacd":
+            coacd_counts[coacd_key] = len(blobs)
         names = []
         for i, data in enumerate(blobs):
             # hull is one part per link, so name it for what it is; CoACD parts
@@ -2481,6 +2520,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 j += 1
                 name = f"{stem}_{j}.stl"
             used_names.add(name)
+            mesh_plans[name] = [source_rel, collision, coacd_quality if collision == "coacd" else None, i]
             if existing_package is None:
                 files.append((f"{pkg}/{mesh_rel}/{name}", data))
             else:
@@ -2730,7 +2770,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                   for n in _output_names(name, fmt)):
                             i += 1
                             name = f"{base}_{i}.{fmt}"
-                        used_names.update(_output_names(name, fmt))
+                        output_names = _output_names(name, fmt)
+                        used_names.update(output_names)
+                        # Save the conversion inputs alongside a full export so a
+                        # description update can detect changes beyond source mtime.
+                        plan = [_source_rel(src), fmt, color, list(tkey) if tkey else None,
+                                list(pkey) if pkey else None]
+                        mesh_plans.update(dict.fromkeys(output_names, plan))
                         job = jobs[key] = {"base": base, "src": src, "fmt": fmt,
                                            "color": color, "transform": transform,
                                            "pbr": pbr, "name": name}
@@ -2783,9 +2829,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             if src and job["fmt"] == "dae" and _verbatim(job):
                 for rel in _dae_sidecar_images(src):
                     reused_meshes[rel] = os.path.join(os.path.dirname(src), rel)
-        issues = _description_mesh_issues(existing_package, mesh_rel, reused_meshes)
-        if issues and not allow_incomplete_meshes:
-            raise MeshPreflightError(issues)
+                    mesh_plans[rel] = [_source_rel(reused_meshes[rel])]
+        issues = _description_mesh_issues(existing_package, mesh_rel, reused_meshes,
+                                          mesh_plans, previous_layout.get("meshes"))
+        if layout_issues or (issues and not allow_incomplete_meshes):
+            raise MeshPreflightError([*issues, *layout_issues], can_continue=not layout_issues)
         job_order = []
 
     _n_jobs = len(job_order)
@@ -2809,6 +2857,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                             with open(img, "rb") as fh:
                                 files.append((arc, fh.read()))
                             used_names.add(arc)
+                            mesh_plans[rel] = [_source_rel(img)]
             else:
                 stem = job["name"].rsplit(".", 1)[0]
                 data = cache.convert(src, fmt, color, transform,
@@ -2826,6 +2875,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
+
+    if existing_package is None and url_style == "package":
+        layout = {"version": 1, "meshes": mesh_plans, "coacd_counts": coacd_counts}
+        files.append((f"{pkg}/{_MESH_LAYOUT_FILE}",
+                      (json.dumps(layout, sort_keys=True) + "\n").encode("utf-8")))
 
     new_urdf = '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")
     if not new_urdf.endswith("\n"):

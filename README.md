@@ -576,8 +576,11 @@ ROS visual workflow, or GLB when the consumer supports glTF PBR materials.
 the ROS package beside the source directory. Add `--ros2` for ROS 2. Use the
 same package name, mesh directory, formats and collision settings as the full
 export. Preflight lists missing files and files older than their source mesh.
-Use `--allow-incomplete-meshes` to proceed after reviewing that list. CoACD
-reuse requires the part layout cached by a full export of the same geometry.
+Packages with a saved mesh layout also flag changes to the mesh conversion
+settings, including baked frames and colors. Use `--allow-incomplete-meshes`
+to proceed after reviewing that list. CoACD reuse needs a known part count
+from an earlier full export or its cache. Run a full export if the part layout
+is unavailable.
 
 In the editor, select **ROS description only** before exporting ROS 1 or ROS 2.
 The editor checks the sibling package and downloads a ZIP to extract over it.

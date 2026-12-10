@@ -1120,6 +1120,10 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
       en: 'Mesh preflight found these problems. Continue with the description-only export?',
       ja: 'メッシュの事前確認で問題が見つかりました。記述のみのエクスポートを続行しますか？'
     },
+    'export.meshLayoutUnavailable': {
+      en: 'Run a full export to determine the collision mesh layout.',
+      ja: '????????????????????????????????????'
+    },
     'ui.expros2': { en: '⬇ ROS2 package', ja: '⬇ ROS2 パッケージ' },
     't.expmjcf': { en: "MuJoCo package (<name>_mjcf): an MJCF model + binary-STL assets. Fixed links are always merged; each joint gets the viscous damping its own effort/velocity limits imply, each foot a contact sphere sized from its own contact patch, the base an IMU site + gyro/velocimeter/accelerometer/subtree-angular-momentum sensors, and the model a 'home' keyframe standing on the floor. The collision selector applies; the mesh format / ROS version / mesh dir do not.",
                    ja: 'MuJoCo パッケージ (<name>_mjcf): MJCF モデル + バイナリ STL アセット。fixed リンクは常に統合され、各関節には effort/velocity から導いた粘性ダンピング、各足には接地面から寸法を決めた接触球、ベースには IMU site と gyro/velocimeter/accelerometer/subtree角運動量センサ、そして床に立つ home キーフレームが付きます。衝突形状の選択は反映されますが、メッシュ形式 / ROS バージョン / メッシュディレクトリは対象外です。' },

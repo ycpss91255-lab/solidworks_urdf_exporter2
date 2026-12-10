@@ -349,6 +349,9 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     let status = await pollProgress();
     if (status.result?.mesh_issues?.length) {
       const issues = status.result.mesh_issues.map(issue => `${issue.reason}: ${issue.filename}`);
+      if (!status.result.can_continue) {
+        throw new Error(t('export.meshLayoutUnavailable') + '\n' + issues.join('\n'));
+      }
       if (!confirm(t('export.meshPreflight') + '\n\n' + issues.join('\n'))) { return; }
       const retry = await (await fetch('/api/export/zip/start?' + fullQuery
         + '&allow_incomplete_meshes=1')).json();

@@ -1364,7 +1364,7 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
         _prog_finish(cancelled=True)
         print("[sw2robot.web] export CANCELLED by user")
     except MeshPreflightError as e:
-        _prog_finish(result={"mesh_issues": e.issues})
+        _prog_finish(result={"mesh_issues": e.issues, "can_continue": e.can_continue})
     except ValueError as e:
         _prog_finish(error=str(e))
     except Exception as e:
@@ -5894,7 +5894,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         pkg, data = _export_target(cls.pkg_dir, robot_name,
                                                    colors, params)
                 except MeshPreflightError as e:
-                    return self._send_json({"error": str(e), "mesh_issues": e.issues}, 409)
+                    return self._send_json({"error": str(e), "mesh_issues": e.issues,
+                                            "can_continue": e.can_continue}, 409)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
                 fname = _export_fname(robot_name, pkg, params)

@@ -4,6 +4,7 @@ import io
 import os
 import shutil
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -95,3 +96,50 @@ def test_description_only_zip_keeps_ros2_description_and_configs(exported):
         assert all("/meshes/" not in name for name in names)
         urdf = next(name for name in names if name.endswith(".urdf"))
         assert f"package://{dest.name}/meshes/".encode() in archive.read(urdf)
+
+
+def test_description_only_flags_mesh_bake_changes(exported):
+    from sw2robot.exporter.ros_export import MeshPreflightError
+
+    source, dest = exported
+    urdf = source / "urdf" / "fingertip.urdf"
+    root = ET.parse(urdf).getroot()
+    origin = root.find("link/visual/origin")
+    if origin is None:
+        origin = ET.SubElement(root.find("link/visual"), "origin")
+    origin.set("xyz", "0.123 0 0")
+
+    with pytest.raises(MeshPreflightError) as error:
+        write_ros_description_package(
+            str(source), "fingertip", dest.parent, description_only=True,
+            urdf_text=ET.tostring(root, encoding="unicode"))
+    assert any(issue["reason"] == "stale" and issue["filename"].endswith(".dae")
+               for issue in error.value.issues)
+
+
+def test_description_only_reuses_recorded_coacd_layout(exported, monkeypatch):
+    from sw2robot.exporter import ros_export
+
+    source, dest = exported
+    monkeypatch.setattr(ros_export, "is_coacd_available", lambda: True)
+    monkeypatch.setattr(ros_export, "_parallel_cancellable", lambda *args: None)
+    monkeypatch.setattr(ros_export, "_collision_part_stls",
+                        lambda src, *_: ros_export._hull_part_stls(src))
+    write_ros_description_package(str(source), "fingertip", dest.parent, collision="coacd")
+    missing = next((dest / "meshes").glob("*_collision_0.stl"))
+    missing.unlink()
+
+    def fail_if_converted(*args, **kwargs):
+        pytest.fail("description-only export tried to regenerate a mesh")
+
+    monkeypatch.setattr(ros_export, "_collision_part_stls", fail_if_converted)
+    monkeypatch.setattr(ros_export, "_coacd_part_stls", fail_if_converted)
+    with pytest.raises(ros_export.MeshPreflightError) as error:
+        write_ros_description_package(
+            str(source), "fingertip", dest.parent, collision="coacd",
+            description_only=True)
+    assert {"filename": f"meshes/{missing.name}", "reason": "missing"} in error.value.issues
+    write_ros_description_package(
+        str(source), "fingertip", dest.parent, collision="coacd",
+        description_only=True, allow_incomplete_meshes=True)
+    assert not missing.exists()
