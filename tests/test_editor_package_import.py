@@ -50,7 +50,8 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert data["installed"] == [package]
         assert data["instances"] == [{"name": "servo-1", "mount": None}]
         exported = config.parent / "urdf/t.urdf"
-        build(str(config.parent), config_path=str(config), check_geometry=False)
+        build(str(config.parent), config_path=str(config), check_geometry=False,
+              ros_pkg=True, ros_version=2)
         assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
         assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
         assert (_payload_sha256(base, "ros=2&ack=1", exclude=ROS2_MODULE)
@@ -66,6 +67,14 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         ros2 = _zip(base, "ros=2&ack=1")
         assert package.encode() in ros2.read("t_description/package.xml")
         assert b"arm_" in ros2.read(ROS2_MODULE)
+        ros_package = config.parent.parent / "t_description"
+        module = config.parent.parent / ROS2_MODULE
+        assert package.encode() in (ros_package / "package.xml").read_bytes()
+        assert b"arm_" in module.read_bytes()
+        module.unlink()
+        assert _post_json(base, "/api/ros2_package", {}) == (
+            200, {"enabled": True, "up_to_date": True})
+        assert b"arm_" in module.read_bytes()
         assert "does not match" in data["instances"][0]["mount"]["diagnostic"]
         assert yaml.safe_load(config.read_text())["packages"] == {
             "servo-1": {"package": package, "prefix": "arm_"},

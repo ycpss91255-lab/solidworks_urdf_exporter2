@@ -3155,8 +3155,9 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   loop_closures=None, zero_origins=True,
                                   ctx_fmt=None, materials=None, glb_up="z",
                                   gazebo_sensors=None, mass_only=None,
-                                  urdf_text=None, package_revision=None, combine_link_meshes=False,
-                                  description_only=False, allow_incomplete_meshes=False):
+                                  urdf_text=None, package_revision=None,
+                                  combine_link_meshes=False, description_only=False,
+                                  allow_incomplete_meshes=False, generated_paths=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -3169,8 +3170,10 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     (per-context mesh format, default ``.dae`` visual + ``.stl`` collision)
     ``materials`` (per-link PBR overrides for ``glb`` visuals) and ``glb_up``
     (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``,
-    ``mass_only``, ``urdf_text`` and ``package_revision`` are passed through to
-    :func:`build_ros_description`."""
+    ``mass_only``, ``urdf_text``, ``package_revision`` and ``combine_link_meshes``
+    are passed through to :func:`build_ros_description`. If supplied,
+    ``generated_paths`` receives written and retained generated paths relative
+    to ``dest_dir``, including combined mesh and material files."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     existing_package = Path(dest_dir, pkg) if description_only else None
     files = build_ros_description(pkg_dir, robot_name, email=email,
@@ -3203,7 +3206,83 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
         if all(arc != revision_arc for arc, _ in files):
             # Re-exporting into an existing package must not retain a stale digest.
             Path(dest_dir, revision_arc).unlink(missing_ok=True)
+        manifest_arc = f"{pkg}/.sw2robot-generated.json"
+        retained = _update_generated_manifest(
+            Path(dest_dir, manifest_arc), files,
+            retained_mesh_dir=ros_mesh_dir(mesh_dir) if description_only else None)
+        if generated_paths is not None:
+            generated_paths.append(manifest_arc)
+            generated_paths.extend(f"{pkg}/{path}" for path in retained)
+    if generated_paths is not None:
+        generated_paths.extend(arc for arc, _ in files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
+
+
+def _retained_mesh_paths(package, previous, mesh_dir):
+    """Protect both current and previous mesh directories during reuse."""
+    prefixes = {os.path.normcase(mesh_dir + "/")}
+    meshes = _read_mesh_layout(package).get("meshes")
+    if not isinstance(meshes, dict):
+        # Without a full layout we cannot reliably separate old mesh files
+        # from other outputs. A later full export can retire obsolete files.
+        return set(previous)
+    names = {os.path.normcase(name) for name in meshes}
+    for relative in previous:
+        parts = relative.split("/")
+        for index in range(1, len(parts)):
+            if os.path.normcase("/".join(parts[index:])) in names:
+                prefixes.add(os.path.normcase("/".join(parts[:index]) + "/"))
+                break
+    return {relative for relative in previous
+            if relative == _MESH_LAYOUT_FILE
+            or os.path.normcase(relative).startswith(tuple(prefixes))}
+
+
+def _update_generated_manifest(manifest, files, *, retained_mesh_dir=None):
+    """Remove unchanged, previously generated files absent from this export."""
+    try:
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        previous = {}
+    if not isinstance(previous, dict):
+        previous = {}
+
+    package = manifest.parent.resolve()
+    generated = {arc.partition("/")[2]: hashlib.sha256(data).hexdigest()
+                 for arc, data in files}
+    current_names = {os.path.normcase(relative) for relative in generated}
+    protected = (_retained_mesh_paths(package, previous, retained_mesh_dir)
+                 if retained_mesh_dir else set())
+    retained = []
+    for relative in sorted(previous.keys() - generated.keys()):
+        if os.path.normcase(relative) in current_names:
+            continue  # a case-only rename can address the same file on Windows
+        path = package / relative
+        if relative in protected:
+            # Reused assets were not written by this export. Preserve the
+            # original ownership digest and the full export's bake layout.
+            generated[relative] = previous[relative]
+            if path.is_relative_to(package) and path.resolve() == path and path.is_file():
+                retained.append(relative)
+            continue
+        try:
+            # Do not follow directory or file symlinks when removing old files.
+            if path.resolve() != path or not path.is_relative_to(package):
+                continue
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != previous[relative]:
+                continue
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        for parent in path.parents:
+            if parent == package:
+                break
+            try:
+                parent.rmdir()
+            except OSError:  # a nonempty directory may contain user files
+                break
+    _atomic_write(manifest, json.dumps(generated, sort_keys=True).encode("utf-8"))
+    return retained
 
 
 def _write_files(dest_dir, files):

@@ -71,7 +71,7 @@ def test_every_editor_rebuild_passes_the_flag():
     from pathlib import Path
 
     src = Path("sw2robot/editor/webserver.py").read_text(encoding="utf-8")
-    calls = re.findall(r"build\(cls\.pkg_dir, config_path=yml[^)]*\)", src)
+    calls = re.findall(r"_rebuild_cad\(cls\.pkg_dir, config_path=yml[^)]*\)", src)
     assert calls, "the rebuild call shape changed -- update this test"
     missing = [c for c in calls if "check_geometry=False" not in c]
     assert not missing, missing

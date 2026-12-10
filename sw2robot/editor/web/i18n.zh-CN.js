@@ -6,6 +6,12 @@
 // 装配体 assembly, 零部件 component) and ROS usage otherwise (连杆 link,
 // 关节 joint, 功能包 package).
 (window.SW2_I18N = window.SW2_I18N || {})['zh-CN'] = {
+  'ros2Package.current': 'ROS 2 软件包已更新',
+  'ros2Package.stale': 'ROS 2 软件包需要更新',
+  'ros2Package.unknown': '无法获取 ROS 2 软件包状态',
+  'ros2Package.regenerate': '重新生成 ROS 2 软件包',
+  'ros2Package.regenerating': '正在重新生成 ROS 2 软件包…',
+  'ros2Package.failed': '无法重新生成 ROS 2 软件包。',
   'jointConfig.title': '关节配置',
   'jointConfig.inheritance': '映射按键继承共享设置。列表和标量值会替换共享设置。',
   'jointConfig.edit': '编辑范围',
