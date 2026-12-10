@@ -3,9 +3,8 @@
 import json
 
 import yaml
+from test_cad_mode_webserver import _built_cad, _get_json, _post, _served_urdf, server  # noqa: F401
 
-from test_cad_mode_webserver import _get_json, _post, _served_urdf, server  # noqa: F401
-from test_cad_mode_webserver import _built_cad  # noqa: F401
 from sw2robot.exporter.export import build
 
 

@@ -956,8 +956,8 @@ def _warn_dropped_geometry_on_export(pkg_dir):
             return
         cfgs = sorted(_glob.glob(os.path.join(pkg_dir, "*.joints.yaml")))
         from sw2robot.exporter import jointcfg
-        config = jointcfg.for_graph(jointcfg.load(cfgs[0]), graph) if cfgs else None
         graph = GraphState.load(graph_path)
+        config = jointcfg.for_graph(jointcfg.load(cfgs[0]), graph) if cfgs else None
         import contextlib
         import io as _sio
         with contextlib.redirect_stdout(_sio.StringIO()):   # model log, not ours
