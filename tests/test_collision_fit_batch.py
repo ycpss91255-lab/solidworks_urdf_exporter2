@@ -1,6 +1,7 @@
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 import trimesh
 import yaml
@@ -80,3 +81,27 @@ def test_batch_api_is_repeatable(package, monkeypatch):
     assert b"\n" not in first_write.replace(b"\r\n", b"")
     assert fit_package_collisions(package, method="box") == report
     assert config.read_bytes() == first_write
+
+
+def test_batch_preserves_disabled_cad_component_name(package):
+    from sw2robot.exporter.collision_fit import fit_package_collisions
+    from sw2robot.exporter.state import ComponentState, GraphState
+
+    GraphState(
+        robot_name="demo",
+        source_assembly="demo.SLDASM",
+        components=[
+            ComponentState(name="Box-1", link_name="second", world=np.eye(4).ravel().tolist())
+        ],
+    ).save(package / "graph.json")
+    config = package / "demo.joints.yaml"
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write("  Box-1: {mode: none}\n")
+
+    report = fit_package_collisions(package, method="box")
+
+    assert report.fitted == ("first",)
+    assert report.skipped["second"] == "collision mode is none"
+    collision = yaml.safe_load(config.read_text(encoding="utf-8"))["collision"]
+    assert collision["Box-1"] == {"mode": "none"}
+    assert "second" not in collision

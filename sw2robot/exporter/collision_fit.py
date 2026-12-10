@@ -734,6 +734,7 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
     )
     from .package_paths import resolve_package
     from .ros_export import _atomic_write
+    from .state import GraphState
 
     if method not in SINGLE_PRIMITIVE_METHODS:
         raise FitError(f"unknown fit method {method!r}; choose from "
@@ -770,18 +771,29 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
         for key, entry in mapping.items()
         if isinstance(entry, dict) and entry.get("mode") == MODE_NONE
     }
+    component_keys = {}
+    if disabled:
+        try:
+            graph = GraphState.load(Path(pkg_dir, "graph.json"))
+        except (OSError, ValueError):
+            pass
+        else:
+            # The builder accepts component names and gives link names priority.
+            component_keys = {comp.name: comp.link_name for comp in graph.components}
+            component_keys.update({comp.link_name: comp.link_name for comp in graph.components})
+            disabled = {component_keys.get(key, key) for key in disabled}
 
     fitted, skipped, failed = [], {}, {}
     for link in root.findall("link"):
         name = link.get("name")
         if not name:
             raise FitError(f"unnamed link in {urdf}")
-        key = names.get(name, name)
-        if key in disabled:
-            skipped[name] = "collision mode is none"
-            continue
         if link.find("visual/geometry/mesh") is None:
             skipped[name] = "no visual mesh"
+            continue
+        key = names.get(name, name)
+        if component_keys.get(key, key) in disabled:
+            skipped[name] = "collision mode is none"
             continue
         try:
             mesh = link_mesh(root, pkg_dir, name)
