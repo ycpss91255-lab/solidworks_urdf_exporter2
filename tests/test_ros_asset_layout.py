@@ -13,7 +13,8 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from test_expand import _server
+from test_expand import _server, make_coordinate_frame_graph
+from test_variant_editor_export import CONFIG
 
 from sw2robot.exporter import build, export
 from sw2robot.exporter.ros_export import (
@@ -102,6 +103,23 @@ def test_http_export_writes_description_and_marker(tmp_path):
         _export_layout(base, "ros=2&ack=1&ros_pkg_dir=")
         with urllib.request.urlopen(base + "/api/info") as info:
             assert json.load(info)["ros_pkg_dir"] == ""
+
+
+
+def test_variant_export_keeps_mount_axis_in_zip_and_custom_destination(tmp_path):
+    destination = tmp_path / "ros"
+    with _server(tmp_path, make_coordinate_frame_graph(), CONFIG) as (base, config):
+        query = urllib.parse.urlencode({
+            "ros": 2, "ack": 1, "variant": "servo",
+            "ros_pkg_dir": destination, "colcon_ignore": 1,
+        })
+        with _export_layout(base, query) as archive:
+            relative = "t_servo_description/urdf/t_servo_description.module.xacro"
+            module = archive.read(relative)
+            assert (destination / relative).read_bytes() == module
+            macro = ET.fromstring(module).find("{http://ros.org/wiki/xacro}macro")
+            assert "sw2robot_mount_up_axis:=^|native" in macro.get("params").split()
+        assert (config.parent / "COLCON_IGNORE").is_file()
 
 
 def test_full_export_cli_uses_extracted_working_folder(tmp_path, monkeypatch):
