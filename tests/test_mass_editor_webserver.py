@@ -276,3 +276,56 @@ def test_export_gate_helper_blocks_and_ack_bypasses(server):
 
     assert webserver._export_gate(Cls, {}) is not None        # blocked
     assert webserver._export_gate(Cls, {"ack": ["1"]}) is None  # bypass
+
+
+def test_cad_inertial_override_round_trip(server):
+    base, pkg = server
+    override = {"mass": 3.5, "com": [0.1, -0.2, 0.3],
+                "rpy": [0.2, -0.4, 0.1], "inertia": [2, 0.1, 0.2, 3, 0.3, 4]}
+    code, response = _post(base, "/api/set_inertial", {"link": "guess", **override})
+    assert code == 200, response
+    assert _yaml(pkg)["inertial"]["guess"] == override
+    link = _get_json(base, "/api/components")["links"]["guess"]
+    assert link["inertial"] == override
+    assert not link["default_mass"]
+    item = _served_urdf(base).find("./link[@name='guess']/inertial")
+    assert float(item.find("mass").get("value")) == override["mass"]
+    for attr, key in [("xyz", "com"), ("rpy", "rpy")]:
+        assert [float(x) for x in item.find("origin").get(attr).split()] == override[key]
+    tensor = item.find("inertia")
+    assert [float(tensor.get(key)) for key in (
+        "ixx", "ixy", "ixz", "iyy", "iyz", "izz")] == override["inertia"]
+
+    bad = {**override, "link": "guess", "inertia": [1, 0, 0, 1, 0, 10]}
+    code, _ = _post(base, "/api/set_inertial", bad)
+    assert code == 400
+    assert _yaml(pkg)["inertial"]["guess"] == override
+    assert _link_mass(base, "guess") == override["mass"]
+
+    code, response = _post(base, "/api/set_inertial", {"link": "guess", "clear": True})
+    assert code == 200, response
+    assert "guess" not in _yaml(pkg).get("inertial", {})
+    assert _link_mass(base, "guess") == 0.2
+
+
+def test_cad_partial_inertial_from_official_fingertip(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    from sw2robot.exporter.export import build
+
+    fixture = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
+    pkg = shutil.copytree(fixture, tmp_path / "fingertip")
+    config = pkg / "fingertip.joints.yaml"
+    urdf = pkg / "urdf" / "fingertip.urdf"
+    path = "./link[@name='fingertip_back_1']/inertial"
+    build(str(pkg), config_path=str(config))
+    original = ET.parse(urdf).find(path)
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write("\ninertial:\n  fingertip_back_1: {mass: 0.42, rpy: [0.1, 0.2, 0.3]}\n")
+    build(str(pkg), config_path=str(config))
+    updated = ET.parse(urdf).find(path)
+    assert float(updated.find("mass").get("value")) == 0.42
+    assert updated.find("origin").get("rpy") == "0.1 0.2 0.3"
+    assert updated.find("origin").get("xyz") == original.find("origin").get("xyz")
+    assert updated.find("inertia").attrib == original.find("inertia").attrib
