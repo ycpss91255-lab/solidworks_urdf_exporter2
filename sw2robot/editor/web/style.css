@@ -189,6 +189,10 @@
   .joint .row1 { display: flex; align-items: center; gap: 6px; }
   .joint .jname { flex: 1; overflow: hidden; text-overflow: ellipsis;
                   white-space: nowrap; font-size: var(--text-label); }
+  /* Editable rows need room for the link name and translated controls. */
+  .joint .row1:has(> .jtypesel) { flex-wrap: wrap; row-gap: 4px; }
+  .joint .row1:has(> .jtypesel) > .jname { min-width: 6ch; }
+  .joint .jtypesel { max-width: 100%; }
   .joint .jval { color: #7fd0ff; font-variant-numeric: tabular-nums;
                  font-size: var(--text-compact); min-width: 38px; text-align: right; }
   .joint input[type=range] { width: 100%; }

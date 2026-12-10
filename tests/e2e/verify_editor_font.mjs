@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
 
 const browser = await puppeteer.launch({
@@ -32,6 +33,8 @@ try {
       const result = await page.evaluate(() => {
         const panel = document.querySelector('#panel');
         const control = document.querySelector('#langbar');
+        const jointNames = [...panel.querySelectorAll('.jname:has(~ .jtypesel)')]
+          .filter(element => element.getClientRects().length > 0);
         return {
           lang: document.documentElement.lang,
           size: getComputedStyle(document.body).fontSize,
@@ -39,10 +42,26 @@ try {
           controlFamily: getComputedStyle(control).fontFamily,
           controlSize: parseFloat(getComputedStyle(control).fontSize),
           overflow: panel.scrollWidth - panel.clientWidth,
+          jointNameWidths: jointNames.map(element => element.getBoundingClientRect().width),
+          overflowingElements: [...panel.querySelectorAll('*')]
+            .filter(element => element.getBoundingClientRect().right >
+              panel.getBoundingClientRect().left + panel.clientWidth + panel.clientLeft + 1)
+            .map(element => ({
+              tag: element.tagName,
+              id: element.id,
+              classes: element.getAttribute('class'),
+              parent: element.parentElement.id || element.parentElement.getAttribute('class'),
+              label: element.getAttribute('data-i18n') || element.textContent.trim(),
+            })),
         };
       });
       if (process.env.FONT_SCREENSHOT && viewport.width === 1366 && lang === 'zh-TW') {
         await page.screenshot({ path: process.env.FONT_SCREENSHOT });
+      }
+      if (process.env.FONT_SCREENSHOT_DIR && lang !== 'en') {
+        await page.screenshot({
+          path: join(process.env.FONT_SCREENSHOT_DIR, `${viewport.width}-${lang}.png`),
+        });
       }
       try {
         assert.equal(result.lang, lang);
@@ -51,6 +70,8 @@ try {
         assert.equal(result.controlFamily, result.family);
         assert.ok(result.controlSize >= 12, 'language selector below 12px');
         assert.ok(result.overflow <= 1, 'panel scrolls horizontally');
+        assert.ok(result.jointNameWidths.length > 0, 'no editable joint rows');
+        assert.ok(result.jointNameWidths.every(width => width >= 24), 'joint name is squeezed out');
         console.log('PASS', viewport.width, lang, result);
       } catch (error) {
         failures.push(lang);
