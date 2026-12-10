@@ -76,7 +76,7 @@ def _start(pkg, cfg_text, authored, named_world):
     if authored:
         graph.coordinate_systems = [CoordinateSystemState(
             name="Origin_global",
-            document_from_frame=_pose([0, 0, 0], [-np.pi / 2, 0, 0]).flatten().tolist())]
+            document_from_frame=_pose([0, 0, 0.2], [-np.pi / 2, 0, 0]).flatten().tolist())]
     if named_world:
         graph.coordinate_systems.append(CoordinateSystemState(
             name="mount_world",
@@ -210,9 +210,25 @@ def test_root_panel_reports_the_authored_frame_over_configured_up_axis(editor):
     assert "authored base frame 'Origin_global'" in result["mapping"]
     assert "URDF X = CAD +X, Y = CAD -Z, Z = CAD +Y" in result["mapping"]
     assert not result["editable"]
+    assert result["mapping_details"]["rule"] == "baseFrame"
+    assert result["mapping_details"]["name"] == "Origin_global"
+    np.testing.assert_allclose(result["rpy"], [-np.pi / 2, 0, 0], atol=1e-10)
+    np.testing.assert_allclose(result["xyz"], [0, 0, 0.2], atol=1e-10)
     code, _ = _post(base, "/api/set_root_pose", {"rpy": [0, 0, 1]})
     assert code == 400
     assert "root_rpy" not in _cfg(pkg)
+
+
+def test_legacy_locked_root_metadata_does_not_report_a_zero_pose(editor):
+    base, pkg = editor(CFG.format(up="z"), authored=True)
+    path = pkg / "root_frame.json"
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+    del metadata["locked_pose"], metadata["mapping_details"]
+    path.write_text(json.dumps(metadata), encoding="utf-8")
+    result = _get_json(base, "/api/root_pose")
+    assert result["editable"] is False
+    assert result["rpy"] is result["xyz"] is None
+    assert result["mapping"] == metadata["mapping"]
 
 
 @pytest.mark.parametrize("world, named_world, expected_up, mapping", [
