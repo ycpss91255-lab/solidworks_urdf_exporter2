@@ -41,20 +41,16 @@ import urllib.parse
 from pathlib import Path
 
 from sw2robot._text_io import open_lf
-from sw2robot.exporter.package_paths import (
-    graph_origin as _graph_origin,
-    resolve_package as _resolve_package,
-    cad_mode as _cad_mode,
-)
-from sw2robot.exporter.jointcfg_text import (
-    yaml_config as _yaml_config,
-    effective_joint_config as _effective_joint_config,
-    link_names_inverse as _link_names_inverse,
-    yaml_key_re as _yaml_key_re,
-    top_level_block_span as _top_level_block_span,
-    set_top_level_block as _set_top_level_block,
-    collision_block_yaml as _collision_block_yaml,
-)
+from sw2robot.exporter.jointcfg_text import collision_block_yaml as _collision_block_yaml
+from sw2robot.exporter.jointcfg_text import effective_joint_config as _effective_joint_config
+from sw2robot.exporter.jointcfg_text import link_names_inverse as _link_names_inverse
+from sw2robot.exporter.jointcfg_text import set_top_level_block as _set_top_level_block
+from sw2robot.exporter.jointcfg_text import top_level_block_span as _top_level_block_span
+from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
+from sw2robot.exporter.jointcfg_text import yaml_key_re as _yaml_key_re
+from sw2robot.exporter.package_paths import cad_mode as _cad_mode
+from sw2robot.exporter.package_paths import graph_origin as _graph_origin
+from sw2robot.exporter.package_paths import resolve_package as _resolve_package
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE_ROOT = os.path.dirname(HERE)
