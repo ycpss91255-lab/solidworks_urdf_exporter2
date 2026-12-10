@@ -327,6 +327,7 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
         run: |
+          node verify_editor_font.mjs http://localhost:8090
           node verify_frameonly.mjs http://localhost:8090
           node verify_logexport.mjs http://localhost:8090
           node verify_record.mjs    http://localhost:8090
