@@ -41,6 +41,20 @@ import urllib.parse
 from pathlib import Path
 
 from sw2robot._text_io import open_lf
+from sw2robot.exporter.package_paths import (
+    graph_origin as _graph_origin,
+    resolve_package as _resolve_package,
+    cad_mode as _cad_mode,
+)
+from sw2robot.exporter.jointcfg_text import (
+    yaml_config as _yaml_config,
+    effective_joint_config as _effective_joint_config,
+    link_names_inverse as _link_names_inverse,
+    yaml_key_re as _yaml_key_re,
+    top_level_block_span as _top_level_block_span,
+    set_top_level_block as _set_top_level_block,
+    collision_block_yaml as _collision_block_yaml,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE_ROOT = os.path.dirname(HERE)
@@ -207,23 +221,6 @@ def _preconvert_meshes(pkg_dir):
     threading.Thread(target=run, daemon=True).start()
 
 
-def _graph_origin(pkg_dir):
-    """``(source CAD file, configuration)`` this package was extracted from.
-
-    The file is None unless it is still reachable -- that is what a re-extract
-    would re-open, so an unreachable one must not offer the choice.  The
-    configuration is None on packages from before it was recorded; re-extracting
-    those falls back to the file's saved-active one, as they were built."""
-    try:
-        with open(os.path.join(pkg_dir or "", "graph.json"),
-                  encoding="utf-8") as f:
-            g = json.load(f)
-        src, cfg = g.get("source_assembly"), g.get("configuration")
-    except (OSError, ValueError, TypeError):
-        return None, None
-    return (src if src and os.path.isfile(src) else None), cfg
-
-
 # the sidecar mesh.py writes next to the meshes, recording which
 # (part file, configuration) produced each one
 _MESH_MANIFEST = "cache_manifest.json"
@@ -267,72 +264,6 @@ def _clear_mesh_cache(pkg_dir):
         print(f"[sw2robot.web] could not invalidate the mesh cache: {e!r}")
         return 0, 0
     return n, size
-
-
-def _cad_robot_name(pkg_dir):
-    """The robot a CAD package builds: graph.json's ``robot_name``.
-
-    ``build`` writes that robot to ``urdf/<robot_name>.urdf`` and a variant
-    of it to ``urdf/<robot_name>_<variant>.urdf``; the editor reads its
-    joint config from ``<robot_name>.joints.yaml``.
-
-    Parameters
-    ----------
-    pkg_dir : str
-        A package directory holding graph.json.
-
-    Returns
-    -------
-    str
-        The robot name.
-
-    Raises
-    ------
-    ValueError
-        When graph.json cannot be read or names no robot.
-    """
-    gj = os.path.join(pkg_dir, "graph.json")
-    try:
-        with open(gj, encoding="utf-8") as f:
-            name = json.load(f).get("robot_name")
-    except (OSError, ValueError, AttributeError) as e:
-        raise ValueError(f"cannot read the robot name from {gj}: {e}") from e
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError(f"{gj} names no robot (robot_name: {name!r})")
-    return name
-
-
-def _resolve_package(path):
-    """Accept a package dir, a dir containing urdf/, or a .urdf path; return
-    ``(pkg_dir, urdf_rel)`` or raise ValueError.
-
-    A CAD package (one with graph.json) is the robot graph.json names:
-    ``urdf/<robot_name>.urdf``, whichever other URDFs (build variants)
-    ``urdf/`` holds, and whether or not that one has been built yet (see
-    :func:`_build_missing_base_urdf`).  Any other directory opens its
-    alphabetically first URDF."""
-    path = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
-    if os.path.isfile(path) and path.lower().endswith(".urdf"):
-        urdf_dir = os.path.dirname(path)
-        pkg = os.path.dirname(urdf_dir) \
-            if os.path.basename(urdf_dir).lower() == "urdf" else urdf_dir
-        return pkg, os.path.relpath(path, pkg).replace("\\", "/")
-    if os.path.isdir(path):
-        for sub in ("urdf", "."):
-            d = os.path.normpath(os.path.join(path, sub))
-            if os.path.isdir(d):
-                # skip dotfiles -- e.g. the hidden .<name>.live.urdf overlay copy
-                urdfs = sorted(f for f in os.listdir(d)
-                               if f.lower().endswith(".urdf")
-                               and not f.startswith("."))
-                if urdfs:
-                    if _cad_mode(path):
-                        return path, posixpath.join(
-                            "urdf", _cad_robot_name(path) + ".urdf")
-                    rel = os.path.relpath(os.path.join(d, urdfs[0]), path)
-                    return path, rel.replace("\\", "/")
-        raise ValueError(f"no *.urdf under {path}")
-    raise ValueError(f"not a package dir or .urdf file: {path}")
 
 
 def _build_missing_base_urdf(pkg_dir, urdf_rel):
@@ -415,12 +346,6 @@ def _um_close():
     a background collision / auto-limit worker may still be reading it, and the
     file is hidden + gitignored and overwritten on the package's next use."""
     _um.update(state=None, rev=0, live_rev=-1, undo=[], redo=[])
-
-
-def _cad_mode(pkg_dir):
-    """True when the package has a CAD graph (the joints.yaml + build() path);
-    False for a plain URDF opened directly (the overlay path)."""
-    return bool(pkg_dir) and os.path.exists(os.path.join(pkg_dir, "graph.json"))
 
 
 # joints.yaml `sw2urdf_config:` values, and the two YAML spellings that arrive
@@ -1406,52 +1331,6 @@ def _names_inverse(yml_txt, mapkey, pkg_dir=None):
     return {disp: key for key, disp in m.items() if disp}
 
 
-def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
-    try:
-        cfg = _effective_joint_config(yml_txt, pkg_dir)
-    except ValueError:
-        return {}
-    explicit = cfg.get("link_names") or {}
-    inv = {display: key for key, display in explicit.items() if display}
-    base = cfg.get("base")
-    root_name = cfg.get("root_link_name", "base_link")
-    if base and root_name:
-        inv[root_name] = base
-    if not pkg_dir:
-        return inv
-
-    from sw2robot.exporter.model import legacy_link_aliases
-    from sw2robot.exporter.state import GraphState
-
-    try:
-        graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
-    except (OSError, ValueError):
-        return inv
-    aliases = {old: comp.link_name
-               for old, comp in legacy_link_aliases(graph.components).items()}
-    current = {name: c.link_name for c in graph.components
-               for name in (c.name, c.link_name)}
-    current.update(aliases)
-    inv = {display: current.get(key, key) for display, key in inv.items()
-           if key not in aliases or aliases[key] not in explicit
-           or display == root_name}
-    for old, key in aliases.items():
-        inv.setdefault(old, key)
-
-    if joint_entries:
-        # Line-based joint edits need the spelling already used by the entry.
-        stored = {}
-        for entry in cfg.get("joints") or []:
-            between = entry.get("between") or []
-            child = entry.get("child") or (between[1] if len(between) == 2 else None)
-            if child in current:
-                stored[current[child]] = child
-        inv = {display: stored.get(key, key) for display, key in inv.items()}
-        for key, child in stored.items():
-            inv.setdefault(key, child)
-    return inv
-
-
 def _set_yaml_list_block(txt, key, add=(), remove=(), clear=False,
                          append_if_absent=True):
     """Add/remove entries in a top-level ``key:`` list-of-strings block in a
@@ -2109,35 +1988,8 @@ def _set_number_override(txt, mapkey, key, value):
 # variant's plan, and every choice is saved into the joint config's
 # `variants:` section, which the normal build never reads.
 
-def _yaml_config(txt, graph=None):
-    """The joint config mapping of ``txt``; ValueError when it is not one."""
-    import yaml as _yaml
-
-    try:
-        cfg = _yaml.safe_load(txt or "") or {}
-    except _yaml.YAMLError as e:
-        raise ValueError(f"invalid joints.yaml: {e}") from e
-    if not isinstance(cfg, dict):
-        raise ValueError("invalid joints.yaml: document root must be a mapping")
-    if graph is not None:
-        from sw2robot.exporter.jointcfg import for_graph
-
-        return for_graph(cfg, graph)
-    return cfg
-
-
 def _package_joint_settings(path, pkg_dir):
     return _effective_joint_config(Path(path).read_text(encoding="utf-8"), pkg_dir)
-
-
-def _effective_joint_config(txt, pkg_dir):
-    from sw2robot.exporter.jointcfg import for_configuration
-
-    config = _yaml_config(txt)
-    if pkg_dir and "configurations" in config:
-        _, active = _graph_origin(pkg_dir)
-        return for_configuration(config, active)
-    return config
 
 
 def _effective_joint_text(txt, pkg_dir):
@@ -2300,47 +2152,6 @@ def _editor_variant_spec(cfg, graph, name, known_links=()):
     if name not in variant_names(cfg):
         return VariantSpec(name=name)
     return variant_spec(cfg, name, graph=graph, known_links=known_links)
-
-
-def _top_level_block_span(txt, key):
-    """``(start, end)`` of the top-level ``key:`` block in YAML text (the key
-    line plus its indented / list continuation lines), or None.
-
-    A column-0 comment (a commented-out entry) inside the block is part of
-    it when the block goes on after it; comments before the next key are
-    left to that key."""
-    m = re.search(r"(?m)^" + _yaml_key_re(key) + r":[^\n]*(?:\n|$)", txt)
-    if not m:
-        return None
-    end = m.end()
-    tail = []
-    for line in txt[end:].splitlines(keepends=True):
-        if (not line.strip() or line[0] in " \t#"
-                or line.startswith("-")):
-            tail.append(line)
-            continue
-        break
-    while tail and (not tail[-1].strip() or tail[-1].startswith("#")):
-        tail.pop()
-    return m.start(), end + sum(len(x) for x in tail)
-
-
-def _set_top_level_block(txt, key, block):
-    """Replace (or append, or with ``block`` None remove) the top-level
-    ``key:`` block of YAML text."""
-    span = _top_level_block_span(txt, key)
-    if span is None:
-        if block is None:
-            return txt
-        sep = "" if not txt or txt.endswith("\n") else "\n"
-        return txt + sep + block
-    start, end = span
-    rest = txt[end:]
-    if block is None:
-        return txt[:start] + rest.lstrip("\n")
-    if rest and not block.endswith("\n"):
-        block += "\n"
-    return txt[:start] + block + rest
 
 
 def _split_configuration_block(txt):
@@ -2523,30 +2334,6 @@ def _frame_links_payload(graph, cfg):
 
 
 # ---- per-link collision geometry (`collision:`, see exporter.collision) ----
-def _collision_block_yaml(raw):
-    """The top-level ``collision:`` block for the mapping ``raw`` (None when
-    it is empty), number lists (xyz / rpy / size) in flow style."""
-    import yaml as _yaml
-
-    from sw2robot.exporter.collision import COLLISION_KEY
-
-    if not raw:
-        return None
-
-    class _Dumper(_yaml.SafeDumper):
-        pass
-
-    def _list(dumper, data):
-        flow = all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                   for v in data)
-        return dumper.represent_sequence("tag:yaml.org,2002:seq", data,
-                                         flow_style=flow)
-
-    _Dumper.add_representer(list, _list)
-    return _yaml.dump({COLLISION_KEY: raw}, Dumper=_Dumper, sort_keys=False,
-                      default_flow_style=False, allow_unicode=True)
-
-
 def _collision_display_names(txt):
     """``{config key -> URDF link name}`` for the joint config ``txt``: the
     inverse of the editor's display -> component map, else the key's safe
@@ -3506,15 +3293,6 @@ def _tree_rows_payload(base_link, links, joints):
         if link not in seen:
             walk(link, 0)
     return out
-
-
-def _yaml_key_re(key):
-    """Regex for ``key`` as a mapping key spelled plain, single- or
-    double-quoted, so an entry is found however it was written."""
-    key = str(key)
-    forms = (key, "'" + key.replace("'", "''") + "'",
-             '"' + key.replace("\\", "\\\\").replace('"', '\\"') + '"')
-    return "(?:" + "|".join(re.escape(f) for f in forms) + ")"
 
 
 def _upsert_yaml_map(txt, mapkey, key, value):

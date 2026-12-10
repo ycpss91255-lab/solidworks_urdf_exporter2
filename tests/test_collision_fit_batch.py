@@ -66,7 +66,8 @@ def test_batch_cli_writes_fits_and_reports_partial_failure(package):
     assert specs["missing"].mode == "hull"
 
 
-def test_batch_api_is_repeatable(package):
+def test_batch_api_is_repeatable(package, monkeypatch):
+    monkeypatch.setitem(sys.modules, "sw2robot.editor.webserver", None)
     from sw2robot.exporter.collision_fit import fit_package_collisions
 
     config = package / "demo.joints.yaml"

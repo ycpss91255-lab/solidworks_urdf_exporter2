@@ -719,26 +719,27 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
     """Fit one primitive per visual-mesh link and save the joint config.
 
     Pass an exported package directory or its built URDF path. Successful
-    fits replace the corresponding collision entries. Meshless links and
-    failed fits keep their entries. This writes the config once without
-    rebuilding the URDF. Package or config errors are raised to the caller.
+    fits replace the corresponding collision entries. Meshless links,
+    links with collision mode ``none``, and failed fits keep their entries.
+    This writes the config once without rebuilding the URDF. Package or
+    config errors are raised to the caller.
     """
-    from sw2robot.editor.webserver import (
-        _collision_block_yaml,
-        _link_names_inverse,
-        _resolve_package,
-        _set_top_level_block,
-        _yaml_config,
+    from .collision import COLLISION_KEY, MODE_NONE, parse_link_collision
+    from .jointcfg_text import (
+        collision_block_yaml,
+        effective_joint_config,
+        link_names_inverse,
+        set_top_level_block,
+        yaml_config,
     )
-
-    from .collision import COLLISION_KEY, parse_link_collision
+    from .package_paths import resolve_package
     from .ros_export import _atomic_write
 
     if method not in SINGLE_PRIMITIVE_METHODS:
         raise FitError(f"unknown fit method {method!r}; choose from "
                        f"{', '.join(SINGLE_PRIMITIVE_METHODS)}")
 
-    pkg_dir, urdf_rel = _resolve_package(package)
+    pkg_dir, urdf_rel = resolve_package(package)
     urdf = Path(pkg_dir, urdf_rel)
     root = ET.parse(urdf).getroot()
     if root.tag != "robot":
@@ -753,24 +754,35 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
     crlf = before != lf_text and before.count("\r\n") == before.count("\n")
     if crlf:
         before = lf_text
-    config = _yaml_config(before)
+    config = yaml_config(before)
     collisions = config.get(COLLISION_KEY)
     if collisions is None:
         collisions = {}
     if not isinstance(collisions, dict):
         raise FitError(f"{COLLISION_KEY} must be a mapping in {config_path}")
     entries = collisions.copy()
-    names = _link_names_inverse(before, pkg_dir)
+    names = link_names_inverse(before, pkg_dir)
+    effective_collisions = effective_joint_config(before, pkg_dir).get(COLLISION_KEY)
+    disabled = {
+        key
+        for mapping in (collisions, effective_collisions)
+        if isinstance(mapping, dict)
+        for key, entry in mapping.items()
+        if isinstance(entry, dict) and entry.get("mode") == MODE_NONE
+    }
 
     fitted, skipped, failed = [], {}, {}
     for link in root.findall("link"):
         name = link.get("name")
         if not name:
             raise FitError(f"unnamed link in {urdf}")
+        key = names.get(name, name)
+        if key in disabled:
+            skipped[name] = "collision mode is none"
+            continue
         if link.find("visual/geometry/mesh") is None:
             skipped[name] = "no visual mesh"
             continue
-        key = names.get(name, name)
         try:
             mesh = link_mesh(root, pkg_dir, name)
             primitive = fit_single_primitive(mesh, method)
@@ -783,8 +795,8 @@ def fit_package_collisions(package, method="auto") -> BatchFitReport:
             fitted.append(name)
 
     if entries != collisions:
-        after = _set_top_level_block(before, COLLISION_KEY, _collision_block_yaml(entries))
-        if _yaml_config(after) != {**config, COLLISION_KEY: entries}:
+        after = set_top_level_block(before, COLLISION_KEY, collision_block_yaml(entries))
+        if yaml_config(after) != {**config, COLLISION_KEY: entries}:
             raise FitError(f"could not safely update {COLLISION_KEY} in {config_path}")
         current = config_path.read_bytes() if config_path.exists() else None
         if current != original:
