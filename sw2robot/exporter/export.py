@@ -1462,11 +1462,19 @@ def _add_ros_mesh_format_args(parser):
                         help="lump fixed-joint child links (with geometry) into "
                              "their parents in ROS packages")
     parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
-                        default="dae", help="ROS visual mesh format (default: dae); "
+                        help="ROS visual mesh format (default: dae); "
                         "obj includes a companion MTL with mesh colours")
     parser.add_argument("--collision-format", choices=("stl", "glb", "obj"),
                         default="stl", help="ROS collision mesh format (default: stl); "
                         "generated convex hull and CoACD pieces use STL")
+
+
+def _ros_visual_format(parser, args):
+    if args.visual_format is not None and not (
+        args.ros_pkg or args.ros2 or getattr(args, "description_only", False)
+    ):
+        parser.error("--visual-format requires --ros-pkg or --ros2")
+    return args.visual_format or "dae"
 
 
 def _add_ros_layout_args(parser):
@@ -1632,6 +1640,7 @@ def main():
                          "packages from it")
     add_export_log_arg(ap)
     args = ap.parse_args()
+    visual_format = _ros_visual_format(ap, args)
     from .ros_export import RosPackageLayoutError
 
     pkg_dir = _pkg_paths(args.assembly, args.out, args.name)[1]
@@ -1655,7 +1664,7 @@ def main():
                    mujoco_armature=args.mujoco_armature,
                    mujoco_self_collision=args.mujoco_self_collision,
                    mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-                   visual_format=args.visual_format, collision_format=args.collision_format,
+                   visual_format=visual_format, collision_format=args.collision_format,
                    isaac=args.isaac,
                    isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
                    glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
