@@ -575,6 +575,80 @@ packages:
             assert expanded.find(end).get("link") == renamed(joint.find(end).get("link"))
 
 
+@pytest.mark.parametrize("parent_axis", ["y", "z"])
+@pytest.mark.parametrize("child_axis", ["y", "z"])
+@pytest.mark.parametrize("at_root", [False, True])
+def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, child_axis, at_root):
+    from pathlib import Path
+
+    from lxml import etree
+    from scipy.spatial.transform import Rotation
+    from xacro import substitution_args
+
+    from sw2robot.exporter.geometry import urdf_link_world_poses
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    example = GraphState.load(
+        Path(__file__).resolve().parents[1] / "examples/fingertip/graph.json")
+    base, tip = example.components[:2]
+    base.world = _flat(_pose([0, 0, 0]))
+    child_xml = _link("base_link", [f"{base.name}@fingertip"], children=[
+        _link("tip", [f"{tip.name}@fingertip"], root=False,
+              joint=("bend", "revolute", "hinge", [0, 1, 0])),
+    ])
+    sub = SubGraph(components=[base, tip], ground=[base.name],
+                   coordinate_systems=[_coord("hinge", [0.03, 0.05, 0.07])],
+                   sw2urdf_config_xml=child_xml)
+    child = GraphState(robot_name="fingertip", source_assembly="fingertip.SLDASM",
+                       **sub.model_dump())
+    installed = tmp_path / "installed"
+    child_dir = tmp_path / "child"
+    child_urdf = child_dir / "urdf/fingertip.urdf"
+    write_urdf(_build(child, up_axis=child_axis), str(child_urdf))
+    for arc, data in build_ros_description(child_dir, "fingertip", ros_version=2):
+        path = installed / arc
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    monkeypatch.setattr(substitution_args, "_eval_find", lambda package: str(installed / package))
+
+    assembly = "fingertip.SLDASM"
+    instance = _comp("finger-1", [0, 0, 0] if at_root else [1, 2, 3], assembly, sub=True)
+    support = _comp("support-1", [0.2, 0.3, 0.4])
+    if at_root:
+        parent_xml = _link("finger_1", ["finger-1@parent"], children=[
+            _link("support", ["support-1@parent"], root=False,
+                  joint=("support_joint", "fixed", None, None)),
+        ])
+    else:
+        parent_xml = _link("support", ["support-1@parent"])
+    parent = GraphState(robot_name="parent", source_assembly="parent.SLDASM",
+                        components=[support, instance], ground=[support.name],
+                        subassemblies={assembly: sub}, sw2urdf_config_xml=parent_xml)
+    parent_dir = tmp_path / "parent"
+    parent_dir.mkdir()
+    parent.save(parent_dir / "graph.json")
+    parent_urdf = parent_dir / "urdf/parent.urdf"
+    write_urdf(_build(parent, up_axis=parent_axis, root_link_name=""), str(parent_urdf),
+               world_link=True)
+    flat = urdf_link_world_poses(etree.parse(str(parent_urdf)).getroot())
+    files = dict(build_ros_description(
+        parent_dir, "parent", ros_version=2,
+        packages={instance.name: {"package": "fingertip_description", "prefix": "finger_1__"}},
+    ))
+    directory = "parent_description/urdf/"
+    macro = tmp_path / "parent_description.urdf.xacro"
+    macro.write_bytes(files[directory + macro.name])
+    expanded = _expand_xacro(tmp_path / "composed.xacro",
+                             files[directory + "parent_description.display.xacro"].decode())
+    composed = urdf_link_world_poses(expanded)
+    for link, pose in flat.items():
+        mounted = "finger_1__base_link" if at_root and link == "finger_1" else link
+        actual = composed[mounted]
+        assert np.linalg.norm(actual[:3, 3] - pose[:3, 3]) <= 1e-6, link
+        assert Rotation.from_matrix(actual[:3, :3].T @ pose[:3, :3]).magnitude() <= 1e-6, link
+
+
 def test_ros2_package_mount_uses_exported_non_ascii_instance_name(tmp_path):
     from lxml import etree
 
