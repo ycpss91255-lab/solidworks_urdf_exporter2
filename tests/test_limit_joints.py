@@ -93,7 +93,9 @@ def test_limit_joint_axis_flips_for_the_other_side():
     np.testing.assert_allclose([round(x) for x in j.axis], [0, -1, 0])
 
 
-@pytest.mark.parametrize("mate_state", ["unlocked", "locked-first", "all-locked-configured"])
+@pytest.mark.parametrize("mate_state", [
+    "unlocked", "locked-first", "all-locked-configured", "cad-locked", "override-locked",
+])
 def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
     # a LimitAngle mate stores its plane point, which is NOT on the rotation
     # axis; the hinge is the concentric mate.  build_model must pivot the
@@ -109,8 +111,10 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
             "lock_rotation": True,
             "points": [[0.15, 0, 0], [0.15, 0, 0.02]],
         }))
-    elif mate_state == "all-locked-configured":
+    elif mate_state in ("all-locked-configured", "cad-locked"):
         conc.lock_rotation = True
+    elif mate_state == "override-locked":
+        conc.dirs = [[0, 0, -1], [0, 0, -1]]
     edge = MateEdge(a="base", b="door", types=["CONCENTRIC"] * len(mates),
                     axis_point=None, axis_dir=None, mates=mates)
     lj = LimitJoint(a="door", b="base", type="revolute",
@@ -124,6 +128,8 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
         config = {"base": "base", "joints": [
             {"parent": "base", "child": "door", "type": "revolute"},
         ]}
+    elif mate_state == "override-locked":
+        config = {"lock_rotation": {'["","base","door",1]': True}}
     model = build_model(g, config=config)
     j = next(jj for jj in model.joints if jj.child == "door")
     assert j.jtype == "revolute"
@@ -131,6 +137,7 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
     np.testing.assert_allclose(j.sw_axis_point[:2], [0.05, 0.0], atol=1e-6)
     np.testing.assert_allclose(j.sw_axis_dir, [0, 0, 1])
     assert (j.lower, j.upper) == (-0.5, 0.5)
+    assert not j.axis_for_config
 
 
 def test_without_limit_joint_the_distance_mate_fixes_it():
