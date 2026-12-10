@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -105,3 +106,61 @@ def test_batch_preserves_disabled_cad_component_name(package):
     collision = yaml.safe_load(config.read_text(encoding="utf-8"))["collision"]
     assert collision["Box-1"] == {"mode": "none"}
     assert "second" not in collision
+
+
+@pytest.mark.parametrize("mirror_collision", [None, {"mode": "hull"}, {"mode": "none"}])
+def test_batch_respects_mirrored_collision_mode(tmp_path, mirror_collision):
+    from sw2robot.exporter.collision_fit import fit_package_collisions
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import ComponentState, GraphState
+
+    (tmp_path / "meshes").mkdir()
+    trimesh.creation.box((0.1, 0.2, 0.3)).export(tmp_path / "meshes" / "box.stl")
+    GraphState(
+        robot_name="demo",
+        source_assembly="demo.SLDASM",
+        components=[
+            ComponentState(
+                name=name, link_name=name, world=np.eye(4).ravel().tolist(),
+                mesh_file="meshes/box.stl",
+            )
+            for name in ("base", "right_arm_0", "right_arm_1")
+        ],
+    ).save(tmp_path / "graph.json")
+    collisions = {"right_arm_1": {"mode": "none"}}
+    if mirror_collision is not None:
+        collisions["left_arm_1"] = mirror_collision
+    config = tmp_path / "demo.joints.yaml"
+    config.write_text(yaml.safe_dump({
+        "base": "base",
+        "joints": [
+            {"parent": "base", "child": "right_arm_0", "type": "revolute",
+             "axis_dir": [0, 0, 1]},
+            {"parent": "right_arm_0", "child": "right_arm_1", "type": "revolute",
+             "axis_dir": [1, 0, 0]},
+        ],
+        "mirror_limbs": [{"root": "right_arm_0", "plane": "xz", "rename": {"right": "left"}}],
+        "collision": collisions,
+    }), encoding="utf-8")
+    urdf = tmp_path / "urdf" / "demo.urdf"
+    enabled = mirror_collision == {"mode": "hull"}
+
+    def has_collision(name):
+        link = ET.parse(urdf).find(f"./link[@name='{name}']")
+        assert link is not None
+        return link.find("collision") is not None
+
+    build(str(tmp_path), config_path=str(config))
+    assert has_collision("left_arm_1") == enabled
+    report = fit_package_collisions(tmp_path, method="box")
+    saved = yaml.safe_load(config.read_text(encoding="utf-8"))["collision"]
+    build(str(tmp_path), config_path=str(config))
+
+    assert not has_collision("right_arm_1")
+    assert has_collision("left_arm_1") == enabled
+    assert ("left_arm_1" in report.fitted) == enabled
+    assert ("left_arm_1" in report.skipped) != enabled
+    if enabled:
+        assert saved["left_arm_1"]["primitives"]
+    else:
+        assert saved.get("left_arm_1") == mirror_collision
