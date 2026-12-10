@@ -3231,15 +3231,22 @@ def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=Fa
                        for path in (destination, output)):
         raise RosPackageLayoutError(
             "With COLCON_IGNORE, the ROS 2 destination must be outside the working folder.")
-    saved = read_ros_package_destination(working) if colcon_ignore else ""
-    if saved:
-        previous = (working / saved).resolve()
-        if previous.is_relative_to(working) and any(previous.glob("*/package.xml")):
-            raise RosPackageLayoutError(
-                "Move the existing ROS description package outside the working folder "
-                "before enabling COLCON_IGNORE.")
+    if colcon_ignore and _has_nested_ros_description(working):
+        raise RosPackageLayoutError(
+            "Move the existing ROS description package outside the working folder "
+            "before enabling COLCON_IGNORE.")
     if output is not None and working.is_relative_to(output):
         raise RosPackageLayoutError("the description package would overwrite the working folder")
+
+
+def _has_nested_ros_description(working):
+    # ROS 2 exports include a reusable module alongside their URDF. Check the
+    # actual package files because the destination setting can be cleared.
+    return any(
+        manifest.parent != working
+        and any((manifest.parent / "urdf").glob("*.module.xacro"))
+        for manifest in working.rglob("package.xml")
+    )
 
 
 def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version, *,
