@@ -947,19 +947,31 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
 
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     config = None
-    if config_path is None and os.path.isfile(tmpl):
-        saved = jointcfg.load(tmpl)
-        if isinstance(saved, dict) and "configurations" in saved:
-            config_path = tmpl
-            config = saved
+    settings_path = config_path
+    if settings_path is None and os.path.isfile(tmpl):
+        settings_path = tmpl
+    if settings_path:
+        if ros_pkg and ros_version == 2:
+            from .package_mounts import package_joint_config_errors
+            from .ros_export import ros_pkg_name as description_package_name
+            from .variant import variant_robot_name
+
+            stem = variant_robot_name(robot_name, variant) if variant else robot_name
+            with package_joint_config_errors(description_package_name(stem, ros_pkg_name),
+                                             settings_path):
+                config = jointcfg.load(settings_path)
+        else:
+            config = jointcfg.load(settings_path)
+        if config_path is None and isinstance(config, dict) and "configurations" in config:
+            config_path = settings_path
     if config_path:
-        shared, sections = jointcfg.configuration_layers(
-            config if config is not None else jointcfg.load(config_path)
-        )
+        shared, sections = jointcfg.configuration_layers(config)
         for name in jointcfg.configuration_orphans(sections, graph):
             print(f"      WARN: joint settings for missing SolidWorks configuration {name!r}; "
                   "reassign the section in the editor or joints.yaml")
         config = jointcfg.merge_settings(shared, sections.get(graph.configuration, {}))
+    else:
+        config = None
 
     from .cad_motion import warn_stale_overrides
     from .cad_source import warn_before_build
