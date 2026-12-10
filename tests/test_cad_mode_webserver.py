@@ -114,7 +114,8 @@ def _link(root, name):
     return next(l for l in root.findall("link") if l.get("name") == name)
 
 
-def test_cad_motion_override_api(server):
+@pytest.mark.parametrize("ros2", [False, True])
+def test_cad_motion_override_api(server, ros2):
     import yaml
     from test_classify_geo import O, Z, coinc_planes, conc, dup
     from test_expand import _edge
@@ -137,7 +138,10 @@ def test_cad_motion_override_api(server):
     cfg = yaml.safe_load(_joints_yaml(pkg))
     del cfg["joints"]
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
-    build(str(pkg), config_path=str(cfg_path))
+    build(str(pkg), config_path=str(cfg_path), ros_pkg=ros2, ros_version=2)
+    ros_urdf = pkg.parent / "fingertip_description/urdf/fingertip_description.urdf"
+    if ros2:
+        assert _joint(ET.parse(ros_urdf).getroot(), REV_JOINT).get("type") == "revolute"
     urdf = _get_json(base, "/api/info")["urdf"]
     before = _get(base, urdf)
     assert _joint(ET.fromstring(before), REV_JOINT).get("type") == "revolute"
@@ -155,6 +159,8 @@ def test_cad_motion_override_api(server):
     row = next(r for r in _get_json(base, path)["lock_rotation"] if r["key"] == key)
     assert row["source"] == "override" and row["effective"] is True
     assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
+    if ros2:
+        assert _joint(ET.parse(ros_urdf).getroot(), REV_JOINT).get("type") == "fixed"
     assert _post(base, path, {**edit, "value": None})[0] == 200
     assert "lock_rotation" not in yaml.safe_load(_joints_yaml(pkg))
     assert _get(base, urdf) == before
