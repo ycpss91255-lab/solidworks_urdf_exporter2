@@ -4540,6 +4540,16 @@ def _row_axis(rec, jtype, child, parent):
         # TYPE but not the axis, so without this the limit joint silently
         # falls back to the world +Z default), oriented parent -> child
         ax, _lo, _hi = _oriented_limit(lj, child, parent)
+        if (jtype == "revolute" and lj.get("mate") and not lj.get("carried")
+                and _concentric_axis_of(rec) is None):
+            # A configured LimitAngle joint can reuse a locked cylinder's
+            # pivot. Keep the limit's direction convention and travel range.
+            locked_axis = _concentric_axis_of(rec, locked=True)
+            if locked_axis is not None:
+                point, direction = locked_axis
+                alignment = float(direction @ ax[1])
+                if abs(alignment) > 0.99 * np.linalg.norm(ax[1]):
+                    ax = (point, direction if alignment > 0 else -direction)
         return ax
     ax = rec.get("axis")
     if ax is None and rec.get("mates"):

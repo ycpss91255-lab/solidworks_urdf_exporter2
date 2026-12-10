@@ -129,6 +129,8 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
     assert j.jtype == "revolute"
     # the axis line goes through the concentric point (x=0.05, y=0), NOT (0.3,0.4)
     np.testing.assert_allclose(j.sw_axis_point[:2], [0.05, 0.0], atol=1e-6)
+    np.testing.assert_allclose(j.sw_axis_dir, [0, 0, 1])
+    assert (j.lower, j.upper) == (-0.5, 0.5)
 
 
 def test_without_limit_joint_the_distance_mate_fixes_it():
