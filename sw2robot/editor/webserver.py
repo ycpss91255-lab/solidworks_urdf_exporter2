@@ -5214,16 +5214,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return full
 
     def _cad_source_report(self, source_root=None, last=False):
-        from sw2robot.exporter.cad_source import check_package, last_operation_report
+        from sw2robot.exporter import cad_source
 
         cls = type(self)
         if not cls.urdf_rel:
             return {"status": "no_manifest", "changes": [], "mounts": {}}
-        if last and source_root is None:
-            report = last_operation_report(cls.pkg_dir)
+        if source_root is not None:
+            return cad_source.check_package(cls.pkg_dir, cls.robot_name, source_root=source_root)
+        if last:
+            report = cad_source.last_operation_report(cls.pkg_dir)
             if report is not None:
                 return report
-        return check_package(cls.pkg_dir, cls.robot_name, source_root=source_root)
+        return cad_source.operation_report(cls.pkg_dir, cls.robot_name)
 
     def _info(self):
         cls = type(self)

@@ -315,10 +315,15 @@ def last_operation_report(pkg_dir):
     return report if path == Path(pkg_dir).resolve() else None
 
 
-def warn_before_build(pkg_dir, robot_name, config=None):
+def operation_report(pkg_dir, robot_name, config=None):
     global _last_operation
     report = check_package(pkg_dir, robot_name, config=config)
     _last_operation = (Path(pkg_dir).resolve(), report)
+    return report
+
+
+def warn_before_build(pkg_dir, robot_name, config=None):
+    report = operation_report(pkg_dir, robot_name, config)
     results = [report, *report["mounts"].values()]
     if any(result["status"] not in {"unchanged", "no_manifest"} for result in results):
         print_report(format_report(report))

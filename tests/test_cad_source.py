@@ -10,6 +10,7 @@ from sw2robot.exporter.cad_source import (
     check_manifest,
     make_manifest,
     manifest_bytes,
+    operation_report,
     public_manifest,
     save_manifest,
 )
@@ -40,6 +41,7 @@ def test_cad_source_detects_one_changed_part(tmp_path, capsys):
     ]
     assert check_manifest(manifest, work)["status"] == "unchanged"
     save_manifest(work, manifest)
+    assert operation_report(work, "t")["status"] == "unchanged"
     part.write_bytes(b"CaD")
     changed = [{"path": "finger.SLDPRT", "status": "changed",
                 "configurations": ["Default", "Machined"]}]
@@ -47,8 +49,9 @@ def test_cad_source_detects_one_changed_part(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["changes"] == changed
     with server as (base, _):
-        assert _get_json(base, "/api/cad_source") == (200, report)
         assert _get_json(base, "/api/info")[1]["cad_source"] == report
+        assert _get_json(base, "/api/cad_source?last=1") == (200, report)
+        assert _get_json(base, "/api/cad_source") == (200, report)
 
     name = "cad_example"
     destination = tmp_path / "output"
