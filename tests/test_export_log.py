@@ -42,6 +42,46 @@ def test_cli_rejects_log_inside_package(fingertip, tmp_path, monkeypatch, packag
     assert not (log.parent / "package.xml").exists()
 
 
+def test_cli_rejects_log_inside_custom_ros_destination(fingertip, tmp_path, monkeypatch, capsys):
+    destination = tmp_path / "custom packages"
+    package = destination / "fingertip_description"
+    package.mkdir(parents=True)
+    log = package / "export.log"
+    monkeypatch.setattr(sys, "argv", [
+        "build", str(fingertip), "--ros2", "--ros-pkg-dir", str(destination),
+        "--visual-format", "stl", "--export-log", str(log),
+    ])
+
+    with pytest.raises(SystemExit, match="2"):
+        build.main()
+
+    assert "--export-log must be outside the export packages" in capsys.readouterr().err
+    assert not log.exists()
+    assert not (package / "package.xml").exists()
+
+
+@pytest.mark.parametrize(("options", "package_name", "marker"), [
+    (["--ros2", "--visual-format", "stl"], "fingertip_description", "package.xml"),
+    (["--mujoco"], "fingertip_mjcf", "mjcf/fingertip.xml"),
+])
+def test_log_into_an_earlier_package_is_rejected(
+        fingertip, tmp_path, monkeypatch, capsys, options, package_name, marker):
+    monkeypatch.setattr(sys, "argv", ["build", str(fingertip), *options])
+    build.main()
+    package = tmp_path / package_name
+    assert (package / marker).is_file()
+    nested = package / "diagnostics"
+    nested.mkdir()
+    log = nested / "export.log"
+    monkeypatch.setattr(sys, "argv", ["build", str(fingertip), "--export-log", str(log)])
+
+    with pytest.raises(SystemExit, match="2"):
+        build.main()
+
+    assert "--export-log must be outside the export packages" in capsys.readouterr().err
+    assert not log.exists()
+
+
 def test_cli_records_the_error_on_failure(fingertip, tmp_path, monkeypatch):
     log = tmp_path / "failed.log"
     monkeypatch.setattr(sys, "argv", [
