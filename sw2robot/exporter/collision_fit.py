@@ -155,6 +155,9 @@ def link_mesh(urdf_root, pkg_dir, link_name):
                 raise FitError(scale_error) from exc
             if scale.shape != (3,) or not np.all(np.isfinite(scale)):
                 raise FitError(scale_error)
+            if np.any(scale <= 0):
+                raise FitError(f"link {link_name!r}: mesh scale must be strictly "
+                               f"positive on every axis, got {scale_attr!r}")
             mesh.apply_scale(scale)
         mesh.apply_transform(urdf_origin_matrix(visual.find("origin")))
         parts.append(mesh)
