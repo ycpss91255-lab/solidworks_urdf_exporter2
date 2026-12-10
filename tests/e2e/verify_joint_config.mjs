@@ -1,3 +1,6 @@
+// Prepare the package with python tests/e2e/joint_config_fixture.py <package>.
+// Serve it with python -m sw2robot.editor.webserver <package> --port 18401 --no-browser.
+// Run with node tests/e2e/verify_joint_config.mjs [URL] [screenshot.png].
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 

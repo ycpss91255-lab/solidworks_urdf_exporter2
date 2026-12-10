@@ -196,4 +196,26 @@ def test_target_override_edit_preserves_yaml_comments(server):  # noqa: F811
     assert _get_json(base, ENDPOINT)["override_yaml"] == text
 
 
+def test_other_link_color_override_does_not_block_quick_edit(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, {"link_names": {TIP: "closed_tip"},
+                               "colors": {"fingertip_front_2": "#00ff00"}})
+    status, _ = _post(base, "/api/set_color", {"link": "closed_tip", "color": "#ff0000"})
+    assert status == 200
+    assert yaml.safe_load(path.read_text())["colors"] == {TIP: "#ff0000"}
+    assert _post(base, "/api/set_color",
+                 {"link": "fingertip_front_2", "color": "#ffffff"})[0] == 409
+
+
+def test_reassign_keeps_section_text(server):  # noqa: F811
+    base, pkg = server
+    path = _setup_review(pkg, None)
+    path.write_text(path.read_text(encoding="utf-8")
+                    + "\nconfigurations:\n  Old:\n    # reassignment note\n"
+                    "    root_link_name: reassigned_base\n", encoding="utf-8")
+    assert _post(base, ENDPOINT, {"from": "Old", "to": "Closed"})[0] == 200
+    assert _get_json(base, ENDPOINT)["override_yaml"] == (
+        "# reassignment note\nroot_link_name: reassigned_base\n")
+
+
 
