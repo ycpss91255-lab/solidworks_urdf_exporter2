@@ -2078,7 +2078,7 @@ _cad_config_lock = threading.RLock()
 # on rebuild (and an in-place URDF patch would disagree with the YAML).
 _SHARED_CAD_EDITS = {
     **dict.fromkeys(("/api/set_limits", "/api/set_physics", "/api/set_axis",
-                    "/api/set_mimic", "/api/redetect_couplings"), {"joints"}),
+                    "/api/set_mimic", "/api/redetect_couplings"), frozenset({"joints"})),
     "/api/set_types": {"joints", "mass_only"},
     "/api/set_base": {"joints", "base", "root_xyz", "root_rpy", "root_z_offset", "variants"},
     "/api/rename": {"link_names", "joint_names", "root_link_name"},
@@ -2246,8 +2246,8 @@ def _configuration_entry(section, name):
             stop = following.index - following.column
         tail = section[start:stop].splitlines(keepends=True)
         while len(tail) > 1 and (
-            not tail[-1].strip() or tail[-1].lstrip().startswith("#")
-            and len(tail[-1]) - len(tail[-1].lstrip()) <= key.start_mark.column
+            not tail[-1].strip() or (tail[-1].lstrip().startswith("#")
+                                    and len(tail[-1]) - len(tail[-1].lstrip()) <= key.start_mark.column)
         ):
             stop -= len(tail.pop())
         return start, stop, key, value
@@ -6787,8 +6787,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": "joints.yaml / graph.json missing -- "
                                   "re-extract this package once"}, 400)
-                import yaml as _yaml
-
                 from sw2robot.exporter import model as _M
                 from sw2robot.exporter.state import GraphState
                 with open(yml, encoding="utf-8") as f:
