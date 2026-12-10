@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import puppeteer from 'puppeteer-core';
+
+const base = process.argv[2] ?? 'http://localhost:8090';
+const screenshot = process.argv[3];
+const warningScreenshot = process.argv[4];
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME_PATH,
+  args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
+  defaultViewport: { width: 1600, height: 1000 },
+});
+try {
+  const page = await browser.newPage();
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto(base + '/?lang=en', { waitUntil: 'domcontentloaded' });
+  const panel = await page.waitForSelector('#exportbox', { visible: true });
+  if (screenshot?.endsWith('/before.png')) {
+    await panel.screenshot({ path: screenshot });
+  } else {
+    await page.waitForSelector('#exprospkgdir', { visible: true });
+    await page.waitForFunction(() =>
+      document.querySelector('#exppkg').placeholder === 'fingertip_description');
+    if (warningScreenshot) {
+      await page.waitForFunction(() => [...document.querySelectorAll('#log .ok')]
+        .some(line => line.textContent.includes('all meshes loaded')));
+    }
+    assert.equal(await page.$eval('#expcolconignore', input => input.checked), false);
+    await page.type('#exprospkgdir', '.');
+    await page.click('#expcolconignore');
+    const [rejected] = await Promise.all([
+      page.waitForResponse(r => r.url().includes('/api/export/zip/start?')),
+      page.click('#expros2 button'),
+    ]);
+    assert.equal(rejected.status(), 400);
+    await page.waitForFunction(() => [...document.querySelectorAll('#log .wrn')]
+      .some(line => line.textContent.includes('COLCON_IGNORE')));
+    if (warningScreenshot) {
+      const warningVisible = await page.$eval('#log', log => {
+        const line = [...log.querySelectorAll('.wrn')]
+          .find(entry => entry.textContent.includes('COLCON_IGNORE'));
+        line.scrollIntoView({ block: 'center' });
+        const warning = line.getBoundingClientRect();
+        const panel = log.getBoundingClientRect();
+        return warning.top >= Math.max(0, panel.top)
+          && warning.bottom <= Math.min(window.innerHeight, panel.bottom);
+      });
+      assert.equal(warningVisible, true, 'COLCON_IGNORE warning must be visible in the log');
+      await page.screenshot({ path: warningScreenshot });
+    }
+    assert.equal(await (await fetch(base + '/api/info')).json().then(info => info.colcon_ignore),
+      false);
+    await page.$eval('#exprospkgdir', input => { input.value = ''; });
+    await page.type('#exprospkgdir', '../ROS packages');
+    await page.type('#exppkg', 'typed_pkg');
+    const name = await page.waitForSelector('.joint .jname.renamable', { visible: true });
+    await name.click({ clickCount: 2 });
+    await page.waitForSelector('.joint .jname[contenteditable="true"]');
+    await page.keyboard.type('renamed_for_asset_export');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => [...document.querySelectorAll('.joint .jname')]
+      .some(node => node.textContent === 'renamed_for_asset_export'));
+    assert.deepEqual(await page.evaluate(() => ({
+      pkg: document.querySelector('#exppkg').value,
+      destination: document.querySelector('#exprospkgdir').value,
+      ignore: document.querySelector('#expcolconignore').checked,
+    })), { pkg: 'typed_pkg', destination: '../ROS packages', ignore: true });
+    await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/export/zip/download') && r.ok()),
+      page.click('#expros2 button'),
+    ]);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() =>
+      document.querySelector('#exprospkgdir').value.replaceAll('\\', '/') === '../ROS packages'
+      && !document.querySelector('#expcolconignore').checked);
+    assert.equal((await (await fetch(base + '/api/info')).json()).colcon_ignore, true);
+    if (screenshot) {
+      const reloadedPanel = await page.$('#exportbox');
+      await reloadedPanel.screenshot({ path: screenshot });
+    }
+    const exportAgain = async () => {
+      const [start] = await Promise.all([
+        page.waitForRequest(r => r.url().includes('/api/export/zip/start?')),
+        page.waitForResponse(r => r.url().endsWith('/api/export/zip/download') && r.ok()),
+        page.click('#expros2 button'),
+      ]);
+      return new URL(start.url()).searchParams;
+    };
+    await page.type('#exppkg', 'typed_pkg');
+    await page.click('#expdescriptiononly');
+    const descriptionOnly = await exportAgain();
+    assert.equal(descriptionOnly.get('description_only'), '1');
+    assert.equal(descriptionOnly.get('ros_pkg_dir').replaceAll('\\', '/'), '../ROS packages');
+    assert.equal(descriptionOnly.has('colcon_ignore'), false);
+    await page.click('#expdescriptiononly');
+    await page.$eval('#exprospkgdir', input => { input.value = ''; });
+    assert.equal((await exportAgain()).get('ros_pkg_dir'), '');
+    const zipOnly = await exportAgain();
+    assert.equal(zipOnly.has('ros_pkg_dir'), false);
+    assert.equal(zipOnly.has('colcon_ignore'), false);
+    console.log('PASS ROS 2 destination and COLCON_IGNORE survive editor reload and ZIP-only resets');
+  }
+} finally {
+  await browser.close();
+}

@@ -3176,7 +3176,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   gazebo_sensors=None, mass_only=None,
                                   urdf_text=None, package_revision=None,
                                   combine_link_meshes=False, description_only=False,
-                                  allow_incomplete_meshes=False, generated_paths=None):
+                                  allow_incomplete_meshes=False, generated_paths=None,
+                                  colcon_ignore=False):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -3194,6 +3195,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``generated_paths`` receives written and retained generated paths relative
     to ``dest_dir``, including combined mesh and material files."""
     pkg = ros_pkg_name(robot_name, pkg_name)
+    validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore)
     existing_package = Path(dest_dir, pkg) if description_only else None
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
@@ -3212,6 +3214,68 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes,
                                   combine_link_meshes=combine_link_meshes)
+    return write_ros_description_files(
+        pkg_dir, dest_dir, pkg, files, ros_version, colcon_ignore=colcon_ignore,
+        description_only=description_only, mesh_dir=mesh_dir, generated_paths=generated_paths)
+
+
+_ROS_DESTINATION_FILE = ".ros-package-destination"
+
+
+def read_ros_package_destination(pkg_dir):
+    try:
+        return Path(pkg_dir, _ROS_DESTINATION_FILE).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
+def save_ros_package_destination(pkg_dir, destination):
+    path = Path(pkg_dir, _ROS_DESTINATION_FILE)
+    if destination:
+        try:
+            saved = os.path.relpath(destination, Path(pkg_dir).resolve())
+        except ValueError:  # Windows: a relative path cannot cross drives
+            saved = str(destination)
+        _atomic_write(path, saved.encode("utf-8"))
+    else:
+        path.unlink(missing_ok=True)
+
+
+class RosPackageLayoutError(ValueError):
+    """The ROS description cannot be placed safely at the requested destination."""
+
+
+def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=False):
+    working = Path(pkg_dir).resolve()
+    ignored = colcon_ignore or (working / "COLCON_IGNORE").exists()
+    destination = Path(dest_dir).resolve() if dest_dir is not None else None
+    output = (destination / pkg).resolve() if destination is not None and pkg else None
+    if ignored and any(path is not None and path.is_relative_to(working)
+                       for path in (destination, output)):
+        raise RosPackageLayoutError(
+            "With COLCON_IGNORE, the ROS 2 destination must be outside the working folder.")
+    if colcon_ignore and _has_nested_ros_description(working):
+        raise RosPackageLayoutError(
+            "Move the existing ROS description package outside the working folder "
+            "before enabling COLCON_IGNORE.")
+    if output is not None and working.is_relative_to(output):
+        raise RosPackageLayoutError("the description package would overwrite the working folder")
+
+
+def _has_nested_ros_description(working):
+    # ROS 2 exports include a reusable module alongside their URDF. Check the
+    # actual package files because the destination setting can be cleared.
+    return any(
+        manifest.parent != working
+        and any((manifest.parent / "urdf").glob("*.module.xacro"))
+        for manifest in working.rglob("package.xml")
+    )
+
+
+def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version, *,
+                                colcon_ignore=False, description_only=False,
+                                mesh_dir=None, generated_paths=None):
+    validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore)
     _write_files(dest_dir, files)
     from .cad_source import MANIFEST_FILE
 
