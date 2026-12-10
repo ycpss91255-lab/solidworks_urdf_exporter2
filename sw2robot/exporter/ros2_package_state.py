@@ -15,6 +15,7 @@ from .ros_export import (
     ros_pkg_name,
     write_ros_description_package,
 )
+from .state import GraphState
 
 
 def _state_path(pkg_dir, stem):
@@ -28,12 +29,19 @@ def _read_state(pkg_dir, stem):
         return None
 
 
-def _export_config_digest(path):
-    if not path.is_file():
-        return None
+def _load_export_config(path):
     config = jointcfg.load(path)
     if not isinstance(config, dict):
         raise ValueError("expected a joint config mapping")
+    if "configurations" in config:
+        config = jointcfg.for_graph(config, GraphState.load(str(path.parent / "graph.json")))
+    return config
+
+
+def _export_config_digest(path):
+    if not path.is_file():
+        return None
+    config = _load_export_config(path)
     # Acknowledgements only control editor review badges and export prompts.
     # Preserve the order of all other settings that the exporter may consume.
     config.pop("joint_reviewed", None)
@@ -139,7 +147,8 @@ def regenerate_package(pkg_dir, stem, *, config=None, **current):
     variant = "variant_data" in state
     if config is None:
         config_path = Path(pkg_dir, f"{config_stem}.joints.yaml")
-        config = jointcfg.load(config_path) if config_path.is_file() else state.get("variant_config", {})
+        config = (_load_export_config(config_path) if config_path.is_file()
+                  else state.get("variant_config", {}))
     return write_tracked_package(
         pkg_dir, stem, state["options"], config or {},
         variant_base=config_stem if variant else None,

@@ -5780,7 +5780,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         import yaml
 
         from sw2robot.exporter import jointcfg
-        from sw2robot.exporter.export import build
         from sw2robot.exporter.ros_export import _atomic_write
         from sw2robot.exporter.state import GraphState
 
@@ -5864,11 +5863,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         raise ValueError("settings must be a single YAML mapping without document markers")
                     _atomic_write(path, updated.encode("utf-8"))
                     try:
-                        build(pkg, config_path=str(path), check_geometry=False)
+                        _rebuild_cad(pkg, config_path=str(path), check_geometry=False)
                     except Exception as error:
                         _atomic_write(path, original)
                         try:
-                            build(pkg, config_path=str(path), check_geometry=False)
+                            _rebuild_cad(pkg, config_path=str(path), check_geometry=False)
                         except Exception as restore_error:
                             print(f"[sw2robot.web] restoring joint settings failed: {restore_error!r}")
                         raise ValueError(f"joint settings rebuild failed: {error}") from error
