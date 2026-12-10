@@ -20,6 +20,13 @@ const cadName = document.getElementById('root-cad-name');
 let cadRoot;
 let cadRequest = 0;
 let cadSaving = false;
+let rootMapping;
+
+export function renderRootMapping() {
+  const details = rootMapping?.mapping_details;
+  document.getElementById('root-frame-mapping').textContent = details
+    ? t(`root.mapping.${details.rule}`, details) : rootMapping?.mapping ?? '';
+}
 
 export function renderCadRoot() {
   cadControls.hidden = !cadRoot;
@@ -105,10 +112,10 @@ function rootMat(rpy, xyz) {
 
 function setRootFields(rpy, xyz) {
   ['r_r', 'r_p', 'r_y'].forEach((id, i) => {
-    document.getElementById(id).value = (rpy[i] / D2R).toFixed(1);
+    document.getElementById(id).value = rpy ? (rpy[i] / D2R).toFixed(1) : '';
   });
   ['r_x', 'r_yy', 'r_z'].forEach((id, i) => {
-    document.getElementById(id).value = (xyz[i] * 1000).toFixed(1);
+    document.getElementById(id).value = xyz ? (xyz[i] * 1000).toFixed(1) : '';
   });
 }
 
@@ -117,7 +124,8 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
     const r = await (await fetch('/api/root_pose')).json();
     if (r.error) { return; }
     setRootFields(r.rpy, r.xyz);
-    document.getElementById('root-frame-mapping').textContent = r.mapping ?? '';
+    rootMapping = r;
+    renderRootMapping();
     for (const control of document.querySelectorAll('#rootbox .rot, #rootbox .rnum')) {
       control.disabled = r.editable === false;
     }
@@ -127,7 +135,8 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
       rc.textContent = packageState.rootBaseName ? `= ${packageState.rootBaseName}` : '';
     }
     if (resetBaseline) {
-      rootAtLoad = rootMat(r.rpy, r.xyz);
+      // Locked fields show the CAD assembly pose, while the loaded URDF is already rooted there.
+      rootAtLoad = r.editable === false ? new THREE.Matrix4() : rootMat(r.rpy, r.xyz);
       rootDelta.identity();
     }
   } catch { /* no package yet */ }
