@@ -641,6 +641,112 @@ def test_joint_drives_are_read_from_the_urdf(tmp_path):
         "b": {"drive": "motor", "why": "turned by a motor (XL430_1)"}}
 
 
+@pytest.mark.parametrize("joint_type", ["planar", "floating"])
+def test_cad_multi_dof_joint_round_trip(server, joint_type):
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    before = _joint(_served_urdf(base), REV_JOINT)
+    code, response = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": joint_type}]},
+    )
+    assert code == 200, response
+    assert response["applied"], response
+    assert any(row["type"] == joint_type and row["child"] == TIP_LINK
+               for row in yaml.safe_load(_joints_yaml(pkg))["joints"])
+    for rebuild in (False, True):
+        if rebuild:
+            build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"))
+        joint = _joint(_served_urdf(base), REV_JOINT)
+        assert joint.get("type") == joint_type
+        assert joint.find("limit") is None
+        if joint_type == "planar":
+            normal = tuple(map(float, joint.find("axis").get("xyz").split()))
+            expected = tuple(map(float, before.find("axis").get("xyz").split()))
+            assert normal == pytest.approx(expected)
+        else:
+            assert joint.find("axis") is None
+
+
+def test_multi_dof_ros_description_and_simulator_limits(server):
+    from sw2robot.exporter.check import check_package
+    from sw2robot.exporter.mjcf_export import write_mjcf_package
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    base, pkg = server
+    code, response = _post(
+        base, "/api/set_types",
+        {"changes": [
+            {"name": REV_JOINT, "child": TIP_LINK, "type": "planar"},
+            {"name": FIXED_JOINT, "child": SCREW_LINK, "type": "floating"},
+        ]},
+    )
+    assert code == 200 and response["applied"] == [REV_JOINT, FIXED_JOINT], response
+    report = check_package(str(pkg), config_path=pkg / "fingertip.joints.yaml",
+                           screw_check=False)
+    assert {f["subjects"][0] for f in report["findings"]
+            if f["code"] == "joint-scalar-control-unsupported"} == {
+                REV_JOINT, FIXED_JOINT}
+
+    files = dict(build_ros_description(str(pkg), "fingertip", ros_version=2))
+    prefix = "fingertip_description/"
+    root = ET.fromstring(files[prefix + "urdf/fingertip_description.urdf.xacro"])
+    for name, kind in ((REV_JOINT, "planar"), (FIXED_JOINT, "floating")):
+        assert any(j.get("name") == "${prefix}" + name and j.get("type") == kind
+                   for j in root.iter("joint"))
+        assert name.encode() not in files[prefix + "config/ros2_controllers.yaml"]
+    assert b"/clock" in files[prefix + "config/ros_gz_bridge.yaml"]
+    namespace = {}
+    exec(files[prefix + "launch/gz_sim.launch.py"], namespace)
+    with pytest.raises(RuntimeError, match=r"Gazebo.*(planar.*floating|floating.*planar)"):
+        namespace["generate_launch_description"]()
+    with pytest.raises(ValueError, match=r"MuJoCo.*(planar.*floating|floating.*planar)"):
+        write_mjcf_package(str(pkg), "fingertip", str(pkg / "mjcf-test"))
+
+
+def test_planar_mate_normal_and_flip_survive_rebuild(server):
+    from test_classify_geo import O, X, coinc_planes, dup
+    from test_expand import _edge
+
+    from sw2robot.exporter.export import build
+    from sw2robot.exporter.state import GraphState
+
+    base, pkg = server
+    graph_path = pkg / "graph.json"
+    graph = GraphState.load(str(graph_path))
+    index = next(i for i, edge in enumerate(graph.edges)
+                 if {edge.a, edge.b} == {"fingertip_back-1", "fingertip_front-2"})
+    edge = graph.edges[index]
+    graph.edges[index] = _edge(edge.a, edge.b, dup(coinc_planes(O, X)))
+    graph.save(str(graph_path))
+    code, result = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": "planar"}]},
+    )
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+
+    def normal():
+        joint = _joint(_served_urdf(base), REV_JOINT)
+        return tuple(map(float, joint.find("axis").get("xyz").split()))
+
+    assert normal() == pytest.approx([1, 0, 0])
+    code, result = _post(base, "/api/set_axis", {"joints": [REV_JOINT]})
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+    assert normal() == pytest.approx([-1, 0, 0])
+    build(str(pkg), config_path=str(pkg / "fingertip.joints.yaml"))
+    assert normal() == pytest.approx([-1, 0, 0])
+
+    code, result = _post(base, "/api/set_mimic", {
+        "changes": [{"child": TIP_LINK, "master": FIXED_JOINT},
+                    {"child": SCREW_LINK, "master": REV_JOINT}],
+    })
+    assert code == 200 and result["missed"] == [TIP_LINK, SCREW_LINK], result
+    assert _joint(_served_urdf(base), REV_JOINT).find("mimic") is None
+
+
 def test_hidden_component_export_diagnostics(server, capsys):
     from sw2robot.exporter.export import build
 
@@ -721,3 +827,34 @@ def test_cad_motion_bulk_lock_rebuilds_once(server, monkeypatch):
     assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
     assert _post(base, path, edit)[0] == 200
     assert len(rebuilt) == 1
+
+
+@pytest.mark.parametrize("kind", ["planar", "floating"])
+def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
+    import time
+
+    base, _ = server
+    deadline = time.monotonic() + 15
+    while True:
+        ready = _get_json(base, "/api/collision/init")
+        if ready["ready"]:
+            break
+        assert not ready["error"] and time.monotonic() < deadline, ready
+        time.sleep(0.05)
+
+    code, result = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
+    )
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+
+    # A caller can query immediately after the edit, while a previous scalar
+    # collision context is still cached. The same limit applies after init.
+    for initialize in (False, True):
+        if initialize:
+            init = _get_json(base, "/api/collision/init")
+            assert init["ready"] is False and init["building"] is False
+            assert init["unsupported_joints"] == [REV_JOINT]
+        code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
+        assert code == 200
+        assert result == {"ready": False, "unsupported_joints": [REV_JOINT]}

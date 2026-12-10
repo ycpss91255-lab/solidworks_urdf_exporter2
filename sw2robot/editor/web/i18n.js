@@ -292,6 +292,12 @@
     'subasm.overrideAuto': { en: 'auto', ja: '自動 (auto)' },
     'subasm.overrideExpand': { en: 'expand', ja: '展開 (expand)' },
     'subasm.overrideNoExpand': { en: 'no_expand', ja: '展開しない (no_expand)' },
+    'jointDof.roll': { en: 'Roll (rad)', ja: 'ロール (rad)' },
+    'jointDof.pitch': { en: 'Pitch (rad)', ja: 'ピッチ (rad)' },
+    'jointDof.yaw': { en: 'Yaw (rad)', ja: 'ヨー (rad)' },
+    'jointDof.rotation': { en: 'Rotation (rad)', ja: '回転 (rad)' },
+    'jointType.planar': { en: 'planar', ja: '平面 (planar)' },
+    'jointType.floating': { en: 'floating', ja: '浮動 (floating)' },
     'jointType.fixed': { en: 'fixed', ja: '固定 (fixed)' },
     'jointType.revolute': { en: 'revolute', ja: '回転 (revolute)' },
     'jointType.continuous': { en: 'continuous', ja: '連続回転 (continuous)' },
@@ -556,6 +562,10 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
                   ja: 'orbit: ドラッグで視点回転（関節はパネルのスライダーで）' },
     'pose.restored': { en: a => `pose restored (${a.n} joints)`, ja: a => `姿勢を復元しました（${a.n} 関節）` },
     // collision
+    'col.multiDof': {
+      en: 'Collision preview unavailable for models with planar or floating joints.',
+      ja: '平面関節または浮動関節を含むモデルでは干渉プレビューを利用できません。',
+    },
     'col.modelErr': { en: a => `collision model: ${a.e}`, ja: a => `干渉モデル: ${a.e}` },
     'col.ready': { en: a => `collision model ready — ${a.n} rest-pose contact pairs form the ignored baseline`,
                    ja: a => `干渉モデル準備完了 — 初期姿勢の接触ペア ${a.n} 件をベースラインとして無視` },
@@ -611,6 +621,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     // mimic linking (m): master + follower joints
     'mimic.bar': { en: a => `mimic: master <b>${a.master}</b> — click joints to add followers (<b>${a.n}</b>) · Enter apply · Esc cancel`,
                    ja: a => `mimic: master <b>${a.master}</b> — 関節をクリックで follower 追加 (<b>${a.n}</b>) · Enter 適用 · Esc 取消` },
+    'mimic.scalarOnly': { en: 'Mimic requires joints with one degree of freedom',
+      ja: 'ミミックには 1 自由度の関節が必要です' },
     'mimic.needMaster': { en: 'select a movable joint first, then press m to make others mimic it',
                           ja: '先に可動関節を選択してから m を押すと、他をそれに追従させられます' },
     'mimic.start': { en: a => `mimic mode: ${a.master} is the master — click joints to add followers`,
@@ -627,6 +639,7 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'mimic.unlinking': { en: a => `unlinking mimic on ${a.child} + rebuilding …`, ja: a => `${a.child} の mimic を解除して再ビルド中 …` },
     'mimic.unlinked': { en: 'mimic unlinked ✓', ja: 'mimic を解除しました ✓' },
     // link info
+    'li.planeNormal': { en: 'plane normal', ja: '平面法線' },
     'li.jointAxis': { en: 'joint axis', ja: '関節軸' },
     'li.parentJoint': { en: 'parent joint', ja: '親関節' },
     'li.rootLink': { en: '(root link)', ja: '(ルートリンク)' },

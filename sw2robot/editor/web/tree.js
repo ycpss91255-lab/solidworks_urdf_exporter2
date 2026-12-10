@@ -11,7 +11,7 @@ import { refreshCompMeta } from './capture-progress.js';
 import { jointsEl, viewer } from './dom.js';
 import { highlightLink } from './frames.js';
 import {
-  attachInlineRename, collapsed, jointLinkOf, previewJoint,
+  attachInlineRename, collapsed, isMultiDof, jointLinkOf, previewJoint,
   previewJointForPlanRow, rows, wireJointSliderKeys,
 } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
@@ -104,7 +104,7 @@ function collapsedPreviewSlidersHtml(plan) {
   for (const row of (plan?.joints || [])) {
     const name = row.name || '';
     const j = previewJointForPlanRow(row);
-    if (!j || j.jointType === 'fixed' || j.mimicJoint) { continue; }
+    if (!j || j.jointType === 'fixed' || isMultiDof(j.jointType) || j.mimicJoint) { continue; }
     if (!name || seen.has(j.name)) { continue; }
     seen.add(j.name);
     joints.push({ row, joint: j });
@@ -319,7 +319,7 @@ function renderJointRows(robot) {
     .filter(n => !childLinks.has(n));
   function jointRow(j, depth, flat) {
     const isMimic = !!j.mimicJoint;
-    const isMov = j.jointType !== 'fixed';
+    const isMov = j.jointType !== 'fixed' && !isMultiDof(j.jointType);
     const parent = jointLinkOf(j, 'parent');
     const child = jointLinkOf(j, 'child');
     const kids = byParent.get(child) ?? [];

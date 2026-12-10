@@ -187,7 +187,7 @@ class URDFJoint extends URDFBase {
     setJointValue(...values) {
 
         // Parse all incoming values into numbers except null, which we treat as a no-op for that value component.
-        values = values.map(v => v === null ? null : parseFloat(v));
+        values = values.map(v => v == null ? null : parseFloat(v));
 
         if (!this.origPosition || !this.origQuaternion) {
 
@@ -277,14 +277,14 @@ class URDFJoint extends URDFBase {
             case 'floating': {
 
                 // no-op if all values are identical to existing value or are null
-                if (this.jointValue.every((value, index) => values[index] === value || values[index] === null)) return didUpdate;
+                if (this.jointValue.every((value, index) => values[index] === value || values[index] == null)) return didUpdate;
                 // Floating joints have six degrees of freedom: X, Y, Z, R, P, Y.
-                this.jointValue[0] = values[0] !== null ? values[0] : this.jointValue[0];
-                this.jointValue[1] = values[1] !== null ? values[1] : this.jointValue[1];
-                this.jointValue[2] = values[2] !== null ? values[2] : this.jointValue[2];
-                this.jointValue[3] = values[3] !== null ? values[3] : this.jointValue[3];
-                this.jointValue[4] = values[4] !== null ? values[4] : this.jointValue[4];
-                this.jointValue[5] = values[5] !== null ? values[5] : this.jointValue[5];
+                this.jointValue[0] = values[0] ?? this.jointValue[0];
+                this.jointValue[1] = values[1] ?? this.jointValue[1];
+                this.jointValue[2] = values[2] ?? this.jointValue[2];
+                this.jointValue[3] = values[3] ?? this.jointValue[3];
+                this.jointValue[4] = values[4] ?? this.jointValue[4];
+                this.jointValue[5] = values[5] ?? this.jointValue[5];
 
                 // Compose transform of joint origin and transform due to joint values
                 _tempOrigTransform.compose(this.origPosition, this.origQuaternion, _tempScale);
@@ -293,14 +293,14 @@ class URDFJoint extends URDFBase {
                         this.jointValue[3],
                         this.jointValue[4],
                         this.jointValue[5],
-                        'XYZ',
+                        'ZYX',
                     ),
                 );
                 _tempPosition.set(this.jointValue[0], this.jointValue[1], this.jointValue[2]);
                 _tempTransform.compose(_tempPosition, _tempQuat, _tempScale);
 
-                // Calcualte new transform
-                _tempOrigTransform.premultiply(_tempTransform);
+                // Calculate the joint displacement in its origin frame.
+                _tempOrigTransform.multiply(_tempTransform);
                 this.position.setFromMatrixPosition(_tempOrigTransform);
                 this.rotation.setFromRotationMatrix(_tempOrigTransform);
 
@@ -311,20 +311,27 @@ class URDFJoint extends URDFBase {
             case 'planar': {
 
                 // no-op if all values are identical to existing value or are null
-                if (this.jointValue.every((value, index) => values[index] === value || values[index] === null)) return didUpdate;
+                if (this.jointValue.every((value, index) => values[index] === value || values[index] == null)) return didUpdate;
 
-                this.jointValue[0] = values[0] !== null ? values[0] : this.jointValue[0];
-                this.jointValue[1] = values[1] !== null ? values[1] : this.jointValue[1];
-                this.jointValue[2] = values[2] !== null ? values[2] : this.jointValue[2];
+                this.jointValue[0] = values[0] ?? this.jointValue[0];
+                this.jointValue[1] = values[1] ?? this.jointValue[1];
+                this.jointValue[2] = values[2] ?? this.jointValue[2];
 
                 // Compose transform of joint origin and transform due to joint values
                 _tempOrigTransform.compose(this.origPosition, this.origQuaternion, _tempScale);
                 _tempQuat.setFromAxisAngle(this.axis, this.jointValue[2]);
-                _tempPosition.set(this.jointValue[0], this.jointValue[1], 0.0);
+                // Pick a stable right-handed basis in the plane perpendicular to the normal.
+                const tangent = Math.abs(this.axis.x) < 0.9
+                    ? _tempPlanarU.set(1, 0, 0)
+                    : _tempPlanarU.set(0, 1, 0);
+                tangent.addScaledVector(this.axis, -tangent.dot(this.axis)).normalize();
+                _tempPlanarV.crossVectors(this.axis, tangent);
+                _tempPosition.copy(tangent).multiplyScalar(this.jointValue[0])
+                    .addScaledVector(_tempPlanarV, this.jointValue[1]);
                 _tempTransform.compose(_tempPosition, _tempQuat, _tempScale);
 
                 // Calculate new transform
-                _tempOrigTransform.premultiply(_tempTransform);
+                _tempOrigTransform.multiply(_tempTransform);
                 this.position.setFromMatrixPosition(_tempOrigTransform);
                 this.rotation.setFromRotationMatrix(_tempOrigTransform);
 
@@ -339,6 +346,9 @@ class URDFJoint extends URDFBase {
     }
 
 }
+
+const _tempPlanarU = new Vector3();
+const _tempPlanarV = new Vector3();
 
 class URDFMimicJoint extends URDFJoint {
 
