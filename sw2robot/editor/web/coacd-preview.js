@@ -296,6 +296,16 @@ function clearExportLog() {
 
 downloadExportLog.addEventListener('click', () => setTimeout(clearExportLog, 0));
 
+function showExportLog(status) {
+  if (!status.done || !status.result?.log_download) return;
+  clearExportLog();
+  const remaining = status.result.log_expires_at * 1000 - Date.now();
+  if (remaining <= 0) return;
+  downloadExportLog.href = status.result.log_download;
+  downloadExportLog.hidden = false;
+  exportLogExpiry = setTimeout(clearExportLog, remaining);
+}
+
 expLinks.forEach(a => a.addEventListener('click', async ev => {
   ev.preventDefault();
   // mesh format is orthogonal to ROS version: the button picks the version,
@@ -362,7 +372,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       log(t('export.cancelling'), 'wrn');
       fetch('/api/export/zip/cancel').catch(() => { /* ignore */ });
     });
-    let status = await pollProgress();
+    let status = await pollProgress({ onTick: showExportLog });
     if (status.result?.mesh_issues?.length) {
       const issues = status.result.mesh_issues.map(issue => `${issue.reason}: ${issue.filename}`);
       if (!status.result.can_continue) {
@@ -372,7 +382,8 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       const retry = await (await fetch('/api/export/zip/start?' + fullQuery
         + '&allow_incomplete_meshes=1')).json();
       if (retry.error) { throw new Error(retry.error); }
-      status = await pollProgress();
+      clearExportLog();
+      status = await pollProgress({ onTick: showExportLog });
     }
     if (status.cancelled) { log(t('export.cancelled'), 'wrn'); return; }
     void refreshCadSource();
@@ -391,11 +402,6 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     tmp.href = objurl; tmp.download = fn;
     document.body.appendChild(tmp); tmp.click(); tmp.remove();
     URL.revokeObjectURL(objurl);
-    if (status.result?.log_download) {
-      downloadExportLog.href = status.result.log_download;
-      downloadExportLog.hidden = false;
-      exportLogExpiry = setTimeout(clearExportLog, 300000);
-    }
     log(t('export.done', { file: fn }), 'ok');
   } catch (e) {
     log(t('export.fail', { e: e.message ?? e }), 'err');

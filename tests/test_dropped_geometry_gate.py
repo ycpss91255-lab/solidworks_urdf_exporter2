@@ -85,7 +85,7 @@ def test_the_export_path_runs_it(tmp_path, monkeypatch):
     pkg, _cfg = _pkg(tmp_path)
     called = {}
     monkeypatch.setattr(webserver, "_warn_dropped_geometry_on_export",
-                        lambda p: called.setdefault("pkg", p))
+                        lambda p, diagnostic=None: called.setdefault("pkg", p))
     try:
         webserver._export_zip(str(pkg), "demo")
     except Exception:

@@ -589,6 +589,9 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
     """
     pkg = mjcf_pkg_name(robot_name, pkg_name)
     out_root = os.path.join(os.path.abspath(dest_dir), pkg)
+    from .export_log import check_export_log_package
+
+    check_export_log_package(out_root)
     _produce_mjcf_package(
         pkg_dir, robot_name, out_root, pkg=pkg, mjcf_name=mjcf_name,
         collision=collision, coacd_quality=coacd_quality,

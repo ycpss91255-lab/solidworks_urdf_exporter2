@@ -38,3 +38,16 @@ def test_cli_rejects_log_inside_package(fingertip, tmp_path, monkeypatch, packag
         build.main()
 
     assert not log.exists()
+    assert not (log.parent / "package.xml").exists()
+
+
+def test_cli_records_the_error_on_failure(fingertip, tmp_path, monkeypatch):
+    log = tmp_path / "failed.log"
+    monkeypatch.setattr(sys, "argv", [
+        "build", str(fingertip), "--variant", "missing", "--export-log", str(log),
+    ])
+
+    with pytest.raises(ValueError, match="missing"):
+        build.main()
+
+    assert "ValueError" in log.read_text(encoding="utf-8")

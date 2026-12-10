@@ -3188,6 +3188,9 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     ``generated_paths`` receives written and retained generated paths relative
     to ``dest_dir``, including combined mesh and material files."""
     pkg = ros_pkg_name(robot_name, pkg_name)
+    from .export_log import check_export_log_package
+
+    check_export_log_package(Path(dest_dir, pkg))
     existing_package = Path(dest_dir, pkg) if description_only else None
     files = build_ros_description(pkg_dir, robot_name, email=email,
                                   ros_version=ros_version, pkg_name=pkg,
@@ -3355,6 +3358,9 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
         else ros_pkg_name(robot_name + "_isaac", None)
     if not pkg_name:
         pkg = pkg[:-len("_description")]           # <robot>_isaac, not ..._description
+    from .export_log import check_export_log_package
+
+    check_export_log_package(Path(dest_dir, pkg))
     urdf_stem = ros_urdf_stem(pkg, urdf_name)
     files = build_ros_description(pkg_dir, robot_name, ros_version=1,
                                   pkg_name=pkg, urdf_name=urdf_name,

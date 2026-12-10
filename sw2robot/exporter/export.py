@@ -28,7 +28,7 @@ from pathlib import Path
 from sw2robot._text_io import open_lf
 
 from . import jointcfg
-from .export_log import add_export_log_arg, export_transcript, record_export_packages
+from .export_log import add_export_log_arg, export_transcript
 from .mesh import (
     _SAVE_OPTS,
     _unique_part_names,
@@ -1239,7 +1239,6 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             progress=lambda stage, detail: print(f"[mujoco] {detail}"),
             mass_only=mass_only)
 
-    record_export_packages(desc_dir, isaac_dir, mjcf_dir)
     return desc_dir, isaac_dir, mjcf_dir
 
 
