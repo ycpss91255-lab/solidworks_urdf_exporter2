@@ -222,14 +222,16 @@ def test_installed_mate_matches_flat_export(
             "packages:\n  module: {package: module_description, prefix: module__}\n"
         )
         with _server(tmp_path, parent, settings) as (url, config_path):
-            write_urdf(build_model(parent, config=collapsed_config),
-                       str(config_path.parent / "urdf/t.urdf"))
+            editor_urdf = config_path.parent / "urdf/t.urdf"
+            write_urdf(build_model(parent, config=collapsed_config), str(editor_urdf))
+            editor_urdf.write_bytes(editor_urdf.read_bytes().replace(b"\n", b"\r\n"))
             for old, new in (("base_link", "mount_support"), ("arm", "bracket"),
                              ("bracket", "Attachment_Bracket")):
                 code, result = _post_json(url, "/api/rename", {
                     "kind": "link", "old": old, "new": new,
                 })
                 assert code == 200, result
+            assert b"\r" not in editor_urdf.read_bytes()
             with _zip(url, "ros=2&ack=1") as archive:
                 unpack(tmp_path, [(name, archive.read(name)) for name in archive.namelist()])
         display = tmp_path / "t_description/urdf/t_description.display.xacro"
