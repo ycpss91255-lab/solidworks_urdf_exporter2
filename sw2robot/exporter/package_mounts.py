@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -34,6 +35,31 @@ from .sw2urdf_import.nested import instance_prefix
 from .sw2urdf_import.payload import parse_sw2urdf_payload
 
 _LOG = logging.getLogger(__name__)
+
+
+class PackageJointConfigError(ValueError):
+    """A ROS 2 package's joint config could not be read."""
+
+
+@contextmanager
+def package_joint_config_errors(package, path):
+    try:
+        yield
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        location = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
+        detail = getattr(exc, "problem", None) or getattr(exc, "strerror", None)
+        raise PackageJointConfigError(
+            f"Cannot read joint config for ROS 2 package {package!r} "
+            f"({Path(path).name}){location}: {detail or str(exc)}"
+        ) from exc
+
+
+def mapped_urdf_notice(display_name):
+    return (f"This mapped ROS 2 export has no flattened URDF. Expand {display_name} "
+            "in the sourced ROS workspace and resolve its package mesh paths before "
+            "using it with MuJoCo or other URDF tools. "
+            "Run the CAD checks on the original graph package.")
 
 
 @dataclass
