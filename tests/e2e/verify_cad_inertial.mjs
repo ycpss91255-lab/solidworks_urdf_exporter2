@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
 import {waitForEditor} from './wait-for-editor.mjs';
@@ -27,18 +27,25 @@ try {
     const metadata = () => page.evaluate(async name =>
       (await (await fetch('/api/components')).json()).links[name], link);
     const original = await metadata();
-    await page.click(summary);
+    const openDetails = () => page.waitForFunction(selector => {
+      const toggle = document.querySelector(selector);
+      if (!toggle?.getClientRects().length) { return false; }
+      toggle.parentElement.open = true;
+      return true;
+    }, {}, summary);
+    await openDetails();
     const initial = await page.$eval(`${row} input[name="mass"]`, field =>
       [field.value, Number(field.placeholder)]);
     assert.deepEqual(initial, ['', original.current_mass]);
     const submit = async (selector, fields, status) => {
-      await page.evaluate((selector, fields) => {
-        for (const [name, value] of Object.entries(fields)) {
-          document.querySelector(`${selector} input[name="${name}"]`).value = value;
-        }
-      }, row, fields);
       const response = page.waitForResponse(r => r.url().endsWith('/api/set_inertial'));
-      await page.click(`${row} ${selector}`);
+      await page.evaluate((row, selector, fields) => {
+        const element = document.querySelector(row);
+        for (const [name, value] of Object.entries(fields)) {
+          element.querySelector(`input[name="${name}"]`).value = value;
+        }
+        element.querySelector(selector).click();
+      }, row, selector, fields);
       assert.equal((await response).status(), status);
     };
     await submit('button[type="submit"]', {izz: '10'}, 400);
@@ -50,7 +57,8 @@ try {
     }, 200);
     await page.waitForFunction(selector =>
       document.querySelector(selector)?.textContent.includes('override'), {}, summary);
-    await page.click(summary);
+    await page.waitForNetworkIdle({idleTime: 400});
+    await openDetails();
     const current = await metadata();
     assert.deepEqual(current.current_inertial, current.inertial);
     if (screenshot) { await page.screenshot({path: screenshot}); }
