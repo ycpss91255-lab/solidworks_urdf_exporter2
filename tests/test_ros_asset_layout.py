@@ -246,6 +246,13 @@ def test_opt_in_after_saving_an_internal_destination_is_refused(tmp_path):
         assert not (working / "COLCON_IGNORE").exists()
         assert not (working.parent / "external").exists()
 
+        _export_layout(base, "ros=2&ack=1&ros_pkg_dir=")
+        assert read_ros_package_destination(working) == ""
+        with pytest.raises(urllib.error.HTTPError) as error:
+            _export_layout(base, "ros=2&ack=1&ros_pkg_dir=../external&colcon_ignore=1")
+        assert error.value.code == 400
+        assert not (working / "COLCON_IGNORE").exists()
+
         shutil.move(working / "internal/t_description", tmp_path / "relocated")
         _export_layout(base, "ros=2&ack=1&ros_pkg_dir=../external&colcon_ignore=1")
         assert (working.parent / "external/t_description/package.xml").is_file()
