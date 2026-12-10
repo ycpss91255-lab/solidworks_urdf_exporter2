@@ -1034,6 +1034,8 @@ class RobotModel:
     reference_axes: list = field(default_factory=list)
     authored_root_frame_name: str | None = None
     dropped_hidden: list[str] = field(default_factory=list)
+    cad_from_root: np.ndarray | None = None
+    root_frame_name: str | None = None
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
@@ -7505,6 +7507,38 @@ def resolve_mimic_masters(joints, joint_names=None):
     return dangling
 
 
+def graph_with_joint_settings(graph, config=None, **kwargs):
+    """Build the mate graph using the settings shared by export and detection."""
+    cfg = config or {}
+    return from_graph(
+        graph, expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
+        strict_min_radius_cfg=cfg.get("strict_min_radius"),
+        use_limit_joints=cfg.get("use_limit_joints", True),
+        fasteners=(cfg.get("fastener"), cfg.get("not_fastener")),
+        weld_fasteners=cfg.get("weld_fasteners", True),
+        keep_hidden=bool(cfg.get("keep_hidden", False)),
+        motion_config=config, **kwargs)
+
+
+def weld_configured_fasteners(comps, adjacency, config=None):
+    """Keep standard hardware rigid when classifying joints from the graph."""
+    cfg = config or {}
+    if not cfg.get("weld_fasteners", True):
+        return
+    extra, keep = cfg.get("fastener"), cfg.get("not_fastener")
+    fastener_names = set()
+    for c in comps:
+        if is_fastener_part(c.name, c.part_path, extra=extra, keep=keep):
+            c.is_fastener = True
+            fastener_names.add(c.name)
+    if fastener_names:
+        for key, rec in adjacency.items():
+            if any(n in fastener_names for n in key):
+                rec["fastener"] = True
+        print(f"      fasteners welded fixed: {len(fastener_names)} "
+              f"parts (screws/nuts/washers/pins)")
+
+
 def build_model(graph, robot_name=None, base_hint=None, config=None,
                 exclude=None, meshes_dir=None, *, force_expand=()):
     robot_name = robot_name or graph.robot_name
@@ -7675,33 +7709,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                               "keeps expansion for: "
                               + ", ".join(repr(x) for x in overridden))
 
-    # SolidWorks LimitDistance/LimitAngle mates ARE the assembly's real DOFs
-    # (see from_graph).  On by default; `use_limit_joints: false` falls back to
-    # pure geometry, for the mates inside sub-assemblies too.
-    use_limit_joints = config is None or config.get("use_limit_joints", True)
-    weld = True if config is None else config.get("weld_fasteners", True)
-    # which parts are fasteners also decides which small bosses may be
-    # bearings, whether or not the fasteners are welded afterwards
-    fastener_rule = (config.get("fastener") if config else None,
-                     config.get("not_fastener") if config else None)
-
     dropped_hidden = []
     base_held = []         # limit mates on excluded parts that nothing holds
-    # `strict_min_radius:` (metres) moves the fastener/bearing cut-off that
-    # welds a small free axis inside a sub-assembly.  A robot built from hobby
-    # servos needs it: the default 3 mm reads their 2.4 mm horn boss as a screw.
-    comps, adjacency, ground = from_graph(
-        graph, exclude=exclude,
-        expand=config.get("expand") if config else None,
-        no_expand=config.get("no_expand") if config else None,
-        strict_min_radius_cfg=(config.get("strict_min_radius")
-                               if config else None),
+    comps, adjacency, ground = graph_with_joint_settings(
+        graph, config, exclude=exclude,
         force_no_expand=sw2_force_no_expand,
-        use_limit_joints=use_limit_joints, fasteners=fastener_rule,
         force_expand=set(sw2_force_expand or ()) | set(force_expand),
-        base_held_out=base_held,
-        weld_fasteners=weld, keep_hidden=bool((config or {}).get("keep_hidden", False)),
-        motion_config=config, dropped_hidden=dropped_hidden)
+        base_held_out=base_held, dropped_hidden=dropped_hidden)
 
     if sw2cfg is not None and sw2_link_names is not None:
         # links the configuration defines by a coordinate system alone
@@ -7725,20 +7739,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # fastens: tag it so its concentric-into-tapped-hole mate is never read as a
     # hinge.  On by default; `weld_fasteners: false` keeps the old behaviour,
     # `fastener:`/`not_fastener:` tune the match.
-    if weld:
-        extra = config.get("fastener") if config else None
-        keep = config.get("not_fastener") if config else None
-        fastener_names = set()
-        for c in comps:
-            if is_fastener_part(c.name, c.part_path, extra=extra, keep=keep):
-                c.is_fastener = True
-                fastener_names.add(c.name)
-        if fastener_names:
-            for key, rec in adjacency.items():
-                if any(n in fastener_names for n in key):
-                    rec["fastener"] = True
-            print(f"      fasteners welded fixed: {len(fastener_names)} "
-                  f"parts (screws/nuts/washers/pins)")
+    weld_configured_fasteners(comps, adjacency, config)
 
     # CAD reference axes as a PER-JOINT override: `axis_joints:` says which
     # pair each axis belongs to.  Skipped when an SW2URDF route already
@@ -8004,6 +8005,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        loop_closures=closures_out[0] if closures_out else None,
                        lumped_links=lumped, up_axis=up_axis, root_frame=root_frame,
                        authored_root=authored_name is not None,
+                       cad_from_root=anchors[base.name], root_frame_name=authored_name,
                        authored_root_frame_name=authored_name if base.name != frame_root else None,
                        configured_components=configured_components,
                        dropped_hidden=sorted(dropped_hidden),

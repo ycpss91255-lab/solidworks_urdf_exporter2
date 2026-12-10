@@ -15,7 +15,7 @@ import { hiddenLinks } from './link-look.js';
 import { syncSw2urdfButton } from './lists.js';
 import { renderSwStatus } from './main.js';
 import { bulkSetType } from './mimic.js';
-import { doHistory, refreshHistory, renderCadRoot } from './root-frame.js';
+import { doHistory, refreshHistory, renderCadRoot, renderRootMapping } from './root-frame.js';
 import {
   actionLogText, camlog, downloadActionLog, fullTimeline, oplog,
   replayCancel, replayLog,
@@ -138,6 +138,7 @@ window.onLangChange = () => {
   translateFrameLinkPicker();
   translateCadSource();
   renderCadRoot();
+  renderRootMapping();
   refreshHistory();              // undo/redo titles
   renderSwStatus();             // SolidWorks status line
   refreshCompMeta();            // 🗑 excluded chip text
