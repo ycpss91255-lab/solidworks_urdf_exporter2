@@ -336,6 +336,31 @@ def test_ros2_status_detects_source_mesh_changes(server):
     assert not _get_json(base, "/api/ros2_package")["up_to_date"]
 
 
+@pytest.mark.parametrize("flag", ["joint_reviewed", "mass_reviewed"])
+def test_ros2_package_stays_current_after_review_flags(server, flag):
+    import yaml
+
+    base, pkg = server
+    ros_urdf = _build_ros2(pkg)
+    original_mtime = ros_urdf.stat().st_mtime_ns
+    current = {"enabled": True, "up_to_date": True}
+    assert _get_json(base, "/api/ros2_package") == current
+    for reviewed in (True, False):
+        code, payload = _post(base, f"/api/set_{flag}",
+                              {"link": TIP_LINK, "reviewed": reviewed})
+        assert code == 200 and payload["reviewed"] is reviewed
+        assert (TIP_LINK in yaml.safe_load(_joints_yaml(pkg)).get(flag, [])) is reviewed
+        assert ros_urdf.stat().st_mtime_ns == original_mtime
+        assert _get_json(base, "/api/ros2_package") == current
+
+    # An export setting still invalidates the snapshot even though the working
+    # URDF and package have not been rebuilt.
+    config = yaml.safe_load(_joints_yaml(pkg))
+    config["colors"] = {TIP_LINK: "#112233"}
+    (pkg / "fingertip.joints.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    assert not _get_json(base, "/api/ros2_package")["up_to_date"]
+
+
 def test_live_cad_edit_during_extract_is_rejected(server, monkeypatch):
     from sw2robot.editor import webserver
 
