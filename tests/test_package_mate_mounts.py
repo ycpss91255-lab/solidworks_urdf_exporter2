@@ -33,19 +33,23 @@ def _write_urdf(directory, robot):
     path.write_bytes(etree.tostring(robot))
 
 
-@pytest.mark.parametrize("folded", [False, True])
-def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, folded):
+@pytest.mark.parametrize(("folded", "other_name"), [
+    (False, "M2x4_lowhead-5"),
+    (True, "M2x4_lowhead-5"),
+    (False, "body_servo_krs-1"),
+])
+def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, folded, other_name):
     graph = GraphState.load(EXAMPLE)
     instance = next(c for c in graph.components if c.name == "leg_right_krs-1")
-    screw = next(c for c in graph.components if c.name == "M2x4_lowhead-5")
+    other = next(c for c in graph.components if c.name == other_name)
     sub = graph.subassemblies[instance.part_path]
-    edge = next(e for e in graph.edges if {e.a, e.b} == {instance.name, screw.name})
+    edge = next(e for e in graph.edges if {e.a, e.b} == {instance.name, other.name})
     owner = next(o for o in edge.mates[0].owners if o.startswith(instance.name + "/"))
     inner = next(c for c in sub.components if c.name == owner.split("/", 1)[1])
     root_pose = sub.components[0].world_matrix()
     instance_pose = instance.world_matrix() @ root_pose
     inner_pose = np.linalg.solve(root_pose, inner.world_matrix())
-    screw_pose = screw.world_matrix()
+    other_pose = other.world_matrix()
 
     child = etree.Element("robot", name="leg")
     _link(child, "base_link")
@@ -79,27 +83,27 @@ def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, fol
 
     graph.save(tmp_path / "graph.json")
     parent = etree.Element("robot", name="parent")
-    for name in ["body", instance.link_name, screw.link_name]:
+    for name in ["body", instance.link_name, other.link_name]:
         _link(parent, name)
     _joint(parent, "leg_attachment", "body", instance.link_name, instance_pose)
-    _joint(parent, "screw_attachment", instance.link_name, screw.link_name,
-           np.linalg.solve(instance_pose, screw_pose))
+    _joint(parent, "outgoing_attachment", instance.link_name, other.link_name,
+           np.linalg.solve(instance_pose, other_pose), "continuous")
     _write_urdf(tmp_path, parent)
 
     flat = etree.Element("robot", name="flat")
     owner_link = instance.link_name + "_" + ("carrier" if folded else inner.link_name)
-    for name in ["body", owner_link, screw.link_name]:
+    for name in ["body", owner_link, other.link_name]:
         _link(flat, name)
     frame = carrier_pose if folded else inner_pose
     _joint(flat, "inner_attachment", "body", owner_link, instance_pose @ frame)
-    _joint(flat, "screw_attachment", owner_link, screw.link_name,
-           np.linalg.solve(instance_pose @ frame, screw_pose))
+    _joint(flat, "outgoing_attachment", owner_link, other.link_name,
+           np.linalg.solve(instance_pose @ frame, other_pose), "continuous")
     flat_source = tmp_path / "flat"
     _write_urdf(flat_source, flat)
     flat_files = dict(build_ros_description(flat_source, "flat", ros_version=2,
                                             zero_origins=False))
     flat_urdf = etree.fromstring(flat_files["flat_description/urdf/flat_description.urdf"])
-    expected = flat_urdf.find("joint[@name='screw_attachment']")
+    expected = flat_urdf.find("joint[@name='outgoing_attachment']")
 
     for arc, data in build_ros_description(
         tmp_path, "parent", ros_version=2, zero_origins=False,
@@ -110,7 +114,7 @@ def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, fol
         path.write_bytes(data)
     display = tmp_path / "parent_description/urdf/parent_description.display.xacro"
     composed = etree.fromstring(process_file(str(display)).toxml())
-    actual = composed.find("joint[@name='screw_attachment']")
+    actual = composed.find("joint[@name='outgoing_attachment']")
     assert actual.find("parent").get("link") == expected.find("parent").get("link")
     np.testing.assert_allclose(urdf_origin_matrix(actual.find("origin")),
                                urdf_origin_matrix(expected.find("origin")), atol=2e-6)
