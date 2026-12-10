@@ -403,3 +403,21 @@ def test_joint_drives_are_read_from_the_urdf(tmp_path):
         '</joint></robot>', encoding="utf-8")
     assert _joint_drives_from_urdf(str(tmp_path), "r.urdf") == {
         "b": {"drive": "motor", "why": "turned by a motor (XL430_1)"}}
+
+
+def test_hidden_component_export_diagnostics(server, capsys):
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    name = "screwlock_male_hard_jointbase_v4-1"
+    graph_path = pkg / "graph.json"
+    graph = json.loads(graph_path.read_text(encoding="utf-8"))
+    graph["hidden"] = [name]
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+
+    urdf = build(str(pkg))
+    assert SCREW_LINK not in {link.get("name") for link in ET.parse(urdf).findall("link")}
+    assert _get_json(base, "/api/info").get("dropped_hidden_components") == [
+        {"name": name, "subassembly_path": ""}
+    ]
+    assert f"Hidden component omitted from export: {name}" in capsys.readouterr().out
