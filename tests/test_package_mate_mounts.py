@@ -173,9 +173,13 @@ def test_installed_mate_matches_flat_export(
             path.write_bytes(data)
 
     assembly = "module.SLDASM"
-    base = part("module_base", [0, 0, 0], fixed=True)
-    inner = part("inner", [0.3, 0.4, 0.5])
-    second = part("second", [-0.4, 0.2, 0.7])
+    example = GraphState.load(EXAMPLE.parents[1] / "fingertip" / "graph.json")
+    base, inner, second = example.components
+    root_pose = base.world_matrix()
+    for component in (base, inner, second):
+        component.world = np.linalg.solve(root_pose, component.world_matrix()).ravel().tolist()
+        component.mesh_file = None
+    base.fixed = True
     sub = SubGraph(components=[base, inner, second], ground=[base.name],
                    edges=[lock(base.name, inner.name), lock(base.name, second.name)])
     child = GraphState(robot_name="module", source_assembly=assembly, **sub.model_dump())
@@ -232,7 +236,7 @@ def test_installed_mate_matches_flat_export(
         assert any("cannot match outgoing child 'Attachment_Bracket'" in message
                    for message in caplog.messages)
         return
-    assert owner in {prefix + inner.name, prefix + second.name}
+    assert owner in {prefix + inner.link_name, prefix + second.link_name}
     assert actual.find("parent").get("link") == owner
     np.testing.assert_allclose(urdf_origin_matrix(actual.find("origin")),
                                urdf_origin_matrix(expected.find("origin")), atol=2e-6)
