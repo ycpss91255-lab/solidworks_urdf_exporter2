@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 
 KINDS = ("solving", "lock_rotation")
+TOP_LEVEL = ""
 
 
 def validate_value(kind, value):
@@ -21,8 +22,8 @@ def read_overrides(config):
         if not isinstance(block, dict):
             raise ValueError(f"{kind} must be a mapping")
         for key, value in block.items():
-            if not isinstance(key, str) or not key:
-                raise ValueError(f"{kind} keys must be nonempty strings")
+            if not isinstance(key, str) or (not key and kind != "solving"):
+                raise ValueError(f"invalid {kind} key: {key!r}")
             validate_value(kind, value)
         result[kind] = block
     return result
@@ -78,6 +79,12 @@ def apply_locks(level, instance, overrides):
 def inventory(graph, overrides):
     """List settings from the extracted graph, even for collapsed instances."""
     result = {kind: [] for kind in KINDS}
+    solving = overrides["solving"]
+    result["top_level"] = {
+        "key": TOP_LEVEL, "cad": "flexible",
+        "effective": solving.get(TOP_LEVEL, "flexible"),
+        "source": "override" if TOP_LEVEL in solving else "cad",
+    }
 
     def add(kind, key, cad, **fields):
         block = overrides[kind]
