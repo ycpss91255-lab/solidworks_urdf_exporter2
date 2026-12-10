@@ -5,6 +5,8 @@ import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import yaml
+
 from . import jointcfg
 from .ros_export import (
     _atomic_write,
@@ -26,6 +28,20 @@ def _read_state(pkg_dir, stem):
         return None
 
 
+def _export_config_digest(path):
+    if not path.is_file():
+        return None
+    config = jointcfg.load(path)
+    if not isinstance(config, dict):
+        raise ValueError("expected a joint config mapping")
+    # Acknowledgements only control editor review badges and export prompts.
+    # Preserve the order of all other settings that the exporter may consume.
+    config.pop("joint_reviewed", None)
+    config.pop("mass_reviewed", None)
+    payload = yaml.safe_dump(config, sort_keys=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
 def _source_fingerprint(pkg_dir, stem, config_stem):
     pkg_dir = Path(pkg_dir).resolve()
     source = Path(pkg_dir, "urdf", f"{stem}.urdf").read_bytes()
@@ -40,7 +56,7 @@ def _source_fingerprint(pkg_dir, stem, config_stem):
         ]
     return [
         hashlib.sha256(source).hexdigest(),
-        hashlib.sha256(config.read_bytes()).hexdigest() if config.is_file() else None,
+        _export_config_digest(config),
         meshes,
     ]
 
@@ -64,7 +80,7 @@ def package_status(pkg_dir, stem):
             and state["generated"] == _generated_fingerprint(pkg_dir, state["paths"])
         )
         return {"enabled": True, "up_to_date": current}
-    except (OSError, ValueError, KeyError, TypeError, ET.ParseError):
+    except (OSError, ValueError, KeyError, TypeError, ET.ParseError, yaml.YAMLError):
         return {"enabled": True, "up_to_date": False}
 
 
