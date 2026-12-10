@@ -354,6 +354,43 @@ bash -c 'for H in localhost:8090 $(ip route show default 2>/dev/null | cut -d" "
 RViz2 opens already framed on the robot. Dragging a slider moves its joint.
 Measured on WSL 2 with ROS 2 Jazzy, the build took 3.4 s.
 
+
+### Keep the working folder and ROS 2 description together
+
+Keep both folders under one asset directory. Store the editable graph, joint
+settings and source meshes in the working folder. Build and install the
+description package with colcon.
+
+```text
+ros_ws/src/fingertip_asset/
+  fingertip/                  # graph.json, fingertip.joints.yaml, source meshes
+    COLCON_IGNORE
+  fingertip_description/      # package.xml, urdf/, meshes/, launch/
+```
+
+For an existing working folder, run the following from the repository root
+with the workspace paths adjusted for your machine.
+
+```bash
+uv run python -m sw2robot.exporter.build ros_ws/src/fingertip_asset/fingertip \
+    --config ros_ws/src/fingertip_asset/fingertip/fingertip.joints.yaml \
+    --ros2 --ros-pkg-dir ros_ws/src/fingertip_asset --colcon-ignore
+colcon list --base-paths ros_ws/src/fingertip_asset
+```
+
+The full CAD `export` command takes the same options. The destination is the
+**parent** of the generated package. The default CLI destination is beside the
+working folder. `COLCON_IGNORE` leaves the working folder's manifest available
+for direct use and keeps colcon's discovery limited to the description package.
+
+In the editor, enter the **ROS 2 destination** on the server (an absolute path,
+or `..` for the working folder's parent), select **Write COLCON_IGNORE in the
+working folder**, and export the ROS 2 package. You still receive the ZIP.
+The editor remembers the destination in the working folder. After editing,
+export ROS 2 again to regenerate the description there, or run `build --ros2`.
+Clear the destination and export to return to ZIP-only behavior in the editor.
+The marker stays in place until you remove it from the working folder.
+
 ## Where to go next
 
 - [Make it walk in MuJoCo](walk.md): export this robot to MuJoCo and

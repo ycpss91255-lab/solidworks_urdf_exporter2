@@ -3,7 +3,8 @@ import {
 } from './capture-progress.js';
 import {
   collModeSel, cqualitySel, expColFmt, expFixedBase, expLinks, expVisFmt,
-  expmeshdir, exppkg, exprobot, expurdf, expvariant, mergeFixedBox, viewer,
+  expcolconignore, expmeshdir, exppkg, exprobot, exprospkgdir, expurdf, expvariant,
+  mergeFixedBox, viewer,
 } from './dom.js';
 import { updateCollUI } from './export-names.js';
 import { highlightLink } from './frames.js';
@@ -315,7 +316,12 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
     + (collMode === 'coacd' ? `&cquality=${cqualitySel?.value || 'balanced'}` : '');
   // a build variant is packaged from its in-memory build, named after it
   const variant = expvariant?.value || '';
-  const fullQuery = query +
+  const rosPkgDir = (exprospkgdir?.value || '').trim();
+  const layout = !mujoco && ros === 2
+    ? '&ros_pkg_dir=' + encodeURIComponent(rosPkgDir)
+      + (expcolconignore?.checked ? '&colcon_ignore=1' : '')
+    : '';
+  const fullQuery = query + layout +
     (variant ? `&variant=${encodeURIComponent(variant)}` : '');
   const what = (mujoco ? 'MuJoCo' : (ros === 2 ? 'ROS 2' : 'ROS 1')) +
     (variant ? ` [${variant}]` : '');

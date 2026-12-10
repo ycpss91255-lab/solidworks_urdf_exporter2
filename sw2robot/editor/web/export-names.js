@@ -3,7 +3,8 @@ import {
   setCollisionShown,
 } from './coacd-preview.js';
 import {
-  collModeSel, cqualitySel, expmeshdir, exppkg, exprobot, expurdf, expvariant,
+  collModeSel, cqualitySel, expcolconignore, expmeshdir, exppkg, exprobot,
+  exprospkgdir, expurdf, expvariant,
 } from './dom.js';
 import { collisionState, packageState } from './state.js';
 // ---- export names: thread the chosen package + URDF + robot names into the
@@ -38,6 +39,8 @@ export function refreshExportName() {
   if (exppkg) { exppkg.placeholder = exportDefaultName(); }
   refreshNamePlaceholders();
   refreshExportVariants();
+  if (exprospkgdir) { exprospkgdir.value = packageState.currentInfo?.ros_pkg_dir || ''; }
+  if (expcolconignore) { expcolconignore.checked = !!packageState.currentInfo?.colcon_ignore; }
 }
 
 // the build variants the export box offers: the joint config's, re-read when

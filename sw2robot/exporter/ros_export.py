@@ -2883,6 +2883,32 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   gazebo_sensors=gazebo_sensors,
                                   mass_only=mass_only, urdf_text=urdf_text,
                                   package_revision=package_revision)
+    return write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version)
+
+
+_ROS_DESTINATION_FILE = ".ros-package-destination"
+
+
+def read_ros_package_destination(pkg_dir):
+    try:
+        return Path(pkg_dir, _ROS_DESTINATION_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+
+
+def save_ros_package_destination(pkg_dir, destination):
+    path = Path(pkg_dir, _ROS_DESTINATION_FILE)
+    if destination:
+        _atomic_write(path, str(destination).encode("utf-8"))
+    else:
+        path.unlink(missing_ok=True)
+
+
+def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version):
+    working = Path(pkg_dir).resolve()
+    output = Path(dest_dir, pkg).resolve()
+    if output.is_relative_to(working) or working.is_relative_to(output):
+        raise ValueError("the description package must be separate from the working folder")
     _write_files(dest_dir, files)
     if ros_version == 2:
         from .package_revision import REVISION_FILE

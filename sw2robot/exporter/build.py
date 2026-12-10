@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import argparse
 
-from .export import _add_ros_mesh_format_args, build
+from .export import _add_ros_layout_args, _add_ros_mesh_format_args, build
 
 
 def main():
@@ -31,6 +31,7 @@ def main():
                     help="package-relative mesh directory for --ros-pkg "
                          "(default: 'meshes'); e.g. 'urdf/mesh'")
     _add_ros_mesh_format_args(ap)
+    _add_ros_layout_args(ap)
     ap.add_argument("--package-revision", action="store_true", default=None,
                     help="include CAD graph revision metadata in a reusable ROS 2 package")
     ap.add_argument("--collision",
@@ -90,7 +91,8 @@ def main():
           mujoco_armature=args.mujoco_armature,
           mujoco_self_collision=args.mujoco_self_collision,
           mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-          variant=args.variant, package_revision=args.package_revision)
+          variant=args.variant, package_revision=args.package_revision,
+          ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore)
 
 
 if __name__ == "__main__":
