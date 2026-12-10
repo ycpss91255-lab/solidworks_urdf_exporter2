@@ -1357,27 +1357,26 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen):
 _VALID_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
 
 
-def _names_inverse(yml_txt, mapkey):
+def _names_inverse(yml_txt, mapkey, pkg_dir=None):
     """``{display name -> stable key}`` for a joints.yaml rename map
     (``link_names`` / ``joint_names``); empty when the map is absent.  Used to
     reverse-map an edit request's display name back to the component key the
     rest of joints.yaml is keyed by."""
-    import yaml as _yaml
     try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-    except Exception:
+        cfg = _effective_joint_config(yml_txt, pkg_dir)
+    except ValueError:
         return {}
     m = cfg.get(mapkey) or {}
     return {disp: key for key, disp in m.items() if disp}
 
 
 def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
-    inv = _names_inverse(yml_txt, "link_names")
-    import yaml as _yaml
     try:
-        cfg = _yaml.safe_load(yml_txt) or {}
-    except Exception:
-        return inv
+        cfg = _effective_joint_config(yml_txt, pkg_dir)
+    except ValueError:
+        return {}
+    explicit = cfg.get("link_names") or {}
+    inv = {display: key for key, display in explicit.items() if display}
     base = cfg.get("base")
     root_name = cfg.get("root_link_name", "base_link")
     if base and root_name:
@@ -1397,7 +1396,6 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     current = {name: c.link_name for c in graph.components
                for name in (c.name, c.link_name)}
     current.update(aliases)
-    explicit = cfg.get("link_names") or {}
     inv = {display: current.get(key, key) for display, key in inv.items()
            if key not in aliases or aliases[key] not in explicit
            or display == root_name}
@@ -2015,10 +2013,14 @@ def _yaml_config(txt, graph=None):
 
 
 def _package_joint_settings(path, pkg_dir):
+    return _effective_joint_config(Path(path).read_text(encoding="utf-8"), pkg_dir)
+
+
+def _effective_joint_config(txt, pkg_dir):
     from sw2robot.exporter.jointcfg import for_configuration
 
-    config = _yaml_config(Path(path).read_text(encoding="utf-8"))
-    if "configurations" in config:
+    config = _yaml_config(txt)
+    if pkg_dir and "configurations" in config:
         _, active = _graph_origin(pkg_dir)
         return for_configuration(config, active)
     return config
@@ -2074,14 +2076,13 @@ _cad_config_lock = threading.RLock()
 # The existing focused CAD controls edit shared settings. A covered override
 # has to be edited in the layer editor, or the shared edit could be masked
 # on rebuild (and an in-place URDF patch would disagree with the YAML).
-_JOINT_EDIT_KEYS = {"base", "joints", "link_names", "joint_names", "root_link_name"}
 _SHARED_CAD_EDITS = {
     **dict.fromkeys(("/api/set_limits", "/api/set_physics", "/api/set_axis",
-                    "/api/set_mimic", "/api/redetect_couplings"), _JOINT_EDIT_KEYS),
-    "/api/set_types": _JOINT_EDIT_KEYS | {"mass_only"},
-    "/api/set_base": _JOINT_EDIT_KEYS | {"root_xyz", "root_rpy", "root_z_offset", "variants"},
-    "/api/rename": _JOINT_EDIT_KEYS,
-    "/api/reset_names": _JOINT_EDIT_KEYS,
+                    "/api/set_mimic", "/api/redetect_couplings"), {"joints"}),
+    "/api/set_types": {"joints", "mass_only"},
+    "/api/set_base": {"joints", "base", "root_xyz", "root_rpy", "root_z_offset", "variants"},
+    "/api/rename": {"link_names", "joint_names", "root_link_name"},
+    "/api/reset_names": {"joints", "link_names", "joint_names", "root_link_name"},
     "/api/frame_links": {"coordinate_system_links"},
     "/api/cad_motion": {"solving", "lock_rotation"},
     "/api/subassembly_packages": {"packages"},
@@ -2089,18 +2090,19 @@ _SHARED_CAD_EDITS = {
     "/api/set_root_pose": {"root_xyz", "root_rpy", "root_z_offset", "world_link"},
     "/api/set_exclude": {"exclude"},
     "/api/set_sw2urdf_mode": {"sw2urdf_config"},
-    "/api/set_material": {"materials", "densities", "masses"},
+    "/api/set_material": {"densities", "masses"},
     "/api/set_masses": {"masses", "densities"},
     "/api/set_mass_reviewed": {"mass_reviewed"},
     "/api/set_joint_reviewed": {"joint_reviewed"},
-    "/api/set_mass_only": {"mass_only", "joints"},
-    "/api/set_collision": {"collision", "collision_geometry"},
+    "/api/set_mass_only": {"mass_only"},
+    "/api/set_collision": {"collision"},
     "/api/set_frame_only": {"frame_only"},
     "/api/set_mirror_limb": {"mirror_limbs"},
     "/api/set_color": {"colors"},
     "/api/add_port": {"ports"},
     "/api/remove_port": {"ports"},
 }
+_LINK_MAP_EDITS = {"/api/set_material", "/api/set_masses", "/api/set_collision", "/api/set_color"}
 _ROOT_CAD_FRAME_KEYS = ("world_link", "world_link_name")
 
 
@@ -2225,6 +2227,105 @@ def _split_configuration_block(txt):
     return _set_top_level_block(txt, "configurations", None), txt[start:end].rstrip() + "\n"
 
 
+def _configuration_nodes(section):
+    import yaml
+
+    return yaml.compose(section).value[0][1]
+
+
+def _configuration_entry(section, name):
+    """Locate one block entry, leaving peer comments and blank lines in place."""
+    nodes = _configuration_nodes(section).value
+    for index, (key, value) in enumerate(nodes):
+        if key.value != name:
+            continue
+        start = key.start_mark.index - key.start_mark.column
+        stop = len(section)
+        if index + 1 < len(nodes):
+            following = nodes[index + 1][0].start_mark
+            stop = following.index - following.column
+        tail = section[start:stop].splitlines(keepends=True)
+        while len(tail) > 1 and (
+            not tail[-1].strip() or tail[-1].lstrip().startswith("#")
+            and len(tail[-1]) - len(tail[-1].lstrip()) <= key.start_mark.column
+        ):
+            stop -= len(tail.pop())
+        return start, stop, key, value
+    return None
+
+
+def _configuration_yaml(section, name):
+    """Return the editable YAML for a layer, including the layer's comments."""
+    from textwrap import dedent
+
+    if not section:
+        return ""
+    node = _configuration_nodes(section)
+    if node.flow_style:
+        for key, value in node.value:
+            if key.value == name:
+                return dedent(section[value.start_mark.index:value.end_mark.index]) + "\n"
+        return ""
+    entry = _configuration_entry(section, name)
+    if entry is None:
+        return ""
+    _, stop, key, _ = entry
+    tail = section[key.end_mark.index:stop].partition(":")[2]
+    first, _, rest = tail.partition("\n")
+    return (first.strip() + "\n" if first.strip() else "") + dedent(rest)
+
+
+def _edit_configuration_yaml(section, name, content, *, rename=None):
+    from textwrap import indent
+
+    if rename is not None:
+        key = next(key for key, _ in _configuration_nodes(section).value if key.value == name)
+        return (section[:key.start_mark.index] + json.dumps(rename, ensure_ascii=False)
+                + section[key.end_mark.index:])
+
+    if not section:
+        section = "configurations: {}\n"
+    node = _configuration_nodes(section)
+    if node.flow_style:
+        # A block layer can contain arbitrary YAML and comments. Convert the
+        # flow wrapper by retaining each entry's complete value and comments.
+        import yaml
+
+        start, stop = node.start_mark.index, node.end_mark.index
+        separators = {token.start_mark.index for token in yaml.scan(section)
+                      if isinstance(token, yaml.tokens.FlowEntryToken)}
+        lines = [section[:start].rstrip() + "\n"]
+        cursor = start + 1
+        for index, (key, value) in enumerate(node.value):
+            key_start = key.start_mark.index
+            if index:
+                comma = next(i for i in sorted(separators)
+                             if cursor <= i < key_start)
+                gap = section[cursor:comma] + section[comma + 1:key_start]
+            else:
+                gap = section[cursor:key_start]
+            cursor = value.end_mark.index
+            if gap.strip():
+                lines.append(indent(gap.lstrip() + "\n", "  "))
+            lines.append("  " + section[key_start:cursor] + "\n")
+        tail = section[cursor:stop - 1].lstrip(" ,\t")
+        if tail.strip():
+            lines.append(indent(tail.lstrip() + "\n", "  "))
+        section = "".join(lines)
+
+    entry = _configuration_entry(section, name)
+    nodes = _configuration_nodes(section).value
+    col = nodes[0][0].start_mark.column if nodes else 2
+    replacement = ""
+    if content:
+        replacement = (" " * col + json.dumps(name, ensure_ascii=False) + ":\n"
+                       + indent(content.rstrip() + "\n", " " * (col + 2)))
+    if entry is None:
+        return section.rstrip() + "\n" + replacement
+    start, stop, _, _ = entry
+    return section[:start] + replacement + section[stop:]
+
+
 def _apply_to_shared_settings(txt, edit):
     shared, sections = _split_configuration_block(txt)
     updated, count = edit(shared)
@@ -2334,7 +2435,7 @@ def _collision_payload(txt):
             "coacd_qualities": sorted(COACD_PRESETS)}
 
 
-def _set_link_collision_yaml(txt, link, entry, key=None):
+def _set_link_collision_yaml(txt, link, entry, key=None, *, pkg_dir=None):
     """joints.yaml text with link ``link``'s ``collision:`` entry set to
     ``entry`` (None or all-defaults removes it).
 
@@ -2346,7 +2447,7 @@ def _set_link_collision_yaml(txt, link, entry, key=None):
     cfg = _yaml_config(txt)
     raw = dict(cfg.get(C.COLLISION_KEY) or {})
     if not key or key not in raw:
-        key = _link_names_inverse(txt).get(link, link)
+        key = _link_names_inverse(txt, pkg_dir).get(link, link)
     normal = {}
     if entry is not None:
         normal = C.parse_link_collision(
@@ -3471,7 +3572,7 @@ def _flip_in_package_yaml(yml_txt, urdf_txt, joint_name, pkg_dir=None):
         return yml_txt
     child = _link_names_inverse(yml_txt, pkg_dir, joint_entries=True).get(
         cm.group(1), cm.group(1))
-    key = _names_inverse(yml_txt, "joint_names").get(joint_name, joint_name)
+    key = _names_inverse(yml_txt, "joint_names", pkg_dir).get(joint_name, joint_name)
     new_txt, applied = _flip_joint_in_yaml(yml_txt, child, {joint_name, key})
     if not applied:
         # flipping only the URDF would be undone by the next rebuild
@@ -3480,7 +3581,7 @@ def _flip_in_package_yaml(yml_txt, urdf_txt, joint_name, pkg_dir=None):
     return new_txt
 
 
-def _mimic_master_keys(yml_txt):
+def _mimic_master_keys(yml_txt, pkg_dir=None):
     """``{display name -> joint key}`` for the renamed joints a mimic may name.
 
     A display name that is also a key of ``joint_names:`` is left out: the
@@ -3496,7 +3597,7 @@ def _mimic_master_keys(yml_txt):
     dict
         Display name -> ``parent__child`` joint key.
     """
-    inv = _names_inverse(yml_txt, "joint_names")
+    inv = _names_inverse(yml_txt, "joint_names", pkg_dir)
     return {disp: key for disp, key in inv.items()
             if disp not in inv.values() or disp == key}
 
@@ -5446,7 +5547,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 shared_text, section_text = _split_configuration_block(txt)
                 if _yaml_config(shared_text) != shared:
                     shared_text = dump(shared)
-                    section_text = ""
+                if sections and not section_text:
+                    section_text = dump({"configurations": sections})
                 name = graph.configuration
                 names = list(dict.fromkeys([*graph.configurations, *([name] if name else [])]))
                 orphans = jointcfg.configuration_orphans(sections, graph)
@@ -5457,8 +5559,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         source, target = body["from"], body["to"]
                         if source not in orphans or target not in names or target in sections:
                             raise ValueError("choose a missing configuration and an unused destination")
+                        section_text = _edit_configuration_yaml(section_text, source, None, rename=target)
                         sections[target] = sections.pop(source)
-                        section_text = ""
                     elif set(body) == {"configuration", "scope", "yaml"}:
                         if body["configuration"] != name:
                             raise ValueError("the active configuration changed")
@@ -5471,7 +5573,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             shared = edited
                             shared_text = body["yaml"]
                         elif body["scope"] == "override" and name:
-                            section_text = ""
+                            section_text = _edit_configuration_yaml(
+                                section_text, name, body["yaml"] if edited else None)
                             if edited:
                                 sections[name] = edited
                             else:
@@ -5482,7 +5585,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         raise ValueError("expected scope, configuration and YAML, or from and to")
                     updated = shared_text.rstrip() + "\n"
                     if sections:
-                        updated += "\n" + (section_text or dump({"configurations": sections}))
+                        updated += "\n" + section_text
                     if _yaml_config(updated) != {**shared, **(
                         {"configurations": sections} if sections else {}
                     )}:
@@ -5508,7 +5611,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     "orphans": jointcfg.configuration_orphans(sections, graph),
                     "sections": sorted(sections), "shared": shared, "override": override,
                     "effective": effective, "shared_yaml": shared_text,
-                    "override_yaml": dump(override) if override else "",
+                    "override_yaml": _configuration_yaml(section_text, name) if override else "",
                     "effective_yaml": dump(effective),
                 })
         except (OSError, ValueError) as error:
@@ -6327,6 +6430,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return self._do_post(parsed)
 
     def _do_post(self, parsed, shared_keys=()):
+        raw_body = None
+
+        def read_json():
+            nonlocal raw_body
+            if raw_body is None:
+                raw_body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            return json.loads(raw_body or b"{}")
+
         try:
             cls = type(self)
             if shared_keys and cls.pkg_dir and cls.urdf_rel and _cad_mode(cls.pkg_dir):
@@ -6336,12 +6447,37 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if active:
                     path = Path(cls.pkg_dir) / (Path(cls.urdf_rel).stem + ".joints.yaml")
                     if path.is_file():
-                        _, layers = configuration_layers(_yaml_config(path.read_text(encoding="utf-8")))
-                        masked = sorted(shared_keys & layers.get(active, {}).keys())
+                        txt = path.read_text(encoding="utf-8")
+                        shared, layers = configuration_layers(_yaml_config(txt))
+                        override = layers.get(active, {})
+                        masked = shared_keys & override.keys()
+                        if masked and parsed.path in _LINK_MAP_EDITS:
+                            edit = read_json()
+                            link = edit.get("link")
+                            key = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                            if parsed.path == "/api/set_collision" and edit.get("key") in (
+                                shared.get("collision") or {}
+                            ):
+                                key = edit["key"]
+                            masked = {name for name in masked if not isinstance(override[name], dict)
+                                      or key in override[name]}
+                        elif masked and parsed.path == "/api/rename":
+                            edit = read_json()
+                            kind = edit.get("kind")
+                            old = (edit.get("old") or "").strip()
+                            if kind == "link" and old == _urdf_root_link(cls.pkg_dir, cls.urdf_rel):
+                                masked &= {"root_link_name"}
+                            elif kind in ("link", "joint"):
+                                name = "link_names" if kind == "link" else "joint_names"
+                                key = _names_inverse(txt, name, cls.pkg_dir).get(old, old)
+                                masked = {name} if name in masked and (
+                                    not isinstance(override[name], dict) or key in override[name]
+                                ) else set()
                         if masked:
-                            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                            if raw_body is None:
+                                self.rfile.read(int(self.headers.get("Content-Length", 0)))
                             return self._send_json({
-                                "error": f"{active} overrides {', '.join(masked)}. "
+                                "error": f"{active} overrides {', '.join(sorted(masked))}. "
                                          "Edit those settings in Joint configuration."
                             }, 409)
             if parsed.path == "/api/joint_config":
@@ -6599,7 +6735,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # store each master by its joint key, which a later rename of
                 # the master leaves alone (the build maps it to the URDF name);
                 # masters an older editor stored by URDF name move over too
-                jkeys = _mimic_master_keys(txt)
+                jkeys = _mimic_master_keys(txt, cls.pkg_dir)
                 txt, n_old = _repoint_mimic_masters(txt, jkeys)
                 applied, missed = [], []
                 changed_yaml = bool(n_old)
@@ -6657,7 +6793,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 from sw2robot.exporter.state import GraphState
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                cfg = _yaml.safe_load(txt) or {}
+                cfg = _effective_joint_config(txt, cls.pkg_dir)
                 # detect on the AUTO tree, but rooted at the user's chosen base
                 # so the joint names line up with their config
                 graph = GraphState.load(gj)
@@ -7026,8 +7162,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     {"sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel)})
             if parsed.path == "/api/set_material":
                 cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
+                body = read_json()
                 link = body.get("link")
                 density = body.get("density")     # None = remove override
                 if not cls.pkg_dir or not link:
@@ -7062,8 +7197,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # block; mutually exclusive with a density override, so setting a
                 # mass clears any `densities:` entry for the link.  None removes it.
                 cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
+                body = read_json()
                 link = body.get("link")
                 mass = body.get("mass")           # None = remove override
                 if not cls.pkg_dir or not link:
@@ -7216,8 +7350,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # rebuilt -- a build the entry breaks (a missing file, CoACD
                 # not installed) rolls the config back and says why.
                 cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
+                body = read_json()
                 link = body.get("link")
                 if not cls.pkg_dir or not link:
                     return self._send_json({"error": "no package/link"}, 400)
@@ -7234,7 +7367,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     before = f.read()
                 try:
                     txt, key, entry = _set_link_collision_yaml(
-                        before, link, body.get("entry"), key=body.get("key"))
+                        before, link, body.get("entry"), key=body.get("key"), pkg_dir=cls.pkg_dir)
                 except ValueError as e:
                     return self._send_json({"error": str(e)}, 400)
                 if txt == before:
@@ -7484,8 +7617,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # it client-side, so NO rebuild is needed here; the exporter bakes
                 # it into the <visual> .dae/.glb at export time.
                 cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
+                body = read_json()
                 link = body.get("link")
                 color = body.get("color")         # None / '' removes the override
                 if not cls.pkg_dir or not link:
@@ -7545,8 +7677,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # component->display overlay in joints.yaml (link_names /
                 # joint_names; the root uses root_link_name), applied at build.
                 cls = type(self)
-                n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
+                body = read_json()
                 kind = body.get("kind")
                 old = (body.get("old") or "").strip()
                 new = (body.get("new") or "").strip()
@@ -7597,7 +7728,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         txt = _clear_root_link_name(txt)
                     else:
                         mapkey = "link_names" if kind == "link" else "joint_names"
-                        key = _names_inverse(txt, mapkey).get(old, old)
+                        key = _names_inverse(txt, mapkey, cls.pkg_dir).get(old, old)
                         txt = _remove_yaml_map_entry(txt, mapkey, key)
                 else:
                     _snapshot(cls.pkg_dir, yml, f"rename {kind} {old}->{new}")
@@ -7605,7 +7736,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         txt = _set_root_link_name(txt, new)   # root display name
                     else:
                         mapkey = "link_names" if kind == "link" else "joint_names"
-                        key = _names_inverse(txt, mapkey).get(old, old)
+                        key = _names_inverse(txt, mapkey, cls.pkg_dir).get(old, old)
                         txt = _upsert_yaml_map(txt, mapkey, key, new)
                 with open_lf(yml) as f:
                     f.write(txt)
