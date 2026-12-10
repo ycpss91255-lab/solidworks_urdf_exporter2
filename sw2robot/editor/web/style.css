@@ -342,6 +342,10 @@
   #cadmotionpanel fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   #cadmotionpanel summary { cursor: pointer; margin: 8px 0; font-weight: 600; }
   #cadmotionpanel [role="alert"]:empty { display: none; }
+  .cadmotion-stale { margin: 0 0 10px; padding: 8px; border: 1px solid #917840;
+    border-radius: 4px; background: #352e1e; color: #ffe2a4; overflow-wrap: anywhere; }
+  .cadmotion-stale ul { margin: 4px 0; padding-inline-start: 20px; }
+  .cadmotion-stale p { margin: 4px 0 0; }
   .cadmotion-row { display: grid; grid-template-columns: minmax(0, 1fr) auto;
     gap: 3px 12px; align-items: center; padding: 5px 0;
     border-bottom: 1px solid var(--line, #3a414a); }

@@ -5931,11 +5931,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 cfg = _package_joint_settings(yml, cls.pkg_dir) if os.path.exists(yml) else {}
                 meta = _root_frame_metadata(cls.pkg_dir, cls.urdf_rel)
                 editable = meta.get("editable", True)
-                rpy, xyz, z0 = _read_root_pose(cfg) if editable else ([0] * 3, [0] * 3, 0)
-                xyz = [xyz[0], xyz[1], xyz[2] + z0]
+                if editable:
+                    rpy, xyz, z0 = _read_root_pose(cfg)
+                    xyz[2] += z0
+                else:
+                    pose = meta.get("locked_pose", {})
+                    rpy, xyz = pose.get("rpy"), pose.get("xyz")
                 return self._send_json({"rpy": rpy, "xyz": xyz,
                                         "base": cfg.get("base"),
                                         "mapping": meta.get("mapping"),
+                                        "mapping_details": meta.get("mapping_details"),
                                         "editable": editable,
                                         "up_axis": meta.get("up_axis", str(cfg.get("up_axis") or "y").lower())})
             if path == "/api/mirror_attach_suggest":
@@ -7101,12 +7106,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # detect on the AUTO tree, but rooted at the user's chosen base
                 # so the joint names line up with their config
                 graph = GraphState.load(gj)
-                comps, adjacency, _gnd = _M.from_graph(
-                    graph, exclude=list(cfg.get("exclude") or []),
-                    expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
-                    keep_hidden=bool(cfg.get("keep_hidden", False)),
-                    motion_config=cfg)
-                base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
+                base_held = []
+                comps, adjacency, ground = _M.graph_with_joint_settings(
+                    graph, cfg, exclude=list(cfg.get("exclude") or []),
+                    base_held_out=base_held)
+                _M.weld_configured_fasteners(comps, adjacency, cfg)
+                base = _M.choose_base(comps, ground, cfg.get("base"), adjacency)
+                if base_held:
+                    _M.attach_base_held_limits(adjacency, base, base_held)
                 joints = _M.build_tree(comps, adjacency, base)
                 by_name = {j.name: j for j in joints}
                 applied, missed, drivers = [], [], {}

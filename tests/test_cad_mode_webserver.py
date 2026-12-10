@@ -115,6 +115,45 @@ def _link(root, name):
     return next(l for l in root.findall("link") if l.get("name") == name)
 
 
+def test_redetect_couplings_respects_export_fastener_rule(tmp_path):
+    from test_loop_mimic import _parallelogram
+
+    from sw2robot.editor import webserver
+    from sw2robot.exporter.jointcfg import write_template
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    graph = _parallelogram()
+    graph.save(str(tmp_path / "graph.json"))
+    config = {"fastener": ["inlink"]}
+    assert sum(bool(j.mimic) for j in build_model(graph).joints) == 2
+    exported = build_model(graph, config=config)
+    assert all(j.mimic is None for j in exported.joints)
+    (tmp_path / "urdf").mkdir()
+    write_urdf(exported, str(tmp_path / "urdf" / "t.urdf"))
+    path = tmp_path / "t.joints.yaml"
+    write_template(exported, str(path))
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("\nfastener: [inlink]\n")
+    before = path.read_bytes()
+
+    httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever,
+                     kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        assert _get_json(base, f"/api/open?path={tmp_path}")["mode"] == "cad"
+        code, result = _post(base, "/api/redetect_couplings", {})
+        assert code == 200, result
+        assert result == {"detected": 0, "applied": [], "missed": []}
+        assert path.read_bytes() == before
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        webserver._um["state"] = None
+
+
 def _add_free_concentric_hinge(pkg, *, ros2=False):
     import yaml
     from test_classify_geo import O, Z, coinc_planes, conc, dup
@@ -138,6 +177,41 @@ def _add_free_concentric_hinge(pkg, *, ros2=False):
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8", newline="\n")
     build(str(pkg), config_path=str(cfg_path), ros_pkg=ros2, ros_version=2,
           visual_format="obj", collision_format="glb", package_revision=True)
+
+
+@pytest.mark.parametrize("surface", ["api", "build"])
+def test_stale_cad_motion_overrides(server, capsys, surface):
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    path = pkg / "fingertip.joints.yaml"
+    config = yaml.safe_load(_joints_yaml(pkg))
+    missing_instance = "removed-subassembly-1"
+    missing_mate = '["","fingertip_back-1","fingertip_front-2",99]'
+    existing_mate = _get_json(base, "/api/cad_motion")["lock_rotation"][0]["key"]
+    config["solving"] = {"": "flexible", missing_instance: "rigid"}
+    config["lock_rotation"] = {missing_mate: False, existing_mate: False}
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    if surface == "api":
+        rows = _get_json(base, "/api/cad_motion")
+        assert rows["top_level"]["source"] == "override"
+        assert any(row["key"] == existing_mate and row["source"] == "override"
+                   for row in rows["lock_rotation"])
+        assert rows.get("stale_overrides") == {
+            "solving": {missing_instance: "rigid"},
+            "lock_rotation": {missing_mate: False},
+        }
+    else:
+        build(str(pkg), config_path=str(path))
+        output = capsys.readouterr().out
+        warnings = [line for line in output.splitlines() if "stale CAD motion override" in line]
+        assert len(warnings) == 2
+        assert any("solving" in line and missing_instance in line for line in warnings)
+        assert any("lock_rotation" in line and missing_mate in line for line in warnings)
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == config
 
 
 @pytest.mark.parametrize("ros2", [False, True])
