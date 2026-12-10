@@ -43,6 +43,9 @@ def test_description_only_reports_all_problems_and_requires_override(exported):
     stale = next((dest / "meshes").glob("*.stl"))
     missing.unlink()
     os.utime(stale, (1, 1))
+    for mesh in (source / "meshes").iterdir():
+        if mesh.is_file():
+            os.utime(mesh, (2, 2))
     urdf = next((dest / "urdf").glob("*.urdf"))
     before = urdf.read_bytes()
     with pytest.raises(ValueError) as error:
