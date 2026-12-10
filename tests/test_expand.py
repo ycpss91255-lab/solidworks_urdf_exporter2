@@ -685,12 +685,23 @@ def test_rigid_instance_keeps_composed_transform():
     assert np.allclose(horn.world[:3, 3], [0.1, 0, 0.02])
 
 
+def test_hidden_component_diagnostics_record_nested_path():
+    graph = make_graph()
+    graph.hidden = ["servo-1/horn-1"]
+    dropped = []
+    comps, _, _ = from_graph(graph, expand=["servo-1"], dropped_hidden=dropped)
+    assert "servo-1/horn-1" not in {c.name for c in comps}
+    assert dropped == ["servo-1/horn-1"]
+
+
 def test_hidden_components_kept_as_frame_only():
     # Opt in to keeping a hidden part as a bare frame so its mates still
     # place its neighbours (#47), while its shape and mass are omitted.
     g = make_graph()
     g.hidden = ["servo-1/horn-1"]
-    comps, adj, ground = from_graph(g, keep_hidden=True)
+    dropped = []
+    comps, adj, ground = from_graph(g, keep_hidden=True, dropped_hidden=dropped)
+    assert dropped == []
     by_name = {c.name: c for c in comps}
     assert "servo-1/horn-1" in by_name
     assert by_name["servo-1/horn-1"].frame_only

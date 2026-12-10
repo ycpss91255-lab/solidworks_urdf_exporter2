@@ -72,6 +72,7 @@ def test_hidden_part_without_a_moving_mate_stays_dropped():
     assert "module-1/case-1" in names
     assert "module-1/bracket-1" not in names
     model = build_model(g)
+    assert model.dropped_hidden == ["module-1/bracket-1"]
     j = next(j for j in model.joints if j.child == "module_1__slider_1")
     assert j.jtype == "prismatic"
 
