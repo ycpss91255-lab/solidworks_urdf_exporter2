@@ -33,7 +33,20 @@ try {
       const reloadedPanel = await page.$('#exportbox');
       await reloadedPanel.screenshot({ path: screenshot });
     }
-    console.log('PASS ROS 2 destination and COLCON_IGNORE survive editor reload');
+    const exportAgain = async () => {
+      const [start] = await Promise.all([
+        page.waitForRequest(r => r.url().includes('/api/export/zip/start?')),
+        page.waitForResponse(r => r.url().endsWith('/api/export/zip/download') && r.ok()),
+        page.click('#expros2 button'),
+      ]);
+      return new URL(start.url()).searchParams;
+    };
+    await page.$eval('#exprospkgdir', input => { input.value = ''; });
+    assert.equal((await exportAgain()).get('ros_pkg_dir'), '');
+    const zipOnly = await exportAgain();
+    assert.equal(zipOnly.has('ros_pkg_dir'), false);
+    assert.equal(zipOnly.has('colcon_ignore'), false);
+    console.log('PASS ROS 2 destination and COLCON_IGNORE survive editor reload and ZIP-only resets');
   }
 } finally {
   await browser.close();

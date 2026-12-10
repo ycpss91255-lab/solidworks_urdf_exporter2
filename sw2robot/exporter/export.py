@@ -1085,7 +1085,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             package_revision = config.get("package_revision")
         saved = read_ros_package_destination(pkg_dir) if ros_version == 2 else ""
         working = Path(pkg_dir).resolve()
-        destination = ros_pkg_dir or (working / saved if saved else working.parent)
+        destination = (ros_pkg_dir or
+                       (working / saved if saved else Path(os.path.abspath(pkg_dir)).parent))
         desc_dir = write_ros_description_package(
             pkg_dir, stem, destination,
             ros_version=ros_version, pkg_name=ros_pkg_name,

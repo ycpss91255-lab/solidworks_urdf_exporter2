@@ -320,7 +320,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
   const packageInfo = packageState.currentInfo;
   const colconIgnore = !!expcolconignore?.checked;
   const layout = !mujoco && ros === 2
-    && (rosPkgDir || colconIgnore || packageInfo?.ros_pkg_dir)
+    && (rosPkgDir || (colconIgnore && !packageInfo?.colcon_ignore) || packageInfo?.ros_pkg_dir)
     ? '&ros_pkg_dir=' + encodeURIComponent(rosPkgDir)
       + (colconIgnore ? '&colcon_ignore=1' : '')
     : '';
