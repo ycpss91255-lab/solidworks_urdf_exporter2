@@ -618,7 +618,7 @@ def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, chi
     instance = _comp("finger-1", [0, 0, 0] if at_root else [1, 2, 3], assembly, sub=True)
     support = _comp("support-1", [0.2, 0.3, 0.4])
     if at_root:
-        parent_xml = _link("finger_1", ["finger-1@parent"], children=[
+        parent_xml = _link("finger_base", ["finger-1@parent"], children=[
             _link("support", ["support-1@parent"], root=False,
                   joint=("support_joint", "fixed", None, None)),
         ])
@@ -631,8 +631,8 @@ def test_fingertip_package_mount_up_axis(tmp_path, monkeypatch, parent_axis, chi
     shutil.copytree(example_dir / "meshes", parent_dir / "meshes")
     parent.save(parent_dir / "graph.json")
     parent_urdf = parent_dir / "urdf/parent.urdf"
-    write_urdf(_build(parent, up_axis=parent_axis, root_link_name=""), str(parent_urdf),
-               world_link=True)
+    model = _build(parent, up_axis=parent_axis, root_link_name="finger_1" if at_root else "")
+    write_urdf(model, str(parent_urdf), world_link=True)
     flat = urdf_link_world_poses(etree.parse(str(parent_urdf)).getroot())
     files = dict(build_ros_description(
         parent_dir, "parent", ros_version=2,
