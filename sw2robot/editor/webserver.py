@@ -56,6 +56,7 @@ from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.jointcfg_text import yaml_key_re as _yaml_key_re
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import graph_origin as _graph_origin
+from sw2robot.exporter.package_paths import link_mirror_sources
 from sw2robot.exporter.package_paths import resolve_package as _resolve_package
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1940,20 +1941,12 @@ def _link_mirror_sources(pkg_dir, urdf_rel):
     if not os.path.exists(path):
         return {}
     import xml.etree.ElementTree as ET
-    out = {}
     try:
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
         root = ET.parse(path, parser=parser).getroot()
     except Exception:
         return {}
-    for link in root.findall("link"):
-        for node in link:
-            if not callable(node.tag):          # comments have a callable tag
-                continue
-            m = re.search(r'mirrored_from="([^"]*)"', node.text or "")
-            if m and link.get("name"):
-                out[link.get("name")] = m.group(1)
-    return out
+    return link_mirror_sources(root)
 
 
 def _urdf_child_joint_types(pkg_dir, urdf_rel):

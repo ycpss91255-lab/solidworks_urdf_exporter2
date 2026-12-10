@@ -1,6 +1,24 @@
 import json
 import os
 import posixpath
+import re
+import xml.etree.ElementTree as ET
+
+
+def link_mirror_sources(root):
+    """Read generated link provenance from a URDF parsed with comments."""
+    sources = {}
+    for link in root.findall("link"):
+        name = link.get("name")
+        if not name:
+            continue
+        for node in link:
+            if node.tag is not ET.Comment:
+                continue
+            match = re.search(r'mirrored_from="([^"]*)"', node.text or "")
+            if match:
+                sources[name] = match.group(1)
+    return sources
 
 
 def graph_origin(pkg_dir):
