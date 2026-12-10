@@ -151,13 +151,16 @@ def test_stale_cad_motion_overrides(server, capsys, surface):
     config = yaml.safe_load(_joints_yaml(pkg))
     missing_instance = "removed-subassembly-1"
     missing_mate = '["","fingertip_back-1","fingertip_front-2",99]'
+    existing_mate = _get_json(base, "/api/cad_motion")["lock_rotation"][0]["key"]
     config["solving"] = {"": "flexible", missing_instance: "rigid"}
-    config["lock_rotation"] = {missing_mate: False}
+    config["lock_rotation"] = {missing_mate: False, existing_mate: False}
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
     if surface == "api":
         rows = _get_json(base, "/api/cad_motion")
         assert rows["top_level"]["source"] == "override"
+        assert any(row["key"] == existing_mate and row["source"] == "override"
+                   for row in rows["lock_rotation"])
         assert rows.get("stale_overrides") == {
             "solving": {missing_instance: "rigid"},
             "lock_rotation": {missing_mate: False},

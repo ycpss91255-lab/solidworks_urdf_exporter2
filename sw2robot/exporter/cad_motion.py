@@ -77,7 +77,7 @@ def apply_locks(level, instance, overrides):
 
 
 def inventory(graph, overrides):
-    """List settings from the extracted graph, even for collapsed instances."""
+    """List settings from the extracted graph and overrides with no CAD target."""
     result = {kind: [] for kind in KINDS}
     solving = overrides["solving"]
     result["top_level"] = {
@@ -109,4 +109,20 @@ def inventory(graph, overrides):
                 walk(graph.subassemblies[part], path, ancestors | {part})
 
     walk(graph, "", set())
+    known = {kind: {row["key"] for row in result[kind]} for kind in KINDS}
+    known["solving"].add(TOP_LEVEL)
+    result["stale_overrides"] = {
+        kind: {key: value for key, value in overrides[kind].items() if key not in known[kind]}
+        for kind in KINDS
+    }
     return result
+
+
+def warn_stale_overrides(graph, config):
+    overrides = read_overrides(config)
+    if not any(overrides.values()):
+        return
+    for kind, entries in inventory(graph, overrides)["stale_overrides"].items():
+        for key in sorted(entries):
+            print(f"      WARN: stale CAD motion override {kind} {key!r}; "
+                  "remove or retarget the entry in joints.yaml")
