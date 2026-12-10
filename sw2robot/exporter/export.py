@@ -1137,6 +1137,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             "robot_tag": ros_robot_name, "collision": collision,
             "coacd_quality": coacd_quality, "merge_fixed": merge_fixed,
             "combine_link_meshes": combine_link_meshes,
+            "description_only": description_only,
+            "allow_incomplete_meshes": allow_incomplete_meshes,
             "mesh_dir": ros_mesh_dir, "glb_up": glb_up,
             "ctx_fmt": (("visual", visual_format), ("collision", collision_format)),
             "package_revision": package_revision,
@@ -1145,9 +1147,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             from .ros2_package_state import write_tracked_package
 
             desc_dir = write_tracked_package(
-                pkg_dir, stem, options, cfg, variant_base=variant_base,
-                description_only=description_only,
-                allow_incomplete_meshes=allow_incomplete_meshes, **current)
+                pkg_dir, stem, options, cfg, variant_base=variant_base, **current)
         else:
             from .ros2_package_state import forget_overwritten_package
 
@@ -1156,8 +1156,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             desc_dir = write_ros_description_package(
                 pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
                 ros_version=ros_version, colors=cfg.get("colors"),
-                materials=cfg.get("materials"), description_only=description_only,
-                allow_incomplete_meshes=allow_incomplete_meshes, **options, **current)
+                materials=cfg.get("materials"), **options, **current)
             forget_overwritten_package(pkg_dir, stem, ros_pkg_name)
     elif refresh_ros2:
         from .ros2_package_state import regenerate_package
