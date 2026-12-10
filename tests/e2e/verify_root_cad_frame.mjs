@@ -84,6 +84,7 @@ try {
       'CAD 世界坐标系 PanelMount。URDF X = CAD +Y, Y = CAD -X, Z = CAD +Z');
     await page.select('#langbar', 'en');
     await save(() => page.select(picker, 'null'));
+    await page.waitForSelector('#r_r:not([disabled])');
     assert.equal((await panel()).locked, false);
 
     const [group, frame] = await page.$eval(picker, select => {

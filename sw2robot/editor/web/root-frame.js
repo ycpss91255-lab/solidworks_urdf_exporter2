@@ -24,6 +24,10 @@ let rootMapping;
 
 export function renderRootMapping() {
   const details = rootMapping?.mapping_details;
+  const title = document.getElementById('root-frame-title');
+  title.dataset.i18n = rootMapping?.editable === false
+    ? (rootMapping.rpy ? 'root.lockedPose' : 'root.rebuildPose') : 'ui.rootframe';
+  title.textContent = t(title.dataset.i18n);
   document.getElementById('root-frame-mapping').textContent = details
     ? t(`root.mapping.${details.rule}`, details) : rootMapping?.mapping ?? '';
 }

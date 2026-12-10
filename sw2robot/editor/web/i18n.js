@@ -890,6 +890,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'root.cadDefault': { en: 'Model origin', ja: 'モデル原点' },
     'root.cadAssemblyOrigin': { en: 'CAD assembly origin (world link)', ja: 'CAD アセンブリ原点（ワールドリンク）' },
     'root.cadAssembly': { en: 'Top-level assembly', ja: '最上位アセンブリ' },
+    'root.lockedPose': { en: 'Root pose in CAD assembly coordinates (read-only)', ja: 'CAD アセンブリ座標でのルート姿勢（読み取り専用）' },
+    'root.rebuildPose': { en: 'Rebuild the CAD package to display the locked root pose', ja: '固定ルートの姿勢を表示するには CAD パッケージを再ビルド' },
     'root.mapping.assemblyAxes': { en: ({ axes }) => `URDF ${axes} (assembly axes)`, ja: ({ axes }) => `URDF ${axes}（アセンブリ軸）` },
     'root.mapping.upZ': { en: ({ axes }) => `URDF ${axes} (Z-up)`, ja: ({ axes }) => `URDF ${axes}（Z 軸が上）` },
     'root.mapping.baseFrame': { en: ({ name, axes }) => `CAD base frame ${name}. URDF ${axes}`, ja: ({ name, axes }) => `CAD ベース座標系 ${name}。URDF ${axes}` },
