@@ -881,6 +881,13 @@ def test_continuous_limit_edit_omits_placeholder_only_limit(server):
     })
     assert status == 200 and result["applied"] == [TIP_LINK], result
     assert _joint(_served_urdf(base), REV_JOINT).find("limit") is None
+    status, result = _post(base, "/api/set_physics", {
+        "physics": [{"child": TIP_LINK, "effort": 42, "velocity": 7}],
+    })
+    assert status == 200 and result["applied"] == [TIP_LINK], result
+    assert _joint(_served_urdf(base), REV_JOINT).find("limit").attrib == {
+        "effort": "42", "velocity": "7",
+    }
 
 
 def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monkeypatch):

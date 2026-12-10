@@ -147,7 +147,7 @@ function _readPhysics(j) {
 
 // collapsible actuator/physics editor for a movable joint: effort/velocity go
 // into <limit>, the rest into optional <dynamics>/<safety_controller>/
-// <calibration> (blank clears). CAD placeholders are hints, not authored values.
+// <calibration> (blank clears). CAD placeholders appear as input hints.
 function physicsSectionHtml(j) {
   const p = _readPhysics(j);
   const defaults = packageState.currentInfo?.default_actuator_limits

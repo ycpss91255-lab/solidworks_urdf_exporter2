@@ -4253,16 +4253,26 @@ def _set_limit_in_urdf(pkg_dir, urdf_rel, child, lower, upper, continuous):
     still persists the value).  Returns True if applied."""
     import re
 
+    from sw2robot.exporter.export import read_export_diagnostics
     from sw2robot.exporter.urdf_writer import DEFAULT_ACTUATOR_LIMITS
 
     def edit(head, body):
         if continuous:
             head = re.sub(r'(\btype=")[^"]*(")', r'\1continuous\2', head)
-            # continuous carries no lower/upper -- drop them, keep effort/velocity
-            body = re.sub(
-                r'<limit\b[^>]*?>',
-                lambda mm: re.sub(r'\s*\b(?:lower|upper)="[^"]*"', '', mm.group(0)),
-                body)
+            joint = re.search(r'\bname="([^"]+)"', head).group(1)
+            diagnostics = read_export_diagnostics(Path(pkg_dir) / urdf_rel)
+            defaults = next((row["limits"] for row in
+                             diagnostics.get("default_actuator_limits", [])
+                             if row["joint"] == joint), {})
+            if defaults.keys() == DEFAULT_ACTUATOR_LIMITS.keys():
+                # A continuous joint with both fields unset has no limit element.
+                body = re.sub(r'[ \t]*<limit\b[^>]*?>(?:\s*</limit>)?[ \t]*\n?',
+                              '', body, count=1)
+            else:
+                body = re.sub(
+                    r'<limit\b[^>]*?>',
+                    lambda mm: re.sub(r'\s*\b(?:lower|upper)="[^"]*"', '', mm.group(0)),
+                    body)
             return head, body
         tm = re.search(r'\btype="([^"]*)"', head)
         if tm and tm.group(1) not in ("revolute", "prismatic"):
@@ -4329,6 +4339,12 @@ def _set_physics_in_urdf(pkg_dir, urdf_rel, child, phys):
                 seg = _set_attr_in_tag(
                     seg, field, _fmt_num(default if value is None else float(value)))
             body = body[:lm.start()] + seg + body[lm.end():]
+        elif re.search(r'\btype="continuous"', head) and any(
+                phys.get(field) is not None for field in DEFAULT_ACTUATOR_LIMITS):
+            attrs = " ".join(
+                f'{field}="{_fmt_num(default if phys.get(field) is None else float(phys[field]))}"'
+                for field, default in DEFAULT_ACTUATOR_LIMITS.items())
+            body = _append_into_body(body, f'{_body_indent(body)}<limit {attrs}/>\n')
         for tag, pairs in _PHYS_ELEMS:
             body = re.sub(rf'[ \t]*<{tag}\b[^>]*?>[ \t]*\n?', '', body)  # drop old
             attrs = [(a, _fmt_num(float(phys[k]))) for a, k in pairs
