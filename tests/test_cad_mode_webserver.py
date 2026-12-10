@@ -140,6 +140,38 @@ def _add_free_concentric_hinge(pkg, *, ros2=False):
           visual_format="obj", collision_format="glb", package_revision=True)
 
 
+@pytest.mark.parametrize("surface", ["api", "build"])
+def test_stale_cad_motion_overrides(server, capsys, surface):
+    import yaml
+
+    from sw2robot.exporter.export import build
+
+    base, pkg = server
+    path = pkg / "fingertip.joints.yaml"
+    config = yaml.safe_load(_joints_yaml(pkg))
+    missing_instance = "removed-subassembly-1"
+    missing_mate = '["","fingertip_back-1","fingertip_front-2",99]'
+    config["solving"] = {"": "flexible", missing_instance: "rigid"}
+    config["lock_rotation"] = {missing_mate: False}
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    if surface == "api":
+        rows = _get_json(base, "/api/cad_motion")
+        assert rows["top_level"]["source"] == "override"
+        assert rows.get("stale_overrides") == {
+            "solving": {missing_instance: "rigid"},
+            "lock_rotation": {missing_mate: False},
+        }
+    else:
+        build(str(pkg), config_path=str(path))
+        output = capsys.readouterr().out
+        warnings = [line for line in output.splitlines() if "stale CAD motion override" in line]
+        assert len(warnings) == 2
+        assert any("solving" in line and missing_instance in line for line in warnings)
+        assert any("lock_rotation" in line and missing_mate in line for line in warnings)
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == config
+
+
 @pytest.mark.parametrize("ros2", [False, True])
 def test_cad_motion_override_api(server, ros2):
     import yaml
