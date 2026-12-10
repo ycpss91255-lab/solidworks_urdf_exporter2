@@ -138,6 +138,35 @@ def test_description_only_blocks_reuse_when_source_placement_is_unknown(exported
     assert urdf.read_bytes() == before
 
 
+@pytest.mark.parametrize("collision", ["primitive", "box", "cylinder", "sphere"])
+@pytest.mark.parametrize("allow_incomplete", [False, True])
+def test_description_only_preflights_missing_primitive_source(
+        exported, collision, allow_incomplete):
+    from sw2robot.exporter.ros_export import MeshPreflightError
+
+    source, dest = exported
+    write_ros_description_package(str(source), "fingertip", dest.parent, collision=collision)
+    source_meshes = list((source / "meshes").glob("fingertip_back_1.*"))
+    assert source_meshes
+    for mesh in source_meshes:
+        mesh.unlink()
+    missing = dest / "meshes" / "fingertip_front_2.dae"
+    missing.unlink()
+    urdf = next((dest / "urdf").glob("*.urdf"))
+    before = urdf.read_bytes()
+
+    with pytest.raises(MeshPreflightError) as error:
+        write_ros_description_package(
+            str(source), "fingertip", dest.parent, collision=collision,
+            description_only=True, allow_incomplete_meshes=allow_incomplete)
+
+    assert not error.value.can_continue
+    assert {"filename": f"meshes/{missing.name}", "reason": "missing"} in error.value.issues
+    assert any(issue["reason"] == "missing source" and "fingertip_back_1" in issue["filename"]
+               for issue in error.value.issues)
+    assert urdf.read_bytes() == before
+
+
 def test_description_only_reuses_recorded_coacd_layout(exported, monkeypatch):
     from sw2robot.exporter import ros_export
 
