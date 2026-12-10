@@ -29,6 +29,7 @@ try {
   }, joint);
   const damping = '.jp-phys[data-key="damping"]';
   await page.waitForSelector(damping, { visible: true });
+  if (process.argv[3]) await page.screenshot({ path: process.argv[3] });
   await page.type(damping, '0.5');
   const saved = page.waitForResponse(response =>
     response.url().endsWith('/api/set_physics') && response.request().method() === 'POST');

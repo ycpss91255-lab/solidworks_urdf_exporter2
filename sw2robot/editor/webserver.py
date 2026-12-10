@@ -4253,6 +4253,8 @@ def _set_limit_in_urdf(pkg_dir, urdf_rel, child, lower, upper, continuous):
     still persists the value).  Returns True if applied."""
     import re
 
+    from sw2robot.exporter.urdf_writer import DEFAULT_ACTUATOR_LIMITS
+
     def edit(head, body):
         if continuous:
             head = re.sub(r'(\btype=")[^"]*(")', r'\1continuous\2', head)
@@ -4278,7 +4280,9 @@ def _set_limit_in_urdf(pkg_dir, urdf_rel, child, lower, upper, continuous):
                       f'effort="10" velocity="3.14"/>\n')
         return head, body
 
-    return _edit_joint_block(pkg_dir, urdf_rel, child, edit)
+    actuator_updates = dict.fromkeys(DEFAULT_ACTUATOR_LIMITS) if continuous else None
+    return _edit_joint_block(pkg_dir, urdf_rel, child, edit,
+                             actuator_updates=actuator_updates)
 
 
 # Optional joint physics: (urdf element, ((urdf attr, payload key), ...)) in
@@ -7135,7 +7139,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                       f"{len(missed)} not matched")
                 if applied or changed_yaml:
                     self._refresh_live_ros2_package()
-                return self._send_json({"applied": applied, "missed": missed})
+                return self._send_json({
+                    "applied": applied, "missed": missed,
+                    "default_actuator_limits": self._diagnostics()["default_actuator_limits"],
+                })
             if parsed.path == "/api/set_axis":
                 # reverse one or more joints' + direction directly in the served
                 # URDF (axis negated, limits swapped, mimic negated; frame kept).
