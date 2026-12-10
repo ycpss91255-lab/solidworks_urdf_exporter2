@@ -1134,6 +1134,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
                     ja: a => `${a.what} パッケージを書き出し中 …` },
     'export.start': { en: a => `exporting ${a.what} package (converting meshes) …`,
                       ja: a => `${a.what} パッケージを書き出し中（メッシュ変換）…` },
+    'ui.expcapturelog': { en: 'Capture export log', ja: 'エクスポートログを記録' },
+    'ui.expdownloadlog': { en: 'Download export log', ja: 'エクスポートログをダウンロード' },
     'export.done': { en: a => `exported ${a.file}`, ja: a => `${a.file} を書き出しました` },
     'export.fail': { en: a => `export failed: ${a.e}`, ja: a => `書き出しに失敗: ${a.e}` },
     'export.cancelling': { en: 'cancelling export …', ja: '書き出しを中止中 …' },

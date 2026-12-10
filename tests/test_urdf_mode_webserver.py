@@ -1206,7 +1206,8 @@ def test_coacd_cancel_stops_at_link_boundary(server, monkeypatch):
     assert 0 < s.get("done") < total         # stopped early, after some progress
 
 
-def test_async_export_progress_and_download(server, monkeypatch):
+@pytest.mark.parametrize("capture_log", [False, True])
+def test_async_export_progress_and_download(server, monkeypatch, capture_log):
     """The async export (issue #21): /start runs a background build reporting
     into /api/progress, /download returns the finished zip once, and its file
     list matches the synchronous /api/export/zip endpoint."""
@@ -1217,7 +1218,7 @@ def test_async_export_progress_and_download(server, monkeypatch):
 
     from sw2robot.editor.webserver import _Handler
 
-    r = _get_json(server, "/api/export/zip/start?ros=1&meshes=stl&colfmt=stl")
+    r = _get_json(server, f"/api/export/zip/start?ros=1&meshes=stl&colfmt=stl&log={int(capture_log)}")
     assert r.get("started") is True
 
     st = {}
@@ -1260,6 +1261,18 @@ def test_async_export_progress_and_download(server, monkeypatch):
     assert code == 200
     assert data[:2] == b"PK"                      # a real zip
     async_names = set(zipfile.ZipFile(io.BytesIO(data)).namelist())
+    assert not any(name.endswith(".log") for name in async_names)
+    log_url = st["result"].get("log_download")
+    if capture_log:
+        with urllib.request.urlopen(server + log_url) as resp:
+            assert resp.headers["Cache-Control"] == "no-store"
+            assert resp.headers["Content-Disposition"] == 'attachment; filename="export.log"'
+            transcript = resp.read().decode()
+        assert "package + zip" in transcript
+        assert f"Export complete: {st['result']['fname']}" in transcript
+        assert _get_status(server, log_url)[0] == 404
+    else:
+        assert log_url is None
 
     # Single-shot even when the first handler is still sending the archive.
     assert code2 == 404
@@ -1270,6 +1283,29 @@ def test_async_export_progress_and_download(server, monkeypatch):
         sync = resp.read()
     sync_names = set(zipfile.ZipFile(io.BytesIO(sync)).namelist())
     assert async_names == sync_names
+
+
+def test_failed_export_offers_a_log_without_a_zip(server, monkeypatch):
+    import time
+
+    from sw2robot.editor import webserver
+
+    def fail(*args, **kwargs):
+        raise ValueError("example export failed")
+
+    monkeypatch.setattr(webserver, "_export_target", fail)
+    assert _get_json(server, "/api/export/zip/start?log=1")["started"]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        status = _get_json(server, "/api/progress")
+        if status["done"]:
+            break
+        time.sleep(0.05)
+    assert status["error"] == "example export failed"
+    assert _get_status(server, "/api/export/zip/download")[0] == 404
+    code, transcript = _get_status(server, status["result"]["log_download"])
+    assert code == 200
+    assert b"example export failed" in transcript
 
 
 def test_export_start_rejects_second_job(server):
