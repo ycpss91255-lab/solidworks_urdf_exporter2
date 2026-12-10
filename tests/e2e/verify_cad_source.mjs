@@ -72,7 +72,10 @@ save_manifest(work, make_manifest(
     normal: 'CAD source: changed',
   });
   await page.waitForFunction(() => document.getElementById('viewer')?.robot);
-  if (screenshot) await page.screenshot({ path: screenshot });
+  if (screenshot) {
+    await page.evaluate(() => window.setLang('zh-TW'));
+    await page.screenshot({ path: screenshot });
+  }
   console.log('PASS  CAD change stays visible across language switches and return to the normal robot');
 } finally {
   await browser.close();

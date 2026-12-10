@@ -1,7 +1,16 @@
+import { packageState } from './state.js';
+
 let request = 0;
+let currentReport = null;
 
 export function showCadSource(report) {
   request++;
+  currentReport = report;
+  translateCadSource();
+}
+
+export function translateCadSource() {
+  const report = currentReport;
   const panel = document.getElementById('cad-source-status');
   const mounts = Object.entries(report?.mounts ?? {});
   panel.hidden = !report || (report.status === 'no_manifest' && mounts.length === 0);
@@ -37,7 +46,10 @@ export async function refreshCadSource() {
     const response = await fetch('/api/cad_source?last=1');
     if (!response.ok) return;
     const report = await response.json();
-    if (id === request) showCadSource(report);
+    if (id === request) {
+      if (packageState.currentInfo) packageState.currentInfo.cad_source = report;
+      showCadSource(report);
+    }
   } catch {
     // A status refresh should leave the current display usable.
   }
