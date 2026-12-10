@@ -29,6 +29,7 @@ from skrobot.coordinates.math import (
     rpy2homogeneous,
 )
 
+from .cad_motion import TOP_LEVEL, apply_locks, locks_by_instance, read_overrides
 from .geometry import matrix_to_xyz_rpy, transform_to_matrix
 from .inertia import (
     InertialOverrideError,
@@ -5115,7 +5116,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
 
 def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
                root_z_offset=0.0, root_xyz=None, closures_out=None,
-               anchor_frames=None, anchors_out=None, up_axis="y"):
+               anchor_frames=None, anchors_out=None, up_axis="y", rigid=False):
     anchor_frames = anchor_frames or {}
     base_anchor = anchor_frames.get(base.name)
     if base_anchor is None:
@@ -5125,10 +5126,15 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
                                                   directed)
     else:
         parent_of, edge_info = _auto_parent_map(comps, adjacency, base)
-        _auto_mimic(comps, adjacency, parent_of, edge_info)
-        _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base)
+        if not rigid:
+            _auto_mimic(comps, adjacency, parent_of, edge_info)
+            _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base)
+    if rigid:
+        # Keep the tree's links and authored topology, welded at the saved poses.
+        for info in edge_info.values():
+            info.update(type="fixed", mimic=None, note="top-level assembly solved as rigid")
     # The relay receives its closure geometry in the exported root frame.
-    if closures_out is not None:
+    if closures_out is not None and not rigid:
         saved = base.world
         try:
             base.world = base_anchor
@@ -6607,8 +6613,6 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     ``base_held_out`` collects limit mates whose excluded side no mate holds
     (see :func:`_attach_limit_joints`). ``motion_config`` can override CAD
     solving modes and concentric lock rotation for individual occurrences."""
-    from .cad_motion import apply_locks, locks_by_instance, read_overrides
-
     overrides = read_overrides(motion_config or {})
     solving = overrides["solving"]
     locks = locks_by_instance(overrides["lock_rotation"])
@@ -6655,7 +6659,8 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             continue
         adjacency[frozenset((e.a, e.b))] = _edge_rec(e)
     ground = {g for g in graph.ground if g in names}
-    _snap_unsolved_mates(comps, adjacency)
+    if solving.get(TOP_LEVEL) != "rigid":
+        _snap_unsolved_mates(comps, adjacency)
     limit_specs = []
     comps, adjacency, ground = _expand_subassemblies(
         graph, comps, adjacency, ground, expand=expand, no_expand=no_expand,
@@ -7197,8 +7202,6 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     force_no_expand = {s.lower() for s in (force_no_expand or [])}
     force_expand = {s.lower() for s in (force_expand or [])}
     movable = {}
-    from .cad_motion import apply_locks
-
     deep_solving = {**graph.deep_solving, **(solving or {})}
     instance_subgraphs = {}
     if locks:
@@ -7826,7 +7829,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                         root_rpy=root_rpy, root_z_offset=root_z_offset,
                         root_xyz=root_xyz, closures_out=closures_out,
                         anchor_frames=anchor_frames, anchors_out=anchors,
-                        up_axis=up_axis)
+                        up_axis=up_axis,
+                        rigid=(config or {}).get("solving", {}).get(TOP_LEVEL) == "rigid")
 
     mapping = _root_axis_mapping(anchors[base.name])
     if authored_name is not None:
