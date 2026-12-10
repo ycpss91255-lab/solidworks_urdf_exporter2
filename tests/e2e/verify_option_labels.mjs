@@ -8,13 +8,13 @@ const browser = await puppeteer.launch({
   args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
   defaultViewport: { width: 1650, height: 1050 },
 });
-const types = ['fixed', 'revolute', 'continuous', 'prismatic'];
+const types = ['fixed', 'revolute', 'continuous', 'prismatic', 'planar', 'floating'];
 const modes = ['auto', 'expand', 'no_expand'];
 const translations = {
   en: [types, modes],
-  ja: [['固定', '回転', '連続回転', '直動'], ['自動', '展開', '展開しない']],
-  'zh-TW': [['固定', '旋轉', '連續旋轉', '滑動'], ['自動', '展開', '不展開']],
-  'zh-CN': [['固定', '旋转', '连续旋转', '滑动'], ['自动', '展开', '不展开']],
+  ja: [['固定', '回転', '連続回転', '直動', '??', '??'], ['自動', '展開', '展開しない']],
+  'zh-TW': [['固定', '旋轉', '連續旋轉', '滑動', '??', '??'], ['自動', '展開', '不展開']],
+  'zh-CN': [['固定', '旋转', '连续旋转', '滑动', '??', '??'], ['自动', '展开', '不展开']],
 };
 
 try {
