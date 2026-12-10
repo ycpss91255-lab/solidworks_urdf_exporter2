@@ -1174,7 +1174,6 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         # (RViz/Gazebo-ready).  ros_version 2 also bundles launch/ + rviz/.
         from .ros_export import (
             read_ros_package_destination,
-            save_ros_package_destination,
             write_ros_description_package,
         )
         # per-link colour overrides (joints.yaml `colors:`) repaint <visual>
@@ -1200,9 +1199,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
 
             desc_dir = write_tracked_package(
                 pkg_dir, stem, options, cfg, variant_base=variant_base,
-                destination=destination, colcon_ignore=colcon_ignore, **current)
-            if ros_pkg_dir:
-                save_ros_package_destination(pkg_dir, Path(destination).resolve())
+                destination=destination, colcon_ignore=colcon_ignore,
+                remember_destination=bool(ros_pkg_dir), **current)
         else:
             from .ros2_package_state import forget_overwritten_package
 

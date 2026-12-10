@@ -108,7 +108,8 @@ def package_status(pkg_dir, stem):
             return {"enabled": False, "up_to_date": False}
         destination = _tracked_destination(pkg_dir, state)
         current = (
-            state["source"] == _source_fingerprint(pkg_dir, stem, state["config_stem"])
+            destination == _destination(pkg_dir)
+            and state["source"] == _source_fingerprint(pkg_dir, stem, state["config_stem"])
             and bool(state["paths"])
             and state["generated"] == _generated_fingerprint(destination, state["paths"])
         )
@@ -152,13 +153,16 @@ def remember_written_package(pkg_dir, stem, destination, options, paths, source)
 
 
 def write_tracked_package(pkg_dir, stem, options, config, *, variant_base=None,
-                          destination=None, colcon_ignore=False, **current):
+                          destination=None, colcon_ignore=False, remember_destination=False,
+                          **current):
     state_path = _state_path(pkg_dir, stem)
     config_stem = variant_base or stem
     destination = Path(destination).resolve() if destination is not None else _destination(pkg_dir)
     validate_ros_package_layout(
         pkg_dir, destination, ros_pkg_name(stem, options["pkg_name"]),
         colcon_ignore=colcon_ignore)
+    if remember_destination:
+        save_ros_package_destination(pkg_dir, destination)
     state = {"options": options, "config_stem": config_stem,
              "destination": _relative_destination(pkg_dir, destination)}
     if variant_base:
@@ -199,12 +203,7 @@ def regenerate_package(pkg_dir, stem, *, config=None, **current):
         config_path = Path(pkg_dir, f"{config_stem}.joints.yaml")
         config = (_load_export_config(config_path) if config_path.is_file()
                   else state.get("variant_config", {}))
-    destination = _tracked_destination(pkg_dir, state)
-    result = write_tracked_package(
+    return write_tracked_package(
         pkg_dir, stem, state["options"], config or {},
         variant_base=config_stem if variant else None,
-        destination=destination,
         **(current or state.get("variant_data", {})))
-    if "paths" not in state and destination != _destination(pkg_dir):
-        save_ros_package_destination(pkg_dir, destination)
-    return result
