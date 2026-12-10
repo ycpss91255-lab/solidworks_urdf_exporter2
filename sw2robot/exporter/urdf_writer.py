@@ -569,6 +569,13 @@ def emitted_link_names(model, link_overrides=None):
     return out
 
 
+def emitted_joint_names(model, joint_overrides=None):
+    """Map model joint keys to the names the URDF writer emits."""
+    _, joints = _name_maps(model, list(getattr(model, "ports", [])), {},
+                           joint_overrides or {})
+    return {key[1]: name for key, name in joints.items() if key[0] == "joint"}
+
+
 def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshes):
     """Copy renamed meshes beside their sources, leaving graph paths intact."""
     from .mesh import _manifest_load

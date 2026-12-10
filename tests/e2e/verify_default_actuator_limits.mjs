@@ -11,10 +11,39 @@ try {
   const page = await browser.newPage();
   await page.goto(base + '?lang=en', { waitUntil: 'domcontentloaded' });
   const panel = '#default-actuator-diagnostics';
+  const joint = 'fingertip_front_2__fingertip_back_1';
   await page.waitForSelector(panel, { visible: true });
   assert.equal(await page.$eval(panel + ' li', row => row.textContent),
-    'fingertip_front_2__fingertip_back_1: effort=10, velocity=3.14');
+    joint + ': effort=10, velocity=3.14');
   console.log('PASS  editor shows the joint and both placeholder values');
+
+  async function edit(route, payload) {
+    const status = await page.evaluate(async (path, body) => {
+      const response = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return response.status;
+    }, route, payload);
+    assert.equal(status, 200);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+  }
+
+  await edit('/api/rename', { kind: 'joint', old: joint, new: 'tip_hinge' });
+  await page.waitForSelector(panel, { visible: true });
+  assert.equal(await page.$eval(panel + ' li', row => row.textContent),
+    'tip_hinge: effort=10, velocity=3.14');
+  console.log('PASS  editor shows the new joint name');
+
+  await edit('/api/set_physics', {
+    physics: [{ child: 'fingertip_back_1', effort: 42, velocity: 7 }],
+  });
+  await page.waitForFunction(selector =>
+    !!document.querySelector('urdf-manipulator')?.robot
+    && document.querySelector(selector).hidden
+    && !document.querySelector(selector + ' li'), {}, panel);
+  console.log('PASS  editor clears the warning after explicit limits are saved');
 } finally {
   await browser.close();
 }

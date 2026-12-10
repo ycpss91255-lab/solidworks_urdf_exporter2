@@ -4049,6 +4049,7 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     / ``link="..."`` attributes (quote-delimited) so it never hits a substring."""
     import re
 
+    from sw2robot.exporter.export import update_actuator_diagnostics
     from sw2robot.exporter.ros_export import _atomic_write
     from sw2robot.exporter.urdf_writer import root_axis_path
 
@@ -4070,12 +4071,14 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
         metadata_path = root_axis_path(path)
         metadata = _renamed_urdf_metadata(metadata_path, old, new) if kind == "link" else None
         _atomic_write(path, txt.encode("utf-8"))
-        if metadata is not None:
-            try:
+        try:
+            if metadata is not None:
                 _atomic_write(metadata_path, metadata)
-            except OSError:
-                _atomic_write(path, original)
-                raise
+            if kind == "joint":
+                update_actuator_diagnostics(path, old, new_name=new)
+        except OSError:
+            _atomic_write(path, original)
+            raise
     return n
 
 
@@ -4185,7 +4188,7 @@ def _set_attr_in_tag(seg, attr, val):
     return re.sub(r'\s*/?>\s*$', f' {attr}="{val}"/>', seg, count=1)
 
 
-def _edit_joint_block(pkg_dir, urdf_rel, child, edit):
+def _edit_joint_block(pkg_dir, urdf_rel, child, edit, *, actuator_updates=None):
     """Find the ``<joint>`` whose child link is ``child`` in the served URDF and
     rewrite its (head, body) via ``edit(head, body) -> (head, body)`` IN PLACE --
     the same instant, build-skipping pattern as :func:`_flip_axis_in_urdf` /
@@ -4212,8 +4215,21 @@ def _edit_joint_block(pkg_dir, urdf_rel, child, edit):
     head, body = edit(m.group(1), m.group(2))
     if head is None:
         return False                     # edit declined (e.g. wrong joint type)
-    with open_lf(path) as f:
-        f.write(txt[:m.start()] + head + body + m.group(3) + txt[m.end():])
+    updated = txt[:m.start()] + head + body + m.group(3) + txt[m.end():]
+    if actuator_updates:
+        from sw2robot.exporter.export import update_actuator_diagnostics
+        from sw2robot.exporter.ros_export import _atomic_write
+
+        original = Path(path).read_bytes()
+        _atomic_write(path, updated.encode("utf-8"))
+        try:
+            update_actuator_diagnostics(path, jname, limits=actuator_updates)
+        except OSError:
+            _atomic_write(path, original)
+            raise
+    else:
+        with open_lf(path) as f:
+            f.write(updated)
     return True
 
 
@@ -4289,15 +4305,25 @@ def _set_physics_in_urdf(pkg_dir, urdf_rel, child, phys):
     joints.yaml still persists the values.  Returns True if the joint was found."""
     import re
 
+    from sw2robot.exporter.urdf_writer import DEFAULT_ACTUATOR_LIMITS
+
+    actuator_updates = {}
+
     def edit(head, body):
-        eff, vel = phys.get("effort"), phys.get("velocity")
         lm = re.search(r'<limit\b[^>]*?>', body)
-        if lm is not None and (eff is not None or vel is not None):
+        if lm is not None:
+            bounded = re.search(r'\btype="(?:revolute|prismatic)"', head) is not None
             seg = lm.group(0)
-            if eff is not None:
-                seg = _set_attr_in_tag(seg, "effort", _fmt_num(float(eff)))
-            if vel is not None:
-                seg = _set_attr_in_tag(seg, "velocity", _fmt_num(float(vel)))
+            for field, default in DEFAULT_ACTUATOR_LIMITS.items():
+                if field not in phys:
+                    continue
+                value = phys[field]
+                if value is None and not bounded:
+                    continue
+                if bounded:
+                    actuator_updates[field] = default if value is None else None
+                seg = _set_attr_in_tag(
+                    seg, field, _fmt_num(default if value is None else float(value)))
             body = body[:lm.start()] + seg + body[lm.end():]
         for tag, pairs in _PHYS_ELEMS:
             body = re.sub(rf'[ \t]*<{tag}\b[^>]*?>[ \t]*\n?', '', body)  # drop old
@@ -4309,7 +4335,8 @@ def _set_physics_in_urdf(pkg_dir, urdf_rel, child, phys):
                 body = _append_into_body(body, f'{pad}<{tag} {rendered}/>\n')
         return head, body
 
-    return _edit_joint_block(pkg_dir, urdf_rel, child, edit)
+    return _edit_joint_block(pkg_dir, urdf_rel, child, edit,
+                             actuator_updates=actuator_updates)
 
 
 def _phys_yaml_lines(phys, indent):

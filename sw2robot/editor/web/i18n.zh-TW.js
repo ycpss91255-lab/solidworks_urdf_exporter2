@@ -84,7 +84,7 @@
   'status.rebuilding': '⏳ 正在重建 URDF …',
   'status.loadingUrdf': '正在載入 URDF …',
   'diagnostics.hiddenExport': '匯出時略過的隱藏元件',
-  'diagnostics.defaultActuator': '上次建置使用的致動器限制預設值',
+  'diagnostics.defaultActuator': '致動器限制預設值',
   'status.summary': a => `${a.links} 個連桿 · ${a.joints} 個可動關節 · 網格 ${a.done}/${a.want}${a.tail}`,
   'status.summaryFail': a => `（${a.n} 個失敗）`,
   'status.summaryOk': ' ✓',

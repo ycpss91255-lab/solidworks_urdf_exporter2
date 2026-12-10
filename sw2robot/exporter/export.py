@@ -863,6 +863,32 @@ def read_hidden_export_diagnostics(urdf_path):
     return read_export_diagnostics(urdf_path).get("dropped_hidden_components", [])
 
 
+def update_actuator_diagnostics(urdf_path, joint, *, limits=None, new_name=None):
+    """Update a joint's recorded placeholders after an in-place URDF edit."""
+    from .ros_export import _atomic_write
+
+    data = read_export_diagnostics(urdf_path)
+    rows = data.get("default_actuator_limits", [])
+    previous = next((row for row in rows if row["joint"] == joint), None)
+    values = dict(previous["limits"]) if previous else {}
+    for field, value in (limits or {}).items():
+        if value is None:
+            values.pop(field, None)
+        else:
+            values[field] = value
+    current = {"joint": new_name or joint, "limits": values} if values else None
+    if current == previous:
+        return
+    if previous is None:
+        rows.append(current)
+    elif current is None:
+        rows.remove(previous)
+    else:
+        rows[rows.index(previous)] = current
+    data["default_actuator_limits"] = rows
+    _atomic_write(_export_diagnostics_path(urdf_path), json.dumps(data).encode("utf-8"))
+
+
 def _write_urdf_with_pose_check(model, urdf_path, *, record_actuator_defaults=True,
                                **urdf_kwargs):
     from .validate import warn_link_pose_mismatches
