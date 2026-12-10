@@ -39,6 +39,11 @@ from .state import (
     GraphState,
     package_path,
 )
+from .urdf_writer import (
+    default_actuator_limits,
+    emitted_joint_names,
+    format_default_actuator_limits,
+)
 
 Severity = Literal["error", "warning", "info"]
 
@@ -223,19 +228,29 @@ def check_graph(graph, pkg_dir=None):
             + _check_components(graph, pkg_dir, constrained))
 
 
-def check_model(model):
+def check_model(model, joint_overrides=None):
     """Findings about the robot the build produced.
 
     Parameters
     ----------
     model : RobotModel
+    joint_overrides : dict | None
+        Joint display-name overrides used by URDF export.
 
     Returns
     -------
     list[Finding]
     """
     out = []
+    names = emitted_joint_names(model, joint_overrides)
     for j in model.joints:
+        limits = default_actuator_limits(j)
+        if limits:
+            name = names[j.name]
+            out.append(Finding(
+                "joint-default-actuator-limits", "warning",
+                f"{name}: using placeholder actuator limits "
+                f"({format_default_actuator_limits(limits)})", [name], limits))
         if j.jtype in MULTI_DOF_URDF_JOINT_TYPES:
             axis = np.asarray(j.axis, dtype=float)
             if j.jtype == "planar" and (
@@ -506,7 +521,7 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
         findings.append(Finding("build-failed", "error",
                                 f"{type(e).__name__}: {e}", [graph_path]))
     if model is not None:
-        findings += check_model(model)
+        findings += check_model(model, (config or {}).get("joint_names"))
     return _report(graph_path, graph, findings, model, extra_counts)
 
 

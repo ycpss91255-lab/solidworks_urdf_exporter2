@@ -146,6 +146,33 @@ class _ConfigurationFolder:
         return self._children
 
 
+@pytest.mark.parametrize(("versions", "expected_version"), [
+    (("",), ""),
+    ((" (v1.3)",), " (v1.3)"),
+    ((" (v1.4)",), " (v1.4)"),
+    (("", " (v1.3)", " (v1.4)"), " (v1.4)"),
+])
+def test_official_attribute_inside_configuration_folder(versions, expected_version):
+    folder_name = "URDF Export Configuration"
+    payloads = {"": "<SerialNode/>", " (v1.3)": V13, " (v1.4)": V14}
+    children = [
+        _Feature(folder_name + version, "Attribute", _Attribute(
+            folder_name + version, {"data": payloads[version]}))
+        for version in versions
+    ]
+    folder = _Feature(folder_name, "FtrFolder", _ConfigurationFolder(children))
+    doc = _Document([folder, *children])
+    doc.ConfigurationManager = SimpleNamespace(
+        ActiveConfiguration=SimpleNamespace(Name="Default"))
+    expected = folder_name + expected_version, payloads[expected_version]
+
+    assert extract_sw2urdf_attribute(doc) == expected
+    assert extract_reference_geometry(doc)[2:] == expected
+    annotations = {}
+    model.extract_part_reference_geometry(doc, sw2urdf_out=annotations, part_path="part.sldprt")
+    assert annotations == {"part.sldprt": expected[1]}
+
+
 @pytest.mark.parametrize(("active", "shared", "expected"), [
     ("Default", True, ("URDF Export Configuration (v1.3)", V13)),
     ("Folded", True, ("URDF Export Configuration (v1.4)", V14)),

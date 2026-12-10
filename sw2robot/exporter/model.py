@@ -5298,8 +5298,13 @@ _SW2URDF_ATTRIBUTE_NAMES = (
 )
 
 
-def _find_sw2urdf_attribute(doc, features):
-    """Prefer the active configuration's folder entry, then shared attributes."""
+def _active_configuration_name(doc):
+    manager = safe_prop(doc, "ConfigurationManager")
+    return safe_prop(safe_prop(manager, "ActiveConfiguration"), "Name")
+
+
+def _find_sw2urdf_attribute(doc, features, *, configuration=None):
+    """Prefer the requested configuration's folder entry, then shared attributes."""
     scoped_features = []
     attribute_features = []
     for fi in features:
@@ -5313,14 +5318,16 @@ def _find_sw2urdf_attribute(doc, features):
                 if safe_call(child, "GetTypeName2") == "Attribute":
                     scoped_features.append(child)
 
-    scoped_names = set()
+    scoped_ids = set()
     if scoped_features:
-        manager = safe_prop(doc, "ConfigurationManager")
-        active = safe_prop(safe_prop(manager, "ActiveConfiguration"), "Name")
+        if not configuration:
+            configuration = _active_configuration_name(doc)
         for fi in scoped_features:
-            scoped_names.add(safe_prop(fi, "Name"))
+            feature_id = safe_call(fi, "GetID")
+            if feature_id is not None:
+                scoped_ids.add(feature_id)
             attribute = as_iface(safe_call(fi, "GetSpecificFeature2"), "IAttribute")
-            if active and safe_call(attribute, "GetName") == active:
+            if configuration and safe_call(attribute, "GetName") == configuration:
                 marker, payload = _find_sw2urdf_attribute_by_parameters([attribute])
                 if payload:
                     return marker, payload
@@ -5333,9 +5340,10 @@ def _find_sw2urdf_attribute(doc, features):
         name = str(safe_call(attribute, "GetName") or "")
         if name in _SW2URDF_ATTRIBUTE_NAMES:
             found.setdefault(name, attribute)
-        elif not scoped_names or safe_prop(fi, "Name") not in scoped_names:
-            # GetFeatures(False) also returns folder members. An inactive
-            # configuration must never win the legacy parameter fallback.
+        elif not scoped_features or (
+                safe_call(fi, "GetID") not in scoped_ids and fi not in scoped_features):
+            # Only shared attributes are eligible for the parameter fallback.
+            # The flat scan can return separate wrappers for folder members.
             unnamed.append(attribute)
     for name in _SW2URDF_ATTRIBUTE_NAMES:
         if name in found:
@@ -5377,14 +5385,15 @@ def _find_sw2urdf_attribute_by_parameters(attributes):
     return marker, payload
 
 
-def extract_sw2urdf_attribute(doc):
+def extract_sw2urdf_attribute(doc, *, configuration=None):
     """Return ``(marker, payload_xml)`` for the SW2URDF attribute feature.
 
     ``(None, None)`` when the document carries no ``URDF Export
     Configuration`` attribute.  Kept separate from the frame readers so the
     frame-refresh path can update the marker without going through them.
+    Supply the referenced configuration when reading a sub-assembly instance.
     """
-    return _find_sw2urdf_attribute(doc, _document_features(doc))
+    return _find_sw2urdf_attribute(doc, _document_features(doc), configuration=configuration)
 
 
 def resolve_sw2urdf_pids(doc, payload_xml):
@@ -6052,12 +6061,20 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         # saved-active state then extracts the wrong internals.  Switch first.
         if cfg:
             try:
-                as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
+                switched = True
+                model_doc = as_iface(md, "IModelDoc2")
+                if _active_configuration_name(model_doc) != cfg:
+                    switched = model_doc.ShowConfiguration2(cfg)
                 out_cfg[path] = cfg
             except Exception as e:
                 print(f"      WARN: could not switch "
                       f"{os.path.basename(path)} to configuration "
                       f"{cfg!r}: {e!r}")
+            else:
+                if switched is False:
+                    print(f"      WARN: could not switch "
+                          f"{os.path.basename(path)} to configuration {cfg!r}; "
+                          "geometry and persistent ID resolution may use the active configuration")
         _record_cad_source(cad_sources, md, cfg)
         subcomps = extract_components(
             md, progress=progress,
@@ -6073,7 +6090,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         if reference_axes_out is not None:
             reference_axes_out[path] = extract_reference_axes(md)
         if sw2urdf_out is not None:
-            marker, xml = extract_sw2urdf_attribute(md)
+            marker, xml = extract_sw2urdf_attribute(md, configuration=cfg)
             if xml:
                 sw2urdf_out[path] = {
                     "marker": marker, "config_xml": xml,

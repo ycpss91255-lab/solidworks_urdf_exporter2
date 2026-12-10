@@ -66,7 +66,12 @@ from .swcom import (
     safe_prop,
     solidworks_job_lock,
 )
-from .urdf_writer import write_ros_package, write_urdf
+from .urdf_writer import (
+    default_actuator_limits,
+    format_default_actuator_limits,
+    write_ros_package,
+    write_urdf,
+)
 
 GRAPH_FILE = "graph.json"
 ROOT_FRAME_FILE = "root_frame.json"
@@ -645,6 +650,15 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 doc, graph.sw2urdf_config_xml)
             if graph.subassemblies:
                 live = _live_subassembly_docs(doc)
+                # Subgraphs share one structure per file, from the first
+                # instance encountered during breadth-first extraction.
+                configurations = {}
+                component_groups = [graph.components]
+                component_groups.extend(sub.components for sub in graph.subassemblies.values())
+                for components in component_groups:
+                    for component in components:
+                        if component.is_subassembly and component.part_path:
+                            configurations.setdefault(component.part_path, component.configuration)
                 for path, sub in graph.subassemblies.items():
                     md = live.get(_file_key(path))
                     if md is None:
@@ -655,7 +669,8 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                     sub.coordinate_systems = extract_coordinate_systems(
                         md, owners=True)
                     sub.reference_axes = extract_reference_axes(md)
-                    _, sub.sw2urdf_config_xml = extract_sw2urdf_attribute(md)
+                    _, sub.sw2urdf_config_xml = extract_sw2urdf_attribute(
+                        md, configuration=configurations.get(path))
                     sub.sw2urdf_pid_names = resolve_sw2urdf_pids(
                         md, sub.sw2urdf_config_xml)
             # frames drawn inside PART files: re-read from the loaded part
@@ -840,28 +855,71 @@ def hidden_export_diagnostics(model):
     return rows
 
 
-def _hidden_export_diagnostics_path(urdf_path):
+def _export_diagnostics_path(urdf_path):
     urdf = Path(urdf_path)
     return urdf.parent.parent / (urdf.stem + ".diagnostics.json")
 
 
-def read_hidden_export_diagnostics(urdf_path):
+def read_export_diagnostics(urdf_path):
     try:
-        with open(_hidden_export_diagnostics_path(urdf_path), encoding="utf-8") as stream:
-            return json.load(stream).get("dropped_hidden_components", [])
-    except (OSError, ValueError, AttributeError):
-        return []
+        with open(_export_diagnostics_path(urdf_path), encoding="utf-8") as stream:
+            data = json.load(stream)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
-def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
+def read_hidden_export_diagnostics(urdf_path):
+    return read_export_diagnostics(urdf_path).get("dropped_hidden_components", [])
+
+
+def update_actuator_diagnostics(urdf_path, joint, *, limits=None, new_name=None):
+    """Update a joint's recorded placeholders after an in-place URDF edit."""
+    from .ros_export import _atomic_write
+
+    data = read_export_diagnostics(urdf_path)
+    rows = data.get("default_actuator_limits", [])
+    previous = next((row for row in rows if row["joint"] == joint), None)
+    values = dict(previous["limits"]) if previous else {}
+    for field, value in (limits or {}).items():
+        if value is None:
+            values.pop(field, None)
+        else:
+            values[field] = value
+    current = {"joint": new_name or joint, "limits": values} if values else None
+    if current == previous:
+        return
+    if previous is None:
+        rows.append(current)
+    elif current is None:
+        rows.remove(previous)
+    else:
+        rows[rows.index(previous)] = current
+    data["default_actuator_limits"] = rows
+    _atomic_write(_export_diagnostics_path(urdf_path), json.dumps(data).encode("utf-8"))
+
+
+def _write_urdf_with_pose_check(model, urdf_path, *, record_actuator_defaults=True,
+                               **urdf_kwargs):
     from .validate import warn_link_pose_mismatches
 
     emitted_names = {}
     mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
-    diagnostics_path = _hidden_export_diagnostics_path(urdf_path)
-    if model.dropped_hidden:
+    defaults = []
+    for joint in model.joints:
+        limits = default_actuator_limits(joint)
+        if limits:
+            name = emitted_names["joints"][joint.name]
+            defaults.append({"joint": name, "limits": limits})
+            print(f"      WARN: {name}: using placeholder actuator limits "
+                  f"({format_default_actuator_limits(limits)})")
+    if not record_actuator_defaults:
+        defaults = []
+    diagnostics_path = _export_diagnostics_path(urdf_path)
+    if model.dropped_hidden or defaults:
         with open_lf(diagnostics_path) as stream:
-            json.dump({"dropped_hidden_components": hidden_export_diagnostics(model)}, stream)
+            json.dump({"dropped_hidden_components": hidden_export_diagnostics(model),
+                       "default_actuator_limits": defaults}, stream)
     else:
         diagnostics_path.unlink(missing_ok=True)
     for occurrence in model.dropped_hidden:
@@ -1336,7 +1394,9 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
                                      model, cfg.get("link_names"))
         sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                       cfg.get("joint_names"))
-    mass_only = _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs)
+    # Variant builds log their defaults without adding an editor sidecar.
+    mass_only = _write_urdf_with_pose_check(
+        model, urdf_path, record_actuator_defaults=False, **urdf_kwargs)
     closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,

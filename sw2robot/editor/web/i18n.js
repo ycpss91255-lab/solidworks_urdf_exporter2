@@ -99,6 +99,7 @@
     'status.rebuilding': { en: '⏳ rebuilding URDF …', ja: '⏳ URDF を再ビルド中 …' },
     'status.loadingUrdf': { en: 'loading URDF …', ja: 'URDF を読み込み中 …' },
     'diagnostics.hiddenExport': { en: 'Hidden components omitted from export', ja: 'エクスポートから除外された非表示コンポーネント' },
+    'diagnostics.defaultActuator': { en: 'Placeholder actuator limits', ja: 'アクチュエータ制限の既定値' },
     'status.summary': { en: a => `${a.links} links · ${a.joints} movable joints · meshes ${a.done}/${a.want}${a.tail}`,
                         ja: a => `${a.links} リンク · 可動関節 ${a.joints} · メッシュ ${a.done}/${a.want}${a.tail}` },
     'status.summaryFail': { en: a => ` (${a.n} failed)`, ja: a => ` (${a.n} 件失敗)` },

@@ -86,6 +86,7 @@
   'status.rebuilding': '⏳ 正在重新生成 URDF …',
   'status.loadingUrdf': '正在加载 URDF …',
   'diagnostics.hiddenExport': '导出时跳过的隐藏组件',
+  'diagnostics.defaultActuator': '执行器限制默认值',
   'status.summary': a => `${a.links} 个连杆 · ${a.joints} 个可动关节 · 网格 ${a.done}/${a.want}${a.tail}`,
   'status.summaryFail': a => `（${a.n} 个失败）`,
   'status.summaryOk': ' ✓',
