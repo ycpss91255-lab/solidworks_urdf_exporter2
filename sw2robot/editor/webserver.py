@@ -855,17 +855,14 @@ def _root_frame_metadata(pkg_dir, urdf_rel):
     return {}
 
 
-def _read_root_pose(txt):
-    """Current root_rpy / root_xyz / root_z_offset from joints.yaml text."""
-    import re
-
+def _read_root_pose(cfg):
+    """Current root_rpy / root_xyz / root_z_offset from joint settings."""
     def vec(key, default):
-        m = re.search(r"(?m)^" + key + r":\s*\[([^\]]*)\]", txt)
-        return [float(x) for x in m.group(1).split(",")] if m else default
+        value = cfg.get(key)
+        return [float(x) for x in value] if isinstance(value, list) else default
 
-    m = re.search(r"(?m)^root_z_offset:\s*([-\d.eE]+)", txt)
     return (vec("root_rpy", [0, 0, 0]), vec("root_xyz", [0, 0, 0]),
-            float(m.group(1)) if m else 0.0)
+            float(cfg.get("root_z_offset") or 0))
 
 
 # Build-and-launch one-liner (robot-compiler style).  {pkg} = ROS 2 package
@@ -5568,20 +5565,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json({"error": "no package open"}, 400)
                 name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
                 yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                txt = open(yml, encoding="utf-8").read() \
-                    if os.path.exists(yml) else ""
-                txt = _effective_joint_text(txt, cls.pkg_dir)
+                cfg = _package_joint_settings(yml, cls.pkg_dir) if os.path.exists(yml) else {}
                 meta = _root_frame_metadata(cls.pkg_dir, cls.urdf_rel)
                 editable = meta.get("editable", True)
-                rpy, xyz, z0 = _read_root_pose(txt) if editable else ([0] * 3, [0] * 3, 0)
+                rpy, xyz, z0 = _read_root_pose(cfg) if editable else ([0] * 3, [0] * 3, 0)
                 xyz = [xyz[0], xyz[1], xyz[2] + z0]
-                m = re.search(r"(?m)^base:\s*(\S+)", txt)
-                up = re.search(r"(?m)^up_axis:[ \t]*(\S+)", txt)
                 return self._send_json({"rpy": rpy, "xyz": xyz,
-                                        "base": m.group(1) if m else None,
+                                        "base": cfg.get("base"),
                                         "mapping": meta.get("mapping"),
                                         "editable": editable,
-                                        "up_axis": meta.get("up_axis", up.group(1).lower() if up else "y")})
+                                        "up_axis": meta.get("up_axis", str(cfg.get("up_axis") or "y").lower())})
             if path == "/api/mirror_attach_suggest":
                 # Where the mirrored limb's mount ALREADY is, so the panel can
                 # offer it rather than making the user find the far side's
@@ -6853,7 +6846,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 from sw2robot.exporter.geometry import matrix_to_xyz_rpy
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                rpy0, xyz0, z0 = _read_root_pose(txt)
+                rpy0, xyz0, z0 = _read_root_pose(_yaml_config(txt))
                 M_old = rpy2homogeneous(*rpy0)
                 M_old[:3, 3] = (M_old[:3, :3]
                                 @ (np.asarray(xyz0, float)

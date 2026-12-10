@@ -75,6 +75,19 @@ def test_nested_settings_and_stale_revision(server):  # noqa: F811
     assert _served_urdf(base).find("./link[@name='closed_base']") is not None
 
 
+def test_editor_root_pose_uses_effective_values(server):  # noqa: F811
+    base, pkg = server
+    path = _fixture(pkg, "Closed")
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    cfg["root_xyz"] = [0.1, 0.2, 0.3]
+    cfg["configurations"]["Closed"]["root_rpy"] = [0.2, 0.3, 0.4]
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    build(str(pkg))
+    pose = _get_json(base, "/api/root_pose")
+    assert pose["xyz"] == [0.1, 0.2, 0.3]
+    assert pose["rpy"] == [0.2, 0.3, 0.4]
+
+
 def test_quick_edit_preserves_inactive_joint_list(server):  # noqa: F811
     base, pkg = server
     path = pkg / "fingertip.joints.yaml"
