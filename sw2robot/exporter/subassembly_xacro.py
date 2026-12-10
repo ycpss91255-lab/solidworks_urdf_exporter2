@@ -29,12 +29,28 @@ def _include(root, name):
                                 filename=f"{name}.urdf.xacro"))
 
 
+def package_axis_correction(native_axis, mount_axis):
+    """Convert a package-root transform to the caller's mount axes."""
+    return _up_axis_matrix(mount_axis).T @ _up_axis_matrix(native_axis)
+
+
+def package_native_axis(macro, package_name):
+    """Read the axis from the module's generated root-reframe property."""
+    name = f"sw2robot_reframe_{package_name}_root"
+    prop = macro.find(f"{_XACRO}property[@name='{name}']")
+    if prop is not None:
+        for native, other in (("y", "z"), ("z", "y")):
+            if prop.get("value") == "${sw2robot_mount_up_axis == '" + other + "'}":
+                return native
+    return None
+
+
 def _reframe_package_root(macro, package_name, root_link, up_axis):
     """Express root-owned origins in the frame selected by the importing parent."""
     other_axis = "y" if up_axis == "z" else "z"
     # An origin block can expand inside another package's macro scope.
     reframe = f"sw2robot_reframe_{package_name}_root"
-    correction = _up_axis_matrix(other_axis).T @ _up_axis_matrix(up_axis)
+    correction = package_axis_correction(up_axis, other_axis)
     root = next(link for link in macro.findall("link") if link.get("name") == root_link)
     blocks = [block for block in root if block.tag in ("visual", "collision", "inertial")]
     blocks.extend(joint for joint in macro.findall("joint")

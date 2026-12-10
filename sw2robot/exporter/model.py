@@ -7495,7 +7495,7 @@ def resolve_mimic_masters(joints, joint_names=None):
 
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
-                exclude=None, meshes_dir=None):
+                exclude=None, meshes_dir=None, *, force_expand=()):
     robot_name = robot_name or graph.robot_name
     exclude = list(exclude or [])
     if config and config.get("exclude"):
@@ -7687,7 +7687,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                                if config else None),
         force_no_expand=sw2_force_no_expand,
         use_limit_joints=use_limit_joints, fasteners=fastener_rule,
-        force_expand=sw2_force_expand, base_held_out=base_held,
+        force_expand=set(sw2_force_expand or ()) | set(force_expand),
+        base_held_out=base_held,
         weld_fasteners=weld, keep_hidden=bool((config or {}).get("keep_hidden", False)),
         motion_config=config, dropped_hidden=dropped_hidden)
 

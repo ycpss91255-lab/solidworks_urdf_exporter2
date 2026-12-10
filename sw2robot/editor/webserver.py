@@ -1026,7 +1026,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 merge_fixed=False, mesh_dir=None, progress=None,
                 should_cancel=None, urdf_text=None, mass_only=None,
                 loop_closures=None, gazebo_sensors=None, combine_link_meshes=False,
-                root_axis=None, description_only=False, allow_incomplete_meshes=False):
+                root_axis=None, occurrence_links=None, description_only=False,
+                allow_incomplete_meshes=False):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1087,6 +1088,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
                                   gazebo_sensors=gazebo_sensors, root_axis=root_axis,
+                                  occurrence_links=occurrence_links,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes)
     buf = _io.BytesIO()
@@ -1336,6 +1338,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
         out["root_axis"] = preview["root_axis"]
+        out["occurrence_links"] = preview.get("occurrence_links")
     return variant_robot, out
 
 
@@ -2750,7 +2753,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
 
     from sw2robot.exporter.export import world_link_kwargs
     from sw2robot.exporter.model import safe_name
-    from sw2robot.exporter.urdf_writer import render_urdf
+    from sw2robot.exporter.urdf_writer import emitted_occurrence_links, render_urdf
     from sw2robot.exporter.variant import (
         JOINT_TYPES,
         MOVABLE,
@@ -3071,6 +3074,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
             "sensors": sensors, "graph": graph,
             "expanded": expanded, "model": model, "urdf": urdf,
             "mass_only": mass_only, "root_axis": root_axis,
+            "occurrence_links": emitted_occurrence_links(model, emitted) if urdf else None,
             "known_links": known, "config": cfg}
 
 
@@ -3937,6 +3941,26 @@ def _parse_urdf(pkg_dir, urdf_rel):
         return None
 
 
+def _renamed_urdf_metadata(path, old, new):
+    """Return updated build metadata if the old link occurs in it."""
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    axis = metadata.get("root_axis") if isinstance(metadata, dict) else metadata
+    names = metadata.get("occurrence_links") if isinstance(metadata, dict) else None
+    changed = False
+    if isinstance(axis, list) and len(axis) == 2 and axis[1] == old:
+        axis[1] = new
+        changed = True
+    if isinstance(names, dict):
+        for occurrence, name in names.items():
+            if name == old:
+                names[occurrence] = new
+                changed = True
+    return (json.dumps(metadata) + "\n").encode("utf-8") if changed else None
+
+
 def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     """Apply a cosmetic link/joint rename DIRECTLY in the served URDF -- rewrite
     just the name and its references, no full rebuild.
@@ -3948,9 +3972,13 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     this only makes the IMMEDIATE update instant.  Targets the exact ``name="..."``
     / ``link="..."`` attributes (quote-delimited) so it never hits a substring."""
     import re
-    path = os.path.join(pkg_dir, urdf_rel)
-    with open(path, encoding="utf-8") as f:
-        txt = f.read()
+
+    from sw2robot.exporter.ros_export import _atomic_write
+    from sw2robot.exporter.urdf_writer import root_axis_path
+
+    path = Path(pkg_dir) / urdf_rel
+    original = path.read_bytes()
+    txt = original.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     o = re.escape(old)
     if kind == "link":
         pats = [rf'(<link\s+name="){o}(")',
@@ -3962,8 +3990,16 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     for pat in pats:
         txt, k = re.subn(pat, lambda m: m.group(1) + new + m.group(2), txt)
         n += k
-    with open_lf(path) as f:
-        f.write(txt)
+    if n:
+        metadata_path = root_axis_path(path)
+        metadata = _renamed_urdf_metadata(metadata_path, old, new) if kind == "link" else None
+        _atomic_write(path, txt.encode("utf-8"))
+        if metadata is not None:
+            try:
+                _atomic_write(metadata_path, metadata)
+            except OSError:
+                _atomic_write(path, original)
+                raise
     return n
 
 
