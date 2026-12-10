@@ -312,3 +312,41 @@ def write_template(model, path):
 def load(path):
     with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
+
+
+def configuration_layers(config):
+    """Split the shared settings and the named configuration overlays."""
+    shared = dict(config)
+    sections = shared.pop("configurations", {})
+    if not isinstance(sections, dict) or any(
+        not isinstance(name, str) or not name or not isinstance(values, dict)
+        for name, values in sections.items()
+    ):
+        raise ValueError("configurations must map configuration names to setting mappings")
+    return shared, sections
+
+
+def merge_settings(shared, override):
+    """Merge mapping keys recursively. Lists and scalar values replace defaults."""
+    merged = dict(shared)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(shared.get(key), dict):
+            value = merge_settings(shared[key], value)
+        merged[key] = value
+    return merged
+
+
+def configuration_orphans(sections, graph):
+    available = set(graph.configurations)
+    if graph.configuration:
+        available.add(graph.configuration)
+    return sorted(sections.keys() - available) if available else []
+
+
+def for_graph(config, graph):
+    return for_configuration(config, graph.configuration)
+
+
+def for_configuration(config, name):
+    shared, sections = configuration_layers(config)
+    return merge_settings(shared, sections.get(name, {}))
