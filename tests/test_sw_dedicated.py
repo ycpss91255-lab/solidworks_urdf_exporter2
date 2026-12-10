@@ -66,11 +66,12 @@ def test_launch_reports_a_process_that_exits_while_starting(monkeypatch):
     # sys.executable with stdin at DEVNULL exits immediately, like an
     # SLDWORKS.exe that lost the start-up race
     monkeypatch.setattr(swinstance, "solidworks_exe", lambda: sys.executable)
+    monkeypatch.setattr(swinstance, "_com_init", lambda: None)
     monkeypatch.setattr(swinstance, "_require_typelibs", lambda: None)
     monkeypatch.setattr(swinstance, "rot_solidworks", lambda pid: None)
     monkeypatch.setattr(swinstance, "_own_session", lambda: 1)  # e.g. over SSH
     msgs = []
-    with pytest.raises(swcom.SolidWorksUnavailable, match="exited"):
+    with pytest.raises(swcom.SolidWorksUnavailable, match=r"exited \(code 17\) before"):
         swinstance.launch_solidworks(progress=msgs.append, timeout=30)
     assert any("starting SolidWorks pid" in m for m in msgs)
 
