@@ -334,6 +334,23 @@ python -m sw2robot.exporter.build examples/quadruped \
 The editor's **Export** panel has the same as buttons (**⬇ ROS2 package**,
 **⬇ MuJoCo (MJCF)**).
 
+For a ROS package with a single mesh per link, check **one mesh per link** in
+the Export panel or add `--combine-link-meshes` to the build command. You can
+also enable **merge fixed links** (CLI `--merge-fixed`) to combine the parts
+of each rigid body. The exporter bakes the parts' placements into the link's
+visual mesh and, with **Mesh copy** selected, its collision mesh. Mass and
+inertia stay the same. OBJ writes the visual colours as material groups in one
+companion MTL file. STL uses one colour for the entire visual, taken from the
+first part's colour override or URDF material, with grey as the fallback.
+Combined DAE and OBJ meshes bake texture colours into the mesh. Primitive
+shapes and mesh collisions named by contact sensors keep their own geometry
+entries.
+
+The option defaults to off, which preserves sharing between repeated parts.
+To enable it through the HTTP API, pass `combine_link_meshes=1` to
+`/api/export/zip` or `/api/export/zip/start`, for example
+`/api/export/zip?ros=2&mergefixed=1&combine_link_meshes=1`.
+
 ### See it in RViz2
 
 The **Export** panel also prints a one-liner under **🚀 build + launch on a

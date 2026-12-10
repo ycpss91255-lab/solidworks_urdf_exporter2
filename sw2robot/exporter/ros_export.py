@@ -682,7 +682,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             '</robot>\n'
         )
         display_files.append((f"{pkg}/urdf/{urdf_stem}.display.xacro", display.encode("utf-8")))
-    return [
+    files = [
         *display_files,
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
         (f"{pkg}/urdf/{pkg}.module.xacro", package_module(xacro_root, pkg, root_link)),
@@ -703,6 +703,14 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         (f"{pkg}/{_GZ_BRIDGE_YAML}",
          generate_ros_gz_bridge_yaml(gz_sensor_bridge_topics(gz_sensors))
          .encode("utf-8")),
+    ]
+    # xacro opens entry points and includes with the locale's default encoding.
+    # Character references preserve Unicode in XML attributes and text while
+    # keeping diagnostic comments readable as ASCII.
+    return [
+        (name, data.decode("utf-8").encode("ascii", "xmlcharrefreplace")
+         if name.endswith(".xacro") else data)
+        for name, data in files
     ]
 
 
@@ -899,11 +907,15 @@ def _first_entry(entries, keys):
     return None
 
 
-def _material_hex(block):
+def _material_hex(block, named_materials=None):
     """The ``<material><color rgba>`` of a URDF ``<visual>`` as ``'#RRGGBBAA'``,
     or ``None`` when the block has none.  graph.json's per-part ``color`` reaches
     the export this way: the build writes it as that material."""
     color = block.find("material/color")
+    if color is None and named_materials:
+        material = block.find("material")
+        if material is not None and material.get("name") in named_materials:
+            color = named_materials[material.get("name")].find("color")
     if color is None or not color.get("rgba"):
         return None
     try:
@@ -1081,6 +1093,34 @@ def _mesh_to_obj_files(src, color=None, transform=None, mesh=None, pbr=None,
 
 _CONVERT = {"dae": _mesh_to_dae_bytes, "stl": _mesh_to_stl_bytes,
             "glb": _mesh_to_glb_bytes, "obj": _mesh_to_obj_files}
+
+
+def _convert_link_mesh(cache, parts, fmt, stem, check_cancel):
+    """Put the placed parts into one file while keeping their mesh colours."""
+    import trimesh
+
+    scene = trimesh.Scene() if fmt == "glb" else None
+    meshes = []
+    for src, transform, color, pbr in parts:
+        check_cancel()
+        if scene is not None:
+            data = cache.convert(src, fmt, color, transform, pbr=pbr)
+            part_scene = trimesh.load_scene(io.BytesIO(data), file_type="glb")
+            for node in part_scene.graph.nodes_geometry:
+                matrix, geometry = part_scene.graph[node]
+                scene.add_geometry(part_scene.geometry[geometry], transform=matrix)
+        else:
+            mesh = _baked(cache.copy(src), transform)
+            if fmt != "stl":
+                mesh = _apply_uniform_color(mesh, color)
+                rgba = _face_rgba(mesh)
+                mesh.visual.face_colors = rgba if rgba is not None else np.tile(
+                    _DEFAULT_VISUAL_RGBA, (len(mesh.faces), 1))
+            meshes.append(mesh)
+    if scene is not None:
+        return scene.export(file_type="glb")
+    kwargs = {"stem": stem} if fmt == "obj" else {}
+    return _CONVERT[fmt](None, mesh=trimesh.util.concatenate(meshes), **kwargs)
 
 
 def _output_names(name, fmt):
@@ -2149,17 +2189,17 @@ def _read_mesh_layout(existing_package):
 
 def _description_mesh_issues(existing_package, mesh_rel, sources, plans, previous):
     issues = []
-    for name, source in sorted(sources.items()):
+    for name, inputs in sorted(sources.items()):
         rel = f"{mesh_rel}/{name}"
         dst = existing_package / rel
         exists = dst.is_file()
-        if source is None or not os.path.isfile(source):
+        if any(source is None or not os.path.isfile(source) for source in inputs):
             issues.append({"filename": rel, "reason": "missing source"})
             if exists:
                 continue
         if not exists:
             reason = "missing"
-        elif (os.stat(source).st_mtime_ns > dst.stat().st_mtime_ns
+        elif (max(os.stat(source).st_mtime_ns for source in inputs) > dst.stat().st_mtime_ns
               or (previous and plans[name] != previous.get(name))):
             reason = "stale"
         else:
@@ -2177,7 +2217,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
-                          packages=None, package_revision=None,
+                          packages=None, package_revision=None, combine_link_meshes=False,
                           existing_package=None, allow_incomplete_meshes=False):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
@@ -2219,6 +2259,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     ``url_style`` -- ``"package"`` (default) writes ``package://<pkg>/...``
     mesh refs, ``"relative"`` writes ``../<mesh_dir>/...`` relative to the
     URDF file (Isaac Sim, plain loaders).
+
+    ``combine_link_meshes`` bakes each link's local mesh placements into one
+    visual file and, in copy mode, one collision file. Primitive geometries
+    and collisions addressed by contact sensors keep their own blocks.
 
     ``collision`` chooses how ``<collision>`` geometry is produced: ``'copy'``
     (default) reuses the visual mesh as one STL (the current behaviour);
@@ -2455,6 +2499,14 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     used_names = set()
     errors = []
 
+    def _allocate_name(base, fmt):
+        name, i = f"{base}.{fmt}", 1
+        while any(n.casefold() in used_names for n in _output_names(name, fmt)):
+            i += 1
+            name = f"{base}_{i}.{fmt}"
+        used_names.update(n.casefold() for n in _output_names(name, fmt))
+        return name
+
     def _report(stage, done, total, detail=""):
         # progress(stage, done, total, detail): stage in {"collision", "meshes"}.
         # Optional; a caller (the editor's async export) maps it onto its UI.
@@ -2518,16 +2570,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             # keep their indexed names
             stem = f"{base}_collision_hull" if collision == "hull" \
                 else f"{base}_collision_{i}"
-            name, j = f"{stem}.stl", 1
-            while name in used_names:
-                j += 1
-                name = f"{stem}_{j}.stl"
-            used_names.add(name)
+            name = _allocate_name(stem, "stl")
             mesh_plans[name] = [source_rel, collision, coacd_quality if collision == "coacd" else None, i]
             if existing_package is None:
                 files.append((f"{pkg}/{mesh_rel}/{name}", data))
             else:
-                reused_meshes[name] = src
+                reused_meshes[name] = (src,)
             names.append(name)
         coll_done[key] = names
         return names
@@ -2704,6 +2752,17 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 and not job["color"] and job["transform"] is None
                 and not job.get("pbr"))
 
+    sensor_collisions = {
+        (sensor.link, name)
+        for sensor in gz_sensors
+        for name in (gz_placements.get(sensor.name, {}).get("collisions") or ())
+    } if combine_link_meshes else set()
+    named_materials = {}
+    if combine_link_meshes:
+        for material in root.findall("material") + root.findall("link/visual/material"):
+            if material.get("name") and len(material):
+                named_materials.setdefault(material.get("name"), material)
+
     # ---- phase 1: plan conversions, allocating names in tree order -----------
     # Mesh elements sharing a key (source, format, appearance and transform)
     # share its single conversion + output name (so a source reused by N links is
@@ -2725,8 +2784,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         elif collision in _PRIMITIVE_MODES:
             _expand_collision_primitive(link)
         for ctx, fmt in ctx_fmt:
+            link_parts = []
+            combine = combine_link_meshes and (ctx == "visual" or collision == "copy")
             for block in link.findall(ctx):
-                material_color = _material_hex(block) if ctx == "visual" else None
+                material_color = _material_hex(block, named_materials) if ctx == "visual" else None
                 if (ctx == "collision" and collision != "copy"
                         and not is_configured_collision(block)):
                     continue               # handled by the collision expanders
@@ -2763,6 +2824,19 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                             appearance=prov.get("appearance"),
                             material=prov.get("material"),
                             override=_first_entry(materials, lookup))
+                    if (combine and block.find("geometry/mesh") is mesh
+                            and len(block.findall("geometry/*")) == 1
+                            and (ctx != "collision"
+                                 or (link.get("name"), block.get("name")) not in sensor_collisions)):
+                        scale = np.diag([*map(float, mesh.get("scale", "1 1 1").split()), 1])
+                        placed = bake.get(id(mesh))
+                        if placed is None:
+                            placed = urdf_origin_matrix(block.find("origin"))
+                        placed = placed @ scale
+                        if fmt == "glb" and glb_up == "y":
+                            placed = GLB_Z_TO_Y_UP @ placed
+                        link_parts.append((block, (src, placed, color, pbr)))
+                        continue
                     pkey = None if pbr is None else (
                         pbr["metallic"], pbr["roughness"], pbr["preset"])
                     # Scaled and reflected instances keep their own mesh file.
@@ -2771,14 +2845,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     key = (source_key, fmt, color, tkey, pkey, scale_key)
                     job = jobs.get(key)
                     if job is None:
-                        name, i = f"{base}.{fmt}", 1
-                        # distinct source, same basename
-                        while any(n in used_names
-                                  for n in _output_names(name, fmt)):
-                            i += 1
-                            name = f"{base}_{i}.{fmt}"
+                        name = _allocate_name(base, fmt)
                         output_names = _output_names(name, fmt)
-                        used_names.update(output_names)
                         # Save the conversion inputs alongside a full export so a
                         # description update can detect changes beyond source mtime.
                         mesh_color = None if fmt == "stl" else color
@@ -2823,6 +2891,54 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         mat.set("name", f"{job['name'].rsplit('.', 1)[0]}_material")
                         ET.SubElement(mat, "color").set("rgba", _rgba_attr(rgba))
 
+            if link_parts:
+                base = re.sub(r"[^\w.-]", "_", link.get("name"))
+                if ctx == "collision" and f"{base}.{fmt}".casefold() in used_names:
+                    base += "_collision"
+                name = _allocate_name(base, fmt)
+                parts = [part for _, part in link_parts]
+                plan = [fmt, [[_source_rel(src), transform.round(7).tolist(),
+                               None if fmt == "stl" else color, pbr]
+                              for src, transform, color, pbr in parts]]
+                mesh_plans.update(dict.fromkeys(_output_names(name, fmt), plan))
+                key = (link.get("name"), ctx)
+                job = {"base": base, "fmt": fmt, "name": name}
+                src, transform, color, pbr = parts[0]
+                if len(parts) == 1 and np.array_equal(transform, np.eye(4)):
+                    job.update(src=src, transform=None, color=color, pbr=pbr)
+                else:
+                    job["parts"] = parts
+                jobs[key] = job
+                job_order.append(key)
+                block = ET.Element(ctx)
+                geometry = ET.SubElement(block, "geometry")
+                ET.SubElement(geometry, "mesh", filename=_mesh_url(name))
+                set_urdf_origin(block, np.eye(4))
+                if ctx == "visual" and fmt == "stl":
+                    rgba = _hex_to_rgba(parts[0][2])
+                    if rgba is None:
+                        rgba = _DEFAULT_VISUAL_RGBA
+                    stem = name.rsplit(".", 1)[0]
+                    mat = ET.SubElement(block, "material", name=f"{stem}_material")
+                    ET.SubElement(mat, "color", rgba=_rgba_attr(rgba))
+                elif ctx == "collision" and link_parts[0][0].get("name"):
+                    block.set("name", link_parts[0][0].get("name"))
+                link.insert(list(link).index(link_parts[0][0]), block)
+                for part_block, _ in link_parts:
+                    link.remove(part_block)
+
+    if named_materials:
+        # URDF loaders can resolve an inline definition only after reading it.
+        defined = {material.get("name") for material in root.findall("material")
+                   if len(material)}
+        for material in root.findall("link/visual/material"):
+            name = material.get("name")
+            if len(material):
+                defined.add(name)
+            elif name in named_materials and name not in defined:
+                root.insert(0, copy.deepcopy(named_materials[name]))
+                defined.add(name)
+
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
 
@@ -2831,14 +2947,15 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # and the in-memory load-once means visual + collision share a single load
     if existing_package is not None:
         for job in jobs.values():
-            src = job["src"]
+            src = job.get("src")
+            inputs = tuple(part[0] for part in job["parts"]) if "parts" in job else (src,)
             for name in _output_names(job["name"], job["fmt"]):
-                reused_meshes[name] = src
+                reused_meshes[name] = inputs
             if src and job["fmt"] == "dae" and _verbatim(job):
                 for rel in _dae_sidecar_images(src):
                     image = os.path.join(os.path.dirname(src), rel)
                     if os.path.isfile(image):
-                        reused_meshes[rel] = image
+                        reused_meshes[rel] = (image,)
                         mesh_plans[rel] = [_source_rel(image)]
         issues = _description_mesh_issues(existing_package, mesh_rel, reused_meshes,
                                           mesh_plans, previous_layout.get("meshes"))
@@ -2850,14 +2967,18 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         job_order = []
 
     _n_jobs = len(job_order)
+    texture_arcs = set()
     for _i, key in enumerate(job_order):
         _ckcancel()
         job = jobs[key]
         _report("meshes", _i, _n_jobs, job["base"])
-        src, fmt, color, transform = (job["src"], job["fmt"], job["color"],
-                                      job["transform"])
+        fmt = job["fmt"]
+        stem = job["name"].rsplit(".", 1)[0]
         try:
-            if _verbatim(job):
+            if "parts" in job:
+                data = _convert_link_mesh(cache, job["parts"], fmt, stem, _ckcancel)
+            elif _verbatim(job):
+                src = job["src"]
                 # ship the mesh verbatim + any sidecar textures a .dae references
                 with open(src, "rb") as f:
                     data = f.read()
@@ -2866,15 +2987,16 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     for rel in _dae_sidecar_images(src):
                         img = os.path.normpath(os.path.join(dae_dir, rel))
                         arc = f"{pkg}/{mesh_rel}/{rel}"
-                        if os.path.exists(img) and arc not in used_names:
+                        if os.path.exists(img) and arc not in texture_arcs:
                             with open(img, "rb") as fh:
                                 files.append((arc, fh.read()))
-                            used_names.add(arc)
+                            texture_arcs.add(arc)
                             mesh_plans[rel] = [_source_rel(img)]
             else:
-                stem = job["name"].rsplit(".", 1)[0]
-                data = cache.convert(src, fmt, color, transform,
+                data = cache.convert(job["src"], fmt, job["color"], job["transform"],
                                      pbr=job.get("pbr"), stem=stem)
+        except ExportCancelled:
+            raise
         except Exception as e:
             errors.append(f"{job['base']}: {fmt} convert failed ({e!r})")
             continue
@@ -2986,7 +3108,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   loop_closures=None, zero_origins=True,
                                   ctx_fmt=None, materials=None, glb_up="z",
                                   gazebo_sensors=None, mass_only=None,
-                                  urdf_text=None, package_revision=None,
+                                  urdf_text=None, package_revision=None, combine_link_meshes=False,
                                   description_only=False, allow_incomplete_meshes=False):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
@@ -3019,7 +3141,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   mass_only=mass_only, urdf_text=urdf_text,
                                   package_revision=package_revision,
                                   existing_package=existing_package,
-                                  allow_incomplete_meshes=allow_incomplete_meshes)
+                                  allow_incomplete_meshes=allow_incomplete_meshes,
+                                  combine_link_meshes=combine_link_meshes)
     _write_files(dest_dir, files)
     if ros_version == 2:
         from .package_revision import REVISION_FILE

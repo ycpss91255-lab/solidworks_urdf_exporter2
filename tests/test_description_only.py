@@ -197,3 +197,20 @@ def test_description_only_reuses_recorded_coacd_layout(exported, monkeypatch):
         str(source), "fingertip", dest.parent, collision="coacd",
         description_only=True, allow_incomplete_meshes=True)
     assert not missing.exists()
+
+
+def test_description_only_preserves_combined_link_meshes(exported):
+    source, dest = exported
+    options = {"merge_fixed": True, "combine_link_meshes": True, "pkg_name": "combined"}
+    combined = Path(write_ros_description_package(
+        str(source), "fingertip", dest.parent, **options))
+    before = {p: (p.stat().st_mtime_ns, p.read_bytes())
+              for p in (combined / "meshes").iterdir() if p.is_file()}
+    assert before
+
+    write_ros_description_package(
+        str(source), "fingertip", dest.parent, description_only=True,
+        robot_tag="updated_combined", **options)
+
+    assert 'name="updated_combined"' in (combined / "urdf" / "combined.urdf").read_text()
+    assert before == {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in before}
