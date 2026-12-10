@@ -38,7 +38,7 @@ def _is_export_package(directory):
     if any((directory / marker).is_file() for marker in (
             "package.xml", ".sw2robot-generated.json", "sw2robot-mesh-layout.json")):
         return True
-    if (directory / "mjcf" / "assets").is_dir():
+    if any(model.is_file() for model in (directory / "mjcf").glob("*.xml")):
         return True
     if not (directory / "urdf").is_dir():
         return False
