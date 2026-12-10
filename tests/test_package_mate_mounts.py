@@ -34,7 +34,7 @@ def _write_urdf(directory, robot):
 
 
 def test_mapped_ros2_export_explains_missing_flat_urdf(tmp_path, caplog):
-    from sw2robot.exporter.check import _urdf_gz_findings
+    from sw2robot.exporter.check import check_package
 
     graph = GraphState.load(EXAMPLE)
     instance = next(c for c in graph.components if c.name == "leg_right_krs-1")
@@ -58,11 +58,15 @@ def test_mapped_ros2_export_explains_missing_flat_urdf(tmp_path, caplog):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    findings = _urdf_gz_findings(tmp_path / "parent_description")
-    assert any("no flattened URDF" in item.message for item in findings)
+    report = check_package(str(tmp_path / "parent_description"), screw_check=False)
+    findings = {item["code"]: item for item in report["findings"]}
+    assert findings["graph-invalid"]["severity"] == "error"
+    assert findings["xacro-only"]["severity"] == "info"
+    assert "no flattened URDF" in findings["xacro-only"]["message"]
 
 
-def test_child_ros2_export_names_unreadable_joint_config(tmp_path):
+@pytest.mark.parametrize("cli", [False, True])
+def test_child_ros2_export_names_unreadable_joint_config(tmp_path, cli, monkeypatch, capsys):
     graph = GraphState.load(EXAMPLE)
     instance = next(c for c in graph.components if c.name == "leg_right_krs-1")
     sub = graph.subassemblies[instance.part_path]
@@ -73,8 +77,19 @@ def test_child_ros2_export_names_unreadable_joint_config(tmp_path):
     _write_urdf(tmp_path, robot)
     (tmp_path / "leg.joints.yaml").write_text("joint: [\n", encoding="utf-8")
 
-    with pytest.raises(ValueError, match=r"leg_description.*leg\.joints\.yaml"):
-        build_ros_description(tmp_path, "leg", ros_version=2)
+    if cli:
+        from sw2robot.exporter.build import main
+
+        monkeypatch.setattr("sys.argv", ["build", str(tmp_path), "--ros2"])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 1
+        error = capsys.readouterr().err
+        assert "leg_description" in error and "leg.joints.yaml" in error
+        assert "Traceback" not in error
+    else:
+        with pytest.raises(ValueError, match=r"leg_description.*leg\.joints\.yaml"):
+            build_ros_description(tmp_path, "leg", ros_version=2)
 
 
 @pytest.mark.parametrize(("folded", "other_name"), [

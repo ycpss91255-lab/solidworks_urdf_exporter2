@@ -26,6 +26,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import tempfile
@@ -2453,11 +2454,14 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         from .package_mounts import (
             check_package_loop_closures,
             extract_package_mounts,
+            mapped_urdf_notice,
+            package_joint_config_errors,
             read_package_config,
         )
 
-        package_config = (read_package_config(pkg_dir, robot_name)
-                          if packages is None or package_revision is None or packages else {})
+        with package_joint_config_errors(pkg, f"{robot_name}.joints.yaml"):
+            package_config = (read_package_config(pkg_dir, robot_name)
+                              if packages is None or package_revision is None or packages else {})
         if packages is None:
             packages = package_config.get("packages")
         if package_revision is None:
@@ -3058,6 +3062,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     urdf_file = (urdf_arc, new_urdf.encode("utf-8"))
     if not package_mounts:
         files.append(urdf_file)
+    else:
+        logging.getLogger(__name__).warning("%s", mapped_urdf_notice(f"{urdf_stem}.display.xacro"))
 
     from .cad_source import MANIFEST_FILE, description_manifest
 

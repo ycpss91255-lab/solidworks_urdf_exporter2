@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 
 from .export import _add_ros_mesh_format_args, build
+from .package_mounts import PackageJointConfigError
 from .ros_export import MeshPreflightError
 
 
@@ -102,7 +103,7 @@ def main():
               variant=args.variant, package_revision=args.package_revision,
               description_only=args.description_only,
               allow_incomplete_meshes=args.allow_incomplete_meshes)
-    except MeshPreflightError as e:
+    except (MeshPreflightError, PackageJointConfigError) as e:
         ap.exit(1, f"{e}\n")
 
 
