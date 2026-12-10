@@ -863,7 +863,8 @@ def read_hidden_export_diagnostics(urdf_path):
     return read_export_diagnostics(urdf_path).get("dropped_hidden_components", [])
 
 
-def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
+def _write_urdf_with_pose_check(model, urdf_path, *, record_actuator_defaults=True,
+                               **urdf_kwargs):
     from .validate import warn_link_pose_mismatches
 
     emitted_names = {}
@@ -876,6 +877,8 @@ def _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs):
             defaults.append({"joint": name, "limits": limits})
             print(f"      WARN: {name}: using placeholder actuator limits "
                   f"({format_default_actuator_limits(limits)})")
+    if not record_actuator_defaults:
+        defaults = []
     diagnostics_path = _export_diagnostics_path(urdf_path)
     if model.dropped_hidden or defaults:
         with open_lf(diagnostics_path) as stream:
@@ -1303,7 +1306,9 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
                                      model, cfg.get("link_names"))
         sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
                                       cfg.get("joint_names"))
-    mass_only = _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs)
+    # Variant builds log their defaults without adding an editor sidecar.
+    mass_only = _write_urdf_with_pose_check(
+        model, urdf_path, record_actuator_defaults=False, **urdf_kwargs)
     closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,
