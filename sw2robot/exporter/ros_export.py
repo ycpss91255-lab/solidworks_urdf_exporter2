@@ -3206,12 +3206,14 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     return os.path.join(os.path.abspath(dest_dir), pkg)
 
 
-def _retained_mesh_prefixes(package, previous, mesh_dir):
-    """Find the current mesh directory and directories used by the full layout."""
+def _retained_mesh_paths(package, previous, mesh_dir):
+    """Protect both current and previous mesh directories during reuse."""
     prefixes = {os.path.normcase(mesh_dir + "/")}
     meshes = _read_mesh_layout(package).get("meshes")
     if not isinstance(meshes, dict):
-        return tuple(prefixes)
+        # Without a full layout we cannot reliably separate old mesh files
+        # from other outputs. A later full export can retire obsolete files.
+        return set(previous)
     names = {os.path.normcase(name) for name in meshes}
     for relative in previous:
         parts = relative.split("/")
@@ -3219,7 +3221,9 @@ def _retained_mesh_prefixes(package, previous, mesh_dir):
             if os.path.normcase("/".join(parts[index:])) in names:
                 prefixes.add(os.path.normcase("/".join(parts[:index]) + "/"))
                 break
-    return tuple(prefixes)
+    return {relative for relative in previous
+            if relative == _MESH_LAYOUT_FILE
+            or os.path.normcase(relative).startswith(tuple(prefixes))}
 
 
 def _update_generated_manifest(manifest, files, *, retained_mesh_dir=None):
@@ -3235,15 +3239,14 @@ def _update_generated_manifest(manifest, files, *, retained_mesh_dir=None):
     generated = {arc.partition("/")[2]: hashlib.sha256(data).hexdigest()
                  for arc, data in files}
     current_names = {os.path.normcase(relative) for relative in generated}
-    mesh_prefixes = (_retained_mesh_prefixes(package, previous, retained_mesh_dir)
-                     if retained_mesh_dir else ())
+    protected = (_retained_mesh_paths(package, previous, retained_mesh_dir)
+                 if retained_mesh_dir else set())
     retained = []
     for relative in sorted(previous.keys() - generated.keys()):
         if os.path.normcase(relative) in current_names:
             continue  # a case-only rename can address the same file on Windows
         path = package / relative
-        if mesh_prefixes and (relative == _MESH_LAYOUT_FILE
-                              or os.path.normcase(relative).startswith(mesh_prefixes)):
+        if relative in protected:
             # Reused assets were not written by this export. Preserve the
             # original ownership digest and the full export's bake layout.
             generated[relative] = previous[relative]
