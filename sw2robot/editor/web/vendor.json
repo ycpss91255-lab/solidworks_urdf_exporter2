@@ -7,8 +7,8 @@
     "(paths inside the tarball's package/ dir) into web/vendor/<name>/.",
     "`extra_files` are fetched from a pinned URL and checked against sha256 --",
     "for a LICENSE the npm tarball does not ship.  web/vendor/ is gitignored.",
-    "The URDFClasses.js override preserves the fork's planar and floating",
-    "joint transforms from PR #256 on top of the pinned urdf-loader release.",
+    "The local urdf-loader overrides preserve the fork's planar and floating",
+    "joint transforms and drag controls from PR #256.",
     "When bumping a version, take `integrity` from",
     "https://registry.npmjs.org/<name>/<version> (dist.integrity)."
   ],
@@ -58,6 +58,11 @@
           "path": "src/URDFClasses.js",
           "source": "vendor_patches/urdf-loader-0.12.7/URDFClasses.js",
           "sha256": "2bcd59dc4580edd9dac04121efae301bd091a5f59ce2494fbb7b4d5d831ab73a"
+        },
+        {
+          "path": "src/URDFDragControls.js",
+          "source": "vendor_patches/urdf-loader-0.12.7/URDFDragControls.js",
+          "sha256": "b1b090473eb6440d8688e2197491fd4cab6995fae70a30b9d755fafe530584bf"
         }
       ]
     }
