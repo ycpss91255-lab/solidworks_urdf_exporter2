@@ -19,6 +19,7 @@ from .sw2urdf_import.payload import parse_sw2urdf_payload
 
 _XACRO = "{http://ros.org/wiki/xacro}"
 _PREFIX = "${prefix}"
+PACKAGE_MOUNT_MARKER = "sw2robot_package_mount_interface"
 _LOG = logging.getLogger(__name__)
 _RESERVED = {"arg", "attribute", "call", "element", "if", "include",
              "insert_block", "macro", "property", "unless"}
@@ -102,6 +103,7 @@ def _reframe_package_root(macro, package_name, root_link, up_axis):
 def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None):
     """Add mount options to the main robot macro without changing its defaults."""
     macro = robot_xacro.find(_XACRO + "macro")
+    etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_MARKER, value="true")
     macro.set("params", macro.get("params") + " up_axis:=native mount_joint:=0")
     joints = macro.findall("joint")
     connector = next((joint for joint in joints

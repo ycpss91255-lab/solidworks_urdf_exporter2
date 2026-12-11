@@ -2126,6 +2126,11 @@ def _effective_joint_text(txt, pkg_dir):
 
 
 def _edit_package_mount(body, instances, installed, packages):
+    from sw2robot.exporter.package_revision import (
+        _installed_urdf_dir,
+        package_xacro_entry,
+    )
+
     if not isinstance(body, dict):
         raise ValueError("body must be a JSON object")
     name, package = body.get("name"), body.get("package")
@@ -2144,12 +2149,29 @@ def _edit_package_mount(body, instances, installed, packages):
         mounts.pop(name, None)
         return mounts
     previous = mounts.get(name)
-    if isinstance(previous, dict):
-        previous = previous.get("package")
-    if package not in installed and package != previous:
+    previous_package = previous.get("package") if isinstance(previous, dict) else previous
+    if package not in installed and package != previous_package:
         raise ValueError("choose an installed ROS 2 module package")
-    mounts[name] = ({"package": package, "prefix": body["prefix"]}
-                    if "prefix" in body else package)
+    spec = {"package": package}
+    if package == previous_package and isinstance(previous, dict):
+        spec.update({key: previous[key] for key in ("urdf_stem", "macro") if key in previous})
+    directory = _installed_urdf_dir(package)
+    stem = spec.get("urdf_stem")
+    if directory is not None and (stem is None or not (directory / f"{stem}.urdf.xacro").is_file()):
+        entry = package_xacro_entry(directory, package)
+        if entry is not None:
+            file, macro = entry
+            spec.pop("urdf_stem", None)
+            spec.pop("macro", None)
+            if macro is not None:
+                stem, macro_name = file.name.removesuffix(".urdf.xacro"), macro.get("name", "")
+                if ((stem, macro_name) != (package, package)
+                        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", stem)
+                        and re.fullmatch(r"[A-Za-z0-9_]+", macro_name)):
+                    spec.update(urdf_stem=stem, macro=macro_name)
+    if "prefix" in body:
+        spec["prefix"] = body["prefix"]
+    mounts[name] = spec if len(spec) > 1 else package
     return mounts
 
 

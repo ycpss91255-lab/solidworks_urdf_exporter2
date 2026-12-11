@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 
+import pytest
 import yaml
 from test_expand import _get_json, _post_json, _server, make_graph
 from test_variant_editor_export import _zip
@@ -45,7 +46,8 @@ def _payload_sha256(base, query, *, compare_main_ros2=False):
     return digest.hexdigest()
 
 
-def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
+@pytest.mark.parametrize("custom", [False, True], ids=["standard", "custom-entry"])
+def test_edit_installed_subassembly_package(tmp_path, monkeypatch, custom):
     prefix = tmp_path / "installed"
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(prefix))
     package = "servo_description"
@@ -55,9 +57,11 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
     marker.touch()
     urdf = share / package / "urdf"
     urdf.mkdir(parents=True)
-    (urdf / f"{package}.urdf.xacro").write_text(
+    stem, macro = ("servo-model", "servo_model") if custom else (package, package)
+    (urdf / f"{stem}.urdf.xacro").write_text(
         '<robot xmlns:xacro="http://ros.org/wiki/xacro">'
-        f'<xacro:macro name="{package}" params="mount_joint:=0"/></robot>', encoding="utf-8")
+        f'<xacro:macro name="{macro}" params="mount_joint:=0"/></robot>', encoding="utf-8")
+    entry = {"urdf_stem": stem, "macro": macro} if custom else {}
     revision = urdf / "sw2robot_revision.json"
     revision.write_text('{"version": 1, "graph_sha256": "' + "0" * 64 + '"}')
 
@@ -96,14 +100,16 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert b"arm_" in module.read_bytes()
         assert "does not match" in data["instances"][0]["mount"]["diagnostic"]
         assert yaml.safe_load(config.read_text())["packages"] == {
-            "servo-1": {"package": package, "prefix": "arm_"},
+            "servo-1": {"package": package, "prefix": "arm_", **entry},
         }
         assert config.read_text().startswith("# Keep this\nbase: plate-1\n")
         code, data = _post_json(base, path, {"name": "servo-1", "package": package})
         assert code == 200, data
         assert data["instances"][0]["mount"]["automatic_prefix"] is True
         assert data["instances"][0]["mount"]["prefix"] == "servo_1_"
-        assert yaml.safe_load(config.read_text())["packages"] == {"servo-1": package}
+        assert yaml.safe_load(config.read_text())["packages"] == {
+            "servo-1": {"package": package, **entry} if custom else package,
+        }
         code, data = _post_json(base, path, {**body, "prefix": ""})
         assert code == 200, data
         assert data["instances"][0]["mount"]["prefix"] == ""
@@ -118,6 +124,13 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         _, data = _get_json(base, path)
         assert data["installed"] == []
         assert "not installed" in data["instances"][0]["mount"]["diagnostic"]
+        if custom:
+            code, data = _post_json(base, path, body)
+            assert code == 200, data
+            assert yaml.safe_load(config.read_text())["packages"] == {
+                "servo-1": {"package": package, "prefix": "arm_", **entry},
+            }
+            assert f"/urdf/{stem}.urdf.xacro".encode() in module.read_bytes()
         original_config = config.read_bytes()
         code, error = _post_json(base, path, {**body, "prefix": "has spaces"})
         assert code == 400

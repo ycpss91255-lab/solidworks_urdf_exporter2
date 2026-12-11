@@ -135,7 +135,7 @@ def package_revision_diagnostic(graph, path, instance, package):
     label = f"packages: {instance!r} uses {package!r}"
     if urdf is None:
         return (f"{label}, which is not installed in the sourced ROS workspace; "
-                "source the child workspace before export to resolve a custom or legacy xacro entry")
+                "source the child workspace to verify its CAD revision and link frames")
     if package_xacro_entry(urdf, package) is None:
         return f"{label}, but its installed xacro entry point is missing"
     try:

@@ -624,7 +624,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             reserved_names=(f"{pkg}_module",),
             package_root=root_link if up_axis is not None else None)
     if package_mounts:
-        compose_package_mounts(xacro_root, package_mounts, up_axis, cad_root)
+        module_files.extend(compose_package_mounts(xacro_root, package_mounts, up_axis, cad_root))
     enable_package_mounts(xacro_root, pkg, root_link, up_axis)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")

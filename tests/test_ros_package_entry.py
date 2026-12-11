@@ -93,7 +93,8 @@ def test_reexport_removes_owned_legacy_xacros(tmp_path):
 
 
 @pytest.mark.parametrize("legacy_leaf", [False, True])
-def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch, legacy_leaf):
+@pytest.mark.parametrize("sourced", [False, True], ids=["unsourced", "sourced"])
+def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch, legacy_leaf, sourced):
     from xacro import process_file, substitution_args
 
     def generate(package, body, mounts=(), axis=None, cad_root="base_link"):
@@ -118,7 +119,7 @@ def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch, legacy_le
         return PackageMount(package, package + "_", "attach", {"placeholder"}, set(),
                             {"placeholder": package + "_base_link"})
 
-    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path) if sourced else "")
     monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(tmp_path / "share" / pkg))
     base = ('<link name="base_link"><visual><geometry>'
             '<mesh filename="package://leaf/mesh.stl"/></geometry></visual></link>')
@@ -133,6 +134,12 @@ def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch, legacy_le
             '<child link="${prefix}base_link"/><xacro:insert_block name="origin"/></joint>'
             + base.replace('name="base_link"', 'name="${prefix}base_link"')
             + '</xacro:macro></robot>', encoding="utf-8")
+    elif not sourced:
+        # An incremental install can leave a stale legacy module beside the main entry.
+        (tmp_path / "share/leaf/urdf/leaf.module.xacro").write_text(
+            '<robot xmlns:xacro="http://ros.org/wiki/xacro">'
+            '<xacro:macro name="leaf_module" params="parent prefix *origin">'
+            '<link name="stale"/></xacro:macro></robot>', encoding="utf-8")
     generate("child", '<link name="base_link"/><link name="placeholder"/>'
              + joint("placeholder", "0 1 2"), [mount("leaf")], "y")
     files = generate("host", '<link name="base_link"/><link name="placeholder"/>'

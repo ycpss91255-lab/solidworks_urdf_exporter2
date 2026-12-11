@@ -60,10 +60,13 @@ def _make_fixed_pkg(tmp_path, robot="rb"):
     pytest.param(2, True, id="ros2-coupled"),
     pytest.param(1, False, id="ros1"),
 ])
-def test_meshless_ros_package_installs_existing_directories(tmp_path, ros_version, coupled):
+def test_meshless_ros_package_installs_existing_directories(
+    tmp_path, monkeypatch, ros_version, coupled,
+):
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.state import ComponentState, GraphState, SubGraph
 
+    monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
     pkg_dir = _make_pkg(tmp_path, robot="parent")
     # The only geometry is an official fingertip mesh owned by the mounted
     # module. ROS 1 has no mounts, so exercise its template with a frame-only URDF.
@@ -94,7 +97,9 @@ def test_meshless_ros_package_installs_existing_directories(tmp_path, ros_versio
                                        urdf_text=urdf, **options))
     pkg = "parent_description"
     if ros_version == 2:
-        assert b"$(find fingertip_description)" in files[f"{pkg}/urdf/{pkg}.urdf.xacro"]
+        adapter = "sw2robot_import_fingertip_description.xacro"
+        assert f'filename="{adapter}"'.encode() in files[f"{pkg}/urdf/{pkg}.urdf.xacro"]
+        assert b"$(find fingertip_description)" in files[f"{pkg}/urdf/{adapter}"]
     assert (f"{pkg}/scripts/loop_closure_relay.py" in files) == coupled
     directories = {arc.split("/")[1] for arc in files if arc.count("/") >= 2}
     assert "meshes" not in directories

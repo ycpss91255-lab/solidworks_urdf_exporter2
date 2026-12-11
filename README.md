@@ -703,8 +703,12 @@ the module under the same package name, the next xacro expansion of the parent
 picks up the new description. This entry point exposes the geometry and
 kinematic tree. Controller configuration is separate.
 
-Use the installed ROS workspace when exporting a parent that imports a
-child with a custom URDF filename or a legacy `.module.xacro` entry.
+When exporting a parent without the child workspace sourced, record a custom
+child filename in the parent's `packages` mapping with `urdf_stem` (without
+`.urdf.xacro`). Set `macro` in the same mapping if the child macro name differs
+from the stem with punctuation replaced by underscores. An unsourced shorthand
+mapping accepts a legacy `<package>.module.xacro` at expansion time.
+The editor records the custom stem and macro when it maps an installed child.
 After re-exporting that legacy child, re-export its parent packages and
 update handwritten includes to use the main macro.
 
