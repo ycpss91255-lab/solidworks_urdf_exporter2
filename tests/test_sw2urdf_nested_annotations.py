@@ -894,7 +894,7 @@ def test_ros2_package_mount_keeps_existing_ascii_annotation_prefix(tmp_path):
     assert parent.find("x:include[@filename='cart_module.urdf.xacro']", _XACRO_NS) is not None
 
 
-def test_ros2_package_mount_preserves_parent_xacro_comment(tmp_path):
+def test_ros2_package_mount_strips_legacy_cad_axis_and_keeps_other_comments(tmp_path):
     from lxml import etree
 
     from sw2robot.exporter.ros_export import build_ros_description
@@ -904,13 +904,14 @@ def test_ros2_package_mount_preserves_parent_xacro_comment(tmp_path):
     urdf = etree.parse(str(path))
     comment = 'sw2robot-cad-axis: ["base_link", "reference", [0, 0, 0], [1, 0, 0]]'
     urdf.getroot().insert(0, etree.Comment(comment))
+    urdf.getroot().insert(1, etree.Comment("keep this comment"))
     urdf.write(str(path), encoding="utf-8", xml_declaration=True)
 
     files = dict(build_ros_description(
         tmp_path, "line", ros_version=2, packages={"carts-1": "installed_description"}))
     parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
     macro = parent.find("x:macro", _XACRO_NS)
-    assert [node.text.strip() for node in macro.xpath("comment()")] == [comment]
+    assert [node.text.strip() for node in macro.xpath("comment()")] == ["keep this comment"]
     assert macro.find(
         "x:sw2robot_import_installed_description.mount", _XACRO_NS
     ) is not None

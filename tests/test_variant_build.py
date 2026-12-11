@@ -1,5 +1,6 @@
 """``build(..., variant=NAME)`` and ``--variant``: the variant's own URDF and
 packages, written beside the normal build without touching it."""
+import json
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -38,7 +39,7 @@ def _robot(path):
 def test_cli_variant_writes_its_own_urdf(pkg, monkeypatch, capsys):
     build(str(pkg), config_path=str(pkg / "t.joints.yaml"))
     normal = (pkg / "urdf" / "t.urdf").read_text()
-    sidecars = sorted(p.name for p in pkg.iterdir() if p.is_file())
+    sidecars = {p.name: p.read_bytes() for p in pkg.iterdir() if p.is_file()}
     monkeypatch.setattr(sys, "argv", [
         "build", str(pkg), "--config", str(pkg / "t.joints.yaml"),
         "--variant", "servo"])
@@ -59,7 +60,10 @@ def test_cli_variant_writes_its_own_urdf(pkg, monkeypatch, capsys):
                                                       "revolute")
     # the normal build's URDF and sidecars are left as they were
     assert (pkg / "urdf" / "t.urdf").read_text() == normal
-    assert sorted(p.name for p in pkg.iterdir() if p.is_file()) == sidecars
+    after = {p.name: p.read_bytes() for p in pkg.iterdir() if p.is_file()}
+    variant_axes = json.loads(after.pop("cad_axes.t_servo.json"))["axes"]
+    assert any(axis[:2] == ["base_link", "fl_hip"] for axis in variant_axes)
+    assert after == sidecars
 
 
 def test_variant_ros2_package(pkg):
