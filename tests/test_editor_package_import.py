@@ -8,13 +8,14 @@ from test_variant_editor_export import _zip
 
 from sw2robot.exporter.export import build
 
-# Exact main baseline eefee9f2302d52c2f1803edd0e6df86eb21776a7 for make_graph().
+# Baseline eefee9f2302d52c2f1803edd0e6df86eb21776a7 for make_graph().
 # ZIP member names and bytes are stable. ZIP entry timestamps vary per request.
 MAIN_CAD_URDF = "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
 MAIN_ROS1_PAYLOAD = "aabd2c31f98b0a8fc9d35341a32dc20a14b85a315fda09a524a8fe87ac4b5315"
 # The reusable module intentionally carries mount-axis support.
 ROS2_MODULE = "t_description/urdf/t_description.module.xacro"
-MAIN_ROS2_OTHER_FILES = "7b8991e13fa18893bf8614920f4b87bfeb485fb08d341e5e2386f3e98a843370"
+# Includes the headless display launch and its joint_state_publisher dependency.
+MAIN_ROS2_OTHER_FILES = "29ea8784190e9f75c704d06c8f52264f1cf25f0e31afffe49c355b22061f54e2"
 
 
 def _payload_sha256(base, query, *, exclude=None):
