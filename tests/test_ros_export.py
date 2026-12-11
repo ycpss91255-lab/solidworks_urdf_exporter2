@@ -263,6 +263,7 @@ def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
     pkg_dir = _make_fixed_pkg(tmp_path)
     files = dict(build_ros_description(
         pkg_dir, "rb", ros_version=2, zero_origins=False))
+    assert not any(name.endswith((".module.xacro", ".display.xacro")) for name in files)
     assert directory + entry in files
     xacro = pytest.importorskip("xacro")
     for name, data in files.items():
