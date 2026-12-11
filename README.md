@@ -703,6 +703,11 @@ the module under the same package name, the next xacro expansion of the parent
 picks up the new description. This entry point exposes the geometry and
 kinematic tree. Controller configuration is separate.
 
+Use the installed ROS workspace when exporting a parent that imports a
+child with a custom URDF filename or a legacy `.module.xacro` entry.
+After re-exporting that legacy child, re-export its parent packages and
+update handwritten includes to use the main macro.
+
 **Per-joint actuator profiles.** Put `<robot>.actuators.yaml` at the
 source package root beside `urdf/`, using the filename stem of the source
 URDF. The MuJoCo, ROS 2/Gazebo and Isaac exports read the same file. For a
