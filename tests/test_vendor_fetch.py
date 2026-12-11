@@ -67,6 +67,26 @@ def test_integrity_mismatch_fails_and_writes_nothing(tmp_path):
     assert not (tmp_path / "vendor.partial").exists()
 
 
+def test_fetch_applies_only_a_verified_local_override(tmp_path):
+    data = _tgz({"LICENSE": b"MIT", "src/a.js": b"export {};"})
+    manifest = _manifest(tmp_path, data, _sri(data))
+    replacement = b"export const patched = true;"
+    (tmp_path / "patched.js").write_bytes(replacement)
+    config = json.loads(manifest.read_text())
+    override = {"path": "src/a.js", "source": "patched.js",
+                "sha256": hashlib.sha256(replacement).hexdigest()}
+    config["packages"][0]["overrides"] = [override]
+    manifest.write_text(json.dumps(config))
+    out = tmp_path / "vendor"
+
+    assert vendor_fetch.fetch(str(manifest), str(out), log=lambda _m: None)
+    assert (out / "lib" / "src" / "a.js").read_bytes() == replacement
+    (tmp_path / "patched.js").write_bytes(b"changed")
+    with pytest.raises(vendor_fetch.VendorError, match="override.*sha256 mismatch"):
+        vendor_fetch.fetch(str(manifest), str(out), force=True, log=lambda _m: None)
+    assert (out / "lib" / "src" / "a.js").read_bytes() == replacement
+
+
 def test_manifest_rejects_escaping_paths(tmp_path):
     manifest = tmp_path / "vendor.json"
     manifest.write_text(json.dumps({"packages": [{
