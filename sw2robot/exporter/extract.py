@@ -24,7 +24,7 @@ def main():
                          "optionally the extracted package dir holding "
                          "graph.json")
     ap.add_argument("-o", "--out", default=None)
-    ap.add_argument("-n", "--name", default=None)
+    ap.add_argument("-n", "--name", "--robot-name", default=None)
     ap.add_argument("--visible", action="store_true")
     ap.add_argument("--attach", action="store_true",
                     help="reuse the USER'S already-running SolidWorks instead "
