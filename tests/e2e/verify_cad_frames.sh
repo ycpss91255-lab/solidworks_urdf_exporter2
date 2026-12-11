@@ -36,25 +36,28 @@ settings["axis_joints"] = [
 ]
 config.write_text(yaml.safe_dump(settings))
 PY
-python -m sw2robot.exporter.build "$pkg" --config "$pkg/fingertip.joints.yaml"
+input="$pkg"
+if [ "${E2E_EXPORTED_PACKAGE:-0}" = 1 ]; then
+    python -m sw2robot.exporter.build "$pkg" --config "$pkg/fingertip.joints.yaml" --ros2
+    input="$work/fingertip_description/urdf/fingertip_description.urdf"
+else
+    python -m sw2robot.exporter.build "$pkg" --config "$pkg/fingertip.joints.yaml"
+fi
 if [ "${E2E_LEGACY_CAD_AXES:-0}" = 1 ]; then
     python - "$pkg" <<'PY'
-import json
 import sys
 from pathlib import Path
 
-from sw2robot.exporter.urdf_writer import _cad_comment, cad_axes_path
+from sw2robot.exporter.urdf_writer import cad_axes_path, with_cad_axis_markers
 
 urdf = Path(sys.argv[1]) / "urdf" / "fingertip.urdf"
 sidecar = cad_axes_path(urdf)
-axes = json.loads(sidecar.read_text(encoding="utf-8"))
-markers = "\n".join(_cad_comment("cad-axis", axis) for axis in axes)
-text = urdf.read_text(encoding="utf-8")
-urdf.write_text(text.replace("</robot>", markers + "\n</robot>"), encoding="utf-8")
+text = with_cad_axis_markers(urdf.read_text(encoding="utf-8"), urdf)
+urdf.write_text(text, encoding="utf-8")
 sidecar.unlink()
 PY
 fi
-python -m sw2robot.editor.webserver "$pkg" --port "$port" --no-browser > "$artifacts/cad-frames-editor.log" 2>&1 &
+python -m sw2robot.editor.webserver "$input" --port "$port" --no-browser > "$artifacts/cad-frames-editor.log" 2>&1 &
 server=$!
 for attempt in $(seq 1 60); do
     if curl -fsS "$url/api/info" >/dev/null 2>&1; then break; fi

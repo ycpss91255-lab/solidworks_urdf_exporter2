@@ -23,10 +23,15 @@ try {
     requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.screenshot({ path: screenshot });
   const visible = await labels();
-  assert.ok(visible.includes('InspectionMount') && visible.includes('HingeGuide'),
-    'TF view shows the CAD frame and reference axis labels: ' + JSON.stringify(visible));
-  assert.ok(await page.$eval('#joints', node => node.innerText.includes('HingeGuide')),
-    'joint row identifies the CAD reference axis');
+  const hasJointLabel = await page.$eval('#joints', node => node.innerText.includes('HingeGuide'));
+  if (process.env.E2E_EXPORTED_PACKAGE === '1') {
+    assert.deepEqual(visible, [], 'freshly exported package has no CAD labels');
+    assert.equal(hasJointLabel, false, 'joint row omits CAD reference axis provenance');
+  } else {
+    assert.ok(visible.includes('InspectionMount') && visible.includes('HingeGuide'),
+      'TF view shows the CAD frame and reference axis labels: ' + JSON.stringify(visible));
+    assert.ok(hasJointLabel, 'joint row identifies the CAD reference axis');
+  }
   await page.click('#tf');
   assert.deepEqual(await labels(), [], 'TF toggle hides CAD markers');
   console.log('PASS: CAD frame, reference axis, joint provenance, and TF toggle');

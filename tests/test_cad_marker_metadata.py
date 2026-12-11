@@ -186,7 +186,7 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
     assert xacros
     assert all(b"sw2robot-cad-axis:" not in contents for contents in xacros)
     assert not any(Path(name).name.startswith("cad_axes.") for name in files)
-    axes = json.loads((working / "cad_axes.fingertip.json").read_text(encoding="utf-8"))
+    axes = json.loads((working / "cad_axes.fingertip.json").read_text(encoding="utf-8"))["axes"]
     assert len(axes) == 1
     assert axes[0][1] == "Inspection--axis"
 
@@ -196,7 +196,7 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
 
     model.reference_axes = []
     write_urdf(model, urdf_path)
-    assert json.loads((working / "cad_axes.fingertip.json").read_text(encoding="utf-8")) == []
+    assert json.loads((working / "cad_axes.fingertip.json").read_text(encoding="utf-8"))["axes"] == []
     assert "sw2robot-cad-axis:" not in build_urdf(state, cad_axis_markers=True)
 
 
@@ -204,7 +204,8 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
 def test_exported_package_has_no_cad_marker_comments(tmp_path, ros_version):
     from sw2robot.editor.core import build_urdf, load_module
     from sw2robot.exporter.ros_export import build_ros_description
-    from sw2robot.exporter.urdf_writer import write_urdf
+    from sw2robot.editor.webserver import _rename_in_urdf
+    from sw2robot.exporter.urdf_writer import read_cad_markers, write_urdf
 
     graph = _welded_graph()
     graph.reference_axes = [_axis("ElbowAxis", [0, 0, 0], [0, 0, 1])]
@@ -217,14 +218,25 @@ def test_exported_package_has_no_cad_marker_comments(tmp_path, ros_version):
     markers = [f"sw2robot-{kind}:" for kind in ("cad-axis", "joint-axis", "cad-frame")]
     assert all(marker in legacy for marker in markers)
     write_urdf(model, path)
-    assert all(marker in build_urdf(load_module(path), cad_axis_markers=True)
-               for marker in markers)
+    assert all(marker not in path.read_text(encoding="utf-8") for marker in markers)
+    owner = read_cad_markers(path)["axes"][0][0]
+    assert _rename_in_urdf(tmp_path, "urdf/robot.urdf", "link", owner, "renamed_link")
+    joint = next(iter(read_cad_markers(path)["joint_axes"]))
+    assert _rename_in_urdf(tmp_path, "urdf/robot.urdf", "joint", joint, "renamed_joint")
+    view = ET.fromstring(build_urdf(load_module(path), cad_axis_markers=True),
+                         parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+    assert _comments(view, "cad-axis")[0][0] == "renamed_link"
+    assert _comments(view.find("link[@name='renamed_link']"), "cad-frame") == ["InspectionMount"]
+    assert _comments(view.find("joint[@name='renamed_joint']"), "joint-axis") == ["ElbowAxis"]
     for source in (None, legacy):
         files = dict(build_ros_description(
             tmp_path, "robot", ros_version=ros_version, urdf_text=source))
-        assert any(name.endswith(".xacro") for name in files)
+        assert any(name.endswith(".urdf") for name in files)
+        if ros_version == 2:
+            assert any(name.endswith(".module.xacro") for name in files)
         assert not any("cad_axes." in name for name in files)
         assert all(marker.encode() not in data
                    for name, data in files.items() for marker in markers), [
                        name for name, data in files.items()
                        if any(marker.encode() in data for marker in markers)]
+        assert all(b"ElbowAxis" not in data for data in files.values())

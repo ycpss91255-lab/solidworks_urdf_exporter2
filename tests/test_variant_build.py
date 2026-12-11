@@ -61,7 +61,7 @@ def test_cli_variant_writes_its_own_urdf(pkg, monkeypatch, capsys):
     # the normal build's URDF and sidecars are left as they were
     assert (pkg / "urdf" / "t.urdf").read_text() == normal
     after = {p.name: p.read_bytes() for p in pkg.iterdir() if p.is_file()}
-    variant_axes = json.loads(after.pop("cad_axes.t_servo.json"))
+    variant_axes = json.loads(after.pop("cad_axes.t_servo.json"))["axes"]
     assert any(axis[:2] == ["base_link", "fl_hip"] for axis in variant_axes)
     assert after == sidecars
 

@@ -3870,7 +3870,7 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
 
     from sw2robot.exporter.export import update_actuator_diagnostics
     from sw2robot.exporter.ros_export import _atomic_write
-    from sw2robot.exporter.urdf_writer import root_axis_path
+    from sw2robot.exporter.urdf_writer import cad_axes_path, read_cad_markers, root_axis_path
 
     path = Path(pkg_dir) / urdf_rel
     original = path.read_bytes()
@@ -3889,14 +3889,34 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
     if n:
         metadata_path = root_axis_path(path)
         metadata = _renamed_urdf_metadata(metadata_path, old, new) if kind == "link" else None
+        markers = read_cad_markers(path)
+        labels = markers.get("frames" if kind == "link" else "joint_axes")
+        changed = isinstance(labels, dict) and old in labels
+        if changed:
+            labels[new] = labels.pop(old)
+        if kind == "link" and isinstance(markers.get("axes"), list):
+            for axis in markers["axes"]:
+                if isinstance(axis, list) and len(axis) == 4 and axis[0] == old:
+                    axis[0] = new
+                    changed = True
+        updates = {}
+        if metadata is not None:
+            updates[metadata_path] = metadata
+        if changed:
+            updates[cad_axes_path(path)] = (json.dumps(markers) + "\n").encode("utf-8")
+        backups = {sidecar: sidecar.read_bytes() for sidecar in updates}
         _atomic_write(path, txt.encode("utf-8"))
+        written = []
         try:
-            if metadata is not None:
-                _atomic_write(metadata_path, metadata)
+            for sidecar, data in updates.items():
+                _atomic_write(sidecar, data)
+                written.append(sidecar)
             if kind == "joint":
                 update_actuator_diagnostics(path, old, new_name=new)
         except OSError:
             _atomic_write(path, original)
+            for sidecar in written:
+                _atomic_write(sidecar, backups[sidecar])
             raise
     return n
 

@@ -79,8 +79,8 @@ from .urdf_writer import (
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
     SOURCE_MESH_VISUAL_PREFIX,
-    cad_axis_comments,
     root_axis_path,
+    strip_cad_marker_comments,
 )
 
 # fallback <material> colour for an STL <visual> with no per-link override (STL
@@ -2416,8 +2416,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root = ET.fromstring(urdf_text, parser=_parser)
     else:
         root = ET.parse(urdf_path, parser=_parser).getroot()
-    for comment in cad_axis_comments(root):
-        root.remove(comment)
+    strip_cad_marker_comments(root)
     if ros_version == 2 and urdf_text is None:
         try:
             metadata = json.loads(root_axis_path(urdf_path).read_text(encoding="utf-8"))
