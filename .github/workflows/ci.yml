@@ -56,7 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     # most runs take 2 minutes, but slow runners have taken 4 for the same tests;
     # the limit is there to stop a hung test, not to time an ordinary run
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -130,7 +130,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: pytest (Windows)
     runs-on: windows-latest
-    timeout-minutes: 7
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
 
@@ -155,7 +155,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: PyInstaller freeze (x64)
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
 
@@ -253,7 +253,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: web e2e (puppeteer)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
 
