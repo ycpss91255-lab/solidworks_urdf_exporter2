@@ -1505,7 +1505,7 @@ def main():
                     help="path to a .SLDASM assembly, or a single .SLDPRT part "
                          "(a lone part exports as a 1-link, 0-joint URDF)")
     ap.add_argument("-o", "--out", default=None)
-    ap.add_argument("-n", "--name", default=None)
+    ap.add_argument("-n", "--name", "--robot-name", default=None)
     ap.add_argument("--visible", action="store_true")
     ap.add_argument("--attach", action="store_true",
                     help="reuse the USER'S already-running SolidWorks instead "
