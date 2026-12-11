@@ -194,6 +194,12 @@ class MateGeo(BaseModel):
     lock_rotation: bool | None = None
 
 
+class AssemblyMate(MateGeo):
+    """Mate in its owning assembly's frame. The datum is entity 1."""
+
+    travel: tuple[float, float] | None = None  # signed distance from the saved pose
+
+
 class MateEdge(BaseModel):
     a: str                          # component Name2
     b: str
@@ -331,6 +337,7 @@ class SubGraph(BaseModel):
     components: list[ComponentState] = []
     edges: list[MateEdge] = []
     ground: list[str] = []
+    assembly_mates: dict[str, list[AssemblyMate]] = {}
     coordinate_systems: list[CoordinateSystemState] = []
     # Named reference axes authored in this sub-assembly document, in its own
     # frame (the add-in names one "<axis> <instance path>"; empty on older
@@ -353,6 +360,7 @@ class GraphState(BaseModel):
     components: list[ComponentState] = []
     edges: list[MateEdge] = []
     ground: list[str] = []          # components mated to the assembly itself
+    assembly_mates: dict[str, list[AssemblyMate]] = {}
     # the component the source says is the robot's base.  None lets the build
     # pick the part most others attach to (a CAD's grounded part is often just
     # whatever sat at the origin); a config `base:` still wins over this.

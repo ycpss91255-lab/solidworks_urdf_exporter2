@@ -60,6 +60,11 @@ def _revision(graph, assembly, seen=frozenset()):
             item["mates"] = sorted(item["mates"], key=_json)
         edges.append(item)
     data["edges"] = sorted(edges, key=_json)
+    if assembly.assembly_mates:
+        data["assembly_mates"] = {
+            part: sorted((_rounded(m.model_dump(mode="json")) for m in mates), key=_json)
+            for part, mates in assembly.assembly_mates.items()
+        }
     for name in ("limit_joints", "coordinate_systems", "reference_axes"):
         items = [_rounded(item.model_dump(mode="json")) for item in getattr(assembly, name)]
         data[name] = sorted(items, key=_json)

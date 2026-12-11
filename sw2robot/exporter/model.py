@@ -37,6 +37,7 @@ from .inertia import (
     solidworks_solid_volume,
 )
 from .state import (
+    AssemblyMate,
     ComponentState,
     CoordinateSystemState,
     GraphState,
@@ -2182,6 +2183,21 @@ def _apply_dof_filter(doc, comps, adjacency):
               f"{n} other edge(s) welded fixed")
 
 
+class MateAdjacency(dict):
+    """Part-pair edges and constraints on assembly frames used by the solver."""
+
+    def __init__(self):
+        super().__init__()
+        self.assembly_mates = {}  # (component, owning frame or None for root) -> geometry
+        self.frames = set()       # frame nodes of expanded instances
+        self.fixed_to_frame = {}  # component/frame -> owning frame or None
+
+
+def _assembly_mates_for_state(adjacency):
+    return {part: [AssemblyMate(**m) for m in mates]
+            for (part, _frame), mates in getattr(adjacency, "assembly_mates", {}).items()}
+
+
 def build_mate_graph(doc, comps):
     """Adjacency over top-level component names.
 
@@ -2189,11 +2205,14 @@ def build_mate_graph(doc, comps):
     dict ``{types: [...], axis: (point,dir) | None}`` and ``ground`` is the set
     of components mated to the assembly itself."""
     name_set = {c.name for c in comps}
-    adjacency = {}
+    adjacency = MateAdjacency()
     ground = set()
+    assembly_path = safe_call(doc, "GetPathName")
     raw = list(safe_call(doc, "GetComponents", True) or [])
     mate_count = {}        # own_name -> number of mates GetMates returned
     unresolved = {}        # own_name -> {entity refs that are not known comps}
+    recovered_features = set()
+    pending_datums = []
     # No mate de-duplication: each mate is returned by GetMates of BOTH its
     # components, so it is processed ~twice -- harmless for presence-based
     # classification, and far safer than de-duping by COM pointer address
@@ -2210,6 +2229,8 @@ def build_mate_graph(doc, comps):
             mname = MATE_TYPES.get(mtype, str(mtype))
             ne = safe_call(mate, "GetMateEntityCount") or 0
             tops = []
+            datum_indices = []
+            entities = []
             axis = None
             geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
                    "radii": [], "owners": []}
@@ -2222,6 +2243,7 @@ def build_mate_graph(doc, comps):
                     geo["lock_rotation"] = bool(locked)
             for i in range(ne):
                 me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
+                entities.append(me)
                 rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
                 rn = safe_prop(rc, "Name2") if rc else None
                 top = _top_level(rn) if rn else None
@@ -2229,6 +2251,11 @@ def build_mate_graph(doc, comps):
                     tops.append(top)
                 else:
                     tops.append("__ground__")
+                    if _com_int(safe_prop(me, "ReferenceType2")) in (None, 4, 5, 6):
+                        if rc is None:
+                            datum_indices.append((i, False))
+                        elif assembly_path and safe_call(rc, "GetPathName") == assembly_path:
+                            datum_indices.append((i, True))
                     if rn:        # record what this entity resolved to
                         unresolved.setdefault(own_name, set()).add(rn)
                 if mtype == CONCENTRIC and axis is None:
@@ -2255,8 +2282,40 @@ def build_mate_graph(doc, comps):
                 tops[k] = own_name
                 if len(geo["owners"]) > k:
                     geo["owners"][k] = own_name
+                if len(real) == 2 and datum_indices:
+                    feature = as_iface(m, "IFeature", query=True)
+                    identity = safe_prop(feature, "Name")
+                    if identity:
+                        recovered_features.add(identity)
             if "__ground__" in tops:
                 ground.update(real)
+            if (ne == 2 and len(real) == 1 and len(datum_indices) == 1
+                    and not _DOF_ACTIVE
+                    and len(geo["points"]) == 2
+                    and _top_level(geo["owners"][1 - datum_indices[0][0]]) == real[0]
+                    and mname in {"COINCIDENT", "DISTANCE", "PARALLEL", "CONCENTRIC"}):
+                datum_index, named_owner = datum_indices[0]
+                # Canonical order: moving entity first, assembly datum second.
+                # ReferenceType2 reports the selection type of explicit datums.
+                for i, entity in enumerate(entities):
+                    selection = _com_int(safe_prop(entity, "ReferenceType2"))
+                    geo["etypes"][i] = {
+                        3: _ET_POINT, 4: _ET_PLANE, 5: _ET_LINE, 6: _ET_POINT,
+                    }.get(selection, geo["etypes"][i])
+                if datum_index == 0:
+                    for field_name in ("etypes", "points", "dirs", "radii", "owners"):
+                        geo[field_name].reverse()
+                geo["owners"][1] = ""
+                identity = None
+                if named_owner or mname == "DISTANCE":
+                    feature = as_iface(m, "IFeature", query=True)
+                    identity = safe_prop(feature, "Name")
+                    if mname == "DISTANCE":
+                        values = _limit_mate_values(feature, mtype)
+                        if values is not None:
+                            geo["travel"] = _limit_distance_travel(*values)
+                if not named_owner or identity:
+                    pending_datums.append((real[0], identity, geo))
             for i in range(len(real)):
                 for j in range(i + 1, len(real)):
                     key = frozenset((real[i], real[j]))
@@ -2267,6 +2326,12 @@ def build_mate_graph(doc, comps):
                     if mtype == CONCENTRIC and axis is not None \
                             and rec["axis"] is None:
                         rec["axis"] = axis
+    for part, identity, geo in pending_datums:
+        # GetMates may report the assembly as a part's owner on one traversal
+        # and recover the actual instance on the other. The mate feature name
+        # lets us reject that duplicate without conflating identical planes.
+        if identity not in recovered_features:
+            adjacency.assembly_mates.setdefault((part, None), []).append(geo)
     # Diagnostics: a top-level component with no mate edge attaches as FIXED and
     # cannot become a joint.  The usual cause is a MIRRORED sub-assembly instance
     # whose mate entities resolve to the mirror SOURCE (or internal parts) rather
@@ -2290,20 +2355,8 @@ def build_mate_graph(doc, comps):
     return adjacency, ground
 
 
-def _limit_joint_from_feature(sfi, name_set):
-    """A LimitDistance/LimitAngle mate FEATURE -> a joint spec, or None.
-
-    A SolidWorks *limit* mate (a DISTANCE/ANGLE mate with min != max) is a real
-    slider / hinge -- it lets the part travel between min..max.  Our geometric
-    classifier only sees a plain DISTANCE/ANGLE constraint and over-fixes it, so
-    we read the feature data: which two components, the axis, and the min/max
-    travel (which become the URDF joint limits, relative to the assembled pose)."""
-    mate2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
-    if mate2 is None:
-        return None
-    mtype = _com_int(safe_prop(mate2, "Type"))
-    if mtype not in (5, 6):                       # 5=DISTANCE, 6=ANGLE
-        return None
+def _limit_mate_values(sfi, mtype):
+    """Return minimum, maximum and current value for a bounded mate."""
     defn = safe_call(sfi, "GetDefinition")
     if defn is None:
         return None
@@ -2312,19 +2365,31 @@ def _limit_joint_from_feature(sfi, name_set):
         lo = safe_prop(d, "MinimumDistance")
         hi = safe_prop(d, "MaximumDistance")
         cur = safe_prop(d, "Distance")
-        jtype = "prismatic"
     else:
         d = as_iface(defn, "IAngleMateFeatureData")
         lo = safe_prop(d, "MinimumAngle")
         hi = safe_prop(d, "MaximumAngle")
         cur = safe_prop(d, "Angle")
-        jtype = "revolute"
     try:
         lo, hi, cur = float(lo), float(hi), float(cur)
     except (TypeError, ValueError):
         return None
     if not (hi - lo) > 1e-9:                       # min==max -> a fixed mate
         return None
+    return lo, hi, cur
+
+
+def _limit_joint_from_feature(sfi, name_set):
+    """A LimitDistance/LimitAngle mate feature -> a joint spec, or None."""
+    mate2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
+    mtype = _com_int(safe_prop(mate2, "Type"))
+    if mtype not in (5, 6):
+        return None
+    values = _limit_mate_values(sfi, mtype)
+    if values is None:
+        return None
+    lo, hi, cur = values
+    jtype = "prismatic" if mtype == 5 else "revolute"
 
     ne = safe_call(mate2, "GetMateEntityCount") or 0
     ents = []                              # [(top_name, full_name, geo)]
@@ -2597,6 +2662,8 @@ def choose_base(comps, ground, base_hint=None, adjacency=None):
 
     deg = {c.name: 0 for c in comps}
     for key in (adjacency or ()):
+        if adjacency[key].get("assembly_datum"):
+            continue
         for n in key:
             if n in deg:
                 deg[n] += 1
@@ -2708,6 +2775,8 @@ def _axis_entity(ents):
 
 def _mate_rows(m, axes_out, flags):
     """Constraint rows (list of 6-vectors) for one deduped mate record."""
+    if m.get("assembly_datum"):
+        return _assembly_mate_rows(m, axes_out, flags)
     t = m["type"]
     ents = _mate_entities(m)
     if t in _COUPLING_MATES:
@@ -2786,6 +2855,65 @@ def _mate_rows(m, axes_out, flags):
 
     flags.add("partial")                      # unmodelled mate type
     return []
+
+
+def _assembly_mate_rows(m, axes, flags):
+    """Rows on the part twist relative to the owning assembly frame."""
+    if m.get("travel") is not None:
+        return []  # the bound leaves motion along its coordinate
+    ents = _mate_entities(m)
+    if len(ents) != 2:
+        return []
+    t = m["type"]
+    moving, datum = ents
+    planes = [(p, d) for et, p, d in ents if et == _ET_PLANE and d is not None]
+    lines = [(p, d) for et, p, d in ents
+             if et in (_ET_LINE, _ET_CYL, _ET_CIRCLE) and d is not None]
+    points = [p for et, p, _ in ents if et == _ET_POINT]
+    if t == "PARALLEL" and planes and lines:
+        return [_row_rot(np.cross(lines[0][1], planes[0][1]))]
+    if t == "PARALLEL" and moving[2] is not None and datum[2] is not None:
+        return [_row_rot(u) for u in _perp_basis(datum[2])]
+    if len(lines) == 2 and t in {"CONCENTRIC", "COINCIDENT"}:
+        p, d = lines[1]
+        axes.append((p, d))
+        u1, u2 = _perp_basis(d)
+        rows = [_row_trans(u1, p), _row_trans(u2, p), _row_rot(u1), _row_rot(u2)]
+        if m.get("lock_rotation"):
+            rows.append(_row_rot(d))
+        return rows
+    if t in {"COINCIDENT", "DISTANCE"}:
+        if planes:
+            p, n = planes[-1]
+            if points:
+                return [_row_trans(n, points[0])]
+            if lines:
+                lp, ld = lines[0]
+                w = np.cross(ld, n)
+                return [_row_trans(n, lp), _row_rot(w)]
+            if len(planes) == 2:
+                return [_row_trans(n, p), *(_row_rot(u) for u in _perp_basis(n))]
+        if len(points) == 2:
+            p, q = points
+            if t == "COINCIDENT":
+                return [_row_trans(u, p) for u in np.eye(3)]
+            separation = p - q
+            norm = np.linalg.norm(separation)
+            if norm > 1e-9:
+                return [_row_trans(separation / norm, p)]
+        if points and lines and t == "COINCIDENT":
+            _, d = lines[0]
+            return [_row_trans(u, points[0]) for u in _perp_basis(d)]
+    flags.add("partial")
+    return []
+
+
+def _datum_is_rigid(mates):
+    rows = []
+    axes, flags = [], set()
+    for mate in mates:
+        rows.extend(_assembly_mate_rows(mate, axes, flags))
+    return bool(rows) and _twist_nullspace(rows).shape[1] == 0
 
 
 def _cluster_axes(axes):
@@ -3303,6 +3431,35 @@ def _axis_translation_is_free(rel, d, tol=1e-4):
     return float(np.linalg.norm(resid)) < tol
 
 
+def _restrict_joint_motion(joint, relative, previous):
+    """Restrict an inferred joint to the motion left by assembly datum mates."""
+    kind, axis, note = joint
+    movable = kind in _MOVABLE_TYPES and axis is not None
+    if not movable and "under-constrained" not in (note or ""):
+        return joint
+    U, s, _ = np.linalg.svd(relative, full_matrices=False)
+    basis = U[:, s > 1e-6]
+    if basis.shape[1] == np.linalg.matrix_rank(previous, tol=1e-6):
+        return joint
+    if movable:
+        p, d = axis
+        twist = np.r_[np.zeros(3), d] if kind == "prismatic" else np.r_[d, np.cross(p, d)]
+        if np.linalg.norm(twist - basis @ (basis.T @ twist)) < 1e-6 * np.linalg.norm(twist):
+            return joint
+    else:
+        p = np.zeros(3)
+    if basis.shape[1] == 1:
+        w, v = basis[:3, 0], basis[3:, 0]
+        if np.linalg.norm(w) < 1e-6:
+            return "prismatic", (p, v / np.linalg.norm(v)), "geo: assembly datum leaves one slide"
+        if abs(float(w @ v)) < 1e-6 * float(w @ w):
+            return ("revolute", (np.cross(w, v) / float(w @ w), w / np.linalg.norm(w)),
+                    "geo: assembly datum leaves one rotation")
+    if movable:
+        return "fixed", None, (note or "geo:") + "; assembly datum blocks inferred axis"
+    return joint
+
+
 def _demote_globally_locked(comps, adjacency, edge):
     """Replicate SolidWorks' GLOBAL drag solve.
 
@@ -3313,12 +3470,30 @@ def _demote_globally_locked(comps, adjacency, edge):
     every edge contributing rows on the RELATIVE twist of its pair -- and
     keep a movable edge only if the system's nullspace contains a motion in
     which that pair actually moves relative to each other."""
-    names = sorted({n for key in edge for n in key})
+    names = {n for key in edge for n in key}
+    assembly_mates = getattr(adjacency, "assembly_mates", {})
+    datum_rows = []
+    for (part, frame), mates in assembly_mates.items():
+        flags, axes = set(), []
+        for m in mates:
+            datum_rows.extend((frame, part, row) for row in _assembly_mate_rows(m, axes, flags))
+    if datum_rows:
+        names.update(n for pair in assembly_mates for n in pair if n is not None)
+        names.update(adjacency.frames)
+        names.update(adjacency.fixed_to_frame)
+    names = sorted(names)
     if not names or len(names) > 400:        # keep builds bounded
         return
     idx = {n: i for i, n in enumerate(names)}
     path_of = {c.name: c.part_path for c in comps}
     rows = []
+
+    def row_for(a, b, r6):
+        row = np.zeros(6 * len(names))
+        if a is not None:
+            row[6 * idx[a]:6 * idx[a] + 6] = -r6
+        row[6 * idx[b]:6 * idx[b] + 6] = r6
+        return row
     for key, rec in adjacency.items():
         a, b = tuple(key)
         if a not in idx or b not in idx:
@@ -3328,7 +3503,7 @@ def _demote_globally_locked(comps, adjacency, edge):
         # mechanism, so keep them out (and never demote it, below).  An edge
         # the designer drew a reference axis across is the same kind of
         # statement, made by hand: the mates there are known to be incomplete.
-        if rec.get("limit_joint") or rec.get("reference_axis"):
+        if rec.get("limit_joint") or rec.get("reference_axis") or rec.get("assembly_datum"):
             continue
         # CLOCKING mates encode a display pose, not structure, yet they
         # really do freeze the mechanism in SolidWorks.  Two shapes:
@@ -3362,17 +3537,16 @@ def _demote_globally_locked(comps, adjacency, edge):
         axes, flags = [], set()
         for m in recs:
             for r6 in _mate_rows(m, axes, flags):
-                row = np.zeros(6 * len(names))
-                row[6 * idx[a]:6 * idx[a] + 6] = -r6
-                row[6 * idx[b]:6 * idx[b] + 6] = r6
-                rows.append(row)
-    if not rows:
+                rows.append(row_for(a, b, r6))
+    if not rows and not datum_rows:
         return
-    A = np.asarray(rows)
-    _, s, vt = np.linalg.svd(A, full_matrices=True)
-    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
-    rank = int((s > tol).sum())
-    N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
+    ordinary = _twist_nullspace(rows) if rows else np.eye(6 * len(names))
+    N = ordinary
+    if datum_rows:
+        extra = [row_for(a, b, row) for a, b, row in datum_rows]
+        extra.extend(row_for(frame, part, row)
+                     for part, frame in adjacency.fixed_to_frame.items() for row in np.eye(6))
+        N = ordinary @ _twist_nullspace(np.asarray(extra) @ ordinary)
     demoted = 0
     rigid = set()
     for key in list(edge.keys()):
@@ -3391,6 +3565,9 @@ def _demote_globally_locked(comps, adjacency, edge):
                              "free, but no assembly-wide motion moves this "
                              "pair -- matches the SolidWorks drag solve)")
                 demoted += 1
+        elif datum_rows:
+            before = ordinary[6 * idx[b]:6 * idx[b] + 6] - ordinary[6 * idx[a]:6 * idx[a] + 6]
+            edge[key] = _restrict_joint_motion(edge[key], rel, before)
     if demoted:
         print(f"      global solve: {demoted} pairwise-movable edge(s) "
               f"are locked by the rest of the assembly")
@@ -5920,6 +6097,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
         subs[path] = SubGraph(components=_component_states(scomps),
                               edges=_mate_edges(sadj),
                               ground=sorted(sground),
+                              assembly_mates=_assembly_mates_for_state(sadj),
                               sw2urdf_config_xml=annotation.get("config_xml"),
                               sw2urdf_pid_names=annotation.get("pid_names", {}),
                               coordinate_systems=list(
@@ -5935,6 +6113,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
     return GraphState(robot_name=robot_name, source_assembly=source_assembly,
                       components=_component_states(comps),
                       edges=_mate_edges(adjacency), ground=sorted(ground),
+                      assembly_mates=_assembly_mates_for_state(adjacency),
                       assembly_mesh=assembly_mesh,
                       coordinate_systems=list(coordinate_systems or []),
                       part_coordinate_systems={
@@ -6732,7 +6911,15 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
             configuration=getattr(cs, "configuration", None),
             solving=solving.get(cs.name, cs.solving)))
     names = {c.name for c in comps}
-    adjacency = {}
+    adjacency = MateAdjacency()
+    adjacency.assembly_mates.update({
+        (part, None): [m.model_dump() for m in mates]
+        for part, mates in graph.assembly_mates.items() if part in names
+    })
+    adjacency.fixed_to_frame.update({c.name: None for c in comps if c.fixed})
+    for (part, frame), mates in adjacency.assembly_mates.items():
+        if _datum_is_rigid(mates):
+            adjacency.fixed_to_frame[part] = frame
     # edges of excluded parts: a limit mate on one is carried to the kept part
     # that holds it (see _attach_limit_joints)
     dropped = {}
@@ -6765,9 +6952,18 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         comps = [c for c in comps if c.name in keep]
         dropped.update({k: v for k, v in adjacency.items()
                         if not all(n in keep for n in k)})
-        adjacency = {k: v for k, v in adjacency.items()
-                     if all(n in keep for n in k)}
+        for key in list(adjacency):
+            if not key <= keep:
+                del adjacency[key]
         ground = {g for g in ground if g in keep}
+        nodes = keep | adjacency.frames
+        adjacency.assembly_mates = {
+            (part, frame): mates for (part, frame), mates in adjacency.assembly_mates.items()
+            if part in nodes
+        }
+        adjacency.fixed_to_frame = {
+            part: frame for part, frame in adjacency.fixed_to_frame.items() if part in nodes
+        }
     # SolidWorks LimitDistance/LimitAngle mates ARE the assembly's real DOFs:
     # promote their edges to prismatic/revolute with the CAD axis + travel,
     # overriding the (over-constrained) geometric classification.  Only now,
@@ -6781,8 +6977,93 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         if n_lim:
             print(f"      limit-mate joints: {n_lim} "
                   f"(SolidWorks sliders/hinges)")
+    _attach_assembly_only_mates(comps, adjacency, use_limit_joints)
     _lock_mate_less_children(comps, adjacency, ground)
     return comps, adjacency, ground
+
+
+def _attach_assembly_only_mates(comps, adjacency, use_limit_joints):
+    """Use a frame-fixed part as the tree endpoint for a datum-only joint."""
+    if not adjacency.assembly_mates:
+        return
+    names = {c.name for c in comps}
+    incident = {name for pair in adjacency for name in pair}
+    anchors = {}
+    for part, frame in adjacency.fixed_to_frame.items():
+        if part in names:
+            anchors.setdefault(frame, []).append(part)
+    for (part, frame), mates in adjacency.assembly_mates.items():
+        if part not in names or part in adjacency.fixed_to_frame:
+            continue
+        candidates = sorted(anchors.get(frame, ()))
+        anchor = next((a for a in candidates if frozenset((part, a)) in adjacency),
+                      candidates[0] if candidates and part not in incident else None)
+        if anchor is None:
+            if use_limit_joints and any(m.get("travel") is not None for m in mates):
+                print(f"      WARN: assembly distance limit on {part!r} has no frame-fixed joint endpoint")
+            continue
+        pair = frozenset((part, anchor))
+        if pair not in adjacency:
+            geometry = [dict(m, assembly_datum=True) for m in mates if m.get("travel") is None]
+            if geometry:
+                adjacency[pair] = {"types": [m["type"] for m in geometry], "axis": None,
+                                   "mates": geometry, "assembly_datum": True}
+        if use_limit_joints and not adjacency.get(pair, {}).get("limit_joint"):
+            _attach_assembly_distance_limit(adjacency, part, anchor, mates)
+
+
+def _attach_assembly_distance_limit(adjacency, part, anchor, mates):
+    """Apply authored plane travel using the datum normal in the posed frame."""
+    pair = frozenset((part, anchor))
+    rec = adjacency.get(pair)
+    kind, joint_axis, _ = classify_edge_auto(rec) if rec else ("prismatic", None, "")
+    if kind != "prismatic":
+        return
+    bounds = []
+    axis = joint_axis[1] if joint_axis is not None else None
+    for m in mates:
+        if m.get("travel") is None:
+            continue
+        entities = _mate_entities(m)
+        if len(entities) != 2:
+            continue
+        (_, point, _), (kind, datum, normal) = entities
+        if kind != _ET_PLANE or normal is None:
+            continue
+        direction = -normal if float((point - datum) @ normal) < 0 else normal
+        if axis is None:
+            axis = direction
+        alignment = float(axis @ direction)
+        if abs(alignment) < 0.999:
+            continue
+        lo, hi = m["travel"]
+        bounds.append((lo, hi) if alignment > 0 else (-hi, -lo))
+    if not bounds:
+        return
+    if any(abs(float(row @ np.r_[np.zeros(3), axis])) > 1e-6
+           for m in mates for row in _assembly_mate_rows(m, [], set())):
+        return
+    lo, hi = max(lo for lo, _ in bounds), min(hi for _, hi in bounds)
+    if lo <= hi:
+        result = _attach_limit_joint(adjacency, part, anchor, "prismatic",
+                                     joint_axis[0] if joint_axis is not None else point,
+                                     axis, lo, hi)
+        if rec is None:
+            result["assembly_datum"] = True
+
+
+def _rebase_assembly_travel(mate, posed):
+    """Shift a distance bound from its saved pose to the placed occurrence."""
+    p, q = np.asarray(mate.points, float)
+    before = float((p - q) @ mate.dirs[1])
+    p, q = np.asarray(posed["points"], float)
+    after = float((p - q) @ posed["dirs"][1])
+    shift = after - before
+    lo, hi = mate.travel
+    if before < 0:
+        lo, hi = -hi, -lo
+    lo, hi = lo - shift, hi - shift
+    posed["travel"] = (-hi, -lo) if after < 0 else (lo, hi)
 
 
 def _lock_mate_less_children(comps, adjacency, ground):
@@ -7036,6 +7317,13 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     turning = turning or {}
     if use_limit_joints and getattr(sub, "limit_joints", None):
         return True
+    if any(c.fixed for c in sub.components):
+        for mates in sub.assembly_mates.values():
+            if use_limit_joints and any(m.travel is not None for m in mates):
+                return True
+            geo = classify_edge_geo([dict(m.model_dump(), assembly_datum=True) for m in mates])
+            if geo is not None and geo[0] in _MOVABLE_TYPES:
+                return True
     seen_turning = turning.get(part_path, ())
     hardware = _hardware_names(sub, fasteners)
     for e in sub.edges:
@@ -7132,9 +7420,13 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             frame_only=cs.name in anchors or inst.frame_only,
             solving=solving,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
-        if children[-1].sub_anchor:
-            children[-1].frame_anchor_of = (inst.name,) + (
-                tuple(inst.frame_anchor_of) if inst.sub_anchor else ())
+        datums = sub.assembly_mates.get(cs.name)
+        fixed_to_instance = (cs.fixed or (not datums and cs.name in sub.ground)
+                             or (datums and _datum_is_rigid(m.model_dump() for m in datums)))
+        if rigid or fixed_to_instance:
+            adjacency.fixed_to_frame[gname] = inst.name
+        if fixed_to_instance:
+            children[-1].frame_anchor_of = (inst.name, *inst.frame_anchor_of)
         name_map[cs.name] = gname
         local_of[cs.name] = local
         world_of[cs.name] = world
@@ -7155,6 +7447,28 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             except Exception:
                 continue
         return T
+
+    adjacency.frames.add(inst.name)
+    if not rigid:
+        for part, mates in sub.assembly_mates.items():
+            if part not in name_map:
+                continue
+            posed = sub_to_world(part, None)
+            transformed = []
+            for mate in mates:
+                g = mate.model_dump()
+                if len(g["points"]) != 2 or len(g["dirs"]) != 2:
+                    continue
+                for i, frame in enumerate((posed, T)):
+                    R = frame[:3, :3]
+                    g["points"][i] = (R @ g["points"][i] + frame[:3, 3]).tolist()
+                    g["dirs"][i] = (R @ g["dirs"][i]).tolist()
+                if g["travel"] is not None:
+                    _rebase_assembly_travel(mate, g)
+                if g["owners"] and g["owners"][0]:
+                    g["owners"][0] = inst.name + "/" + g["owners"][0]
+                transformed.append(g)
+            adjacency.assembly_mates[(name_map[part], inst.name)] = transformed
 
     for e in (() if rigid else sub.edges):
         if e.a not in name_map or e.b not in name_map:
@@ -7190,7 +7504,8 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
     # The synthetic LOCK needs a mate RECORD (not just a type string) so the
     # global twist solve sees its rows -- otherwise grounded electronics
     # (RasPi PCB + headers) stay "free" globally despite being grounded.
-    grounded = [name_map[g] for g in sub.ground if g in name_map]
+    grounded = [name_map[g] for g in sub.ground if g in name_map and
+                (g not in sub.assembly_mates or adjacency.fixed_to_frame.get(name_map[g]) == inst.name)]
     if rigid and children:
         # Weld every child at its saved pose, including disconnected parts.
         anchor = next((c for c in children if c.sub_anchor), children[0])
@@ -7217,6 +7532,17 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
         return min(children, key=lambda c: float(
             np.sum((c.world[:3, 3] - np.asarray(point, float)) ** 2))).name
 
+    # An outer mate on a nested part follows that part through expansion.
+    # A mate on the expanded instance's own geometry stays on its frame node.
+    for (part, frame), mates in list(adjacency.assembly_mates.items()):
+        if part != inst.name:
+            continue
+        del adjacency.assembly_mates[(part, frame)]
+        for g in mates:
+            owner = next(iter(g.get("owners", ())), "")
+            target = child_of_owner(owner) or inst.name
+            adjacency.assembly_mates.setdefault((target, frame), []).append(g)
+
     # top-level edges that touched the collapsed instance -> per-child edges
     for key in [k for k in list(adjacency) if inst.name in k]:
         rec = adjacency.pop(key)
@@ -7238,8 +7564,12 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 tgt = max(groups, key=lambda t: len(groups[t]))
             else:
                 pts = [p for g in leftovers for p in g.get("points", [])]
-                tgt = nearest_child(np.mean(np.asarray(pts, float), axis=0)
-                                    if pts else inst.world[:3, 3])
+                point = np.mean(np.asarray(pts, float), axis=0) if pts else inst.world[:3, 3]
+                holders = [c for c in children if inst.name in c.frame_anchor_of]
+                if sub.assembly_mates and holders:
+                    tgt = min(holders, key=lambda c: np.linalg.norm(c.world[:3, 3] - point)).name
+                else:
+                    tgt = nearest_child(point)
             groups.setdefault(tgt, []).extend(leftovers)
         for tgt, gs in groups.items():
             rec2 = adjacency.setdefault(
@@ -7284,6 +7614,10 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     subs = getattr(graph, "subassemblies", None) or {}
     if not subs:
         return comps, adjacency, ground
+    if not isinstance(adjacency, MateAdjacency):
+        pairs = adjacency
+        adjacency = MateAdjacency()
+        adjacency.update(pairs)
     expand = [s.lower() for s in (expand or [])]
     no_expand = [s.lower() for s in (no_expand or [])]
     force_no_expand = {s.lower() for s in (force_no_expand or [])}

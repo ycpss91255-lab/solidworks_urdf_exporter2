@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from test_classify_geo import PLANE, O, X, Y, Z
+from test_classify_geo import CYL, LINE, PLANE, POINT, O, X, Y, Z
 
 from sw2robot.exporter.model import (
     Component,
@@ -12,19 +12,24 @@ from sw2robot.exporter.model import (
     build_model,
     to_graph_state,
 )
+from sw2robot.exporter.state import GraphState
 
 
 def _coincident_plane(left, right, normal):
+    return _mate(0, left, right, PLANE, PLANE, normal)
+
+
+def _mate(kind, left, right, left_type, right_type, direction, point=O):
     entities = [
         SimpleNamespace(
             ReferenceComponent=owner,
-            ReferenceType=PLANE,
-            EntityParams=[*O, *normal, 0.0, 0.0],
+            ReferenceType=entity_type,
+            EntityParams=[*point, *direction, 0.01, 0.0],
         )
-        for owner in (left, right)
+        for owner, entity_type in [(left, left_type), (right, right_type)]
     ]
     return SimpleNamespace(
-        Type=0, GetMateEntityCount=lambda: len(entities), MateEntity=entities.__getitem__,
+        Type=kind, GetMateEntityCount=lambda: len(entities), MateEntity=entities.__getitem__,
     )
 
 
@@ -59,3 +64,142 @@ def test_assembly_plane_blocks_remaining_slide(monkeypatch, assembly_normal, exp
     assert joint.jtype == expected, f"{joint.name}: {joint.jtype}, axis={joint.axis}"
     if expected == "prismatic":
         assert np.abs(joint.axis) == pytest.approx(Y)
+
+
+def _two_parts():
+    a = SimpleNamespace(Name2="a-1")
+    b = SimpleNamespace(Name2="b-1")
+    comps = [
+        Component("a-1", "a", None, False, np.eye(4), True, 0),
+        Component("b-1", "b", None, False, np.eye(4), False, 0),
+    ]
+    return a, b, comps
+
+
+def _extract(monkeypatch, comps, a, b, part_mates, assembly_mates, a_datums=()):
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _, **kwargs: obj)
+    a.GetMates = lambda: [*part_mates, *a_datums]
+    b.GetMates = lambda: [*part_mates, *assembly_mates]
+    doc = SimpleNamespace(GetComponents=lambda _: [a, b])
+    return build_mate_graph(doc, comps)
+
+
+@pytest.mark.parametrize(("kind", "types", "direction", "expected"), [
+    pytest.param(5, (PLANE, PLANE), Y, "fixed", id="plane-distance"),
+    pytest.param(3, (PLANE, PLANE), Y, "prismatic", id="plane-parallel"),
+    pytest.param(1, (CYL, LINE), X, "fixed", id="concentric-axis-blocks-slide"),
+    pytest.param(1, (CYL, LINE), Y, "prismatic", id="concentric-axis-allows-slide"),
+    pytest.param(0, (LINE, LINE), X, "fixed", id="coincident-axis"),
+    pytest.param(0, (POINT, POINT), O, "fixed", id="coincident-point"),
+])
+def test_assembly_datum_geometry_round_trip(monkeypatch, tmp_path, kind, types, direction, expected):
+    a, b, comps = _two_parts()
+    mates = [_coincident_plane(a, b, normal) for normal in (X, Z)]
+    datum = _mate(kind, b, None, *types, direction)
+    datum.MateEntity(1).ReferenceType = 13
+    datum.MateEntity(1).ReferenceType2 = {PLANE: 4, LINE: 5, POINT: 6}[types[1]]
+    adjacency, ground = _extract(monkeypatch, comps, a, b, mates, [datum])
+    path = tmp_path / "graph.json"
+    to_graph_state(comps, adjacency, ground, "test", "test.SLDASM").save(path)
+    graph = GraphState.load(path)
+    assert graph.ground == [b.Name2]
+    record, = graph.assembly_mates[b.Name2]
+    assert record.etypes == list(types)
+    assert record.owners == [b.Name2, ""]
+    joint, = build_model(graph, base_hint=a.Name2).joints
+    assert joint.jtype == expected
+
+
+@pytest.mark.parametrize(("point", "expected"), [(O, "revolute"), (X, "fixed")])
+def test_assembly_point_keeps_rotation_only_at_pivot(monkeypatch, point, expected):
+    a, b, comps = _two_parts()
+    hinge = [_mate(1, a, b, CYL, CYL, Z), _coincident_plane(a, b, Z)]
+    datum = _mate(0, b, None, POINT, POINT, O, point)
+    adjacency, ground = _extract(monkeypatch, comps, a, b, hinge, [datum])
+    graph = to_graph_state(comps, adjacency, ground, "test", "test.SLDASM")
+    joint, = build_model(graph, base_hint=a.Name2).joints
+    assert joint.jtype == expected
+
+
+def test_assembly_limit_distance_keeps_travel(monkeypatch):
+    a, b, comps = _two_parts()
+    mates = [_coincident_plane(a, b, normal) for normal in (X, Z)]
+    datum = _mate(5, b, None, PLANE, PLANE, Y)
+    datum.GetDefinition = lambda: SimpleNamespace(
+        MinimumDistance=0.1, MaximumDistance=0.4, Distance=0.2,
+    )
+    adjacency, ground = _extract(monkeypatch, comps, a, b, mates, [datum])
+    graph = to_graph_state(comps, adjacency, ground, "test", "test.SLDASM")
+    joint, = build_model(graph, base_hint=a.Name2).joints
+    assert joint.jtype == "prismatic"
+    limits = (joint.lower, joint.upper)
+    assert limits == pytest.approx((-0.1, 0.2) if joint.axis[1] > 0 else (-0.2, 0.1))
+
+
+def test_assembly_plane_completes_prismatic_guide(monkeypatch):
+    a, b, comps = _two_parts()
+    adjacency, ground = _extract(monkeypatch, comps, a, b,
+                                 [_coincident_plane(a, b, X)], [_coincident_plane(b, None, Z)])
+    graph = to_graph_state(comps, adjacency, ground, "test", "test.SLDASM")
+    joint, = build_model(graph, base_hint=a.Name2).joints
+    assert joint.jtype == "prismatic"
+    assert np.abs(joint.axis) == pytest.approx(Y)
+
+
+def test_assembly_plane_does_not_pin_a_free_counterpart(monkeypatch):
+    a, b, comps = _two_parts()
+    comps[0].fixed = False
+    adjacency, ground = _extract(
+        monkeypatch, comps, a, b, [_coincident_plane(a, b, n) for n in (X, Z)],
+        [_coincident_plane(b, None, Y)],
+    )
+    graph = to_graph_state(comps, adjacency, ground, "test", "test.SLDASM")
+    joint, = build_model(graph, base_hint=a.Name2).joints
+    assert joint.jtype == "prismatic"
+    assert np.abs(joint.axis) == pytest.approx(Y)
+
+
+def test_recovered_part_mate_is_not_also_an_assembly_mate(monkeypatch):
+    a, b, comps = _two_parts()
+    assembly = SimpleNamespace(Name2="assembly", GetPathName=lambda: "test.SLDASM")
+    mate = _coincident_plane(assembly, b, Y)
+    mate.Name = "Coincident1"
+    a.GetMates = b.GetMates = lambda: [mate]
+    doc = SimpleNamespace(GetComponents=lambda _: [a, b], GetPathName=assembly.GetPathName)
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _, **kwargs: obj)
+    adjacency, ground = build_mate_graph(doc, comps)
+    graph = to_graph_state(comps, adjacency, ground, "test", "test.SLDASM")
+    assert len(graph.edges) == 1
+    assert graph.ground == [b.Name2]
+    assert graph.assembly_mates == {}
+
+
+@pytest.mark.parametrize("fixed_carrier", [True, False])
+def test_datum_follows_rotated_moving_subassembly(monkeypatch, tmp_path, fixed_carrier):
+    carrier, moving, children = _two_parts()
+    children[0].fixed = fixed_carrier
+    carrier_datums = [] if fixed_carrier else [
+        _coincident_plane(carrier, None, n) for n in (X, Y, Z)
+    ]
+    internal_mates = [_coincident_plane(carrier, moving, n) for n in (X, Z)]
+    datum = _coincident_plane(moving, None, Y)
+    sub_edges, sub_ground = _extract(
+        monkeypatch, children, carrier, moving, internal_mates, [datum], a_datums=carrier_datums,
+    )
+    base, unit, comps = _two_parts()
+    comps[1].is_subassembly = True
+    comps[1].part_path = "unit.SLDASM"
+    comps[1].world[:3, :3] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+    top_edges, ground = _extract(
+        monkeypatch, comps, base, unit,
+        [_coincident_plane(base, unit, n) for n in (Y, Z)], [],
+    )
+    graph = to_graph_state(comps, top_edges, ground, "test", "test.SLDASM",
+                           subassemblies={"unit.SLDASM": (children, sub_edges, sub_ground)})
+    path = tmp_path / "graph.json"
+    graph.save(path)
+    model = build_model(GraphState.load(path), base_hint=base.Name2)
+    outer, inner = model.joints
+    assert (outer.parent, outer.child, outer.jtype) == ("a", "b__a", "prismatic")
+    assert np.abs(outer.axis) == pytest.approx(X)
+    assert (inner.parent, inner.child, inner.jtype) == ("b__a", "b__b", "fixed")
