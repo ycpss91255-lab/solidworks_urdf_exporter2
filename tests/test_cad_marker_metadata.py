@@ -155,3 +155,29 @@ def test_marker_provenance_leaves_configured_mate_axis_unchanged(tmp_path):
     annotated = _urdf(build_model(graph, config=config), tmp_path).find("joint[child]")
     assert annotated.find("axis").attrib == original.find("axis").attrib
     assert _comments(annotated, "joint-axis") == []
+
+
+def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
+    working = tmp_path / "fingertip"
+    shutil.copytree(example, working)
+    graph = GraphState.load(working / "graph.json")
+    graph.reference_axes = [_axis("Inspection--axis", [0, 0, 0], [1, 0, 0])]
+    model = build_model(graph)
+    write_urdf(model, working / "urdf" / "fingertip.urdf")
+    files = dict(build_ros_description(working, "fingertip", ros_version=2))
+
+    xacros = [contents for name, contents in files.items() if name.endswith(".xacro")]
+    assert xacros
+    assert all(b"sw2robot-cad-axis:" not in contents for contents in xacros)
+    assert not any(name.endswith("cad_axes.json") for name in files)
+    axes = json.loads((working / "cad_axes.json").read_text(encoding="utf-8"))
+    assert len(axes) == 1
+    assert axes[0][1] == "Inspection--axis"
