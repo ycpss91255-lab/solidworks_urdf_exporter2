@@ -37,6 +37,23 @@ settings["axis_joints"] = [
 config.write_text(yaml.safe_dump(settings))
 PY
 python -m sw2robot.exporter.build "$pkg" --config "$pkg/fingertip.joints.yaml"
+if [ "${E2E_LEGACY_CAD_AXES:-0}" = 1 ]; then
+    python - "$pkg" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+from sw2robot.exporter.urdf_writer import _cad_comment, cad_axes_path
+
+urdf = Path(sys.argv[1]) / "urdf" / "fingertip.urdf"
+sidecar = cad_axes_path(urdf)
+axes = json.loads(sidecar.read_text(encoding="utf-8"))
+markers = "\n".join(_cad_comment("cad-axis", axis) for axis in axes)
+text = urdf.read_text(encoding="utf-8")
+urdf.write_text(text.replace("</robot>", markers + "\n</robot>"), encoding="utf-8")
+sidecar.unlink()
+PY
+fi
 python -m sw2robot.editor.webserver "$pkg" --port "$port" --no-browser > "$artifacts/cad-frames-editor.log" 2>&1 &
 server=$!
 for attempt in $(seq 1 60); do

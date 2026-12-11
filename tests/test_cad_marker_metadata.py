@@ -89,10 +89,12 @@ def test_lumped_link_axes_keep_their_world_pose(nested_graph, tmp_path):
     pose = _pose_matrix([float(x) for x in joint.get("xyz").split()],
                         [float(x) for x in joint.get("rpy").split()])
     model.lumped_links = [carrier]
-    after = _urdf(model, tmp_path)
+    axes = []
+    text, _ = render_urdf(model, tmp_path / "urdf" / "robot.urdf", cad_axes=axes)
+    after = ET.fromstring(text)
     assert after.find(f"link[@name='{carrier}']") is None
     owner, _, new_point, new_direction = next(
-        axis for axis in _comments(after, "cad-axis") if axis[1] == label)
+        axis for axis in axes if axis[1] == label)
     assert owner == model.root_link_name
     np.testing.assert_allclose(new_point, pose[:3, :3] @ point + pose[:3, 3],
                                atol=1e-8)
@@ -172,12 +174,14 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
     graph.reference_axes = [_axis("Inspection--axis", [0, 0, 0], [1, 0, 0])]
     model = build_model(graph)
     write_urdf(model, working / "urdf" / "fingertip.urdf")
+    assert "sw2robot-cad-axis:" not in (
+        working / "urdf" / "fingertip.urdf").read_text(encoding="utf-8")
     files = dict(build_ros_description(working, "fingertip", ros_version=2))
 
     xacros = [contents for name, contents in files.items() if name.endswith(".xacro")]
     assert xacros
     assert all(b"sw2robot-cad-axis:" not in contents for contents in xacros)
-    assert not any(name.endswith("cad_axes.json") for name in files)
-    axes = json.loads((working / "cad_axes.json").read_text(encoding="utf-8"))
+    assert not any(Path(name).name.startswith("cad_axes.") for name in files)
+    axes = json.loads((working / "cad_axes.fingertip.json").read_text(encoding="utf-8"))
     assert len(axes) == 1
     assert axes[0][1] == "Inspection--axis"

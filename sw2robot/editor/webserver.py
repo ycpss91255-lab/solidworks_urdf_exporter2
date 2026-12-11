@@ -6775,11 +6775,25 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 full = self._resolve(cls.pkg_dir, rel)
                 if full is None or not os.path.isfile(full):
                     return self.send_error(404)
-                if is_urdf and merged:
+                if is_urdf:
+                    from sw2robot.exporter.urdf_writer import _cad_comment, cad_axes_path
+
+                    try:
+                        axes = json.loads(cad_axes_path(full).read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        axes = None
+                    if not merged and not axes:
+                        return self._send_file(full)
                     with open(full, encoding="utf-8") as f:
-                        return self._send_bytes(
-                            _maybe_merge(f.read()).encode("utf-8"),
-                            "application/xml")
+                        text = f.read()
+                    if axes:
+                        # Keep the viewer's existing marker and fixed-folding pipeline.
+                        markers = "".join(_cad_comment("cad-axis", axis) + "\n" for axis in axes)
+                        before, end, after = text.rpartition("</robot>")
+                        if end:
+                            text = before + markers + end + after
+                    return self._send_bytes(
+                        _maybe_merge(text).encode("utf-8"), "application/xml")
                 if full.lower().endswith(".3dxml") \
                         and query.get("glb") == ["1"]:
                     return self._send_file(_convert_3dxml_to_glb(full))
