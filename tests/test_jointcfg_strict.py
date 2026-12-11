@@ -234,3 +234,28 @@ def test_refused_edit_answers_409_and_touches_nothing(server):
     assert any("no_such_joint" in p for p in body["problems"])
     assert yml.read_bytes() == yml_before
     assert urdf.read_bytes() == urdf_before
+
+
+@pytest.mark.parametrize("endpoint", ["root_pose", "components", "set_types"])
+def test_invalid_configuration_leaves_editor_metadata_available(server, endpoint):
+    base, pkg, yml = server
+    graph = pkg / "graph.json"
+    data = json.loads(graph.read_text(encoding="utf-8"))
+    data.update(configuration="Closed", configurations=["Closed"])
+    graph.write_text(json.dumps(data), encoding="utf-8")
+    invalid = "configurations: [\n"
+    yml.write_text(invalid, encoding="utf-8")
+
+    url = f"{base}/api/{endpoint}"
+    if endpoint == "set_types":
+        request = urllib.request.Request(url, method="POST", data=b'{"changes":[]}')
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request)
+        assert error.value.code == 400
+        assert "invalid joints.yaml" in json.load(error.value)["error"]
+    else:
+        with urllib.request.urlopen(url) as response:
+            payload = json.load(response)
+        field = "rpy" if endpoint == "root_pose" else "links"
+        assert payload[field]
+    assert yml.read_text(encoding="utf-8") == invalid
