@@ -7,7 +7,10 @@ from scipy.spatial.transform import Rotation
 
 from sw2robot.exporter.geometry import urdf_link_world_poses, urdf_origin_matrix
 from sw2robot.exporter.package_mounts import PackageMount
-from sw2robot.exporter.package_revision import installed_module_packages, package_revision_diagnostic
+from sw2robot.exporter.package_revision import (
+    installed_module_packages,
+    package_revision_diagnostic,
+)
 from sw2robot.exporter.ros_export import _has_nested_ros_description, _ros2_control_files
 from sw2robot.exporter.state import GraphState
 

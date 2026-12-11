@@ -531,7 +531,6 @@ def test_ros2_parent_reuses_installed_packages(tmp_path, monkeypatch):
         path = installed / arc
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    child = installed / "installed_description"
     marker = installed / "ament_index/resource_index/packages/installed_description"
     marker.parent.mkdir(parents=True)
     marker.touch()

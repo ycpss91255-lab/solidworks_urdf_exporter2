@@ -19,8 +19,8 @@ from .model import _subassembly_instances, build_model, safe_name
 from .package_revision import (
     PACKAGE_NAME,
     _installed_urdf_dir,
-    package_xacro_entry,
     diagnose_package_revision,
+    package_xacro_entry,
 )
 from .pbr import part_identity
 from .state import GraphState
