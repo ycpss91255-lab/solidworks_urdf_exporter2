@@ -18,13 +18,20 @@ ROS2_MODULE = "t_description/urdf/t_description.module.xacro"
 MAIN_ROS2_OTHER_FILES = "29ea8784190e9f75c704d06c8f52264f1cf25f0e31afffe49c355b22061f54e2"
 
 
-def _payload_sha256(base, query, *, exclude=None):
+def _payload_sha256(base, query, *, compare_main_ros2=False):
     digest = sha256()
     with _zip(base, query) as archive:
         for name in sorted(archive.namelist()):
-            if name == exclude:
+            if compare_main_ros2 and name == ROS2_MODULE:
                 continue
             content = archive.read(name)
+            if compare_main_ros2 and name == "t_description/launch/gz_sim.launch.py":
+                # Compare the rest of the launch with main while also checking
+                # that the exported callback includes the shutdown guard.
+                callback = b"        def _on_spawner_exit(event, context):\n"
+                guarded = callback + b"            if context.is_shutdown:\n                return []\n"
+                assert content.count(guarded) == 1
+                content = content.replace(guarded, callback, 1)
             if name == "t_description/CMakeLists.txt":
                 # This fixture has no mesh files. Account for the removed
                 # directory when comparing all other bytes with main.
@@ -65,7 +72,7 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
               ros_pkg=True, ros_version=2)
         assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
         assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
-        assert (_payload_sha256(base, "ros=2&ack=1", exclude=ROS2_MODULE)
+        assert (_payload_sha256(base, "ros=2&ack=1", compare_main_ros2=True)
                 == MAIN_ROS2_OTHER_FILES)
         original_ros2 = _payload_sha256(base, "ros=2&ack=1")
         exported.unlink()
