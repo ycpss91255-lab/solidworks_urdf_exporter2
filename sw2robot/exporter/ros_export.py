@@ -62,6 +62,7 @@ from .geometry import (
     urdf_origin_matrix,
 )
 from .inertia import mesh_scale_to_metres
+from .linkref import LinkIndex, graph_components, link_key
 from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 from .urdf_writer import (
     CMAKELISTS,
@@ -191,7 +192,10 @@ def place_sensor_frames(model, entries, link_overrides=None,
         The model the URDF is written from; the frame links are appended to
         its ``ports``.
     entries : list of dict
-        ``gazebo_sensors:`` entries (``link`` is a URDF link name).
+        ``gazebo_sensors:`` entries.  ``link`` is a URDF link name, else
+        resolved through :class:`~.linkref.LinkIndex` (a link's key,
+        SolidWorks name, old key or the mesh only it uses) and replaced by
+        that link's URDF name.
     link_overrides, joint_overrides : dict, optional
         The config's ``link_names`` / ``joint_names`` renames.
 
@@ -208,25 +212,31 @@ def place_sensor_frames(model, entries, link_overrides=None,
     import numpy as np
 
     from .geometry import matrix_to_xyz_rpy
-    from .model import Port, canonical_link_key, legacy_link_aliases
+    from .linkref import component_index
+    from .model import Port
     from .urdf_writer import _name_maps
 
-    aliases = legacy_link_aliases(model.components) if entries else {}
     out = []
     for entry in entries or []:
         pose = entry.get("pose")
         needs_frame = (entry.get("type") in _FRAMED_SENSOR_TYPES and pose
                        and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
         ref = entry.get("link")
-        if not needs_frame and ref not in aliases:
-            out.append(entry)
-            continue
         ports = list(model.ports)
         links, joints = _name_maps(model, ports, link_overrides or {},
                                    joint_overrides or {})
-        if ref in aliases and ref not in links.values():
-            current = canonical_link_key(ref, aliases)
-            entry = dict(entry, link=links[("comp", current)])
+        if ref is not None and str(ref) not in links.values():
+            # not a URDF link name: a link's key (or another name of it)
+            outputs = {key[1]: name for key, name in links.items()
+                       if key[0] == "comp"}
+            found = component_index(model.components, outputs).match(ref)
+            if found.key in outputs:
+                if found.note:
+                    print(f"note: gazebo_sensors: {found.note}")
+                entry = dict(entry, link=outputs[found.key])
+            elif found.how != "none":
+                print(f"      WARN: gazebo_sensors: {entry.get('name')!r}: "
+                      f"{found.note}")
         if not needs_frame:
             out.append(entry)
             continue
@@ -2254,10 +2264,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     ``<visual>`` as colour ``.dae`` and ``<collision>`` as plain ``.stl`` (the
     usual ROS split).  Pass :data:`GLB_CTX_FMT` for a uniform ``.glb`` package.
 
-    ``colors`` is an optional ``{component link name -> '#RRGGBB'}`` map (the
-    mesh basename equals the component link name) that repaints that link's
-    ``<visual>`` mesh a solid colour, overriding its CAD colours; collision STL
-    is colourless and unaffected.
+    ``colors`` is an optional ``{link key -> '#RRGGBB'}`` map that repaints
+    that link's ``<visual>`` mesh a solid colour, overriding its CAD colours;
+    collision STL is colourless and unaffected.  A key is resolved to one link
+    by :class:`~sw2robot.exporter.linkref.LinkIndex`: the canonical key (the
+    component's link name, the URDF's ``key=`` stamp), or its SolidWorks
+    name, URDF name or a mesh only it uses (with a note).  A mesh several
+    links share names none of them, with a warning.
 
     ``materials`` is an optional ``{link name -> preset | {metallic, roughness}}``
     map of PBR overrides for ``glb`` visuals (see :mod:`pbr`); a link without
@@ -2483,6 +2496,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if mass_only is None:
         mass_only = _read_mass_only(pkg_dir)
     mass_only = set(mass_only)
+    # `colors:` / `materials:` name a link by its canonical key, or by
+    # another name of it (see exporter.linkref); resolve them once, against
+    # the links as built, before any fold moves blocks between them
+    index = LinkIndex.from_urdf(
+        root, graph_components(os.path.join(pkg_dir, "graph.json")))
+    colors = index.resolve_map(colors, "colors")
+    materials = index.resolve_map(materials, "materials")
     from skrobot.urdf import merge_fixed_links
     if merge_fixed:
         # lump ALL fixed-joint children with geometry into their parents (and the
@@ -2493,7 +2513,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # fold ONLY the mass-only links, leaving the rest of the fixed tree intact
         imported_links = set().union(*(mount.links for mount in package_mounts))
         merge_fixed_links(root, only=mass_only - imported_links)
-    colors = colors or {}
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +
     # collision .stl all share one load); disk-cache converted bytes + the size
     # measurement so a re-export of an unchanged model touches no trimesh at all
@@ -2810,11 +2829,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     _ckcancel()                        # cancel requested during collision warm?
     for link in root.findall("link"):
         _ckcancel()
-        # colour / finish overrides are keyed by LINK name in URDF-input mode
-        # and by the component/mesh basename in the CAD path -- accept either.
+        # colour / finish overrides are keyed (resolved above) by the link's
+        # canonical key: its key= stamp, else its name in URDF-input mode.
         # A folded link's blocks answer to the part they came from, and take
         # that part's appearance / material (see pbr.stamp_parts)
         link_prov = _pbr.provenance(link)
+        own_key = link_key(link)
         folded = {_pbr.part_identity(b).get("part") for b in link} - {None}
         if collision in ("coacd", "hull"):
             _expand_collision(link)
@@ -2836,7 +2856,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     if src is None and existing_package is None:
                         errors.append(f"no source mesh for '{base}'")
                         continue
-                    keys = _pbr.part_keys(block, link.get("name"), folded)
+                    keys = _pbr.part_keys(block, own_key, folded)
                     visual_name = block.get("name", "")
                     source_base = base
                     if ctx == "visual" and visual_name.startswith(SOURCE_MESH_VISUAL_PREFIX):

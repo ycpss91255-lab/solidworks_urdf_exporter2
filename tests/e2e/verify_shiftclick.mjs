@@ -1,80 +1,116 @@
-// Verify that real Shift-clicks on three distinct links share one bulk selection.
-import assert from 'node:assert/strict';
+// Verify Shift+click accumulates link selection into the same set + bulkbar as
+// a Shift+drag region box-select, and that Shift+clicking a selected link takes
+// it back out.
+//
+// The click targets come from the editor's own picking (pickAxis, then
+// pickLink -- exactly what the Shift+click handler in box-select.js calls), so
+// each probe lands on a pixel where that link is the one a user would hit.  A
+// link's projected centroid is not such a pixel: it can sit behind another
+// link's mesh, and on a small model several links share the same front mesh.
 import puppeteer from 'puppeteer-core';
 
-const url = process.argv[2] ?? 'http://localhost:8090';
+const BASE = process.argv[2] ?? 'http://localhost:8090';
+const URL = BASE + (BASE.includes('?') ? '&' : '?') + 'lang=ja';
+const CHROME = process.env.CHROME_PATH
+  ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const EXTRA = (process.env.CHROME_ARGS ?? '').split(',').map(s => s.trim()).filter(Boolean);
+// how far (px) every neighbour of a probe must still pick the same link, so a
+// probe never sits on the edge between two links
+const MARGIN_PX = 6;
+const GRID_PX = 8;          // spacing of the scan over the viewer
+const MAX_PROBES = 3;
+let fail = 0;
+const check = (n, ok, d = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? '  -- ' + d : ''}`); if (!ok) fail++; };
+
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME_PATH
-    ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  headless: true,
-  args: (process.env.CHROME_ARGS ?? '--disable-gpu').split(',').map(s => s.trim()).filter(Boolean),
-});
+  executablePath: CHROME, headless: 'new', args: ['--disable-gpu', ...EXTRA] });
+const page = await browser.newPage();
+const errs = []; page.on('pageerror', e => errs.push(e.message.split('\n')[0]));
+await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+// the first load has fitted the camera (geometry-loaded ran) and its axis
+// markers -- which Shift+click picks before meshes -- are in place
+await page.waitForFunction(() =>
+  document.getElementById('viewer')?.robot
+  && document.getElementById('loadbackdrop')?.style.display === 'none'
+  && document.getElementById('bulkbar')
+  && window.sw2robot?.boxSelected, { timeout: 60000 });
+await page.evaluate(() => new Promise(resolve =>
+  requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
-try {
-  const page = await browser.newPage();
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await page.waitForFunction(() =>
-    document.getElementById('viewer')?.robot
-    && document.getElementById('loadbackdrop')?.style.display === 'none'
-    && document.getElementById('bulkbar')
-    && window.sw2robot?.boxSelected, { timeout: 60000 });
+const boxSel = () => page.evaluate(() => window.sw2robot.boxSelected());
+const bulkbarShown = () => page.evaluate(() =>
+  getComputedStyle(document.getElementById('bulkbar')).display !== 'none');
 
-  const probes = await page.evaluate(async () => {
-    const { THREE } = await import('/three-setup.js');
-    const { pickAxis } = await import('/camera-reroot.js');
-    // The geometry-loaded handler fits the camera in the next frame.
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const viewer = document.getElementById('viewer');
-    const { robot, camera } = viewer;
-    const rect = viewer.getBoundingClientRect();
-    robot.updateMatrixWorld(true);
-    camera.updateMatrixWorld(true);
-    const ray = new THREE.Raycaster();
-    const points = new Map();
-    // A link's projected center can land in empty space or on another link.
-    // Scan the rendered view for distinct frontmost link surfaces instead.
-    for (let y = Math.ceil(rect.top) + 4; y < rect.bottom && points.size < 3; y += 4) {
-      for (let x = Math.ceil(rect.left) + 4; x < rect.right && points.size < 3; x += 4) {
-        if (document.elementFromPoint(x, y) !== viewer.renderer.domElement
-            || pickAxis({ clientX: x, clientY: y })) continue;
-        ray.setFromCamera({
-          x: 2 * (x - rect.left) / rect.width - 1,
-          y: 1 - 2 * (y - rect.top) / rect.height,
-        }, camera);
-        const hit = ray.intersectObject(robot, true)
-          .find(({ object }) => object.isMesh && !object.userData.sw2robotMarker);
-        let link = hit?.object;
-        while (link && !link.isURDFLink) link = link.parent;
-        if (link && !points.has(link.name)) points.set(link.name, { name: link.name, x, y });
+const probes = await page.evaluate(async (margin, grid, maxProbes) => {
+  const { pickAxis, pickLink } = await import('/camera-reroot.js');
+  const canvas = document.getElementById('viewer').renderer.domElement;
+  const pick = (x, y) => {
+    if (document.elementFromPoint(x, y) !== canvas) return null;
+    const ev = { clientX: x, clientY: y };
+    const ax = pickAxis(ev);
+    return ax ? ax.child : pickLink(ev);
+  };
+  const r = document.getElementById('viewer').getBoundingClientRect();
+  const found = new Map();                      // link -> {x, y}
+  for (let y = r.top + margin; y <= r.bottom - margin; y += grid) {
+    for (let x = r.left + margin; x <= r.right - margin; x += grid) {
+      const name = pick(x, y);
+      if (!name || found.has(name)) { continue; }
+      const around = [[-margin, 0], [margin, 0], [0, -margin], [0, margin]];
+      if (around.every(([dx, dy]) => pick(x + dx, y + dy) === name)) {
+        found.set(name, { name, x, y });
       }
     }
-    return [...points.values()];
-  });
-  assert.equal(probes.length, 3, `Expected three distinct visible links: ${JSON.stringify(probes)}`);
-
-  const selected = () => page.evaluate(() => window.sw2robot.boxSelected());
-  const bulkbarShown = () => page.evaluate(() =>
-    getComputedStyle(document.getElementById('bulkbar')).display !== 'none');
-  const expected = [];
-  await page.keyboard.down('Shift');
-  for (const { name, x, y } of probes) {
-    await page.mouse.click(x, y);
-    expected.push(name);
-    assert.deepEqual((await selected()).sort(), [...expected].sort(), `Shift-click on ${name}`);
-    assert.equal(await bulkbarShown(), true, `Bulk bar after Shift-click on ${name}`);
-    console.log(`PASS: Shift-click on ${name} leaves ${expected.length} links selected`);
   }
-
-  const last = probes.at(-1);
-  await page.mouse.click(last.x, last.y);
-  expected.pop();
-  assert.deepEqual((await selected()).sort(), expected.sort(), 'Shift-click toggles off only the clicked link');
-  assert.equal(await bulkbarShown(), true);
-  await page.keyboard.up('Shift');
-  assert.deepEqual(errors, [], 'No page errors during Shift-click selection');
-  console.log('PASS: Shift-click toggles off one link and preserves the bulk selection');
-} finally {
+  return [...found.values()].slice(0, maxProbes);
+}, MARGIN_PX, GRID_PX, MAX_PROBES);
+check('found three distinct links a click can hit', probes.length === MAX_PROBES,
+  JSON.stringify(probes.map(p => p.name)));
+if (probes.length !== MAX_PROBES) {
   await browser.close();
+  console.log(`\n${fail} FAILED`);
+  process.exit(1);
 }
+
+const click = async p => {
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.up();
+};
+
+await page.keyboard.down('Shift');
+const sizes = [];
+for (const [i, p] of probes.entries()) {
+  await click(p);
+  await page.waitForFunction(n => window.sw2robot.boxSelected().length === n,
+    { timeout: 5000 }, i + 1).catch(() => {});
+  const selected = await boxSel();
+  sizes.push(selected.length);
+  check(`Shift-click on ${p.name} selects exactly the clicked links`,
+    selected.length === i + 1 && probes.slice(0, i + 1).every(probe => selected.includes(probe.name)));
+  check('bulkbar stays visible', await bulkbarShown());
+}
+const picked = await boxSel();
+check('shift+click accumulates selection (one more link per click)',
+  sizes.every((n, i) => n === i + 1), `sizes=${JSON.stringify(sizes)}`);
+check('the selection is exactly the clicked links',
+  picked.length === probes.length && probes.every(p => picked.includes(p.name)),
+  `picked=${JSON.stringify(picked)}`);
+check('bulkbar appears once links are shift-selected', await bulkbarShown(), '');
+
+// re-click the LAST probe point -> toggles that link back off (count drops)
+const last = probes[probes.length - 1];
+await click(last);
+await page.waitForFunction(n => window.sw2robot.boxSelected().length === n,
+  { timeout: 5000 }, probes.length - 1).catch(() => {});
+const afterToggle = await boxSel();
+check('shift+click again toggles that link OFF',
+  afterToggle.length === probes.length - 1 && probes.slice(0, -1).every(p => afterToggle.includes(p.name)),
+  `${picked.length} -> ${JSON.stringify(afterToggle)}`);
+await page.keyboard.up('Shift');
+
+check('no page errors during shift-click selection', errs.length === 0, errs.join(' | '));
+await browser.close();
+console.log(`\n${fail === 0 ? 'ALL PASSED' : fail + ' FAILED'}`);
+process.exit(fail === 0 ? 0 : 1);

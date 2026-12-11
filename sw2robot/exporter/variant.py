@@ -88,8 +88,8 @@ _COAXIAL_PARALLEL = 0.999
 _ROTARY = ("revolute", "continuous")
 _LIMITED = ("revolute", "prismatic")
 
-# the joint config's per-link settings, keyed by a link's name or its
-# SolidWorks name (model.apply_link_overrides, collision, ros_export)
+# the joint config's per-link settings, each key resolved to one link by
+# linkref.LinkIndex (model.apply_link_overrides, collision, ros_export)
 LINK_SETTING_KEYS = ("densities", "masses", "inertial", "mass_only", "frame_only",
                      "collision", "colors", "materials")
 # those a variant link's own name answers to as well (pbr.part_keys)
@@ -882,32 +882,32 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
         matches no link of the expanded model.  Default: the normal build of
         ``graph`` with ``config``.
     """
-    names = {c.link_name for c in model.components} \
-        | {c.name for c in model.components}
+    from .linkref import model_index
+
+    link_names = config.get("link_names") if isinstance(config, dict) else None
+    index = model_index(model, link_names)
     pending = []
     for key in LINK_SETTING_KEYS:
         entries = _setting_names(config, key)
-        own = names | set(plan.groups) if key in VARIANT_LINK_SETTING_KEYS \
-            else names
-        pending.extend((key, k, set(entries)) for k in entries
-                       if k not in own)
+        own = set(plan.groups) if key in VARIANT_LINK_SETTING_KEYS else set()
+        found = {k: index.match(k).key for k in entries}
+        keys = {v for v in found.values() if v is not None}
+        pending.extend((key, k, keys) for k in entries
+                       if found[k] is None and k not in own)
     if not pending:
         return
     normal = (normal_model() if normal_model is not None
               else quiet_normal_model(graph, config))
-    by_name = {}
-    for c in normal.components:
-        by_name.setdefault(c.link_name, c)
-        by_name.setdefault(c.name, c)
+    normal_index = model_index(normal, link_names)
+    by_key = {c.link_name: c for c in normal.components}
     for key, k, entries in pending:
-        comp = by_name.get(k)
+        comp = by_key.get(normal_index.match(k).key)
         if comp is None:
             continue                    # no link of the normal build either
         prefix = comp.name + "/"
         parts = [c for c in model.components if c.name.startswith(prefix)
                  and getattr(c, "mirrored_from", None) is None]
-        if parts and all(c.link_name in entries or c.name in entries
-                         for c in parts):
+        if parts and all(c.link_name in entries for c in parts):
             continue                    # the variant's parts are set one by one
         if parts:
             shown = ", ".join(c.link_name for c in parts[:_PARTS_SHOWN])
@@ -915,7 +915,7 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
             if more > 0:
                 shown += f", ... ({more} more)"
             missing = [c.link_name for c in parts
-                       if c.link_name not in entries and c.name not in entries]
+                       if c.link_name not in entries]
             message = (
                 f"{key}: {k!r} names a link the normal build folds (CAD "
                 f"sub-assembly {comp.name!r} kept whole as one link); this "
@@ -997,8 +997,17 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         children.setdefault(j.parent, []).append(j)
         parent_joint[j.child] = j
     order = _tree_order(model, children)
+    # a joint reference may name a row's pair written the other way round
+    # (the row was reversed after the reference was written)
+    from .jointref import JointIndex
+    jindex = JointIndex.from_joints(model.joints)
+
+    def joint_ref(ref):
+        key, _note = jindex.resolve(ref)
+        return key if key is not None else ref
 
     for name in spec.drop_joints:
+        name = joint_ref(name)
         if name in joints:
             plan.dropped.append(name)
         else:
@@ -1143,12 +1152,42 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         groups[g]["candidates"] = list(dict.fromkeys(cands + drivers))
         groups[g]["drivers"] = list(dict.fromkeys(drivers))
 
+    # a module mounted by the moving side of its own joint (a servo module
+    # whose horn is bolted to the part before it) turns on that joint: the
+    # mounted side stays with the parent and the joint enters the module
+    entered = [g for g in dict.fromkeys(group_of[j.child] for j in order)
+               if g != plan.base_link]
+    for g in entered:
+        found = _own_joint_mount(groups[g], crossing_into(g), group_of,
+                                 children, parent_joint, dropped, model,
+                                 graph)
+        if found is None:
+            continue
+        driver, mounted, parent = found
+        ls = spec.links.get(g)
+        if ls is not None and ls.joint is not None and ls.joint.source:
+            if joint_ref(ls.joint.source) != driver.name:
+                continue
+        elif ls is not None and ls.parent and ls.parent != parent:
+            continue
+        for x in mounted:
+            group_of[x] = parent
+            groups[g]["members"].remove(x)
+            groups[parent]["members"].append(x)
+        groups[g]["candidates"] = list(dict.fromkeys(
+            groups[g]["candidates"] + [driver.name]))
+        _issue(plan, "info", "own_joint_mount",
+               f"{g} is mounted by {', '.join(mounted)}, the moving side of "
+               f"its own {driver.name!r}: that joint enters {g} and the "
+               f"mounted side stays with {parent}", link=g,
+               joint=driver.name, links=list(mounted))
+
     # explicit boundary joints first: they decide which parts move
     for g in sorted(spec.links):
         js = spec.links[g].joint
         if g not in groups or js is None or not js.source:
             continue
-        s = joints.get(js.source)
+        s = joints.get(joint_ref(js.source))
         if s is None:
             _issue(plan, "error", "unknown_boundary_joint",
                    f"{g}: boundary joint {js.source!r} is no joint of the "
@@ -1214,7 +1253,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         chosen = None
         if ls.joint is not None and ls.joint.source:
             chosen = next((k for k in incoming
-                           if k.name == ls.joint.source), None)
+                           if k.name == joint_ref(ls.joint.source)), None)
             if chosen is None:
                 chosen = next((k for k in incoming
                                if k.name == plan.promoted.get(g)), None)
@@ -1334,6 +1373,115 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     if plan.ok:
         _plan_joints(plan, model, graph, joints)
     return plan
+
+
+def _ground_links(model, graph, name):
+    """Links of the parts CAD sub-assembly ``name`` holds fixed.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The expanded model.
+    graph : GraphState
+        The CAD graph.
+    name : str
+        The sub-assembly's instance name.
+
+    Returns
+    -------
+    set of str
+        The links of the parts listed as the sub-assembly's ground (a
+        grounded part that is itself a sub-assembly gives all its parts);
+        empty when the graph records none.
+    """
+    inst = _instance(graph, name)
+    sub = (getattr(graph, "subassemblies", None) or {}).get(
+        getattr(inst, "part_path", None))
+    ground = list(getattr(sub, "ground", None) or [])
+    out = set()
+    for c in model.components:
+        if getattr(c, "mirrored_from", None) is not None:
+            continue
+        for part in ground:
+            path = f"{name}/{part}"
+            if c.name == path or c.name.startswith(path + "/"):
+                out.add(c.link_name)
+    return out
+
+
+def _own_joint_mount(group, incoming, group_of, children, parent_joint,
+                     dropped, model, graph):
+    """The own joint a collapsed sub-assembly is mounted across, if any.
+
+    A servo module (a bracket fixed to a servo's case) whose horn is bolted
+    to the part before it is entered by a fixed joint into the horn, while
+    the module's fixed part sits beyond the servo's own joint.  Collapsed as
+    it stands, the module would freeze its servo and a later module's mount
+    would take that servo as its own driver, shifting every link by one.
+
+    Parameters
+    ----------
+    group : dict
+        The variant link's group (``subassembly``, ``members``).
+    incoming : list of Joint
+        The expanded joints entering the group.
+    group_of : dict
+        Expanded link to variant link.
+    children : dict
+        Expanded link to the joints below it.
+    parent_joint : dict
+        Expanded link to the joint above it.
+    dropped : set of str
+        Joints the variant drops.
+    model : RobotModel
+        The expanded model.
+    graph : GraphState
+        The CAD graph.
+
+    Returns
+    -------
+    tuple of (Joint, list of str, str) or None
+        The joint that should enter the group, the members on its mounted
+        side (they belong with the parent) and the parent variant link; None
+        unless every entry is fixed and from one parent link, exactly one
+        movable joint of the group lies between the entries and the
+        sub-assembly's fixed parts, every entry is on its mounted side, and
+        nothing on that side moves.
+    """
+    name = group["subassembly"]
+    if (name is None or not incoming
+            or any(j.jtype in MOVABLE for j in incoming)):
+        return None
+    parents = {group_of[j.parent] for j in incoming}
+    if len(parents) != 1:
+        return None
+    g = group_of[incoming[0].child]
+    ground = _ground_links(model, graph, name) & set(group["members"])
+    if not ground:
+        return None
+    movers = {}
+    for link in ground:
+        while link in parent_joint and group_of[link] == g:
+            up = parent_joint[link]
+            if group_of[up.parent] != g:
+                break
+            if up.jtype in MOVABLE:
+                movers[up.name] = up
+            link = up.parent
+    if len(movers) != 1:
+        return None
+    (driver,) = movers.values()
+    if driver.name in dropped:
+        return None
+    below = {x for x in _subtree(driver.child, children) if group_of[x] == g}
+    mounted = [x for x in group["members"] if x not in below]
+    if not mounted or any(j.child not in mounted for j in incoming):
+        return None
+    for x in mounted:
+        up = parent_joint.get(x)
+        if up is not None and up.parent in mounted and up.jtype in MOVABLE:
+            return None
+    return driver, mounted, parents.pop()
 
 
 def _entries_by_parent(cands, group_of):
@@ -1654,7 +1802,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         root_link_name=root_link_name, loop_closures=closures,
         lumped_links=lumped, up_axis=model.up_axis,
         configured_components=model.configured_components,
-        reference_axes=reference_axes, dropped_hidden=model.dropped_hidden)
+        reference_axes=reference_axes, dropped_hidden=model.dropped_hidden,
+        joint_names=dict(joint_names or {}))
 
 
 def _variant_loop_closures(model, plan, movable):
@@ -1734,7 +1883,8 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
     ----------
     entries : list of dict
         The ``gazebo_sensors:`` entries; their ``link`` is a URDF link name
-        of the normal build.
+        of the normal build, or another name of the link
+        (:class:`~.linkref.LinkIndex`).
     normal : RobotModel
         The normal build's model (where the sensor links are).
     expanded : RobotModel
@@ -1756,24 +1906,27 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         For a sensor whose link the variant splits over several links, or a
         contact sensor whose link has no collision left to report.
     """
-    from .model import canonical_link_key, legacy_link_aliases
+    from .linkref import model_index
     from .urdf_writer import emitted_link_names
 
     if not entries:
         return []
-    source = {v: k for k, v in
-              emitted_link_names(normal, link_overrides).items()}
+    normal_index = model_index(normal, link_overrides)
+    source = {v: k for k, v in normal_index.outputs().items()}
     variant_names = emitted_link_names(model, link_overrides)
     normal_comps = {c.link_name: c for c in normal.components}
-    aliases = legacy_link_aliases(normal.components)
     normal_frames = link_frames(normal)
     out = []
     for entry in entries:
         entry = dict(entry)
         ref = str(entry.get("link"))
         link = source.get(ref)
-        if link is None and ref in aliases:
-            link = canonical_link_key(ref, aliases)
+        if link is None:
+            # a link's key or another name of it; place_sensor_frames
+            # reports one that names no single link
+            link = normal_index.match(ref).key
+            if link in normal_comps:
+                entry["link"] = normal_index.entries[link].output
         if link not in normal_comps:
             out.append(entry)           # a frame link, or not the model's
             continue
@@ -1849,15 +2002,21 @@ def variant_ports(expanded, plan, config, normal_model):
     VariantError
         For a port whose link the variant splits over several links.
     """
+    from .linkref import model_index
     from .model import Port
 
-    entries = config.get("ports") if isinstance(config, dict) else None
-    names = {c.link_name for c in expanded.components} \
-        | {c.name for c in expanded.components}
+    cfg = config if isinstance(config, dict) else {}
+    entries = cfg.get("ports")
+    if not entries:
+        return list(expanded.ports)
+    # a parent the expanded model resolves to one of its links (as
+    # resolve_ports does) is that link's; anything else, a substring
+    # included, is resolved in the normal build
+    index = model_index(expanded, cfg.get("link_names"))
     folded = []
-    for i, p in enumerate(entries or []):
+    for i, p in enumerate(entries):
         ref = p.get("parent") or p.get("link")
-        if ref and ref not in names:
+        if ref and index.match(ref).key is None:
             # the port's name as resolve_ports gives it
             folded.append(p.get("name") or ("dummy_link" if i == 0
                                             else f"dummy_link{i + 1}"))
@@ -1947,5 +2106,6 @@ def build_variant(graph, config, name, meshes_dir=None, model=None,
                                           meshes_dir=meshes_dir)
         model = replace(model, ports=variant_ports(model, plan, config,
                                                    normal_model))
+    # `joint_names:` as the expanded build resolved it (keyed by joint id)
     return variant_model(model, plan, name=f"{model.name}_{name}",
-                         joint_names=config.get("joint_names")), plan
+                         joint_names=model.joint_names), plan

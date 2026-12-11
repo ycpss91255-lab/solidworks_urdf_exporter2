@@ -1098,6 +1098,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                         exclude=exclude,
                         meshes_dir=os.path.join(pkg_dir, "meshes"))
     print(f"      {len(model.components)} links, {len(model.joints)} joints")
+    if isinstance(config, dict):
+        # `joint_names:` keyed by joint id (a reversed row's pair resolved)
+        urdf_kwargs["joint_overrides"] = model.joint_names
     # Gazebo sensors (joint config `gazebo_sensors:`): a rotated one gets a
     # frame link of its own, which has to be in the model before it is written
     from .ros_export import (
@@ -1111,7 +1114,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     gz_sensors_from_config(sensors_cfg)
     sensors_cfg = place_sensor_frames(model, sensors_cfg,
                                       cfg.get("link_names"),
-                                      cfg.get("joint_names"))
+                                      model.joint_names)
     # the working URDF keeps URDF-relative mesh paths (our viewer + skrobot
     # auto-limits resolve those); the portable ROS variant is a SEPARATE package.
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
@@ -1164,9 +1167,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # Refresh every build; drop stale files once a re-wire removes the loop.
     # (The editor re-runs build() on every edit, so this stays current.)
     import yaml as _yaml
-    joint_overrides = (config.get("joint_names") or {}
-                       if isinstance(config, dict) else {})
-    closures = _loop_closures_cfg(model, joint_overrides)
+    closures = _loop_closures_cfg(model, model.joint_names)
     cside = os.path.join(pkg_dir, "loop_closures.yaml")
     if closures:
         with open_lf(cside) as f:
@@ -1394,11 +1395,13 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
         sensors = variant_gz_sensors(sensors, normal_model(), expanded, plan,
                                      model, cfg.get("link_names"))
         sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
-                                      cfg.get("joint_names"))
+                                      model.joint_names)
+    if isinstance(config, dict):
+        urdf_kwargs = dict(urdf_kwargs, joint_overrides=model.joint_names)
     # Variant builds log their defaults without adding an editor sidecar.
     mass_only = _write_urdf_with_pose_check(
         model, urdf_path, record_actuator_defaults=False, **urdf_kwargs)
-    closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
+    closures = _loop_closures_cfg(model, model.joint_names) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,
         gazebo_sensors=sensors, variant_base=graph.robot_name, **package_opts)
