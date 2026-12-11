@@ -1082,7 +1082,8 @@ def _atomic_write(path, data):
 # -- v4: a part with textured faces keeps its other faces' colours
 # -- v5: a mesh with no colour gets the default grey in a dae, not black
 # -- v6: obj entries are an .obj + .mtl pair keyed by the output stem
-_MESH_CACHE_VERSION = 6
+# -- v7: DAE assets declare the Z-up orientation of their link-frame vertices
+_MESH_CACHE_VERSION = 7
 
 
 class _MeshCache:
