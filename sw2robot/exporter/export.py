@@ -113,12 +113,22 @@ def _tolerant_console():
 
 
 def _pkg_paths(assembly_path, out_dir, robot_name):
-    if robot_name is None:
-        robot_name = safe_name(os.path.splitext(os.path.basename(assembly_path))[0])
-    else:
-        robot_name = safe_name(robot_name)
     if out_dir is None:
         out_dir = os.path.join(os.getcwd(), "output")
+    if robot_name is None:
+        stem = Path(assembly_path).stem
+        robot_name = safe_name(stem)
+        if not stem.isascii():
+            legacy = robot_name
+            robot_name = legacy.lower()
+            if legacy != robot_name and Path(out_dir, legacy).is_dir():
+                # Match the stored spelling even on case-insensitive filesystems.
+                existing = {entry.name for entry in Path(out_dir).iterdir()
+                            if entry.name in (legacy, robot_name) and entry.is_dir()}
+                if legacy in existing and robot_name not in existing:
+                    robot_name = legacy
+    else:
+        robot_name = safe_name(robot_name)
     pkg_dir = os.path.join(out_dir, robot_name)
     return robot_name, pkg_dir
 
@@ -1429,6 +1439,10 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames)
+    if config_path is None:
+        saved_config = Path(pkg_dir) / f"{Path(pkg_dir).name}.joints.yaml"
+        if saved_config.is_file():
+            config_path = saved_config
     return build(pkg_dir, config_path=config_path, base_hint=base_hint,
                  exclude=exclude, ros_pkg=ros_pkg, ros_version=ros_version,
                  ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
