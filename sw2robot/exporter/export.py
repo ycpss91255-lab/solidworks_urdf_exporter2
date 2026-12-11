@@ -1439,8 +1439,12 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames)
-    if config_path is None:
-        saved_config = Path(pkg_dir) / f"{Path(pkg_dir).name}.joints.yaml"
+    package = Path(pkg_dir)
+    if (config_path is None and robot_name is None
+            and not Path(assembly_path).stem.isascii()
+            and package.name != package.name.lower()):
+        # A legacy romanized package may contain the only copy of the user's edits.
+        saved_config = package / f"{package.name}.joints.yaml"
         if saved_config.is_file():
             config_path = saved_config
     return build(pkg_dir, config_path=config_path, base_hint=base_hint,
