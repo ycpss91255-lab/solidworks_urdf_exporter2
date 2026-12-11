@@ -770,7 +770,7 @@ def _apply_joint_physics(je, edit) -> None:
 
 
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
-               fold_mass_only: bool = True) -> str:
+               fold_mass_only: bool = True, *, cad_axis_markers: bool = False) -> str:
     """The CAD URDF with the interactive overlay baked in -- per-joint (rename,
     limits, mimic, axis flip, joint type) AND per-link (colour, inertial) -- so
     the exported package and configs stay consistent.
@@ -794,8 +794,12 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
     # comment nodes have a non-string tag, so findall("link")/("joint") below
     # still ignore them.
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-    root = ET.fromstring(Path(state.urdf_path).read_text(encoding="utf-8"),
-                         parser=parser)
+    text = Path(state.urdf_path).read_text(encoding="utf-8")
+    if cad_axis_markers:
+        from sw2robot.exporter.urdf_writer import with_cad_axis_markers
+
+        text = with_cad_axis_markers(text, state.urdf_path)
+    root = ET.fromstring(text, parser=parser)
     renames = {j: e.rename for j, e in state.edits.items() if e.rename}
 
     for je in root.findall("joint"):
@@ -906,7 +910,13 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
     # (export only; the editor keeps the stripped link so it stays selectable)
     if mass_only and fold_mass_only:
         from skrobot.urdf import merge_fixed_links
-        merge_fixed_links(root, only=mass_only)
+
+        if cad_axis_markers:
+            from sw2robot.exporter.urdf_writer import remap_folded_cad_axes
+
+            remap_folded_cad_axes(root, lambda: merge_fixed_links(root, only=mass_only))
+        else:
+            merge_fixed_links(root, only=mass_only)
 
     # final guarantee: no hyphens/spaces/etc. in any emitted link or joint name
     if sanitize:

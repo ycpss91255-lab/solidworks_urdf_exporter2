@@ -20,7 +20,7 @@ import json
 import os
 import shutil
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
 
@@ -676,6 +676,24 @@ def cad_axes_path(urdf_path):
     return working / f"cad_axes.{path.stem}.json"
 
 
+def with_cad_axis_markers(text, urdf_path):
+    """Supply axis markers to the viewer, falling back to legacy URDF comments."""
+    try:
+        axes = json.loads(cad_axes_path(urdf_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return text
+    if not isinstance(axes, list) or not axes:
+        return text
+    before, end, after = text.rpartition("</robot>")
+    if not end:
+        return text
+    try:
+        markers = "".join(_cad_comment("cad-axis", axis) + "\n" for axis in axes)
+    except ValueError:
+        return text
+    return before + markers + end + after
+
+
 def write_urdf(model, urdf_path, **kwargs):
     """Write the working URDF and CAD metadata, and return mass-only link names."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
@@ -696,13 +714,10 @@ def write_urdf(model, urdf_path, **kwargs):
                    "occurrence_links": emitted_occurrence_links(model, emitted)}, f)
         f.write("\n")
     path = cad_axes_path(urdf_path)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        tmp = Path(f.name)
-        f.write(data)
-    try:
+    with TemporaryDirectory(dir=path.parent) as directory:
+        tmp = Path(directory) / path.name
+        tmp.write_bytes(data)
         tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
     return mass_only_links
 
 

@@ -6768,7 +6768,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     # fold them, matching what the export produces
                     served = _rewrite_package_urls(
                         core.build_urdf(_um["state"], sanitize=False,
-                                        fold_mass_only=merged),
+                                        fold_mass_only=merged, cad_axis_markers=True),
                         cls.urdf_rel, cls.pkg_dir)
                     return self._send_bytes(_maybe_merge(served).encode("utf-8"),
                                             "application/xml")
@@ -6776,25 +6776,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if full is None or not os.path.isfile(full):
                     return self.send_error(404)
                 if is_urdf:
-                    from sw2robot.exporter.urdf_writer import (
-                        _cad_comment,
-                        cad_axes_path,
-                    )
+                    from sw2robot.exporter.urdf_writer import with_cad_axis_markers
 
-                    try:
-                        axes = json.loads(cad_axes_path(full).read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        axes = None
-                    if not merged and not axes:
-                        return self._send_file(full)
                     with open(full, encoding="utf-8") as f:
-                        text = f.read()
-                    if axes:
-                        # Keep the viewer's existing marker and fixed-folding pipeline.
-                        markers = "".join(_cad_comment("cad-axis", axis) + "\n" for axis in axes)
-                        before, end, after = text.rpartition("</robot>")
-                        if end:
-                            text = before + markers + end + after
+                        text = with_cad_axis_markers(f.read(), full)
                     return self._send_bytes(
                         _maybe_merge(text).encode("utf-8"), "application/xml")
                 if full.lower().endswith(".3dxml") \

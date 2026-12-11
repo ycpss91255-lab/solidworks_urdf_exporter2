@@ -163,6 +163,7 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
     import shutil
     from pathlib import Path
 
+    from sw2robot.editor.core import build_urdf, load_module
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.state import GraphState
     from sw2robot.exporter.urdf_writer import write_urdf
@@ -173,10 +174,13 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
     graph = GraphState.load(working / "graph.json")
     graph.reference_axes = [_axis("Inspection--axis", [0, 0, 0], [1, 0, 0])]
     model = build_model(graph)
-    write_urdf(model, working / "urdf" / "fingertip.urdf")
-    assert "sw2robot-cad-axis:" not in (
-        working / "urdf" / "fingertip.urdf").read_text(encoding="utf-8")
+    urdf_path = working / "urdf" / "fingertip.urdf"
+    write_urdf(model, urdf_path)
+    assert "sw2robot-cad-axis:" not in urdf_path.read_text(encoding="utf-8")
+    preview, _ = render_urdf(model, urdf_path)
     files = dict(build_ros_description(working, "fingertip", ros_version=2))
+    files.update(build_ros_description(
+        working, "fingertip", pkg_name="preview", ros_version=2, urdf_text=preview))
 
     xacros = [contents for name, contents in files.items() if name.endswith(".xacro")]
     assert xacros
@@ -185,3 +189,12 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
     axes = json.loads((working / "cad_axes.fingertip.json").read_text(encoding="utf-8"))
     assert len(axes) == 1
     assert axes[0][1] == "Inspection--axis"
+
+    state = load_module(urdf_path)
+    assert "sw2robot-cad-axis:" in build_urdf(state, cad_axis_markers=True)
+    assert "sw2robot-cad-axis:" not in build_urdf(state)
+
+    model.reference_axes = []
+    write_urdf(model, urdf_path)
+    assert json.loads((working / "cad_axes.fingertip.json").read_text(encoding="utf-8")) == []
+    assert "sw2robot-cad-axis:" not in build_urdf(state, cad_axis_markers=True)
