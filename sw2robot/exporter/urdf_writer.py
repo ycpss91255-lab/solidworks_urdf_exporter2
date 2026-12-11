@@ -725,6 +725,9 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     ``{"links": {component link name: URDF name}, "joints": {joint name: URDF
     name}}``.
 
+    When provided, ``cad_axes`` receives link-relative axis records after
+    fixed-link folding. In-memory editor previews can omit it to embed markers.
+
     ``world_link`` adds a massless ``world`` link as the root, fixed to the
     base link at the base's ASSEMBLY pose, so the URDF's origin is the CAD
     assembly's origin rather than the base part's own frame.  Without it a

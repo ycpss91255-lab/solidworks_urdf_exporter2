@@ -6776,7 +6776,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if full is None or not os.path.isfile(full):
                     return self.send_error(404)
                 if is_urdf:
-                    from sw2robot.exporter.urdf_writer import _cad_comment, cad_axes_path
+                    from sw2robot.exporter.urdf_writer import (
+                        _cad_comment,
+                        cad_axes_path,
+                    )
 
                     try:
                         axes = json.loads(cad_axes_path(full).read_text(encoding="utf-8"))
