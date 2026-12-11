@@ -152,6 +152,7 @@ class LinkIndex:
         """
         from .model import legacy_link_aliases
         from .pbr import part_identity
+        from .urdf_writer import SOURCE_MESH_VISUAL_PREFIX
 
         index = cls(components=list(components or []))
         for link in root.findall("link"):
@@ -164,6 +165,11 @@ class LinkIndex:
                 for mesh in block.iter("mesh"):
                     if mesh.get("filename"):
                         owner.meshes.add(_mesh_base(mesh.get("filename")))
+                visual_name = block.get("name", "")
+                if visual_name.startswith(SOURCE_MESH_VISUAL_PREFIX):
+                    original = visual_name.removeprefix(SOURCE_MESH_VISUAL_PREFIX)
+                    if original:
+                        owner.meshes.add(_mesh_base(original))
             for block in link.findall("collision"):
                 part = part_identity(block).get("part")
                 if part:

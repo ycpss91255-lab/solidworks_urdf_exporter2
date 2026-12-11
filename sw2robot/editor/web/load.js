@@ -111,6 +111,7 @@ viewer.addEventListener('geometry-loaded', () => {
     }
     try {
       setUpLoadedRobot(restore);
+      collPreviewReattach();
     } finally {
       // even if a step above threw (the error still surfaces), never leave the
       // new robot hidden behind a stale cover
@@ -141,7 +142,6 @@ function setUpLoadedRobot(restore) {
   refreshMassHeat();             // ...then re-apply the heat view over them
   collisionState.collisionLinks = new Set();    // fresh meshes wear no stale red
   initCollision();
-  collPreviewReattach();
   if (tfOn()) { setTF(true); }
   if (restore) {
     // joint edit reload: keep the camera, put the pose back

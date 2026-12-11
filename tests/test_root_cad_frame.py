@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import yaml
+from test_golden_cad_pipeline import without_link_key_stamps
 from test_up_axis_webserver import _free_port, _get, _get_json, _post, _xlate
 
 from sw2robot.editor import webserver
@@ -32,7 +33,8 @@ def test_default_root_export_matches_main(tmp_path):
     build(str(tmp_path), config_path=str(config), check_geometry=False)
     # Reference generated on origin/main at eefee9f2302d52c2f1803edd0e6df86eb21776a7.
     reference = Path(__file__).with_name("fixtures") / "cad_root_default_main.urdf"
-    assert (tmp_path / "urdf/cad_root_default.urdf").read_bytes() == reference.read_bytes()
+    urdf = (tmp_path / "urdf/cad_root_default.urdf").read_bytes()
+    assert without_link_key_stamps(urdf) == reference.read_bytes()
 
 
 def test_root_cad_frame_picker(tmp_path, monkeypatch):

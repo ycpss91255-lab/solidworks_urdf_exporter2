@@ -2857,13 +2857,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         errors.append(f"no source mesh for '{base}'")
                         continue
                     keys = _pbr.part_keys(block, own_key, folded)
-                    visual_name = block.get("name", "")
-                    source_base = base
-                    if ctx == "visual" and visual_name.startswith(SOURCE_MESH_VISUAL_PREFIX):
-                        source_base = os.path.splitext(
-                            visual_name.removeprefix(SOURCE_MESH_VISUAL_PREFIX))[0]
-                    lookup = [*keys, base, source_base]
-                    override = _first_entry(colors, lookup)
+                    override = _first_entry(colors, keys)
                     # without an override, a <visual> takes the colour the
                     # build wrote from graph.json (a part whose mesh has none)
                     color = override or material_color
@@ -2880,7 +2874,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                         pbr = _pbr.resolve(
                             appearance=prov.get("appearance"),
                             material=prov.get("material"),
-                            override=_first_entry(materials, lookup))
+                            override=_first_entry(materials, keys))
                     if (combine and block.find("geometry/mesh") is mesh
                             and len(block.findall("geometry/*")) == 1
                             and (ctx != "collision"

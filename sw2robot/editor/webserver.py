@@ -1791,14 +1791,17 @@ def _default_mass_links(pkg_dir, urdf_rel):
         return set()
     name = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, name + ".joints.yaml")
+    txt = ""
     cfg = {}
     if os.path.exists(yml):
         try:
-            cfg = _package_joint_settings(yml, pkg_dir)
+            txt = Path(yml).read_text(encoding="utf-8")
+            cfg = _read_cfg(txt, pkg_dir)
         except Exception:
             cfg = {}
     index = _config_link_index(pkg_dir, urdf_rel, gs.components)
-    inertial_links = {index.match(name).key or name
+    inverse = _link_names_inverse(txt, pkg_dir)
+    inertial_links = {inverse.get(name, index.match(name).key or name)
                       for name in _urdf_link_inertials(pkg_dir, urdf_rel)}
     inertial = cfg.get("inertial") or {}
     # override / acknowledgement keys name a link as any per-link key does

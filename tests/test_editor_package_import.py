@@ -4,6 +4,7 @@ from hashlib import sha256
 
 import yaml
 from test_expand import _get_json, _post_json, _server, make_graph
+from test_golden_cad_pipeline import without_link_key_stamps
 from test_variant_editor_export import _zip
 
 from sw2robot.exporter.export import build
@@ -24,6 +25,8 @@ def _payload_sha256(base, query, *, exclude=None):
             if name == exclude:
                 continue
             content = archive.read(name)
+            if name.endswith(".urdf"):
+                content = without_link_key_stamps(content)
             if name == "t_description/CMakeLists.txt":
                 # This fixture has no mesh files. Account for the removed
                 # directory when comparing all other bytes with main.
@@ -62,7 +65,7 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         exported = config.parent / "urdf/t.urdf"
         build(str(config.parent), config_path=str(config), check_geometry=False,
               ros_pkg=True, ros_version=2)
-        assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
+        assert sha256(without_link_key_stamps(exported.read_bytes())).hexdigest() == MAIN_CAD_URDF
         assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
         assert (_payload_sha256(base, "ros=2&ack=1", exclude=ROS2_MODULE)
                 == MAIN_ROS2_OTHER_FILES)
@@ -72,7 +75,7 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         code, data = _post_json(base, path, body)
         assert code == 200, data
         assert data["rebuilt"] is True
-        assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
+        assert sha256(without_link_key_stamps(exported.read_bytes())).hexdigest() == MAIN_CAD_URDF
         assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
         ros2 = _zip(base, "ros=2&ack=1")
         assert package.encode() in ros2.read("t_description/package.xml")
@@ -104,7 +107,7 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert code == 200, data
         assert data["changed"] is False
         assert data["rebuilt"] is True
-        assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
+        assert sha256(without_link_key_stamps(exported.read_bytes())).hexdigest() == MAIN_CAD_URDF
         marker.unlink()
         _, data = _get_json(base, path)
         assert data["installed"] == []
@@ -118,7 +121,7 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert code == 200, data
         assert data["instances"][0]["mount"] is None
         assert config.read_text() == "# Keep this\nbase: plate-1\n"
-        assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
+        assert sha256(without_link_key_stamps(exported.read_bytes())).hexdigest() == MAIN_CAD_URDF
         assert _payload_sha256(base, "ros=2&ack=1") == original_ros2
 
 
