@@ -12,9 +12,9 @@ from sw2robot.exporter.export import build
 # ZIP member names and bytes are stable. ZIP entry timestamps vary per request.
 MAIN_CAD_URDF = "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
 MAIN_ROS1_PAYLOAD = "aabd2c31f98b0a8fc9d35341a32dc20a14b85a315fda09a524a8fe87ac4b5315"
-# The reusable module intentionally carries mount-axis support.
-ROS2_MODULE = "t_description/urdf/t_description.module.xacro"
-MAIN_ROS2_OTHER_FILES = "7b8991e13fa18893bf8614920f4b87bfeb485fb08d341e5e2386f3e98a843370"
+# Baseline with both robot macro files excluded, before folding them together.
+ROS2_MACRO = "t_description/urdf/t_description.urdf.xacro"
+MAIN_ROS2_OTHER_FILES = "8a0816002c7b39736ec98f79f89379088ee172591c1e9a102fb041bbadfc2fc8"
 
 
 def _payload_sha256(base, query, *, exclude=None):
@@ -48,7 +48,9 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
     marker.touch()
     urdf = share / package / "urdf"
     urdf.mkdir(parents=True)
-    (urdf / f"{package}.module.xacro").touch()
+    (urdf / f"{package}.urdf.xacro").write_text(
+        '<robot xmlns:xacro="http://ros.org/wiki/xacro">'
+        f'<xacro:macro name="{package}" params="mount_joint:=0"/></robot>', encoding="utf-8")
     revision = urdf / "sw2robot_revision.json"
     revision.write_text('{"version": 1, "graph_sha256": "' + "0" * 64 + '"}')
 
@@ -64,7 +66,7 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
               ros_pkg=True, ros_version=2)
         assert sha256(exported.read_bytes()).hexdigest() == MAIN_CAD_URDF
         assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
-        assert (_payload_sha256(base, "ros=2&ack=1", exclude=ROS2_MODULE)
+        assert (_payload_sha256(base, "ros=2&ack=1", exclude=ROS2_MACRO)
                 == MAIN_ROS2_OTHER_FILES)
         original_ros2 = _payload_sha256(base, "ros=2&ack=1")
         exported.unlink()
@@ -76,9 +78,9 @@ def test_edit_installed_subassembly_package(tmp_path, monkeypatch):
         assert _payload_sha256(base, "ack=1") == MAIN_ROS1_PAYLOAD
         ros2 = _zip(base, "ros=2&ack=1")
         assert package.encode() in ros2.read("t_description/package.xml")
-        assert b"arm_" in ros2.read(ROS2_MODULE)
+        assert b"arm_" in ros2.read(ROS2_MACRO)
         ros_package = config.parent.parent / "t_description"
-        module = config.parent.parent / ROS2_MODULE
+        module = config.parent.parent / ROS2_MACRO
         assert package.encode() in (ros_package / "package.xml").read_bytes()
         assert b"arm_" in module.read_bytes()
         module.unlink()

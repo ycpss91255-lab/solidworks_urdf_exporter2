@@ -10,12 +10,15 @@ import os
 import re
 from pathlib import Path
 
+from lxml import etree
+
 from .state import GraphState
 
 REVISION_FILE = "sw2robot_revision.json"
 PACKAGE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 _REVISION_VERSION = 1
 _LOG = logging.getLogger(__name__)
+_MACRO = "{http://ros.org/wiki/xacro}macro"
 
 
 def _json(value):
@@ -92,6 +95,22 @@ def _installed_urdf_dir(package):
     return None
 
 
+def package_xacro_entry(directory, package):
+    """Find the reusable main macro, or the legacy module in older exports."""
+    standard = directory / f"{package}.urdf.xacro"
+    for path in dict.fromkeys([standard, *sorted(directory.glob("*.urdf.xacro"))]):
+        try:
+            macro = etree.parse(str(path)).find(_MACRO)
+        except (OSError, etree.XMLSyntaxError):
+            continue
+        if macro is not None and "mount_joint:=0" in macro.get("params", "").split():
+            return path, macro
+    legacy = directory / f"{package}.module.xacro"
+    if legacy.is_file():
+        return legacy, None
+    return None
+
+
 def installed_module_packages():
     """List installed packages with the module entry point, in index precedence."""
     seen = set()
@@ -105,7 +124,7 @@ def installed_module_packages():
             if package in seen or not PACKAGE_NAME.fullmatch(package) or not marker.is_file():
                 continue
             seen.add(package)
-            if (share / package / "urdf" / f"{package}.module.xacro").is_file():
+            if package_xacro_entry(share / package / "urdf", package):
                 modules.append(package)
     return sorted(modules)
 
@@ -116,7 +135,7 @@ def package_revision_diagnostic(graph, path, instance, package):
     label = f"packages: {instance!r} uses {package!r}"
     if urdf is None:
         return f"{label}, which is not installed in the sourced ROS workspace"
-    if not (urdf / f"{package}.module.xacro").is_file():
+    if package_xacro_entry(urdf, package) is None:
         return f"{label}, but its installed xacro entry point is missing"
     try:
         metadata = json.loads((urdf / REVISION_FILE).read_text(encoding="utf-8"))

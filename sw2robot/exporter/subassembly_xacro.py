@@ -35,12 +35,15 @@ def package_axis_correction(native_axis, mount_axis):
 
 
 def package_native_axis(macro, package_name):
-    """Read the axis from the module's generated root-reframe property."""
+    """Read the native axis from a generated root-reframe property."""
     name = f"sw2robot_reframe_{package_name}_root"
     prop = macro.find(f"{_XACRO}property[@name='{name}']")
     if prop is not None:
         for native, other in (("y", "z"), ("z", "y")):
-            if prop.get("value") == "${sw2robot_mount_up_axis == '" + other + "'}":
+            if prop.get("value") in {
+                "${sw2robot_mount_up_axis == '" + other + "'}",
+                "${up_axis == '" + other + "'}",
+            }:
                 return native
     return None
 
@@ -60,28 +63,31 @@ def _reframe_package_root(macro, package_name, root_link, up_axis):
     for block in blocks:
         original = block.find("origin")
         xyz, rpy = matrix_to_xyz_rpy(correction @ urdf_origin_matrix(original))
-        if original is None:
-            original = etree.Element("origin")
-            block.insert(0, original)
-        for attr, value in (("xyz", fmt_urdf_vec(xyz)), ("rpy", fmt_urdf_vec(rpy))):
-            native = original.get(attr, "0 0 0")
-            original.set(attr, "${" + f"{value!r} if {reframe} else {native!r}" + "}")
+        converted = etree.Element("origin", xyz=fmt_urdf_vec(xyz), rpy=fmt_urdf_vec(rpy))
+        use_converted = etree.Element(_XACRO + "if", value="${" + reframe + "}")
+        use_converted.append(converted)
+        block.insert(block.index(original) if original is not None else 0, use_converted)
+        if original is not None:
+            use_native = etree.Element(_XACRO + "unless", value="${" + reframe + "}")
+            block.replace(original, use_native)
+            use_native.append(original)
+    for call in macro:
+        if call.get("parent_link") != root_link or "mount_joint" not in call.attrib:
+            continue
+        origin = etree.Element("origin", xyz=call.get("xyz"), rpy=call.get("rpy"))
+        xyz, rpy = matrix_to_xyz_rpy(correction @ urdf_origin_matrix(origin))
+        for attr, value in (("xyz", xyz), ("rpy", rpy)):
+            native = call.get(attr)
+            call.set(attr, "${" + f"{fmt_urdf_vec(value)!r} if {reframe} else {native!r}" + "}")
     macro.insert(0, etree.Element(
         _XACRO + "property", name=reframe,
-        value="${sw2robot_mount_up_axis == '" + other_axis + "'}", lazy_eval="false"))
+        value="${up_axis == '" + other_axis + "'}", lazy_eval="false"))
 
 
-def package_module(robot_xacro, package_name, root_link, up_axis=None):
-    """Expose the standalone robot with the same mount interface as a subassembly."""
-    entry = etree.Element("robot", nsmap=robot_xacro.nsmap, name=package_name)
-    entry.extend(copy.deepcopy(include) for include in robot_xacro.findall(_XACRO + "include"))
-    macro = copy.deepcopy(robot_xacro.find(_XACRO + "macro"))
-    entry.append(macro)
-    macro.set("name", f"{package_name}_module")
-    params = "parent prefix *origin"
-    if up_axis is not None:
-        params += " sw2robot_mount_up_axis:=^|native"
-    macro.set("params", params)
+def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None):
+    """Add mount options to the main robot macro without changing its defaults."""
+    macro = robot_xacro.find(_XACRO + "macro")
+    macro.set("params", macro.get("params") + " up_axis:=native mount_joint:=0")
     joints = macro.findall("joint")
     connector = next((joint for joint in joints
                       if _joint_link(joint, "parent") == "${parent_link}"
@@ -91,17 +97,16 @@ def package_module(robot_xacro, package_name, root_link, up_axis=None):
     if up_axis is not None:
         _reframe_package_root(macro, package_name, _PREFIX + root_link, up_axis)
     joint_names = {joint.get("name") for joint in joints}
-    name = _PREFIX + "mount_joint"
+    name = "mount_joint"
     suffix = 2
-    while name in joint_names:
-        name = f"{_PREFIX}mount_joint_{suffix}"
+    while _PREFIX + name in joint_names:
+        name = f"mount_joint_{suffix}"
         suffix += 1
-    connector.set("name", name)
-    connector.find("parent").set("link", "${parent}")
-    connector.replace(connector.find("origin"),
-                      etree.Element(_XACRO + "insert_block", name="origin"))
-    return etree.tostring(entry, pretty_print=True, xml_declaration=True,
-                          encoding="utf-8")
+    connector.set(
+        "name",
+        "${'%s' % prefix + " + repr(name) + " if mount_joint else '%s_to_%s%s' % "
+        + "(parent_link, prefix, " + repr(root_link + "_joint") + ")}",
+    )
 
 
 def annotated_instances(pkg_dir):

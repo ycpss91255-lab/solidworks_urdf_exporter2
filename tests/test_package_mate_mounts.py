@@ -49,10 +49,11 @@ def test_mapped_ros2_export_explains_missing_flat_urdf(tmp_path, caplog):
     ))
 
     stem = "parent_description/urdf/parent_description"
-    assert stem + ".display.xacro" in files
+    assert stem + "_control.urdf.xacro" in files
+    assert stem + ".display.xacro" not in files
     assert stem + ".urdf" not in files
     assert "no flattened URDF" in caplog.text
-    assert "parent_description.display.xacro" in caplog.text
+    assert "parent_description_control.urdf.xacro" in caplog.text
     assert "MuJoCo" in caplog.text
     for name, data in files.items():
         path = tmp_path / name
@@ -172,7 +173,7 @@ def test_jefy_package_mate_follows_inner_link(tmp_path, monkeypatch, caplog, fol
         path = tmp_path / arc
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    display = tmp_path / "parent_description/urdf/parent_description.display.xacro"
+    display = tmp_path / "parent_description/urdf/parent_description_control.urdf.xacro"
     composed = etree.fromstring(process_file(str(display)).toxml())
     actual = composed.find("joint[@name='outgoing_attachment']")
     assert actual.find("parent").get("link") == expected.find("parent").get("link")
@@ -293,7 +294,7 @@ def test_installed_mate_matches_flat_export(
             assert b"\r" not in editor_urdf.read_bytes()
             with _zip(url, "ros=2&ack=1") as archive:
                 unpack(tmp_path, [(name, archive.read(name)) for name in archive.namelist()])
-        display = tmp_path / "t_description/urdf/t_description.display.xacro"
+        display = tmp_path / "t_description/urdf/t_description_control.urdf.xacro"
     else:
         parent_dir = tmp_path / "parent"
         parent_path = build(parent_dir, parent, collapsed_config, names)
@@ -307,7 +308,7 @@ def test_installed_mate_matches_flat_export(
             parent_dir, "parent", ros_version=2, zero_origins=False,
             packages={instance.name: {"package": "module_description", "prefix": prefix}},
         ))
-        display = tmp_path / "parent_description/urdf/parent_description.display.xacro"
+        display = tmp_path / "parent_description/urdf/parent_description_control.urdf.xacro"
     flat = etree.parse(str(flat_path)).getroot()
     composed = etree.fromstring(process_file(str(display)).toxml())
     child_name = "Attachment_Bracket" if rename else arm.name

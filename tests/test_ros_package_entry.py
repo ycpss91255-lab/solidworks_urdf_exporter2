@@ -1,6 +1,7 @@
 """Round-trip generated package entry points without a ROS installation."""
 
 import numpy as np
+import pytest
 from lxml import etree
 from scipy.spatial.transform import Rotation
 
@@ -27,18 +28,19 @@ def test_main_entry_is_discovered(tmp_path, monkeypatch):
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
     assert _has_nested_ros_description(tmp_path)
     assert installed_module_packages() == [package]
-    graph = GraphState(robot_name="parent")
+    graph = GraphState(robot_name="parent", source_assembly="parent.SLDASM")
     assert "revision metadata" in package_revision_diagnostic(graph, "child", "child", package)
 
 
-def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy_leaf", [False, True])
+def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch, legacy_leaf):
     from xacro import process_file, substitution_args
 
-    def generate(package, body, mounts=(), axis=None):
+    def generate(package, body, mounts=(), axis=None, cad_root="base_link"):
         source = f'<robot name="{package}">{body}</robot>'
         files = dict(_ros2_control_files(
             source, etree.fromstring(source), package, package, package_mounts=mounts,
-            up_axis=axis, cad_root="base_link"))
+            up_axis=axis, cad_root=cad_root))
         for arc, data in files.items():
             path = tmp_path / "share" / arc
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,32 +60,43 @@ def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch):
 
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
     monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(tmp_path / "share" / pkg))
-    generate("leaf", '<link name="base_link"><visual><geometry>'
-             '<mesh filename="package://leaf/mesh.stl"/></geometry></visual></link>')
+    base = ('<link name="base_link"><visual><geometry>'
+            '<mesh filename="package://leaf/mesh.stl"/></geometry></visual></link>')
+    generate("leaf", base)
+    if legacy_leaf:
+        folder = tmp_path / "share/leaf/urdf"
+        (folder / "leaf.urdf.xacro").unlink()
+        (folder / "leaf.module.xacro").write_text(
+            '<robot xmlns:xacro="http://ros.org/wiki/xacro" name="leaf">'
+            '<xacro:macro name="leaf_module" params="parent prefix *origin">'
+            '<joint name="${prefix}mount_joint" type="fixed"><parent link="${parent}"/>'
+            '<child link="${prefix}base_link"/><xacro:insert_block name="origin"/></joint>'
+            + base.replace('name="base_link"', 'name="${prefix}base_link"')
+            + '</xacro:macro></robot>', encoding="utf-8")
     generate("child", '<link name="base_link"/><link name="placeholder"/>'
              + joint("placeholder", "0 1 2"), [mount("leaf")], "y")
     files = generate("host", '<link name="base_link"/><link name="placeholder"/>'
-                     + joint("placeholder", "1 2 3"), [mount("child")], "z")
+                     + joint("placeholder", "1 2 3"), [mount("child")], "z", "placeholder")
     directory = tmp_path / "share/host/urdf"
     robot = etree.fromstring(process_file(str(directory / "host_control.urdf.xacro")).toxml())
     poses = urdf_link_world_poses(robot)
-    # Non-CAD-root mounts request y. Override the direct call to request z
-    # from the Y-native child, while preserving its root link's mount pose.
-    entry = tmp_path / "override.xacro"
-    entry.write_text(
-        '<robot xmlns:xacro="http://ros.org/wiki/xacro" name="host">'
-        '<xacro:include filename="share/child/urdf/child.urdf.xacro"/>'
-        '<link name="world"/><xacro:child parent_link="world" prefix="child_" '
-        'xyz="1 2 3" up_axis="z" mount_joint="true"/></robot>', encoding="utf-8")
-    reframed = etree.fromstring(process_file(str(entry)).toxml())
-    changed = urdf_link_world_poses(reframed)
-    np.testing.assert_array_equal(changed["child_base_link"], poses["child_base_link"])
-    leaf = "child_leaf_base_link"
-    expected = np.eye(4)
-    expected[:3, :3] = Rotation.from_euler("x", 90, degrees=True).as_matrix()
-    expected[:3, 3] = [1, 0, 4]
-    visual = reframed.find(f"link[@name='{leaf}']/visual")
-    for actual in (changed[leaf], changed[leaf] @ urdf_origin_matrix(visual.find("origin"))):
+    assert set(poses) == {"world", "base_link", "child_base_link", "child_leaf_base_link"}
+    assert {joint.get("name"): (joint.find("parent").get("link"), joint.find("child").get("link"))
+            for joint in robot.findall("joint")} == {
+        "world_to_base_link_joint": ("world", "base_link"),
+        "child_mount_joint": ("base_link", "child_base_link"),
+        "child_leaf_mount_joint": ("child_base_link", "child_leaf_base_link"),
+    }
+    child_pose = np.eye(4)
+    child_pose[:3, 3] = [1, 2, 3]
+    leaf_pose = np.eye(4)
+    leaf_pose[:3, :3] = Rotation.from_euler("x", 90, degrees=True).as_matrix()
+    leaf_pose[:3, 3] = [1, 0, 4]
+    visual = robot.find("link[@name='child_leaf_base_link']/visual")
+    visual_pose = poses["child_leaf_base_link"] @ urdf_origin_matrix(visual.find("origin"))
+    for actual, expected in ((poses["child_base_link"], child_pose),
+                             (poses["child_leaf_base_link"], leaf_pose),
+                             (visual_pose, leaf_pose)):
         assert 1000 * np.linalg.norm(actual[:3, 3] - expected[:3, 3]) <= 1e-6
         error = Rotation.from_matrix(actual[:3, :3].T @ expected[:3, :3])
         assert np.degrees(error.magnitude()) <= 1e-6

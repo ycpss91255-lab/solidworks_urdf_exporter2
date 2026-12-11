@@ -682,20 +682,18 @@ previous YAML.
 
 **Reusing a ROS 2 description package in xacro.** Install the module's
 description package in the ROS workspace and declare it as a runtime
-dependency of the parent package. Include its exported module entry point
+dependency of the parent package. Include its main robot macro
 and pass a distinct prefix and a mount pose for each occurrence.
 
 ```xml
 <robot name="parent" xmlns:xacro="http://ros.org/wiki/xacro">
-  <xacro:include filename="$(find gripper_description)/urdf/gripper_description.module.xacro"
+  <xacro:include filename="$(find gripper_description)/urdf/gripper_description.urdf.xacro"
                  ns="gripper"/>
   <link name="base_link"/>
-  <xacro:gripper.gripper_description_module parent="base_link" prefix="left__">
-    <origin xyz="0.1 0.2 0" rpy="0 0 0"/>
-  </xacro:gripper.gripper_description_module>
-  <xacro:gripper.gripper_description_module parent="base_link" prefix="right__">
-    <origin xyz="0.1 -0.2 0" rpy="0 0 3.14159265"/>
-  </xacro:gripper.gripper_description_module>
+  <xacro:gripper.gripper_description parent_link="base_link" prefix="left__"
+                                     xyz="0.1 0.2 0" rpy="0 0 0"/>
+  <xacro:gripper.gripper_description parent_link="base_link" prefix="right__"
+                                     xyz="0.1 -0.2 0" rpy="0 0 3.14159265"/>
 </robot>
 ```
 

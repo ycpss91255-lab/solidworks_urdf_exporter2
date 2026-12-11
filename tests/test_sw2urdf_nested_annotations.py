@@ -324,7 +324,7 @@ def test_ros2_package_reuses_annotated_subassembly_macro(tmp_path):
     ]
     assert all(call.get("parent") == "${prefix}base_link" for call in calls)
     np.testing.assert_allclose(
-        np.array([call.find("origin").get("xyz").split() for call in calls], float),
+        np.array([call.find("x:unless/origin", ns).get("xyz").split() for call in calls], float),
         [[1, 0, -0.02], [2, 0, -0.02]], atol=1e-8,
     )
 
@@ -434,12 +434,11 @@ def test_ros2_subassembly_xacro_expands_to_packaged_urdf(tmp_path):
 
     reused = _expand_xacro(tmp_path / "consumer.xacro", """
         <robot name="consumer" xmlns:xacro="http://ros.org/wiki/xacro">
-          <xacro:include filename="line_description/urdf/line_description.module.xacro"
+          <xacro:include filename="line_description/urdf/line_description.urdf.xacro"
                          ns="external"/>
           <link name="world"/>
-          <xacro:external.line_description_module parent="world" prefix="test__">
-            <origin xyz="1 2 3" rpy="0 0 0"/>
-          </xacro:external.line_description_module>
+          <xacro:external.line_description parent_link="world" prefix="test__"
+                                           mount_joint="1" xyz="1 2 3"/>
         </robot>
     """)
     assert {link.get("name") for link in reused.findall("link")} == {
@@ -526,14 +525,18 @@ def test_ros2_parent_reuses_installed_packages(tmp_path, monkeypatch):
         child_mesh.write_bytes(baseline[arc])
         mesh.set("filename", f"../{relative}")
     child_urdf.write_bytes(etree.tostring(child_robot))
-    installed = tmp_path / "installed"
+    installed = tmp_path / "share"
     for arc, data in build_ros_description(child_source, "installed", ros_version=2,
                                             zero_origins=False):
         path = installed / arc
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     child = installed / "installed_description"
-    monkeypatch.setattr(substitution_args, "_eval_find", lambda package: str(child))
+    marker = installed / "ament_index/resource_index/packages/installed_description"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
+    monkeypatch.setattr(substitution_args, "_eval_find", lambda package: str(installed / package))
     config = tmp_path / "line.joints.yaml"
     config.write_text("""
 packages:
@@ -549,14 +552,17 @@ packages:
         "installed_description") == 1
     assert any("/meshes/" in name for name in baseline)
     assert not any("/meshes/" in name for name in files)
-    parent_path = tmp_path / "line_description.urdf.xacro"
-    parent_path.write_bytes(files[_ROS_URDF_DIR + parent_path.name])
+    for arc, data in files.items():
+        path = installed / arc
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    parent_path = installed / _ROS_URDF_DIR / "line_description.urdf.xacro"
     parent = etree.parse(str(parent_path)).getroot()
     assert parent.find("x:include", _XACRO_NS).get("filename") == (
-        "$(find installed_description)/urdf/installed_description.module.xacro"
+        "$(find installed_description)/urdf/installed_description.urdf.xacro"
     )
-    display = files[_ROS_URDF_DIR + "line_description.display.xacro"]
-    actual = _expand_xacro(tmp_path / "composed.xacro", display.decode("utf-8"))
+    display = files[_ROS_URDF_DIR + "line_description_control.urdf.xacro"]
+    actual = _expand_xacro(parent_path.with_name("composed.xacro"), display.decode("utf-8"))
     expected = etree.fromstring(baseline[_ROS_URDF_DIR + "line_description.urdf"])
 
     def renamed(name):
@@ -622,12 +628,10 @@ def test_mounted_package_reframes_nested_subassembly_boundaries(tmp_path, at_roo
         path.write_bytes(data)
     expanded = _expand_xacro(tmp_path / "parent.xacro", """
         <robot xmlns:xacro="http://ros.org/wiki/xacro" name="parent">
-          <xacro:include filename="assembly_description/urdf/assembly_description.module.xacro"/>
+          <xacro:include filename="assembly_description/urdf/assembly.urdf.xacro"/>
           <link name="world"/>
-          <xacro:assembly_description_module parent="world" prefix="mounted_"
-                                             sw2robot_mount_up_axis="y">
-            <origin xyz="0.1 0.2 0.3" rpy="0 0 0"/>
-          </xacro:assembly_description_module>
+          <xacro:assembly parent_link="world" prefix="mounted_"
+                          up_axis="y" xyz="0.1 0.2 0.3"/>
         </robot>
     """)
     original = urdf_link_world_poses(etree.fromstring(urdf))
@@ -715,7 +719,7 @@ def test_fingertip_package_mount_up_axis(
                    sw2urdf_config_xml=child_xml)
     child = GraphState(robot_name="fingertip", source_assembly="fingertip.SLDASM",
                        **sub.model_dump())
-    installed = tmp_path / "installed"
+    installed = tmp_path / "share"
     child_dir = tmp_path / "child"
     shutil.copytree(example_dir / "meshes", child_dir / "meshes")
     child_urdf = child_dir / "urdf/fingertip.urdf"
@@ -729,6 +733,10 @@ def test_fingertip_package_mount_up_axis(
             path.write_bytes(data)
 
     install(build_ros_description(child_dir, "fingertip", ros_version=2, zero_origins=zero_origins))
+    marker = installed / "ament_index/resource_index/packages/fingertip_description"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
     monkeypatch.setattr(substitution_args, "_eval_find", lambda package: str(installed / package))
 
     assembly = "fingertip.SLDASM"
@@ -763,8 +771,10 @@ def test_fingertip_package_mount_up_axis(
     directory = "parent_description/urdf/"
     macro = tmp_path / "parent_description.urdf.xacro"
     macro.write_bytes(files[directory + macro.name])
+    (tmp_path / "parent_description.ros2_control.xacro").write_bytes(
+        files[directory + "parent_description.ros2_control.xacro"])
     expanded = _expand_xacro(tmp_path / "composed.xacro",
-                             files[directory + "parent_description.display.xacro"].decode())
+                             files[directory + "parent_description_control.urdf.xacro"].decode())
     composed = urdf_link_world_poses(expanded)
     for link, pose in flat.items():
         mounted = "finger_1__base_link" if at_root and link == "finger_1" else link
@@ -800,7 +810,7 @@ def test_ros2_package_mount_uses_exported_non_ascii_instance_name(tmp_path):
     parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
     macro = parent.find("x:macro", _XACRO_NS)
     call = macro.find(
-        "x:sw2robot_import_installed_description.installed_description_module", _XACRO_NS)
+        "x:sw2robot_import_installed_description.installed_description", _XACRO_NS)
     assert call.get("prefix") == "${prefix}" + exported_name + "_"
     assert macro.find(f"link[@name='${{prefix}}{exported_name}']") is None
 
@@ -818,7 +828,7 @@ def test_ros2_package_mount_keeps_existing_ascii_annotation_prefix(tmp_path):
         tmp_path, "line", ros_version=2, packages={"carts--1": "installed_description"}))
     parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
     call = parent.find(
-        "x:macro/x:sw2robot_import_installed_description.installed_description_module", _XACRO_NS)
+        "x:macro/x:sw2robot_import_installed_description.installed_description", _XACRO_NS)
     assert call.get("prefix") == "${prefix}carts__1_"
     assert parent.find("x:macro/link[@name='${prefix}carts__1__cart_base']", _XACRO_NS) is None
     assert parent.find("x:include[@filename='cart_module.urdf.xacro']", _XACRO_NS) is not None
@@ -842,7 +852,7 @@ def test_ros2_package_mount_preserves_parent_xacro_comment(tmp_path):
     macro = parent.find("x:macro", _XACRO_NS)
     assert [node.text.strip() for node in macro.xpath("comment()")] == [comment]
     assert macro.find(
-        "x:sw2robot_import_installed_description.installed_description_module", _XACRO_NS
+        "x:sw2robot_import_installed_description.installed_description", _XACRO_NS
     ) is not None
     assert macro.find("link[@name='${prefix}carts_1__cart_base']") is None
 
@@ -951,7 +961,6 @@ def test_ros2_revision_metadata_is_opt_in(tmp_path):
         f"{pkg}/launch/display.launch.py",
         f"{pkg}/launch/gz_sim.launch.py",
         f"{pkg}/rviz/{pkg}.rviz",
-        f"{pkg}/urdf/{pkg}.module.xacro",
         f"{pkg}/urdf/{pkg}.ros2_control.xacro",
         f"{pkg}/urdf/{pkg}.urdf",
         f"{pkg}/urdf/{pkg}.urdf.xacro",

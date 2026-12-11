@@ -91,7 +91,7 @@ def test_meshless_ros_package_installs_existing_directories(tmp_path, ros_versio
                                        urdf_text=urdf, **options))
     pkg = "parent_description"
     if ros_version == 2:
-        assert b"$(find fingertip_description)" in files[f"{pkg}/urdf/{pkg}.module.xacro"]
+        assert b"$(find fingertip_description)" in files[f"{pkg}/urdf/{pkg}.urdf.xacro"]
     assert (f"{pkg}/scripts/loop_closure_relay.py" in files) == coupled
     directories = {arc.split("/")[1] for arc in files if arc.count("/") >= 2}
     assert "meshes" not in directories
@@ -253,13 +253,14 @@ def test_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):
     assert robot.find(f"link[@name='{instance}']") is not None
 
 
-def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
+def test_ros2_standalone_package_exposes_a_reusable_macro(tmp_path):
+    from hashlib import sha256
     from xml.etree import ElementTree as ET
 
     from sw2robot.exporter.ros_export import build_ros_description
 
     directory = "rb_description/urdf/"
-    entry = "rb_description.module.xacro"
+    entry = "rb_description.urdf.xacro"
     pkg_dir = _make_fixed_pkg(tmp_path)
     files = dict(build_ros_description(
         pkg_dir, "rb", ros_version=2, zero_origins=False))
@@ -270,17 +271,24 @@ def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
         if name.startswith(directory):
             (tmp_path / "urdf" / name.removeprefix(directory)).write_bytes(data)
 
+    default = tmp_path / "urdf" / "default.xacro"
+    default.write_text(
+        '<robot xmlns:xacro="http://ros.org/wiki/xacro" name="host">'
+        f'<xacro:include filename="{entry}"/><link name="world"/>'
+        '<xacro:rb_description/></robot>', encoding="utf-8")
+    expanded = xacro.process_file(str(default)).documentElement.toxml(encoding="utf-8")
+    assert sha256(expanded).hexdigest() == (
+        "2841931dd37405dde14e0f7a0024aca4028cc336a55edd32d3952f24d7cf4af6")
+
     parent = tmp_path / "urdf" / "parent.xacro"
     parent.write_text(
         '<robot xmlns:xacro="http://ros.org/wiki/xacro" name="parent">'
         f'<xacro:include filename="{entry}" ns="module"/>'
         '<link name="host"/>'
-        '<xacro:module.rb_description_module parent="host" prefix="left__">'
-        '<origin xyz="1 2 3" rpy="0 0 1.57"/>'
-        '</xacro:module.rb_description_module>'
-        '<xacro:module.rb_description_module parent="host" prefix="right__">'
-        '<origin xyz="4 5 6" rpy="0 0 0"/>'
-        '</xacro:module.rb_description_module>'
+        '<xacro:module.rb_description parent_link="host" prefix="left__" mount_joint="1"'
+        ' xyz="1 2 3" rpy="0 0 1.57"/>'
+        '<xacro:module.rb_description parent_link="host" prefix="right__" mount_joint="1"'
+        ' xyz="4 5 6" rpy="0 0 0"/>'
         '</robot>', encoding="utf-8")
     robot = ET.fromstring(xacro.process_file(str(parent)).toxml())
     assert {link.get("name") for link in robot.findall("link")} == {
