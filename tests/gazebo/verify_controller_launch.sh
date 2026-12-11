@@ -25,6 +25,9 @@ verify_launch() (
     export ROS_DOMAIN_ID=$2
     log="evidence/$variant-launch.log"
     pkg="hook_${variant}_description"
+    if [[ $variant == missing_manager ]]; then
+        pkg=hook_movable_description
+    fi
     env --default-signal=INT,QUIT timeout --signal=INT --kill-after=10s 120s \
         ros2 launch "$pkg" gz_sim.launch.py gui:=false rviz:=false > "$log" 2>&1 &
     launch_pid=$!
@@ -63,6 +66,13 @@ verify_launch() (
             echo "All-fixed robot unexpectedly started its control stack" >&2
             exit 1
         fi
+    elif [[ $variant == missing_manager ]]; then
+        for attempt in {1..30}; do
+            grep -Fq 'Could not contact service /controller_manager/list_controllers' "$log" && break
+            kill -0 "$launch_pid"
+            sleep 1
+        done
+        grep -Fq 'Could not contact service /controller_manager/list_controllers' "$log"
     else
         for attempt in {1..40}; do
             if grep -q 'controllers active: joint_state_broadcaster, joint_trajectory_controller' "$log"; then
@@ -83,6 +93,12 @@ verify_launch() (
     trap - EXIT
     if [[ $variant == fixed ]]; then
         ! grep -Eq 'spawner|controllers active:|gz_ros2_control' "$log"
+    elif [[ $variant == missing_manager ]]; then
+        grep -Eq 'spawner.*process has finished cleanly' "$log"
+        if grep -Fq 'controllers active:' "$log"; then
+            echo "Reported active controllers after shutting down without a controller manager" >&2
+            exit 1
+        fi
     fi
 )
 
@@ -92,3 +108,14 @@ if grep -Eq '<ros2_control |gz_ros2_control' evidence/fixed-gazebo.urdf; then
     exit 1
 fi
 verify_launch movable 96
+
+# Simulate a failed Gazebo control plugin while leaving the movable launch intact.
+movable_share=$(ros2 pkg prefix --share hook_movable_description)
+control_xacro="$movable_share/urdf/hook_movable_description.ros2_control.xacro"
+grep -q 'GazeboSimROS2ControlPlugin' "$control_xacro"
+sed -i '/<plugin .*GazeboSimROS2ControlPlugin/,/<\/plugin>/d' "$control_xacro"
+if grep -q 'GazeboSimROS2ControlPlugin' "$control_xacro"; then
+    echo "Could not remove the Gazebo control plugin from the fixture" >&2
+    exit 1
+fi
+verify_launch missing_manager 97
