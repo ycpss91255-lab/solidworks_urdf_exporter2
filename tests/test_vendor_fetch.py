@@ -96,6 +96,17 @@ def test_manifest_rejects_escaping_paths(tmp_path):
         vendor_fetch.load_manifest(str(manifest))
 
 
+def test_manifest_pins_both_multi_dof_loader_overrides():
+    packages, _ = vendor_fetch.load_manifest()
+    loader = next(pkg for pkg in packages if pkg["name"] == "urdf-loader")
+    overrides = loader["overrides"]
+    assert {entry["path"] for entry in overrides} == {
+        "src/URDFClasses.js", "src/URDFDragControls.js",
+    }
+    for entry in overrides:
+        assert hashlib.sha256((WEB / entry["source"]).read_bytes()).hexdigest() == entry["sha256"]
+
+
 def test_page_imports_resolve_to_vendored_files():
     """Every bare import the page makes maps (via the importmap) to a file the
     manifest vendors, and nothing points at a remote URL."""
