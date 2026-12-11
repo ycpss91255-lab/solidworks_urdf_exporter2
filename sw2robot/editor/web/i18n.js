@@ -54,7 +54,7 @@
       en: 'These targets are missing from the current CAD configuration. Review the entries in joints.yaml. Shared overrides can still apply in other configurations.',
       ja: '現在の CAD コンフィギュレーションに参照先がありません。joints.yaml の該当項目を確認してください。共有の上書き設定は他のコンフィギュレーションで有効な場合があります。' },
     // boot / module load
-    'boot.pageLoaded': { en: 'page loaded; loading bundled three.js + urdf-loader …',
+    'boot.pageLoaded': { en: 'page loaded; importing the bundled three.js + urdf-loader …',
                          ja: 'ページを読み込みました。同梱の three.js + urdf-loader を読み込み中 …' },
     'boot.jsError': { en: a => `JS error: ${a.msg} (${a.file}:${a.line})`,
                       ja: a => `JSエラー: ${a.msg} (${a.file}:${a.line})` },
@@ -81,9 +81,10 @@
     'ver.latest': { en: 'up to date — click to re-check', ja: '最新です — クリックで再確認' },
     'ver.update': { en: a => `update available: ${a.v}`, ja: a => `更新あり: ${a.v}` },
     'load.ok': { en: 'three.js + urdf-loader loaded ✓', ja: 'three.js + urdf-loader を読み込みました ✓' },
-    'load.fail': { en: a => `Viewer module import failed: ${a.e}`, ja: a => `ビューアーモジュールの読み込みに失敗: ${a.e}` },
-    'load.failHint': { en: '→ reload the editor; if the problem persists, reinstall sw2robot',
-                       ja: '→ エディターを再読み込みしてください。問題が続く場合は sw2robot を再インストールしてください' },
+    'load.fail': { en: a => `three.js / urdf-loader import failed: ${a.e}`,
+                   ja: a => `three.js / urdf-loader の読み込みに失敗: ${a.e}` },
+    'load.failHint': { en: '→ the bundled files in sw2robot/editor/web/vendor/ are missing: reinstall sw2robot (or, in a source checkout, run `python -m sw2robot.editor.vendor_fetch`), then reload',
+                       ja: '→ 同梱ファイル sw2robot/editor/web/vendor/ がありません。sw2robot を再インストールする（ソースチェックアウトなら `python -m sw2robot.editor.vendor_fetch` を実行する）とリロードしてください' },
     // common
     'common.close': { en: 'close', ja: '閉じる' },
     'common.cancel': { en: 'cancel', ja: 'キャンセル' },
@@ -714,6 +715,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     // bulk type change
     'bulk.noneSelected': { en: 'no joints selected (use the checkboxes / select-all)',
                            ja: '関節が選択されていません（チェックボックス / 全選択を使ってください）' },
+    'bulk.alreadyType': { en: a => `every selected joint is already ${a.type}`,
+                          ja: a => `選択した関節はすべて既に ${a.type} です` },
     'bulk.count': { en: a => `${a.n} links selected`, ja: a => `${a.n} 個のリンクを選択` },
     'bulk.boxSelected': { en: a => `box-select: ${a.n} links — set a type in bulk`,
                           ja: a => `box-select: ${a.n} links — 一括で type を設定できます` },

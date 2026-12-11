@@ -132,17 +132,21 @@ try {
     return p && Math.abs(p.xyz[2] - 0.003) < 1e-9 && Math.abs(field - 3) < 1e-6;
   }), JSON.stringify((await entry())?.primitives?.[0]?.xyz));
   await setValue('#li_coll .cl-xyz2', 0);
-  await waitFor(async () => (await entry())?.primitives?.[0]?.xyz?.[2] === 0);
+  check('the field puts it back', await waitFor(async () =>
+    (await entry())?.primitives?.[0]?.xyz?.[2] === 0));
   await shot('01_primitive_selected');
 
   // --- the rebuilt URDF carries it -----------------------------------------
-  // set_collision writes joints.yaml before it rebuilds, so the entry above
-  // can be saved while the URDF still holds the previous pose: wait for the
-  // rebuild to land (the checks below still say what is wrong if it never does)
-  await waitFor(async () => /<collision name="cylinder_0">[\s\S]*?<origin xyz="0.012 0 0" /
-    .test(await linkXml()));
-  const xml = await linkXml();
-  const col = xml.match(/<collision name="cylinder_0">[\s\S]*?<\/collision>/)?.[0] ?? '';
+  // joints.yaml is saved first and the URDF is rebuilt after it, so the URDF
+  // read right after the save can still be the drag's; wait for the rebuild
+  // to land, and judge the URDF it leaves
+  const cylinder = s => s.match(/<collision name="cylinder_0">[\s\S]*?<\/collision>/)?.[0] ?? '';
+  let xml = '';
+  await waitFor(async () => {
+    xml = await linkXml();
+    return /<origin xyz="0.012 0 0" /.test(cylinder(xml));
+  });
+  const col = cylinder(xml);
   check('URDF: collision is the cylinder, not the CAD mesh',
         /<cylinder radius="0.004" length="0.02"/.test(col)
         && !/<collision>[\s\S]*?<mesh/.test(xml), col.replace(/\s+/g, ' '));
@@ -152,6 +156,14 @@ try {
   // --- copy it along a line -------------------------------------------------
   await setValue('#li_coll .cl-acount', 3);
   await setValue('#li_coll .cl-aoff1', 10);
+  // a save or rebuild landing now rebuilds the panel; deselecting and
+  // reselecting does the same on demand: the typed values must survive it
+  await click('#li_coll .cl-pick');
+  await click('#li_coll .cl-pick');
+  await page.waitForSelector('#li_coll .cl-acount', { timeout: 10000 });
+  const kept = await page.evaluate(() => ['.cl-acount', '.cl-aoff1']
+    .map(c => document.querySelector('#li_coll ' + c).value));
+  check('array fields survive a panel rebuild', kept.join() === '3,10', kept.join());
   await click('#li_coll .cl-amake');
   check('line array adds two copies', await waitFor(async () =>
     (await entry())?.primitives?.length === 3));

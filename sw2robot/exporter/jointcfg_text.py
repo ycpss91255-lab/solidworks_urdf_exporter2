@@ -8,8 +8,10 @@ def yaml_config(txt, graph=None):
     """The joint config mapping of ``txt``; ValueError when it is not one."""
     import yaml as _yaml
 
+    from .jointcfg import loads
+
     try:
-        cfg = _yaml.safe_load(txt or "") or {}
+        cfg = loads(txt or "")
     except _yaml.YAMLError as e:
         raise ValueError(f"invalid joints.yaml: {e}") from e
     if not isinstance(cfg, dict):

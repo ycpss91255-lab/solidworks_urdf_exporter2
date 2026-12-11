@@ -64,9 +64,9 @@ def test_it_runs_by_default(tmp_path, capsys):
 
 
 def test_every_editor_rebuild_passes_the_flag():
-    """The editor has seventeen rebuild call sites; one left on the default
-    would put the 46-second check back on that one edit and nobody would know
-    which."""
+    """The editor rebuilds from many handlers (most through ``_rebuild``);
+    one call left on the default would put the 46-second check back on that
+    one edit and nobody would know which."""
     import re
     from pathlib import Path
 

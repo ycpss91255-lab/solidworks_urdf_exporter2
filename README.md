@@ -615,6 +615,50 @@ convert the package with scikit-robot's `urdf_to_usd` instead (it binds a
 as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
+**Naming a link in the joint config.** Every per-link entry names its link
+the same way: `colors:`, `materials:`, `densities:`, `masses:`, `mass_only:`,
+`frame_only:`, `mass_reviewed:`, `collision:`, a port's `parent:`, a
+`mirror_limbs:` entry's `root:` / `attach_to:` and a `gazebo_sensors:`
+entry's `link:`. The canonical name is the link's component key (the `key=`
+on its `<!-- sw2robot ... -->` comment, unchanged by `link_names:`), which is
+what the editor writes. A name resolves in this order:
+
+1. the key;
+2. the part's SolidWorks name (`arm-2`);
+3. an old ASCII-only key of a non-ASCII part, with a note;
+4. the link's URDF name, as the writer emits it (`base_link` for the root, a
+   `link_names:` rename after sanitising, a `_2` suffix after a clash), with
+   a note naming the key to use;
+5. the name of a mesh only that link uses, with a note.
+
+A key wins over another link's URDF name. A mesh several links share
+(instances of one part) and a part inside a sub-assembly the build keeps
+whole name no single link: the build warns and applies the entry nowhere.
+There is no partial-name matching, with two exceptions. The selectors
+`base:`, `exclude:`, `expand:` and `no_expand:` keep matching part of a name.
+A port `parent:` that names no link but is part of a link's name still lands
+on the first such link for now, with a warning naming the key to write; this
+will stop working in a later release. A `gazebo_sensors:` `link:` is the URDF
+link name, so a URDF name wins there; any other name of the link is replaced
+by its URDF name.
+
+**Naming a joint in the joint config.** A joint's id is its row's `name:`,
+else `parent__child` (the two links the row joins). `joint_names:`, a
+`mimic:` `joint:`, `joint_reviewed:` and a variant's joint `source:` /
+`drop_joints:` name a joint by its id, and the URDF joint name is the id
+unless `joint_names:` renames it. When the editor swaps a row's `parent:` and
+`child:` (Make root), it pins the id: a row without `name:` gets
+`name: <old parent__child>`, so every reference keeps its joint and the URDF
+name does not change; turning the row back removes the pin. It also converts
+the row's range and mimic (and its followers' mimic) so the joint value
+reaches the same relative motion, unless the build orients the joint's axis
+for its child (a limit mate), where the motion is already the same. A row
+reversed without a pin (by hand, or by an older editor) is still found by its
+old `parent__child`, with a note naming the id to use; a pair that fits
+several rows names none and warns. A `joint_names:` display name still works
+as a `mimic:` `joint:`, and an old `joint_reviewed:` entry naming the child
+part still marks that joint. Two entries of one section that name the same
+joint are reported by the config check.
 **Reusing installed ROS 2 packages from a parent export.** In the parent's
 `<robot>.joints.yaml`, map each exact CAD sub-assembly instance name to its
 installed ROS 2 description package when exporting with `--ros2`.
@@ -763,7 +807,11 @@ links of each collapsed sub-assembly are folded into one link named after it
 so the total mass is unchanged), and the joints between them are the expanded
 model's own joints. When a module is only screwed onto a servo horn, the servo
 joint that turns the horn becomes the module's joint and the horn moves with
-the module, as it does in the CAD. Variants live in `joints.yaml` and never
+the module, as it does in the CAD. The other way round, when a module (a servo
+with its bracket) is mounted by its own servo's horn, that servo joint becomes
+the module's joint and the horn stays with the part it is screwed to; this
+needs the module's sub-assembly to have a fixed part on the bracket side, as
+an extract records it. Variants live in `joints.yaml` and never
 change the normal build:
 
 ```yaml
@@ -857,8 +905,9 @@ too; list its parts under `actuators:` to keep it.
 CAD mesh as its `<visual>`, and simulators reduce that mesh to its convex
 hull — so the concave features a robot relies on (the inner arc of a hook it
 hangs from, a slot, a cradle) are filled in. The joint config's `collision:`
-mapping sets each link's collision apart from its visual. Keys are component
-link names (or SolidWorks names, as for `densities:`); the entry is validated
+mapping sets each link's collision apart from its visual. Keys name a link
+as every per-link entry does (see *Naming a link in the joint config*); the
+entry is validated
 when the config is read and unknown keys are an error:
 
 ```yaml

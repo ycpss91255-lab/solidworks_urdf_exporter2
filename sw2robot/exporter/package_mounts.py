@@ -15,6 +15,7 @@ import yaml
 from lxml import etree
 
 from .geometry import set_urdf_origin, urdf_link_world_poses, urdf_origin_matrix
+from .jointcfg import ConfigError, loads
 from .model import _subassembly_instances, build_model, safe_name
 from .package_revision import (
     PACKAGE_NAME,
@@ -45,7 +46,7 @@ class PackageJointConfigError(ValueError):
 def package_joint_config_errors(package, path):
     try:
         yield
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+    except (ConfigError, OSError, UnicodeError, yaml.YAMLError) as exc:
         mark = getattr(exc, "problem_mark", None)
         location = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
         detail = getattr(exc, "problem", None) or getattr(exc, "strerror", None)
@@ -78,7 +79,7 @@ def read_package_config(pkg_dir, robot_name):
     path = Path(pkg_dir, f"{robot_name}.joints.yaml")
     if path.is_file():
         with path.open(encoding="utf-8-sig") as stream:
-            config = yaml.safe_load(stream)
+            config = loads(stream.read())
         if isinstance(config, dict):
             if "configurations" in config:
                 from .jointcfg import for_graph

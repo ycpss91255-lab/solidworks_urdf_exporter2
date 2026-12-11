@@ -55,9 +55,13 @@ export function stopScreenRecording() {
   if (r.recorder.state !== 'inactive') { r.recorder.stop(); }  // onstop downloads
 }
 
+let compMetaGen = 0;     // only the newest /api/components answer is applied
+
 export async function refreshCompMeta() {
+  const gen = ++compMetaGen;
   try {
     const r = await (await fetch('/api/components')).json();
+    if (gen !== compMetaGen) { return; }   // a later call superseded this one
     if (!r.error) {
       packageState.compMeta = r.links ?? {};
       packageState.linkColors = r.colors ?? {};   // keyed by viewer link name (composed too)

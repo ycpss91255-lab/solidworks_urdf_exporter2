@@ -533,7 +533,8 @@ def test_ros2_package_stays_current_after_review_flags(server, flag):
         code, payload = _post(base, f"/api/set_{flag}",
                               {"link": TIP_LINK, "reviewed": reviewed})
         assert code == 200 and payload["reviewed"] is reviewed
-        assert (TIP_LINK in yaml.safe_load(_joints_yaml(pkg)).get(flag, [])) is reviewed
+        key = REV_JOINT if flag == "joint_reviewed" else TIP_LINK
+        assert (key in yaml.safe_load(_joints_yaml(pkg)).get(flag, [])) is reviewed
         assert ros_urdf.stat().st_mtime_ns == original_mtime
         assert _get_json(base, "/api/ros2_package") == current
 
@@ -559,6 +560,8 @@ def test_live_cad_edit_during_extract_is_rejected(server, monkeypatch):
 
 
 def test_set_limits_reflected_without_rebuild(server):
+    import yaml
+
     base, pkg = server
     # capture the link inertia before, to confirm the edit did NOT recompute it
     tip_inertia = next(l.find("inertial/inertia").attrib
@@ -578,8 +581,9 @@ def test_set_limits_reflected_without_rebuild(server):
                          if l.get("name") == TIP_LINK)
     assert after_inertia == tip_inertia
     # joints.yaml persisted the limit (survives re-extract / undo)
-    yml = _joints_yaml(pkg)
-    assert "lower: -0.3\n" in yml and "upper: 0.7\n" in yml
+    rows = yaml.safe_load(_joints_yaml(pkg))["joints"]
+    row = next(row for row in rows if row["child"] == TIP_LINK)
+    assert (row["lower"], row["upper"]) == (-0.3, 0.7)
 
 
 def test_set_limits_then_undo(server):
