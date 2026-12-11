@@ -1053,6 +1053,30 @@ def test_build_ros2_description_layout(tmp_path):
     assert "Fixed Frame: base_link" in rviz   # the urdf's first link
 
 
+@pytest.mark.parametrize("coupled", [False, True])
+def test_ros2_display_launch_headless_arguments(tmp_path, coupled):
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_fixed_pkg(tmp_path, robot="arm")
+    urdf = tmp_path / "urdf" / "arm.urdf"
+    urdf.write_text(urdf.read_text().replace(
+        'type="fixed"', 'type="continuous"'), encoding="utf-8")
+    files = dict(build_ros_description(
+        pkg_dir, "arm", ros_version=2,
+        loop_closures={"closures": [{}]} if coupled else None,
+    ))
+    launch = files["arm_description/launch/display.launch.py"].decode()
+    assert 'DeclareLaunchArgument("gui", default_value="true")' in launch
+    assert 'DeclareLaunchArgument("rviz", default_value="true")' in launch
+    assert 'condition=IfCondition(LaunchConfiguration("gui"))' in launch
+    assert 'condition=IfCondition(LaunchConfiguration("rviz"))' in launch
+    assert 'condition=UnlessCondition(LaunchConfiguration("gui"))' in launch
+    assert 'package="joint_state_publisher"' in launch
+    assert b"<exec_depend>joint_state_publisher</exec_depend>" in files[
+        "arm_description/package.xml"
+    ]
+
+
 def test_invalid_ros_version_rejected(tmp_path):
     import pytest
 
