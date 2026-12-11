@@ -90,8 +90,17 @@ from __future__ import annotations
 
 import yaml
 
+from .geometry import fmt_urdf_num
 from .jointref import JointIndex
 
+
+def _yaml_limit(value):
+    """Format a limit with URDF precision and YAML's exponent syntax."""
+    text = fmt_urdf_num(value)
+    mantissa, exponent_separator, exponent = text.partition("e")
+    if exponent_separator and "." not in mantissa:
+        return f"{mantissa}.0e{exponent}"
+    return text
 
 def _inline_map(d, keys):
     """A YAML flow-mapping ``{k: v, ...}`` for present float keys, or ''."""
@@ -197,8 +206,8 @@ def write_template(model, path):
         # the default on the next build.  continuous joints have no endpoints.
         if j.jtype in ("revolute", "prismatic") \
                 and j.lower is not None and j.upper is not None:
-            lines.append(f"    lower: {float(j.lower):.5f}")
-            lines.append(f"    upper: {float(j.upper):.5f}")
+            lines.append(f"    lower: {_yaml_limit(j.lower)}")
+            lines.append(f"    upper: {_yaml_limit(j.upper)}")
         # round-trip an axis the pair's mates do not give back (a slide found
         # by the closed-loop analysis, say): without it the joint reads back
         # with no axis and silently becomes fixed.  Assembly frame, metres.
