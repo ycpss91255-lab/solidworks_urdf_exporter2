@@ -203,8 +203,8 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
 @pytest.mark.parametrize("ros_version", [1, 2])
 def test_exported_package_has_no_cad_marker_comments(tmp_path, ros_version):
     from sw2robot.editor.core import build_urdf, load_module
-    from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.editor.webserver import _rename_in_urdf
+    from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.urdf_writer import read_cad_markers, write_urdf
 
     graph = _welded_graph()

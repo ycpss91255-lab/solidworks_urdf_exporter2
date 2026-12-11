@@ -3870,7 +3870,11 @@ def _rename_in_urdf(pkg_dir, urdf_rel, kind, old, new):
 
     from sw2robot.exporter.export import update_actuator_diagnostics
     from sw2robot.exporter.ros_export import _atomic_write
-    from sw2robot.exporter.urdf_writer import cad_axes_path, read_cad_markers, root_axis_path
+    from sw2robot.exporter.urdf_writer import (
+        cad_axes_path,
+        read_cad_markers,
+        root_axis_path,
+    )
 
     path = Path(pkg_dir) / urdf_rel
     original = path.read_bytes()

@@ -34,7 +34,9 @@ try {
   }
   await page.click('#tf');
   assert.deepEqual(await labels(), [], 'TF toggle hides CAD markers');
-  console.log('PASS: CAD frame, reference axis, joint provenance, and TF toggle');
+  console.log(process.env.E2E_EXPORTED_PACKAGE === '1'
+    ? 'PASS: freshly exported package opens directly with no CAD markers'
+    : 'PASS: CAD frame, reference axis, joint provenance, and TF toggle');
 } finally {
   await browser.close();
 }
