@@ -21,12 +21,14 @@ from .package_revision import (
     PACKAGE_NAME,
     _installed_urdf_dir,
     diagnose_package_revision,
+    package_xacro_entry,
 )
 from .pbr import part_identity
 from .state import GraphState
 from .subassembly_xacro import (
     _PREFIX,
     _XACRO,
+    PACKAGE_MOUNT_MARKER,
     _joint_link,
     package_axis_correction,
     package_native_axis,
@@ -73,6 +75,7 @@ class PackageMount:
     references: dict[str, str]
     outgoing: dict[str, tuple[str, np.ndarray]] = field(default_factory=dict)
     native_axis: str | None = None
+    entry: tuple[str, str] | None = None
 
 
 def read_package_config(pkg_dir, robot_name):
@@ -111,10 +114,23 @@ def package_mount_settings(instance, spec):
     return spec, default_prefix
 
 
+def _mapped_package_entry(instance, spec):
+    if not isinstance(spec, dict) or not ({"urdf_stem", "macro"} & spec.keys()):
+        return None
+    stem = spec.get("urdf_stem")
+    if not isinstance(stem, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", stem):
+        raise ValueError(f"packages: invalid urdf_stem for {instance!r}: {stem!r}")
+    macro = spec.get("macro", re.sub(r"\W", "_", stem))
+    if not isinstance(macro, str) or not re.fullmatch(r"[A-Za-z0-9_]+", macro):
+        raise ValueError(f"packages: invalid macro for {instance!r}: {macro!r}")
+    return f"{stem}.urdf.xacro", macro
+
+
 def validated_package_mounts(instances, parent_package, packages):
     if not isinstance(packages, dict):
         raise ValueError("packages: expected a mapping from CAD instances to ROS packages")
     prefixes = set()
+    entries = {}
     for instance, spec in packages.items():
         if instance not in instances:
             raise ValueError(f"packages: unknown subassembly instance {instance!r}")
@@ -129,8 +145,11 @@ def validated_package_mounts(instances, parent_package, packages):
             raise ValueError(f"packages: invalid prefix for {instance!r}: {prefix!r}")
         if prefix in prefixes:
             raise ValueError(f"packages: duplicate prefix {prefix!r}")
+        entry = _mapped_package_entry(instance, spec)
+        if entry is not None and entries.setdefault(package, entry) != entry:
+            raise ValueError(f"packages: conflicting xacro entries for {package!r}")
         prefixes.add(prefix)
-        yield instance, package, prefix
+        yield instance, package, prefix, entry
 
 
 def _component_link(graph, path):
@@ -180,32 +199,42 @@ def _mate_owners(graph, instance):
     return targets
 
 
-def _installed_link_frames(package):
+def _installed_link_frames(package, mapped_entry):
     """Read the packaged URDF at the same zero pose used by its module."""
     directory = _installed_urdf_dir(package)
     if directory is None:
         return None
     try:
-        module = etree.parse(str(directory / f"{package}.module.xacro"))
-        macro = module.find(_XACRO + "macro")
+        if mapped_entry is None:
+            entry = package_xacro_entry(directory, package)
+            if entry is None:
+                return None
+            path, macro = entry
+            if macro is None:
+                macro = etree.parse(str(path)).find(_XACRO + "macro")
+        else:
+            filename, name = mapped_entry
+            path = directory / filename
+            macro = etree.parse(str(path)).find(f"{_XACRO}macro[@name='{name}']")
         if macro is None:
             return None
         native_axis = package_native_axis(macro, package)
         connector = next(joint for joint in macro.findall("joint")
-                         if _joint_link(joint, "parent") == "${parent}")
+                         if _joint_link(joint, "parent") in ("${parent}", "${parent_link}"))
         child = _joint_link(connector, "child")
         if child is None:
             return None
         base = child.removeprefix(_PREFIX)
         candidates = sorted(directory.glob("*.urdf"))
-        standard = directory / f"{package}.urdf"
+        stem = package if path.name.endswith(".module.xacro") else path.name.removesuffix(".urdf.xacro")
+        standard = directory / f"{stem}.urdf"
         if standard in candidates:
             candidates = [standard]
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
         if len(candidates) == 1:
             robot = ET.parse(candidates[0], parser=parser).getroot()
         elif not candidates:
-            robot = _installed_composed_robot(directory, parser)
+            robot = _installed_composed_robot(path, parser)
             if robot is None:
                 return base, {}, {}, native_axis
         else:
@@ -225,16 +254,20 @@ def _installed_link_frames(package):
     return base, poses, folded, native_axis
 
 
-def _installed_composed_robot(directory, parser):
-    displays = sorted(directory.glob("*.display.xacro"))
-    if len(displays) != 1:
+def _installed_composed_robot(path, parser):
+    if path.name.endswith(".module.xacro"):
+        candidates = sorted(path.parent.glob("*.display.xacro"))
+    else:
+        stem = path.name.removesuffix(".urdf.xacro")
+        candidates = [path.with_name(f"{stem}_control.urdf.xacro")]
+    if len(candidates) != 1 or not candidates[0].is_file():
         return None
     try:
         from xacro import XacroException, process_file
     except ImportError:
         return None
     try:
-        return ET.fromstring(process_file(str(displays[0])).toxml(), parser=parser)
+        return ET.fromstring(process_file(str(candidates[0])).toxml(), parser=parser)
     except XacroException:
         return None
 
@@ -293,7 +326,7 @@ def _flat_joint_parents(graph, instance, config):
             if joint.child in occurrences and joint.parent in occurrences}
 
 
-def _outgoing_package_mates(graph, path, instance, package, joints, names, config):
+def _outgoing_package_mates(graph, path, instance, package, joints, names, config, entry):
     targets = _mate_owners(graph, instance)
     output_endpoints = {}
     for endpoint in targets:
@@ -312,7 +345,7 @@ def _outgoing_package_mates(graph, path, instance, package, joints, names, confi
                          "using the package root", child, instance)
     if not mates:
         return None, {}, None
-    frames = _installed_link_frames(package)
+    frames = _installed_link_frames(package, entry)
     if frames is None or not frames[1]:
         _LOG.warning("packages: cannot read link frames for %r; using its root for mates to %r",
                      package, instance)
@@ -358,9 +391,9 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
     graph = GraphState.load(Path(pkg_dir, "graph.json"))
     instances = package_instances(graph)
     mounts = []
-    for instance, package, prefix in validated_package_mounts(
-        instances, parent_package, packages,
-    ):
+    settings = list(validated_package_mounts(instances, parent_package, packages))
+    entries = {package: entry for _, package, _, entry in settings if entry is not None}
+    for instance, package, prefix, _ in settings:
         stem, legacy_stem = _package_mount_stems(instance)
         links = {link.get("name"): link for link in root.findall("link")}
         joints = root.findall("joint")
@@ -392,7 +425,7 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
                 external = [joint for joint in joints if _joint_link(joint, "parent") == child]
                 base, outgoing, native_axis = _outgoing_package_mates(
                     graph, instances[instance], instance, package, external,
-                    occurrence_links, config or {})
+                    occurrence_links, config or {}, entries.get(package))
             references[child] = prefix + (base or "base_link")
         installed_targets = set(references.values()) | {prefix + link for link, _ in outgoing.values()}
         if installed_targets & (links.keys() - members):
@@ -408,7 +441,8 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
             links[name].set("name", name)
         diagnose_package_revision(graph, instances[instance], instance, package)
         mounts.append(PackageMount(package, prefix, attachment.get("name"),
-                                   members, set(internal_joints), references, outgoing, native_axis))
+                                   members, set(internal_joints), references, outgoing, native_axis,
+                                   entries.get(package)))
     return mounts
 
 
@@ -455,24 +489,46 @@ def retarget_package_mates(xacro_root, mounts, up_axis=None, cad_root=None):
 def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
     robot = xacro_root.find(_XACRO + "macro")
     namespaces = {mount.package: f"sw2robot_import_{mount.package}" for mount in mounts}
+    mapped_entries = {mount.package: mount.entry for mount in mounts if mount.entry is not None}
+    entries = {}
+    adapters = []
     for package, namespace in reversed(namespaces.items()):
-        xacro_root.insert(0, etree.Element(
-            _XACRO + "include", filename=f"$(find {package})/urdf/{package}.module.xacro",
-            ns=namespace))
+        entry = mapped_entries.get(package)
+        if entry is None and (directory := _installed_urdf_dir(package)) is not None:
+            installed = package_xacro_entry(directory, package)
+            if installed is not None:
+                path, macro = installed
+                entry = path.name, macro.get("name") if macro is not None else None
+        if entry is None:
+            filename = f"{namespace}.xacro"
+            adapters.append((filename, _unsourced_mount_adapter(xacro_root, package)))
+            macro_name = "mount"
+        else:
+            filename, macro_name = entry
+            filename = f"$(find {package})/urdf/{filename}"
+        name = macro_name or f"{package}_module"
+        entries[package] = f"{namespace}.{name}", macro_name is not None
+        xacro_root.insert(0, etree.Element(_XACRO + "include", filename=filename, ns=namespace))
     references = {}
     for mount in mounts:
         joint = robot.find(f"joint[@name='{_PREFIX}{mount.boundary}']")
-        name = f"{namespaces[mount.package]}.{mount.package}_module"
-        call = etree.Element(_XACRO + name,
-                             parent=_joint_link(joint, "parent"), prefix=_PREFIX + mount.prefix)
+        parent = _joint_link(joint, "parent")
+        prefix = _PREFIX + mount.prefix
         origin = joint.find("origin")
-        call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
+        pose = origin.attrib if origin is not None else {}
         axis = _mount_up_axis(joint, up_axis, cad_root)
-        # Xacro forwards this caller property into new modules. Older modules
-        # retain their existing interface and expand without it.
-        robot.insert(robot.index(joint), etree.Element(
-            _XACRO + "property", name="sw2robot_mount_up_axis",
-            value=axis))
+        macro_name, modern = entries[mount.package]
+        if modern:
+            call = etree.Element(
+                _XACRO + macro_name,
+                parent_link=parent, prefix=prefix, mount_joint="1", up_axis=axis,
+                xyz=pose.get("xyz", "0 0 0"), rpy=pose.get("rpy", "0 0 0"))
+        else:
+            call = etree.Element(
+                _XACRO + macro_name, parent=parent, prefix=prefix)
+            call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
+            robot.insert(robot.index(joint), etree.Element(
+                _XACRO + "property", name="sw2robot_mount_up_axis", value=axis))
         robot.replace(joint, call)
         for element in list(robot):
             if not isinstance(element.tag, str):
@@ -485,7 +541,35 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
                 robot.remove(element)
         references.update({_PREFIX + old: _PREFIX + new for old, new in mount.references.items()})
     for element in robot.iter():
-        for attribute in ("link", "joint", "reference", "parent"):
+        for attribute in ("link", "joint", "reference", "parent", "parent_link"):
             value = element.get(attribute)
             if value in references:
                 element.set(attribute, references[value])
+    return adapters
+
+
+def _unsourced_mount_adapter(xacro_root, package):
+    # The parent always uses the modern call shape, including when reframing
+    # a mount at its own root. A legacy module can replace the shim inside
+    # this adapter's namespace while keeping its original block interface.
+    adapter = etree.Element("robot", nsmap=xacro_root.nsmap)
+    directory = f"$(find {package})/urdf"
+    etree.SubElement(adapter, _XACRO + "include",
+                     filename=f"{directory}/{package}.urdf.xacro", ns="main", optional="true")
+    default = etree.SubElement(adapter,
+        _XACRO + "macro", name=f"{package}_module",
+        params="parent prefix *origin")
+    etree.SubElement(default, _XACRO + f"main.{package}",
+                     parent_link="${parent}", prefix="${prefix}", mount_joint="1",
+                     up_axis="${sw2robot_mount_up_axis}", xyz="${xyz}", rpy="${rpy}")
+    legacy = etree.SubElement(adapter, _XACRO + "unless",
+                              value="${main.get('" + PACKAGE_MOUNT_MARKER + "', False)}")
+    etree.SubElement(legacy, _XACRO + "include",
+                     filename=f"{directory}/{package}.module.xacro", optional="true")
+    mount = etree.SubElement(adapter, _XACRO + "macro", name="mount",
+                             params="parent_link prefix mount_joint up_axis xyz rpy")
+    etree.SubElement(mount, _XACRO + "property", name="sw2robot_mount_up_axis", value="${up_axis}")
+    call = etree.SubElement(mount, _XACRO + f"{package}_module",
+                            parent="${parent_link}", prefix="${prefix}")
+    etree.SubElement(call, "origin", xyz="${xyz}", rpy="${rpy}")
+    return etree.tostring(adapter, pretty_print=True, encoding="utf-8")

@@ -337,7 +337,12 @@ jobs:
           markers="$share/ament_index/resource_index/packages"
           module="$share/jefy_module_description/urdf"
           mkdir -p "$markers" "$module"
-          touch "$markers/jefy_module_description" "$module/jefy_module_description.module.xacro"
+          touch "$markers/jefy_module_description"
+          cat > "$module/jefy_module_description.urdf.xacro" <<'EOF'
+          <robot xmlns:xacro="http://ros.org/wiki/xacro">
+            <xacro:macro name="jefy_module_description" params="mount_joint:=0"/>
+          </robot>
+          EOF
           printf '{"version":1,"graph_sha256":"%064d"}\n' 0 > "$module/sw2robot_revision.json"
           AMENT_PREFIX_PATH="$prefix" nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/jefy" \
             --port 8093 --no-browser > server-jefy.log 2>&1 &

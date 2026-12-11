@@ -600,7 +600,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     )
     from skrobot.urdf.ros_config.gazebo_generator import build_ros2_control_elements
 
-    from .subassembly_xacro import package_module, split_subassembly_macros
+    from .subassembly_xacro import enable_package_mounts, split_subassembly_macros
 
     # the macro name becomes an XML tag (<xacro:NAME>), which cannot start
     # with a digit the way a URDF file stem may
@@ -635,7 +635,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             reserved_names=(f"{pkg}_module",),
             package_root=root_link if up_axis is not None else None)
     if package_mounts:
-        compose_package_mounts(xacro_root, package_mounts, up_axis, cad_root)
+        module_files.extend(compose_package_mounts(xacro_root, package_mounts, up_axis, cad_root))
+    enable_package_mounts(xacro_root, pkg, root_link, up_axis)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
@@ -705,10 +706,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             "                return []\n",
             1,
         )
-    display_files = []
     control_entry = ROS2_CONTROL_URDF_XACRO.format(
         name=pkg, robot=urdf_stem, macro=macro, world=ROS2_CONTROL_WORLD_LINK)
     if package_mounts:
+        control_entry = control_entry.replace(f"$(find {pkg})/urdf/", "")
         link_names = {link.get("name") for link in root.findall("link")}
         for mount in package_mounts:
             link_names.update(mount.references.values())
@@ -719,18 +720,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                                               f'<link name="{display_root}"/>')
         control_entry = control_entry.replace('parent_link="world"',
                                               f'parent_link="{display_root}"')
-        display = (
-            f'<robot name="{pkg}" xmlns:xacro="http://ros.org/wiki/xacro">\n'
-            f'  <xacro:include filename="{urdf_stem}.urdf.xacro"/>\n'
-            f'  <link name="{display_root}"/>\n'
-            f'  <xacro:{macro} parent_link="{display_root}" prefix=""/>\n'
-            '</robot>\n'
-        )
-        display_files.append((f"{pkg}/urdf/{urdf_stem}.display.xacro", display.encode("utf-8")))
     files = [
-        *display_files,
         (f"{pkg}/urdf/{urdf_stem}.urdf.xacro", robot_xacro),
-        (f"{pkg}/urdf/{pkg}.module.xacro", package_module(xacro_root, pkg, root_link, up_axis)),
         *((f"{pkg}/urdf/{name}", data) for name, data in module_files),
         (f"{pkg}/urdf/{urdf_stem}.ros2_control.xacro",
          ROS2_CONTROL_XACRO.format(
@@ -3096,7 +3087,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if not package_mounts:
         files.append(urdf_file)
     else:
-        logging.getLogger(__name__).warning("%s", mapped_urdf_notice(f"{urdf_stem}.display.xacro"))
+        logging.getLogger(__name__).warning("%s", mapped_urdf_notice(f"{urdf_stem}_control.urdf.xacro"))
 
     from .cad_source import MANIFEST_FILE, description_manifest
 
@@ -3155,7 +3146,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 raise ValueError("ROS 2 display template is missing the URDF loader")
             launch = launch.replace(
                 plain_urdf_loader,
-                '    urdf = os.path.join(pkg, "urdf", "{robot}.display.xacro")\n'
+                '    urdf = os.path.join(pkg, "urdf", "{robot}_control.urdf.xacro")\n'
                 '    robot_description = xacro.process_file(urdf).toxml()')
         files.append((f"{pkg}/package.xml",
                       _with_exec_depends(pkg_xml.format(name=pkg, email=email),
@@ -3300,13 +3291,17 @@ def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=Fa
 
 
 def _has_nested_ros_description(working):
-    # ROS 2 exports include a reusable module alongside their URDF. Check the
+    # ROS 2 exports include a reusable macro alongside their URDF. Check the
     # actual package files because the destination setting can be cleared.
-    return any(
-        manifest.parent != working
-        and any((manifest.parent / "urdf").glob("*.module.xacro"))
-        for manifest in working.rglob("package.xml")
-    )
+    from .package_revision import package_xacro_entry
+
+    for manifest in working.rglob("package.xml"):
+        if manifest.parent == working:
+            continue
+        urdf = manifest.parent / "urdf"
+        if package_xacro_entry(urdf, manifest.parent.name) or any(urdf.glob("*.module.xacro")):
+            return True
+    return False
 
 
 def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version, *,

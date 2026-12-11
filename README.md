@@ -726,20 +726,18 @@ previous YAML.
 
 **Reusing a ROS 2 description package in xacro.** Install the module's
 description package in the ROS workspace and declare it as a runtime
-dependency of the parent package. Include its exported module entry point
+dependency of the parent package. Include its main robot macro
 and pass a distinct prefix and a mount pose for each occurrence.
 
 ```xml
 <robot name="parent" xmlns:xacro="http://ros.org/wiki/xacro">
-  <xacro:include filename="$(find gripper_description)/urdf/gripper_description.module.xacro"
+  <xacro:include filename="$(find gripper_description)/urdf/gripper_description.urdf.xacro"
                  ns="gripper"/>
   <link name="base_link"/>
-  <xacro:gripper.gripper_description_module parent="base_link" prefix="left__">
-    <origin xyz="0.1 0.2 0" rpy="0 0 0"/>
-  </xacro:gripper.gripper_description_module>
-  <xacro:gripper.gripper_description_module parent="base_link" prefix="right__">
-    <origin xyz="0.1 -0.2 0" rpy="0 0 3.14159265"/>
-  </xacro:gripper.gripper_description_module>
+  <xacro:gripper.gripper_description parent_link="base_link" prefix="left__"
+                                     xyz="0.1 0.2 0" rpy="0 0 0" mount_joint="1"/>
+  <xacro:gripper.gripper_description parent_link="base_link" prefix="right__"
+                                     xyz="0.1 -0.2 0" rpy="0 0 3.14159265" mount_joint="1"/>
 </robot>
 ```
 
@@ -748,6 +746,15 @@ parent link. Meshes stay in the module package. After rebuilding and reinstallin
 the module under the same package name, the next xacro expansion of the parent
 picks up the new description. This entry point exposes the geometry and
 kinematic tree. Controller configuration is separate.
+
+When exporting a parent without the child workspace sourced, record a custom
+child filename in the parent's `packages` mapping with `urdf_stem` (without
+`.urdf.xacro`). Set `macro` in the same mapping if the child macro name differs
+from the stem with punctuation replaced by underscores. An unsourced shorthand
+mapping accepts a legacy `<package>.module.xacro` at expansion time.
+The editor records the custom stem and macro when it maps an installed child.
+After re-exporting that legacy child, re-export its parent packages and
+update handwritten includes to use the main macro.
 
 **Per-joint actuator profiles.** Put `<robot>.actuators.yaml` at the
 source package root beside `urdf/`, using the filename stem of the source
