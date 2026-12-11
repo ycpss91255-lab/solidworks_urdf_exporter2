@@ -1800,7 +1800,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
         except Exception:
             cfg = {}
     index = _config_link_index(pkg_dir, urdf_rel, gs.components)
-    inverse = _link_names_inverse(txt, pkg_dir)
+    inverse = _cad_inertial_link_keys(pkg_dir, urdf_rel, txt)
     inertial_links = {inverse.get(name, index.match(name).key or name)
                       for name in _urdf_link_inertials(pkg_dir, urdf_rel)}
     inertial = cfg.get("inertial") or {}
