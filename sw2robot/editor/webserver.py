@@ -1698,17 +1698,15 @@ def _parse_doc(txt):
     return JointsDoc.parse(txt)
 
 
-def _read_cfg(txt):
+def _read_cfg(txt, pkg_dir=None):
     """The joint config of ``txt`` for a read-only panel, ``{}`` when it
     does not load (as the other ``_read_*`` helpers here do: a panel shows
     nothing for a file the editor cannot read, and an edit of that file is
     refused with the reason)."""
-    from sw2robot.exporter import jointcfg as _jointcfg
     try:
-        cfg = _jointcfg.loads(txt or "")
-    except Exception:
+        return _effective_joint_config(txt, pkg_dir)
+    except ValueError:
         return {}
-    return cfg if isinstance(cfg, dict) else {}
 
 
 def _read_frame_only(pkg_dir, urdf_rel):
@@ -6346,7 +6344,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json({"error": "no package open"}, 400)
                 name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
                 yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-                cfg = _package_joint_settings(yml, cls.pkg_dir) if os.path.exists(yml) else {}
+                txt = Path(yml).read_text(encoding="utf-8") if os.path.exists(yml) else ""
+                cfg = _read_cfg(txt, cls.pkg_dir)
                 meta = _root_frame_metadata(cls.pkg_dir, cls.urdf_rel)
                 editable = meta.get("editable", True)
                 if editable:
@@ -6404,8 +6403,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # read joints.yaml once and reuse for every block below
                 yml_txt = (open(yml, encoding="utf-8").read()
                            if os.path.exists(yml) else "")
-                ycfg = _effective_joint_config(yml_txt, cls.pkg_dir)
-                effective_txt = _effective_joint_text(yml_txt, cls.pkg_dir)
+                ycfg = _read_cfg(yml_txt, cls.pkg_dir)
+                effective_txt = _effective_joint_text(yml_txt, cls.pkg_dir) if ycfg else ""
 
                 def _names(key):
                     v = ycfg.get(key)
@@ -7184,7 +7183,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     path = Path(cls.pkg_dir) / (Path(cls.urdf_rel).stem + ".joints.yaml")
                     if path.is_file():
                         txt = path.read_text(encoding="utf-8")
-                        shared, layers = configuration_layers(_yaml_config(txt))
+                        try:
+                            shared, layers = configuration_layers(_yaml_config(txt))
+                        except ValueError as e:
+                            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                            return self._send_json({"error": f"invalid joints.yaml: {e}"}, 400)
                         override = layers.get(active, {})
                         masked = shared_keys & override.keys()
                         if masked and parsed.path in _LINK_MAP_EDITS:
