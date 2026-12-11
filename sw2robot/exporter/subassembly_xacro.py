@@ -63,14 +63,29 @@ def _reframe_package_root(macro, package_name, root_link, up_axis):
     for block in blocks:
         original = block.find("origin")
         xyz, rpy = matrix_to_xyz_rpy(correction @ urdf_origin_matrix(original))
-        converted = etree.Element("origin", xyz=fmt_urdf_vec(xyz), rpy=fmt_urdf_vec(rpy))
-        use_converted = etree.Element(_XACRO + "if", value="${" + reframe + "}")
-        use_converted.append(converted)
-        block.insert(block.index(original) if original is not None else 0, use_converted)
-        if original is not None:
-            use_native = etree.Element(_XACRO + "unless", value="${" + reframe + "}")
-            block.replace(original, use_native)
-            use_native.append(original)
+        converted = {"xyz": fmt_urdf_vec(xyz), "rpy": fmt_urdf_vec(rpy)}
+        condition = "${" + reframe + "}"
+        if original is None or any(attr not in original.attrib for attr in converted):
+            use_converted = etree.Element(_XACRO + "if", value=condition)
+            if original is None:
+                etree.SubElement(use_converted, "origin", **converted)
+                block.insert(0, use_converted)
+            else:
+                framed_origin = copy.deepcopy(original)
+                framed_origin.attrib.update(converted)
+                use_converted.append(framed_origin)
+                previous = original.getprevious()
+                if previous is not None and previous.tag is etree.Comment:
+                    # Xacro removes comments immediately before a directive.
+                    previous.tail = "\n\n"
+                block.insert(block.index(original), use_converted)
+                use_native = etree.Element(_XACRO + "unless", value=condition)
+                block.replace(original, use_native)
+                use_native.append(original)
+            continue
+        for attr, value in converted.items():
+            native = original.get(attr)
+            original.set(attr, "${" + f"{value!r} if {reframe} else {native!r}" + "}")
     for call in macro:
         if call.get("parent_link") != root_link or "mount_joint" not in call.attrib:
             continue

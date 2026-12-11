@@ -11,7 +11,10 @@ from sw2robot.exporter.package_revision import (
     installed_module_packages,
     package_revision_diagnostic,
 )
-from sw2robot.exporter.ros_export import _has_nested_ros_description, _ros2_control_files
+from sw2robot.exporter.ros_export import (
+    _has_nested_ros_description,
+    _ros2_control_files,
+)
 from sw2robot.exporter.state import GraphState
 
 
@@ -33,6 +36,42 @@ def test_main_entry_is_discovered(tmp_path, monkeypatch):
     assert installed_module_packages() == [package]
     graph = GraphState(robot_name="parent", source_assembly="parent.SLDASM")
     assert "revision metadata" in package_revision_diagnostic(graph, "child", "child", package)
+
+
+def test_default_expansion_keeps_comments_and_optional_origins(tmp_path):
+    from xacro import process_file
+
+    source = """
+        <robot name="child">
+          <link name="base_link">
+            <visual><!-- original visual -->
+              <origin xyz="1 2 3"/><geometry><box size="1 1 1"/></geometry>
+            </visual>
+            <collision><!-- original collision -->
+              <geometry><box size="1 1 1"/></geometry>
+            </collision>
+          </link>
+        </robot>
+    """
+    macro = tmp_path / "child.urdf.xacro"
+    entry = tmp_path / "standalone.xacro"
+    entry.write_text(
+        '<robot name="standalone" xmlns:xacro="http://ros.org/wiki/xacro">'
+        '<xacro:include filename="child.urdf.xacro"/><link name="world"/><xacro:child/></robot>',
+        encoding="utf-8")
+    expansions = []
+    for axis in (None, "z"):
+        files = dict(_ros2_control_files(
+            source, etree.fromstring(source), "child", "child", up_axis=axis))
+        macro.write_bytes(files["child/urdf/child.urdf.xacro"])
+        expansions.append(process_file(str(entry)).documentElement.toxml())
+    assert expansions[0] == expansions[1]
+    entry.write_text(entry.read_text(encoding="utf-8").replace(
+        "<xacro:child/>", '<xacro:child up_axis="y"/>'), encoding="utf-8")
+    reframed = etree.fromstring(process_file(str(entry)).toxml())
+    root = reframed.find("link[@name='base_link']")
+    assert root.find("visual/origin").get("xyz") == "1 3 -2"
+    assert root.find("collision/origin") is not None
 
 
 @pytest.mark.parametrize("legacy_leaf", [False, True])

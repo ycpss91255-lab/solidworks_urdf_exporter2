@@ -323,8 +323,18 @@ def test_ros2_package_reuses_annotated_subassembly_macro(tmp_path):
         "${prefix}carts_1__", "${prefix}carts_2__",
     ]
     assert all(call.get("parent") == "${prefix}base_link" for call in calls)
+    (tmp_path / "line_description.urdf.xacro").write_bytes(
+        files[directory + "line_description.urdf.xacro"])
+    (tmp_path / "cart_module.urdf.xacro").write_bytes(files[directory + "cart_module.urdf.xacro"])
+    expanded = _expand_xacro(tmp_path / "mounts.xacro", """
+        <robot name="line" xmlns:xacro="http://ros.org/wiki/xacro">
+          <xacro:include filename="line_description.urdf.xacro"/>
+          <link name="world"/><xacro:line_description/>
+        </robot>
+    """)
+    origins = [expanded.find(f"joint[@name='carts_{i}__mount_joint']/origin") for i in (1, 2)]
     np.testing.assert_allclose(
-        np.array([call.find("x:unless/origin", ns).get("xyz").split() for call in calls], float),
+        np.array([origin.get("xyz").split() for origin in origins], float),
         [[1, 0, -0.02], [2, 0, -0.02]], atol=1e-8,
     )
 
