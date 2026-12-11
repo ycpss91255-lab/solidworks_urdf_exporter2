@@ -198,3 +198,33 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
     write_urdf(model, urdf_path)
     assert json.loads((working / "cad_axes.fingertip.json").read_text(encoding="utf-8")) == []
     assert "sw2robot-cad-axis:" not in build_urdf(state, cad_axis_markers=True)
+
+
+@pytest.mark.parametrize("ros_version", [1, 2])
+def test_exported_package_has_no_cad_marker_comments(tmp_path, ros_version):
+    from sw2robot.editor.core import build_urdf, load_module
+    from sw2robot.exporter.ros_export import build_ros_description
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    graph = _welded_graph()
+    graph.reference_axes = [_axis("ElbowAxis", [0, 0, 0], [0, 0, 1])]
+    model = build_model(graph, config={
+        "axis_joints": [{"axis": "ElbowAxis", "parent": "frame-1", "child": "arm-1"}],
+    })
+    model.components[0].cad_frame = "InspectionMount"
+    path = tmp_path / "urdf" / "robot.urdf"
+    legacy, _ = render_urdf(model, path)
+    markers = [f"sw2robot-{kind}:" for kind in ("cad-axis", "joint-axis", "cad-frame")]
+    assert all(marker in legacy for marker in markers)
+    write_urdf(model, path)
+    assert all(marker in build_urdf(load_module(path), cad_axis_markers=True)
+               for marker in markers)
+    for source in (None, legacy):
+        files = dict(build_ros_description(
+            tmp_path, "robot", ros_version=ros_version, urdf_text=source))
+        assert any(name.endswith(".xacro") for name in files)
+        assert not any("cad_axes." in name for name in files)
+        assert all(marker.encode() not in data
+                   for name, data in files.items() for marker in markers), [
+                       name for name, data in files.items()
+                       if any(marker.encode() in data for marker in markers)]
