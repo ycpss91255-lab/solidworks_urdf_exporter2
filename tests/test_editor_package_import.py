@@ -25,7 +25,7 @@ def _payload_sha256(base, query, *, exclude=None):
             if name == exclude:
                 continue
             content = archive.read(name)
-            if name.endswith(".urdf"):
+            if name.endswith((".urdf", ".urdf.xacro")):
                 content = without_link_key_stamps(content)
             if name == "t_description/CMakeLists.txt":
                 # This fixture has no mesh files. Account for the removed
