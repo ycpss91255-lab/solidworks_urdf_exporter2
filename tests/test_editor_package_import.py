@@ -8,13 +8,13 @@ from test_variant_editor_export import _zip
 
 from sw2robot.exporter.export import build
 
-# Exact main baseline eefee9f2302d52c2f1803edd0e6df86eb21776a7 for make_graph().
+# Baseline eefee9f2302d52c2f1803edd0e6df86eb21776a7 for make_graph().
 # ZIP member names and bytes are stable. ZIP entry timestamps vary per request.
 MAIN_CAD_URDF = "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
 MAIN_ROS1_PAYLOAD = "aabd2c31f98b0a8fc9d35341a32dc20a14b85a315fda09a524a8fe87ac4b5315"
-# Baseline with both robot macro files excluded, before folding them together.
+# Baseline at 26f5874 with both robot macro files excluded.
 ROS2_MACRO = "t_description/urdf/t_description.urdf.xacro"
-MAIN_ROS2_OTHER_FILES = "8a0816002c7b39736ec98f79f89379088ee172591c1e9a102fb041bbadfc2fc8"
+MAIN_ROS2_OTHER_FILES = "bd1172184b988a936d2ed8646a9daf2aa3958395e6fdc5d9dc6697dc86381d1a"
 
 
 def _payload_sha256(base, query, *, exclude=None):

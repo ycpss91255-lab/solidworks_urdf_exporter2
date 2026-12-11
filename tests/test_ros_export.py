@@ -4,7 +4,10 @@ package is built around one committed sample ``.3dxml`` mesh."""
 import io
 import os
 import re
+import runpy
 import shutil
+import sys
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -1060,6 +1063,87 @@ def test_build_ros2_description_layout(tmp_path):
     rviz = files["fing_description/rviz/fing_description.rviz"].decode()
     assert "RobotModel" in rviz
     assert "Fixed Frame: base_link" in rviz   # the urdf's first link
+
+
+@pytest.fixture
+def display_launch_stubs(monkeypatch, tmp_path):
+    def module(name, **exports):
+        stub = ModuleType(name)
+        vars(stub).update(exports)
+        monkeypatch.setitem(sys.modules, name, stub)
+
+    def package_share(name):
+        assert name == "arm_description"
+        return str(tmp_path / name)
+
+    def declare_argument(name, *, default_value):
+        return (name, default_value)
+
+    def if_condition(name):
+        return lambda arguments: arguments[name].strip().lower() in ("true", "1")
+
+    def unless_condition(name):
+        condition = if_condition(name)
+        return lambda arguments: not condition(arguments)
+
+    def node(*, package, executable, condition=None, **kwargs):
+        return SimpleNamespace(package=package, executable=executable, condition=condition)
+
+    module("ament_index_python.packages", get_package_share_directory=package_share)
+    module("launch", LaunchDescription=list)
+    module("launch.actions", DeclareLaunchArgument=declare_argument)
+    module("launch.conditions", IfCondition=if_condition, UnlessCondition=unless_condition)
+    module("launch.substitutions", LaunchConfiguration=str)
+    module("launch_ros.actions", Node=node)
+
+
+@pytest.mark.parametrize("coupled", [False, True], ids=["plain", "coupled"])
+@pytest.mark.parametrize("movable", [False, True], ids=["fixed", "movable"])
+@pytest.mark.parametrize(("gui", "rviz"), [
+    (False, False), (False, True), (True, False), (True, True), (None, None),
+], ids=["headless", "rviz-only", "gui-only", "both", "defaults"])
+def test_ros2_display_launch_nodes(tmp_path, display_launch_stubs, coupled, movable, gui, rviz):
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_fixed_pkg(tmp_path, robot="arm")
+    urdf = tmp_path / "urdf" / "arm.urdf"
+    if movable:
+        urdf.write_text(urdf.read_text(encoding="utf-8").replace(
+            'type="fixed"', 'type="continuous"'), encoding="utf-8")
+    files = dict(build_ros_description(
+        pkg_dir, "arm", ros_version=2,
+        loop_closures={"closures": [{}]} if coupled else None,
+    ))
+    for filename, content in files.items():
+        output = tmp_path / filename
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(content)
+    launch = tmp_path / "arm_description/launch/display.launch.py"
+    actions = runpy.run_path(str(launch))["generate_launch_description"]()
+    arguments = dict(action for action in actions if isinstance(action, tuple))
+    for name, value in (("gui", gui), ("rviz", rviz)):
+        if value is not None:
+            assert name in arguments
+            arguments[name] = str(value).lower()
+    started = sorted(
+        (action.package, action.executable)
+        for action in actions
+        if isinstance(action, SimpleNamespace)
+        and (action.condition is None or action.condition(arguments))
+    )
+    expected = [("robot_state_publisher", "robot_state_publisher")]
+    if gui is not False:
+        expected.append(("joint_state_publisher_gui", "joint_state_publisher_gui"))
+        if coupled:
+            expected.append(("arm_description", "loop_closure_relay.py"))
+    elif movable:
+        expected.append(("joint_state_publisher", "joint_state_publisher"))
+    if rviz is not False:
+        expected.append(("rviz2", "rviz2"))
+    assert started == sorted(expected)
+    assert b"<exec_depend>joint_state_publisher</exec_depend>" in files[
+        "arm_description/package.xml"
+    ]
 
 
 def test_invalid_ros_version_rejected(tmp_path):
