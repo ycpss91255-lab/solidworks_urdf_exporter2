@@ -593,7 +593,7 @@ jobs:
       - name: Start the web editor on the box URDF fixture (URDF-input mode)
         run: |
           nohup python -m sw2robot.editor.webserver tests/e2e/fixtures/boxbot \
-            --port 8099 > server.log 2>&1 &
+            --port 8099 --no-browser > server.log 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://localhost:8099/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
