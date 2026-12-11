@@ -10,6 +10,8 @@ const browser = await puppeteer.launch({
   defaultViewport: { width: 1600, height: 1000 },
 });
 try {
+  const client = await browser.target().createCDPSession();
+  await client.send('Browser.setDownloadBehavior', { behavior: 'deny' });
   const page = await browser.newPage();
   page.on('dialog', dialog => dialog.accept());
   await page.goto(base + '/?lang=en', { waitUntil: 'domcontentloaded' });
