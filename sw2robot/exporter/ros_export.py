@@ -685,6 +685,15 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             if has_movable_joints else [],
             bridge_config=_GZ_BRIDGE_YAML,
             rviz_config=f"rviz/{urdf_stem}.rviz")
+        # Jazzy's spawner can exit successfully on SIGINT before activating
+        # any controllers. Ignore that exit once launch has begun shutting down.
+        gz_launch = gz_launch.replace(
+            "        def _on_spawner_exit(event, context):\n",
+            "        def _on_spawner_exit(event, context):\n"
+            "            if context.is_shutdown:\n"
+            "                return []\n",
+            1,
+        )
     display_files = []
     control_entry = ROS2_CONTROL_URDF_XACRO.format(
         name=pkg, robot=urdf_stem, macro=macro, world=ROS2_CONTROL_WORLD_LINK)
