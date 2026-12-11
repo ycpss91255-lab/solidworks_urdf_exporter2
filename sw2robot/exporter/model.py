@@ -4865,6 +4865,7 @@ def _config_parent_map(comps, adjacency, base, directed):
             "flip_axis": bool(d.get("flip_axis")),
             "limits_given": (d.get("lower") is not None
                              or d.get("upper") is not None),
+            "configured_bounds": (d.get("lower") is not None, d.get("upper") is not None),
             "limit_source": limit_source,
             "lower": -3.141592 if lo is None else lo,
             "upper": 3.141592 if up is None else up,
@@ -4960,9 +4961,13 @@ def _carry_limits(adjacency, parent_of, edge_info):
     for (child, parent), info in sorted(edge_info.items()):
         if info["type"] not in _MOVABLE_TYPES or info["type"] == "continuous":
             continue
-        if not info.get("limit_source"):
+        source = info.get("limit_source")
+        given_lo, given_hi = info["configured_bounds"]
+        if not source or (source == "joint config" and not (given_lo and given_hi)):
             pl = link_of(parent)
             for pair, lj in limits:
+                if source and not lj.get("assembly_datum"):
+                    continue
                 links = [link_of(x) for x in pair]
                 if set(links) != {child, pl} or child == pl:
                     continue
@@ -4992,9 +4997,13 @@ def _carry_limits(adjacency, parent_of, edge_info):
                 lo, up = float(lj["lower"]), float(lj["upper"])
                 if cos < 0:
                     lo, up = -up, -lo
-                info["lower"], info["upper"] = lo, up
+                if not given_lo:
+                    info["lower"] = lo
+                if not given_hi:
+                    info["upper"] = up
                 via = f"; {lj['carried']}" if lj.get("carried") else ""
                 info["limit_source"] = (
+                    ("joint config + " if source else "") +
                     f"limit mate {mate} carried"
                     f"{' (axis reversed)' if cos < 0 else ''}{via}")
                 break

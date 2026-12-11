@@ -139,7 +139,8 @@ def test_assembly_limit_distance_keeps_travel(monkeypatch, complete_guide):
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_configured_joint_carries_assembly_limit(monkeypatch, reverse):
+@pytest.mark.parametrize("override_lower", [False, True])
+def test_configured_joint_carries_assembly_limit(monkeypatch, reverse, override_lower):
     a, b, comps = _two_parts()
     datum = _mate(5, b, None, PLANE, PLANE, Y)
     datum.GetDefinition = lambda: SimpleNamespace(
@@ -158,9 +159,12 @@ def test_configured_joint_carries_assembly_limit(monkeypatch, reverse):
         config = {"base": "a", "joints": [{"parent": "a", "child": "c", "type": "fixed"},
                                           {"parent": "c", "child": "b",
                                            "type": "prismatic", "axis_dir": Y}]}
+    if override_lower:
+        config["joints"][-1]["lower"] = -0.05
     joint, = (j for j in build_model(graph, config=config).joints if j.jtype == "prismatic")
     assert joint.axis == pytest.approx(Y)
-    assert (joint.lower, joint.upper) == pytest.approx((-0.2, 0.1) if reverse else (-0.1, 0.2))
+    lower, upper = (-0.2, 0.1) if reverse else (-0.1, 0.2)
+    assert (joint.lower, joint.upper) == pytest.approx((-0.05 if override_lower else lower, upper))
 
 
 def test_assembly_plane_completes_prismatic_guide(monkeypatch):
