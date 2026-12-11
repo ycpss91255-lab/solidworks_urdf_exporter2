@@ -100,9 +100,9 @@ export function showSelectionVisuals(name) {
 // type and angle can be edited right on the model (no scrolling the sidebar) --
 const JTYPES = ['revolute', 'continuous', 'prismatic', 'planar', 'floating', 'fixed'];
 // the type dropdowns also offer "mass-only": a fixed joint whose child link
-// keeps its weight but drops its geometry (value 'mass_only', shown 'mass-only')
+// keeps its weight but drops its geometry (value 'mass_only')
 const JTYPES_SEL = [...JTYPES, 'mass_only'];
-const typeLabel = type => (type === 'mass_only' ? 'mass-only' : t(`jointType.${type}`));
+const typeLabel = type => t(type === 'mass_only' ? 'ui.btMassOnly' : `jointType.${type}`);
 export function typeOptionsHtml(cur) { return JTYPES_SEL.map(type =>
   `<option value="${type}" ${type === cur ? 'selected' : ''}>${typeLabel(type)}</option>`)
   .join(''); }
