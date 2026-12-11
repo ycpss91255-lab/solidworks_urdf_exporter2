@@ -2327,7 +2327,7 @@ def _release_cad_inertial_mass(txt, pkg_dir, link):
 def _cad_inertial_link_keys(pkg_dir, urdf_rel, txt):
     """Resolve emitted CAD links, including expanded and generated links."""
     meta = _root_frame_metadata(pkg_dir, urdf_rel)
-    cfg = _yaml_config(txt)
+    cfg = _read_cfg(txt, pkg_dir)
     inverse = _link_names_inverse(txt, pkg_dir)
     keys = meta.get("component_links")
     if isinstance(keys, dict):
