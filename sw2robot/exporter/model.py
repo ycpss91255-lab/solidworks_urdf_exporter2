@@ -3853,6 +3853,11 @@ def _auto_parent_map(comps, adjacency, base):
         neighbors[a].append(b)
         neighbors[b].append(a)
     rigid = _demote_globally_locked(comps, adjacency, edge) or set()
+    for key, (kind, axis, _) in edge.items():
+        rec = adjacency[key]
+        pending = rec.get("assembly_limit")
+        if pending and not rec.get("limit_joint") and kind == "prismatic" and axis is not None:
+            _attach_assembly_distance_limit(adjacency, *pending, joint_axis=axis)
     # A fixed edge the classifier is CONFIDENT about (a bolted/fastener mount, an
     # explicit weld, a fully-constrained pair) is rigid STRUCTURE even when the
     # global twist solve left it a spurious slide (an unmodelled face contact
@@ -4804,6 +4809,11 @@ def _config_parent_map(comps, adjacency, base, directed):
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
+        if lj is None and jtype == "prismatic" and rec.get("assembly_limit"):
+            _attach_assembly_distance_limit(adjacency, *rec["assembly_limit"], joint_axis=ax)
+            lj = rec.get("limit_joint")
+            if lj is not None and ax is None:
+                ax = lj["axis"]
         if jtype == "planar":
             if ax is None:
                 ax = _planar_mate_axis(rec)
@@ -6917,9 +6927,6 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         for part, mates in graph.assembly_mates.items() if part in names
     })
     adjacency.fixed_to_frame.update({c.name: None for c in comps if c.fixed})
-    for (part, frame), mates in adjacency.assembly_mates.items():
-        if _datum_is_rigid(mates):
-            adjacency.fixed_to_frame[part] = frame
     # edges of excluded parts: a limit mate on one is carried to the kept part
     # that holds it (see _attach_limit_joints)
     dropped = {}
@@ -6977,25 +6984,36 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         if n_lim:
             print(f"      limit-mate joints: {n_lim} "
                   f"(SolidWorks sliders/hinges)")
-    _attach_assembly_only_mates(comps, adjacency, use_limit_joints)
+    _attach_assembly_tree_edges(comps, adjacency, use_limit_joints)
     _lock_mate_less_children(comps, adjacency, ground)
     return comps, adjacency, ground
 
 
-def _attach_assembly_only_mates(comps, adjacency, use_limit_joints):
-    """Use a frame-fixed part as the tree endpoint for a datum-only joint."""
+def _attach_assembly_tree_edges(comps, adjacency, use_limit_joints):
+    """Connect datum-only joints and locate assembly distance bounds."""
     if not adjacency.assembly_mates:
         return
     names = {c.name for c in comps}
     incident = {name for pair in adjacency for name in pair}
+    held = {pair for pair, mates in adjacency.assembly_mates.items() if _datum_is_rigid(mates)}
+    for part, frame in sorted(held, key=lambda pair: (pair[0], pair[1] or "")):
+        adjacency.fixed_to_frame.setdefault(part, frame)
     anchors = {}
     for part, frame in adjacency.fixed_to_frame.items():
         if part in names:
             anchors.setdefault(frame, []).append(part)
     for (part, frame), mates in adjacency.assembly_mates.items():
-        if part not in names or part in adjacency.fixed_to_frame:
+        if part not in names:
             continue
-        candidates = sorted(anchors.get(frame, ()))
+        candidates = sorted(a for a in anchors.get(frame, ()) if a != part)
+        if (part, frame) in held:
+            if candidates and not any(frozenset((part, a)) in adjacency for a in candidates):
+                key = frozenset((part, candidates[0]))
+                adjacency[key] = {"types": ["LOCK"], "axis": None, "mates": [],
+                                  "assembly_datum": True}
+            continue
+        if part in adjacency.fixed_to_frame:
+            continue
         anchor = next((a for a in candidates if frozenset((part, a)) in adjacency),
                       candidates[0] if candidates and part not in incident else None)
         if anchor is None:
@@ -7008,19 +7026,26 @@ def _attach_assembly_only_mates(comps, adjacency, use_limit_joints):
             if geometry:
                 adjacency[pair] = {"types": [m["type"] for m in geometry], "axis": None,
                                    "mates": geometry, "assembly_datum": True}
-        if use_limit_joints and not adjacency.get(pair, {}).get("limit_joint"):
-            _attach_assembly_distance_limit(adjacency, part, anchor, mates)
+        if not use_limit_joints or not any(m.get("travel") is not None for m in mates):
+            continue
+        rec = adjacency.get(pair)
+        if rec is None:
+            _attach_assembly_distance_limit(adjacency, part, anchor, mates, joint_axis=None)
+        elif not rec.get("limit_joint"):
+            rec["assembly_limit"] = (part, anchor, mates)
 
 
-def _attach_assembly_distance_limit(adjacency, part, anchor, mates):
+def _attach_assembly_distance_limit(adjacency, part, anchor, mates, *, joint_axis):
     """Apply authored plane travel using the datum normal in the posed frame."""
     pair = frozenset((part, anchor))
     rec = adjacency.get(pair)
-    kind, joint_axis, _ = classify_edge_auto(rec) if rec else ("prismatic", None, "")
-    if kind != "prismatic":
-        return
     bounds = []
-    axis = joint_axis[1] if joint_axis is not None else None
+    origin, axis = joint_axis if joint_axis is not None else (None, None)
+    if axis is not None:
+        norm = np.linalg.norm(axis)
+        if norm < 1e-9:
+            return
+        axis = axis / norm
     for m in mates:
         if m.get("travel") is None:
             continue
@@ -7033,6 +7058,7 @@ def _attach_assembly_distance_limit(adjacency, part, anchor, mates):
         direction = -normal if float((point - datum) @ normal) < 0 else normal
         if axis is None:
             axis = direction
+            origin = point
         alignment = float(axis @ direction)
         if abs(alignment) < 0.999:
             continue
@@ -7045,9 +7071,7 @@ def _attach_assembly_distance_limit(adjacency, part, anchor, mates):
         return
     lo, hi = max(lo for lo, _ in bounds), min(hi for _, hi in bounds)
     if lo <= hi:
-        result = _attach_limit_joint(adjacency, part, anchor, "prismatic",
-                                     joint_axis[0] if joint_axis is not None else point,
-                                     axis, lo, hi)
+        result = _attach_limit_joint(adjacency, part, anchor, "prismatic", origin, axis, lo, hi)
         if rec is None:
             result["assembly_datum"] = True
 
@@ -7420,9 +7444,10 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             frame_only=cs.name in anchors or inst.frame_only,
             solving=solving,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
-        datums = sub.assembly_mates.get(cs.name)
+        datums = sub.assembly_mates.get(cs.name, ())
+        direct = (m.model_dump() for m in datums if m.owners and m.owners[0] == cs.name)
         fixed_to_instance = (cs.fixed or (not datums and cs.name in sub.ground)
-                             or (datums and _datum_is_rigid(m.model_dump() for m in datums)))
+                             or _datum_is_rigid(direct))
         if rigid or fixed_to_instance:
             adjacency.fixed_to_frame[gname] = inst.name
         if fixed_to_instance:

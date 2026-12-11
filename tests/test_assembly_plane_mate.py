@@ -121,14 +121,16 @@ def test_assembly_point_keeps_rotation_only_at_pivot(monkeypatch, point, expecte
     assert joint.jtype == expected
 
 
-def test_assembly_limit_distance_keeps_travel(monkeypatch):
+@pytest.mark.parametrize("complete_guide", [True, False])
+def test_assembly_limit_distance_keeps_travel(monkeypatch, complete_guide):
     a, b, comps = _two_parts()
-    mates = [_coincident_plane(a, b, normal) for normal in (X, Z)]
+    mates = [_coincident_plane(a, b, normal) for normal in ((X, Z) if complete_guide else (X,))]
     datum = _mate(5, b, None, PLANE, PLANE, Y)
     datum.GetDefinition = lambda: SimpleNamespace(
         MinimumDistance=0.1, MaximumDistance=0.4, Distance=0.2,
     )
-    adjacency, ground = _extract(monkeypatch, comps, a, b, mates, [datum])
+    datums = [datum] if complete_guide else [datum, _coincident_plane(b, None, Z)]
+    adjacency, ground = _extract(monkeypatch, comps, a, b, mates, datums)
     graph = to_graph_state(comps, adjacency, ground, "test", "test.SLDASM")
     joint, = build_model(graph, base_hint=a.Name2).joints
     assert joint.jtype == "prismatic"
@@ -203,3 +205,25 @@ def test_datum_follows_rotated_moving_subassembly(monkeypatch, tmp_path, fixed_c
     assert (outer.parent, outer.child, outer.jtype) == ("a", "b__a", "prismatic")
     assert np.abs(outer.axis) == pytest.approx(X)
     assert (inner.parent, inner.child, inner.jtype) == ("b__a", "b__b", "fixed")
+
+
+def test_outer_datum_holds_nested_part_without_pinning_instance(monkeypatch):
+    carrier, moving, children = _two_parts()
+    sub_edges, sub_ground = _extract(
+        monkeypatch, children, carrier, moving,
+        [_coincident_plane(carrier, moving, n) for n in (X, Z)], [],
+    )
+    base, unit, comps = _two_parts()
+    comps[1].is_subassembly = True
+    comps[1].part_path = "unit.SLDASM"
+    nested = SimpleNamespace(Name2=f"{unit.Name2}/{moving.Name2}")
+    top_edges, ground = _extract(
+        monkeypatch, comps, base, unit, [], [_coincident_plane(nested, None, n) for n in (X, Y, Z)],
+    )
+    graph = to_graph_state(comps, top_edges, ground, "test", "test.SLDASM",
+                           subassemblies={"unit.SLDASM": (children, sub_edges, sub_ground)})
+    model = build_model(graph, base_hint=base.Name2)
+    outer, inner = model.joints
+    assert (outer.parent, outer.child, outer.jtype) == ("a", "b__b", "fixed")
+    assert (inner.parent, inner.child, inner.jtype) == ("b__b", "b__a", "prismatic")
+    assert np.abs(inner.axis) == pytest.approx(Y)
