@@ -1,9 +1,7 @@
 // Video-recording check. getDisplayMedia is unavailable in headless Chrome, so
 // we stub it to return a canvas.captureStream(), exercising the real
-// MediaRecorder -> Blob path. We assert on the produced video Blob (via a
-// URL.createObjectURL hook) rather than the downloaded file, because Chrome
-// blocks *multiple* automatic downloads -- only the first would ever land on
-// disk. In real use each stop is a user click, so every download is allowed.
+// MediaRecorder -> Blob path. We check the blobs via URL.createObjectURL
+// and verify that Chrome leaves the profile's download directory empty.
 //  - start -> isRecording() true, ⏺ button goes active
 //  - stop  -> a non-empty video/webm blob is produced
 //  - Shift+click auto-records a replay and stops itself, producing a 2nd blob
@@ -35,6 +33,8 @@ try {
   const browser = await puppeteer.launch({
     executablePath: CHROME, headless: 'new', userDataDir: profile, args: ['--disable-gpu', ...EXTRA] });
   try {
+    const client = await browser.target().createCDPSession();
+    await client.send('Browser.setDownloadBehavior', { behavior: 'deny' });
     const page = await browser.newPage();
     // video blobs the page produced (size + type), captured via createObjectURL
     const videoBlobs = () => page.evaluate(() =>
@@ -129,4 +129,3 @@ try {
 }
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nALL PASS');
 process.exit(failures ? 1 : 0);
-
