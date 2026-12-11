@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from test_golden_cad_pipeline import without_link_key_stamps
 
 from sw2robot.exporter.export import build
 
@@ -39,7 +40,7 @@ def test_default_frame_link_export_matches_main(tmp_path, with_cad_frame, urdf_s
     # Feed both revisions the committed LF input and compare raw output bytes.
     config.write_bytes(config.read_bytes().replace(b"\r\n", b"\n"))
     build(pkg, config_path=config)
-    urdf = (pkg / "urdf/fingertip.urdf").read_bytes()
+    urdf = without_link_key_stamps((pkg / "urdf/fingertip.urdf").read_bytes())
     if with_cad_frame:
         markers = json.loads((pkg / "cad_axes.fingertip.json").read_bytes())
         assert markers["frames"] == {"FixtureMount": "FixtureMount"}

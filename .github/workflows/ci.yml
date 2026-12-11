@@ -19,6 +19,7 @@ name: CI
 #   e2e         -- builds the bundled fingertip example into a URDF package,
 #                  serves it, and drives the web editor with puppeteer +
 #                  headless Chrome (guards the browser UI, incl. the i18n).
+#   e2e-fuzz    -- the UI fuzzer's fixed smoke set (tests/e2e/fuzz.mjs).
 
 on:
   pull_request:
@@ -38,6 +39,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: ruff
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/ruff-action@v3
@@ -52,6 +54,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: pytest
     runs-on: ubuntu-latest
+    # most runs take 2 minutes, but slow runners have taken 4 for the same tests;
+    # the limit is there to stop a hung test, not to time an ordinary run
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -125,6 +130,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: pytest (Windows)
     runs-on: windows-latest
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
 
@@ -149,6 +155,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: PyInstaller freeze (x64)
     runs-on: windows-latest
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
 
@@ -177,10 +184,76 @@ jobs:
             exit 1
           }
 
+      # The frozen .exe must run the editor with no internet: three.js and
+      # urdf-loader come from its own bundle.  The checkout's web/vendor/ is
+      # removed first so only the bundle can serve them, the exe's own HTTP
+      # goes to a dead proxy, and the browser reaches no non-loopback host.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Prepare the example package and the e2e dependencies
+        run: |
+          python -m sw2robot.exporter.build examples/fingertip `
+            --config examples/fingertip/fingertip.joints.yaml
+          Remove-Item -Recurse -Force sw2robot\editor\web\vendor
+          Push-Location tests\e2e; npm install; Pop-Location
+
+      # One step: Windows ends the processes a step started when that step
+      # ends, so the .exe has to be started and driven in the same step.
+      - name: Run the frozen .exe offline, check its files, drive its editor
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_SMOKE: '1'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+        run: |
+          # the .exe's own HTTP goes to a dead proxy
+          $env:HTTP_PROXY = 'http://127.0.0.1:9'
+          $env:HTTPS_PROXY = 'http://127.0.0.1:9'
+          $env:NO_PROXY = 'localhost,127.0.0.1'
+          Start-Process -FilePath dist\sw2robot-web-ci.exe `
+            -ArgumentList 'examples\fingertip', '--port', '8090', '--no-browser', '--no-relocate' `
+            -RedirectStandardOutput exe.log -RedirectStandardError exe.err.log
+          Remove-Item Env:HTTP_PROXY, Env:HTTPS_PROXY, Env:NO_PROXY
+          $up = $false
+          for ($i = 0; $i -lt 90 -and -not $up; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing http://localhost:8090/api/info | Out-Null; $up = $true } catch { Start-Sleep 1 }
+          }
+          if (-not $up) { Write-Error "the frozen .exe did not come up"; exit 1 }
+          python .github/scripts/check_vendor_served.py http://localhost:8090
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Push-Location tests\e2e
+          $env:NODE_OPTIONS = '--import ./diag.mjs'
+          node run.mjs http://localhost:8090
+          $code = $LASTEXITCODE
+          Pop-Location
+          exit $code
+
+      - name: .exe log (on failure)
+        if: failure()
+        run: Get-Content exe.log, exe.err.log -ErrorAction SilentlyContinue
+
+      - name: Upload e2e screenshots and console logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exe-e2e-diag
+          path: ${{ runner.temp }}/e2e-diag/
+          if-no-files-found: ignore
+
   e2e:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: web e2e (puppeteer)
     runs-on: ubuntu-latest
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
 
@@ -236,7 +309,13 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           # headless WebGL needs SwiftShader (three.js); the minimal bundled
           # fixture has no movable joints, so run the smoke subset.
-          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          # The last two flags cut the browser off from every non-loopback
+          # host (unpkg.com explicitly, everything else through a dead proxy;
+          # Chrome never proxies localhost), so every e2e job proves the page
+          # loads three.js / urdf-loader from the vendored web/vendor/ files.
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
           E2E_SMOKE: '1'
         run: node run.mjs http://localhost:8090
 
@@ -274,7 +353,9 @@ jobs:
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
-          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
         run: |
           node verify_option_labels.mjs http://localhost:8093
           node verify_subassembly_ui.mjs http://localhost:8093
@@ -287,12 +368,21 @@ jobs:
           cat server.log
           cat server-jefy.log 2>/dev/null || true
 
+      - name: Upload e2e screenshots and console logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-diag
+          path: ${{ runner.temp }}/e2e-diag/
+          if-no-files-found: ignore
+
   # Split out of the e2e job so the two run side by side (~1 min each instead
   # of ~2 min in a row).  Same fixture, server, Chrome and flags as e2e.
   e2e-focused:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: web e2e -- focused scripts (puppeteer)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -356,7 +446,9 @@ jobs:
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
-          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
         run: |
           node verify_editor_font.mjs http://localhost:8090
           node verify_editor_locale.mjs http://localhost:8090
@@ -370,6 +462,12 @@ jobs:
           node verify_collision.mjs http://localhost:8090
           node verify_obj_export.mjs http://localhost:8090
           node verify_offline.mjs http://localhost:8090
+          node verify_shiftclick.mjs http://localhost:8090
+          node verify_bulk_types.mjs http://localhost:8090
+          # LAST on purpose: proving the bare 'f' shortcut still works POSTs
+          # /api/set_axis, which edits the served URDF.  The script flips back
+          # when the count is odd, but keeping it after the others means no
+          # script above ever observes a mid-flip model.
           node verify_shortcuts.mjs http://localhost:8090
           # Run last on this copy: the asset-layout test edits the model and
           # writes a marker in the working folder.
@@ -449,10 +547,19 @@ jobs:
             if [ -f "$log" ]; then cat "$log"; fi
           done
 
+      - name: Upload e2e screenshots and console logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-focused-diag
+          path: ${{ runner.temp }}/e2e-diag/
+          if-no-files-found: ignore
+
   e2e-urdf:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: web e2e -- URDF-input mode (puppeteer)
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
 
@@ -486,7 +593,7 @@ jobs:
       - name: Start the web editor on the box URDF fixture (URDF-input mode)
         run: |
           nohup python -m sw2robot.editor.webserver tests/e2e/fixtures/boxbot \
-            --port 8099 > server.log 2>&1 &
+            --port 8099 --no-browser > server.log 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://localhost:8099/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
@@ -503,12 +610,95 @@ jobs:
         working-directory: tests/e2e
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
-          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
         run: node verify_inertial.mjs http://localhost:8099
 
       - name: Server log (on failure)
         if: failure()
         run: cat server.log
+
+      - name: Upload e2e screenshots and console logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-urdf-diag
+          path: ${{ runner.temp }}/e2e-diag/
+          if-no-files-found: ignore
+
+  # The stateful UI fuzzer's fixed smoke set (tests/e2e/fuzz.mjs, SMOKE):
+  # a few seeded action sequences over the examples, every one checked by the
+  # fuzzer's oracles after each step.  Only seeds that pass today are in the
+  # set; the nightly workflow (fuzz-nightly.yml) runs many more.
+  e2e-fuzz:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: web e2e -- UI fuzzer smoke set (puppeteer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+
+      - name: Install Python dependencies
+        run: |
+          uv pip install --system ".[ui]"
+
+      - name: Install e2e dependencies
+        working-directory: tests/e2e
+        run: npm install
+
+      - name: Run the fuzzer's smoke set
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          FUZZ_PYTHON: python
+        run: node fuzz.mjs --smoke --out "$RUNNER_TEMP/fuzz"
+
+      # each script replays an editor bug the fuzzer found; they pass once the
+      # bug is fixed, so they guard against it coming back
+      - name: Replay the fuzzer's fixed findings
+        if: success() || failure()
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          FUZZ_PYTHON: python
+        run: |
+          node repros/fingertip-bulk-set-nothing-picked.mjs
+          node repros/stale-tree-rows-after-reload.mjs
+          node repros/urdf-input-no-hidden-4xx.mjs
+          node repros/quadruped-root-rotate-then-rename.mjs
+          node repros/boxbot-joint-rename-keeps-angle.mjs
+
+      - name: Upload the fuzzer's failure artifacts (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-fuzz
+          path: ${{ runner.temp }}/fuzz/
+          if-no-files-found: ignore
 
   # ----- the exported ROS packages must BUILD as real catkin / colcon packages,
   # not just have the right files.  sw2robot needs Python >=3.12 but the ROS
@@ -518,6 +708,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: generate ROS description packages
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
 
@@ -577,6 +768,7 @@ jobs:
     name: catkin build (ROS 1 Noetic)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     container: ros:noetic-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
@@ -615,6 +807,7 @@ jobs:
     name: colcon build (ROS 2 Humble)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     container: ros:humble-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
@@ -691,6 +884,9 @@ jobs:
     name: gz sim (ROS 2 Jazzy + Gazebo Harmonic)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
+    # most of the time is the apt install of Gazebo from archive.ubuntu.com,
+    # which has stalled long enough to pass 10 minutes on an otherwise green run
+    timeout-minutes: 15
     container: ros:jazzy-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
@@ -765,8 +961,9 @@ jobs:
   ci-summary:
     name: ci-summary
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [lint, test, test-skrobot-minimum, test-windows, build-check, e2e, e2e-focused, e2e-urdf, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    needs: [lint, test, test-skrobot-minimum, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - name: Fail if any needed job failed or was cancelled
         env:

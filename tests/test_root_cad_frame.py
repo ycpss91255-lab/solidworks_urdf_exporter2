@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import yaml
+from test_golden_cad_pipeline import without_link_key_stamps
 from test_up_axis_webserver import _free_port, _get, _get_json, _post, _xlate
 
 from sw2robot.editor import webserver
@@ -36,7 +37,8 @@ def test_default_root_export_matches_main(tmp_path):
         b'<link name="Mount"><!-- sw2robot-cad-frame: "Mount" --></link>',
         b'<link name="Mount"/>',
     )
-    assert (tmp_path / "urdf/cad_root_default.urdf").read_bytes() == expected
+    urdf = (tmp_path / "urdf/cad_root_default.urdf").read_bytes()
+    assert without_link_key_stamps(urdf) == expected
     markers = json.loads((tmp_path / "cad_axes.cad_root_default.json").read_bytes())
     assert markers["frames"] == {"Mount": "Mount"}
 
