@@ -447,12 +447,12 @@ def _urdf_gz_findings(pkg_dir):
 
     directory = Path(pkg_dir, "urdf")
     findings = []
-    entries = {
-        path.name.removesuffix("_control.urdf.xacro"): path
-        for path in sorted(directory.glob("*_control.urdf.xacro"))
-    }
-    for path in sorted(directory.glob("*.display.xacro")):
-        entries.setdefault(path.name.removesuffix(".display.xacro"), path)
+    entries = {path.name.removesuffix(".display.xacro"): path
+               for path in directory.glob("*.display.xacro")}
+    for path in directory.glob("*_control.urdf.xacro"):
+        stem = path.name.removesuffix("_control.urdf.xacro")
+        if path.with_name(f"{stem}.ros2_control.xacro").is_file():
+            entries.setdefault(stem, path)
     for stem, display in sorted(entries.items()):
         flat = directory / f"{stem}.urdf"
         if not flat.is_file():

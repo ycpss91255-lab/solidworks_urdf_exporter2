@@ -66,6 +66,15 @@ def test_mapped_ros2_export_explains_missing_flat_urdf(tmp_path, caplog):
     assert "no flattened URDF" in findings["xacro-only"]["message"]
 
 
+def test_control_named_subassembly_is_not_a_robot_entry(tmp_path):
+    from sw2robot.exporter.check import _urdf_gz_findings
+
+    urdf = tmp_path / "urdf"
+    urdf.mkdir()
+    (urdf / "Motor_control.urdf.xacro").write_text("<robot/>", encoding="utf-8")
+    assert _urdf_gz_findings(tmp_path) == []
+
+
 @pytest.mark.parametrize("cli", [False, True])
 def test_child_ros2_export_names_unreadable_joint_config(tmp_path, cli, monkeypatch, capsys):
     graph = GraphState.load(EXAMPLE)
