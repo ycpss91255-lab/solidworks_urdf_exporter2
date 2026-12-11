@@ -13,6 +13,10 @@ const browser = await puppeteer.launch({
   args: ['--no-sandbox', ...(process.env.CHROME_ARGS ?? '').split(',').filter(Boolean)],
 });
 try {
+  const client = await browser.target().createCDPSession();
+  await client.send('Browser.setDownloadBehavior', {
+    behavior: 'allow', downloadPath: downloads, eventsEnabled: true,
+  });
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 950 });
   page.on('dialog', dialog => dialog.accept());
@@ -32,10 +36,6 @@ try {
   });
   if (phase !== 'before') {
     const url = await page.$eval('#expdownloadlog', el => el.href);
-    const client = await browser.target().createCDPSession();
-    await client.send('Browser.setDownloadBehavior', {
-      behavior: 'allow', downloadPath: downloads, eventsEnabled: true,
-    });
     let logId;
     client.on('Browser.downloadWillBegin', event => {
       if (event.url === url && event.suggestedFilename === 'export.log') logId = event.guid;
