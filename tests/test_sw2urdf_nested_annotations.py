@@ -798,6 +798,51 @@ def test_fingertip_package_mount_up_axis(
                                      expected_link, actual, pose, zero_origins=zero_origins)
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["custom-entry", "legacy-module"])
+def test_ros2_package_mount_exports_without_child_workspace(tmp_path, monkeypatch, legacy):
+    from xacro import substitution_args
+
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    _ros2_package(tmp_path, _graph(_parent_payload()))
+    share = tmp_path / "share"
+    child = share / "child_description/urdf"
+    child.mkdir(parents=True)
+    spec = {"package": "child_description", "prefix": "imported_"}
+    if legacy:
+        filename = "child_description.module.xacro"
+        interface = '<xacro:macro name="child_description_module" params="parent prefix *origin">'
+        parent = "${parent}"
+        origin = '<xacro:insert_block name="origin"/>'
+    else:
+        spec.update(urdf_stem="custom-robot", macro="child_geometry")
+        filename = "custom-robot.urdf.xacro"
+        interface = ('<xacro:macro name="child_geometry" '
+                     'params="parent_link prefix mount_joint:=0 up_axis:=native xyz rpy">')
+        parent = "${parent_link}"
+        origin = '<origin xyz="${xyz}" rpy="${rpy}"/>'
+    (child / filename).write_text(
+        '<robot xmlns:xacro="http://ros.org/wiki/xacro">' + interface
+        + '<link name="${prefix}base_link"/>'
+        + '<joint name="${prefix}mount_joint" type="fixed">'
+        + f'<parent link="{parent}"/><child link="${{prefix}}base_link"/>{origin}'
+        + '</joint></xacro:macro></robot>', encoding="utf-8")
+
+    monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
+    files = dict(build_ros_description(
+        tmp_path, "line", ros_version=2, packages={"carts-1": spec}))
+    for arc, data in files.items():
+        path = share / arc
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(share / pkg))
+    entry = share / _ROS_URDF_DIR / "line_description_control.urdf.xacro"
+    expanded = _expand_xacro(entry, entry.read_text(encoding="utf-8"))
+    assert expanded.find("link[@name='imported_base_link']") is not None
+    joint = expanded.find("joint[@name='imported_mount_joint']")
+    assert joint.find("child").get("link") == "imported_base_link"
+
+
 def test_ros2_package_mount_uses_exported_non_ascii_instance_name(tmp_path):
     from lxml import etree
 
