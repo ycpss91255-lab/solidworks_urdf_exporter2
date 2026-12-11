@@ -4784,6 +4784,11 @@ def _config_parent_map(comps, adjacency, base, directed):
     the base with a fixed joint so the URDF stays a connected tree."""
     names = {c.name for c in comps}
     by_name = {c.name: c for c in comps}
+    # Resolve bounds before building the configured tree, so a limit can also
+    # follow its rigid group when the config uses a different joint endpoint.
+    for rec in adjacency.values():
+        if rec.get("assembly_limit") and not rec.get("limit_joint"):
+            _attach_assembly_distance_limit(adjacency, *rec["assembly_limit"], joint_axis=None)
     parent_of = {}
     edge_info = {}
     for d in directed:
@@ -4809,11 +4814,6 @@ def _config_parent_map(comps, adjacency, base, directed):
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
-        if lj is None and jtype == "prismatic" and rec.get("assembly_limit"):
-            _attach_assembly_distance_limit(adjacency, *rec["assembly_limit"], joint_axis=ax)
-            lj = rec.get("limit_joint")
-            if lj is not None and ax is None:
-                ax = lj["axis"]
         if jtype == "planar":
             if ax is None:
                 ax = _planar_mate_axis(rec)
@@ -4834,7 +4834,7 @@ def _config_parent_map(comps, adjacency, base, directed):
                         else None)
         # a limit carried here from an excluded part is checked against this
         # joint's axis by _carry_limits, like one from a folded part
-        if lj and jtype == lj["type"] and not lj.get("carried"):
+        if lj and jtype == lj["type"] and not (lj.get("carried") or lj.get("assembly_datum")):
             _, olo, ohi = _oriented_limit(lj, by_name[child], by_name[parent])
             if lo is None or up is None:
                 limit_source = (("joint config + " if limit_source else "")
@@ -7072,6 +7072,7 @@ def _attach_assembly_distance_limit(adjacency, part, anchor, mates, *, joint_axi
     lo, hi = max(lo for lo, _ in bounds), min(hi for _, hi in bounds)
     if lo <= hi:
         result = _attach_limit_joint(adjacency, part, anchor, "prismatic", origin, axis, lo, hi)
+        result["limit_joint"]["assembly_datum"] = True
         if rec is None:
             result["assembly_datum"] = True
 

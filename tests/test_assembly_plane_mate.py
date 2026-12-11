@@ -138,6 +138,31 @@ def test_assembly_limit_distance_keeps_travel(monkeypatch, complete_guide):
     assert limits == pytest.approx((-0.1, 0.2) if joint.axis[1] > 0 else (-0.2, 0.1))
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_configured_joint_carries_assembly_limit(monkeypatch, reverse):
+    a, b, comps = _two_parts()
+    datum = _mate(5, b, None, PLANE, PLANE, Y)
+    datum.GetDefinition = lambda: SimpleNamespace(
+        MinimumDistance=0.1, MaximumDistance=0.4, Distance=0.2,
+    )
+    adjacency, ground = _extract(
+        monkeypatch, comps, a, b, [_coincident_plane(a, b, X)],
+        [datum, _coincident_plane(b, None, Z)],
+    )
+    comps.append(Component("c-1", "c", None, False, np.eye(4), False, 0))
+    graph = to_graph_state(comps, adjacency, ground, "test", "test.SLDASM")
+    if reverse:
+        config = {"base": "b", "joints": [{"parent": "b", "child": "a",
+                                           "type": "prismatic", "axis_dir": Y}]}
+    else:
+        config = {"base": "a", "joints": [{"parent": "a", "child": "c", "type": "fixed"},
+                                          {"parent": "c", "child": "b",
+                                           "type": "prismatic", "axis_dir": Y}]}
+    joint, = (j for j in build_model(graph, config=config).joints if j.jtype == "prismatic")
+    assert joint.axis == pytest.approx(Y)
+    assert (joint.lower, joint.upper) == pytest.approx((-0.2, 0.1) if reverse else (-0.1, 0.2))
+
+
 def test_assembly_plane_completes_prismatic_guide(monkeypatch):
     a, b, comps = _two_parts()
     adjacency, ground = _extract(monkeypatch, comps, a, b,
