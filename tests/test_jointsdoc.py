@@ -278,8 +278,8 @@ def test_set_limits_golden_under_type_keeps_comments():
     assert doc.text == ALIGNED.replace(
         "    type:   revolute # mates: X\n",
         "    type:   revolute # mates: X\n"
-        "    lower: -1.00000\n"
-        "    upper: 1.00000\n")
+        "    lower: -1\n"
+        "    upper: 1\n")
 
 
 def test_set_limits_below_mimic_keeps_one_pair():
@@ -289,7 +289,7 @@ def test_set_limits_below_mimic_keeps_one_pair():
     doc.set_limits(1, -0.25, 0.75)
     assert doc.text == ALIGNED.replace(
         "    lower: -0.5\n    upper: 0.5   # tail note\n",
-        "    lower: -0.25000\n    upper: 0.75000   # tail note\n")
+        "    lower: -0.25\n    upper: 0.75   # tail note\n")
     assert doc.text.count("lower:") == ALIGNED.count("lower:")
     # only one of the pair present, below the mimic: it moves under type:
     one = ALIGNED.replace("    lower: -0.5\n", "")
@@ -297,7 +297,7 @@ def test_set_limits_below_mimic_keeps_one_pair():
     doc.set_limits(1, -0.25, 0.75)
     row = doc.text.split("  - parent: b\n")[1]
     assert row.count("lower:") == 1 and row.count("upper:") == 1
-    assert "type:   continuous\n    lower: -0.25000\n    upper: 0.75000\n" \
+    assert "type:   continuous\n    lower: -0.25\n    upper: 0.75\n" \
         in doc.text
 
 
@@ -305,7 +305,7 @@ def test_set_mimic_golden_block_after_limits():
     doc = JointsDoc.parse(ALIGNED)
     doc.set_limits(0, -1, 1)
     doc.set_mimic(0, "a b", 0.5, 0)
-    assert ("    upper: 1.00000\n"
+    assert ("    upper: 1\n"
             "    mimic:\n"
             "      joint: 'a b'\n"
             "      multiplier: 0.5\n"

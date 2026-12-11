@@ -7956,7 +7956,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                txt = _release_cad_inertial_mass(txt, cls.pkg_dir, link)
+                if density:
+                    txt = _release_cad_inertial_mass(txt, cls.pkg_dir, link)
                 doc = _parse_doc(txt)
                 _set_number_override(doc, "densities", link, density)
                 if density:
@@ -8006,7 +8007,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
                 link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
-                txt = _release_cad_inertial_mass(txt, cls.pkg_dir, link)
+                if mass is not None:
+                    txt = _release_cad_inertial_mass(txt, cls.pkg_dir, link)
                 doc = _parse_doc(txt)
                 _set_number_override(doc, "masses", link, mass)
                 if mass is not None:

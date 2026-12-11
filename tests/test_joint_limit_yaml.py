@@ -50,7 +50,7 @@ def test_limit_replaces_pair_below_mimic_block():
     # the pair is rewritten where it sits, below the mimic block
     assert out == _YAML.replace(
         "      offset: 0\n    lower: -1.57\n    upper: 1.57\n",
-        "      offset: 0\n    lower: -0.50000\n    upper: 2.50000\n")
+        "      offset: 0\n    lower: -0.5\n    upper: 2.5\n")
     row = _row(out, "arm_2")
     assert row["lower"] == -0.5 and row["upper"] == 2.5
     assert row["mimic"]["joint"] == "base__arm_1"

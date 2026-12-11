@@ -171,7 +171,7 @@ def format_number(value, spec="g"):
         The number.
     spec : str or None
         A :func:`format` spec: ``"g"`` (6 significant digits; mimic and
-        physics values) or ``".5f"`` (joint limits).  None writes the
+        physics values) or ``".10g"`` (joint limits).  None writes the
         shortest text that reads back as the same float.
 
     Returns
@@ -1247,8 +1247,8 @@ class JointsDoc:
         When the row has both keys their values are replaced where they
         are (a ``mimic:`` block between them and ``type:`` included, and a
         comment after them kept).  Otherwise the one present is removed
-        and the pair goes right under ``type:``.  Values are written like
-        ``-1.57000``.
+        and the pair goes right under ``type:``. Values retain up to ten
+        significant digits, matching the URDF writer.
 
         Parameters
         ----------
@@ -1258,8 +1258,8 @@ class JointsDoc:
             The range (rad or m).
         """
         p = self._ri(row)
-        lo = format_number(lower, ".5f")
-        up = format_number(upper, ".5f")
+        lo = format_number(lower, ".10g")
+        up = format_number(upper, ".10g")
         if self.has((*p, "lower")) and self.has((*p, "upper")):
             self.set_value((*p, "lower"), lo)
             self.set_value((*p, "upper"), up)
