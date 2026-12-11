@@ -1,6 +1,7 @@
 """CAD marker metadata through the build and export paths."""
 import json
 import xml.etree.ElementTree as ET
+from zipfile import ZipFile
 
 import numpy as np
 import pytest
@@ -202,7 +203,12 @@ def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
 
 @pytest.mark.parametrize("ros_version", [1, 2])
 def test_exported_package_has_no_cad_marker_comments(tmp_path, ros_version):
-    from sw2robot.editor.core import build_urdf, load_module
+    from sw2robot.editor.core import (
+        build_urdf,
+        export_ros_package,
+        load_module,
+        register_module,
+    )
     from sw2robot.editor.webserver import _rename_in_urdf
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.urdf_writer import read_cad_markers, write_urdf
@@ -213,6 +219,8 @@ def test_exported_package_has_no_cad_marker_comments(tmp_path, ros_version):
         "axis_joints": [{"axis": "ElbowAxis", "parent": "frame-1", "child": "arm-1"}],
     })
     model.components[0].cad_frame = "InspectionMount"
+    master_note = "; mimic master x1 (four-bar loop closure)"
+    next(joint for joint in model.joints if joint.reference_axis).geo_note += master_note
     path = tmp_path / "urdf" / "robot.urdf"
     legacy, _ = render_urdf(model, path)
     markers = [f"sw2robot-{kind}:" for kind in ("cad-axis", "joint-axis", "cad-frame")]
@@ -240,3 +248,16 @@ def test_exported_package_has_no_cad_marker_comments(tmp_path, ros_version):
                        name for name, data in files.items()
                        if any(marker.encode() in data for marker in markers)]
         assert all(b"ElbowAxis" not in data for data in files.values())
+        assert any(master_note.encode() in data for data in files.values())
+
+    if ros_version == 2:
+        registered = register_module(load_module(path), tmp_path / "registry")
+        assert read_cad_markers(registered) == read_cad_markers(path)
+        path.write_text(legacy, encoding="utf-8")
+        output = export_ros_package(load_module(path), tmp_path / "robot.zip")
+        with ZipFile(output) as archive:
+            descriptions = [archive.read(name) for name in archive.namelist()
+                            if name.endswith((".urdf", ".xacro"))]
+        assert descriptions
+        assert all(marker.encode() not in data
+                   for data in descriptions for marker in [*markers, "ElbowAxis"])

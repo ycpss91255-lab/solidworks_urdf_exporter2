@@ -372,6 +372,8 @@ def sw_recent_assemblies(limit: int = 10) -> list:
 def register_module(state: RobotCompilerState, registry_dir) -> Path:
     """Copy the module (URDF + meshes) into a robot-compiler module registry dir
     so ``ModuleRegistry.scan()`` / the server picks it up."""
+    from sw2robot.exporter.urdf_writer import cad_axes_path
+
     registry_dir = Path(registry_dir)
     urdf_dir, meshes_dir = registry_dir / "urdf", registry_dir / "meshes"
     urdf_dir.mkdir(parents=True, exist_ok=True)
@@ -383,6 +385,12 @@ def register_module(state: RobotCompilerState, registry_dir) -> Path:
                 shutil.copy2(f, meshes_dir / f.name)
     dst_urdf = urdf_dir / f"{state.robot_name}.urdf"
     shutil.copy2(state.urdf_path, dst_urdf)
+    source_markers, dest_markers = cad_axes_path(state.urdf_path), cad_axes_path(dst_urdf)
+    if source_markers.is_file():
+        if source_markers.resolve() != dest_markers.resolve():
+            shutil.copy2(source_markers, dest_markers)
+    else:
+        dest_markers.unlink(missing_ok=True)
     return dst_urdf
 
 
@@ -958,6 +966,8 @@ def export_ros_package(state: RobotCompilerState, out_path,
     instead of writing a broken package."""
     from skrobot.urdf.ros_config import export_all_configs, parse_urdf_content
 
+    from sw2robot.exporter.urdf_writer import strip_cad_marker_comments
+
     from .imitation_generator import generate_il_config
     from .servo_mapping import generate_servo_mapping_yaml
 
@@ -975,7 +985,10 @@ def export_ros_package(state: RobotCompilerState, out_path,
         # to leave out (the camelCase spellings, e.g. includeMoveIt, are gone)
         raise ValueError(f"unknown export_options: {sorted(unknown)}")
 
-    urdf = build_urdf(state)
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root = ET.fromstring(build_urdf(state), parser=parser)
+    strip_cad_marker_comments(root)
+    urdf = ET.tostring(root, encoding="unicode", xml_declaration=True)
     parsed = parse_urdf_content(urdf)
     name = state.robot_name
     extra = {}

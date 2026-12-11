@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -501,6 +502,10 @@ def _cad_frame_link(xml, label, name, frames):
 
 CAD_AXIS_COMMENT = "sw2robot-cad-axis:"
 CAD_MARKER_PREFIXES = (CAD_AXIS_COMMENT, "sw2robot-joint-axis:", "sw2robot-cad-frame:")
+_CAD_AXIS_NOTE = re.compile(
+    r"""^(sw2robot-note: reference axis) (?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")"""
+    r"""( drawn in CAD)(?=;|$)"""
+)
 
 
 def strip_cad_marker_comments(root):
@@ -512,9 +517,10 @@ def strip_cad_marker_comments(root):
             comment = (node.text or "").strip()
             if comment.startswith(CAD_MARKER_PREFIXES):
                 parent.remove(node)
-            elif (comment.startswith("sw2robot-note: reference axis ")
-                  and comment.endswith(" drawn in CAD")):
-                node.text = " sw2robot-note: reference axis drawn in CAD "
+            elif comment.startswith("sw2robot-note: reference axis "):
+                cleaned = _CAD_AXIS_NOTE.sub(r"\1\2", comment)
+                if cleaned != comment:
+                    node.text = f" {cleaned} "
 
 
 def cad_axis_comments(root):
