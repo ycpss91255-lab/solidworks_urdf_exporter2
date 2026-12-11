@@ -82,7 +82,7 @@ def test_fetch_applies_only_a_verified_local_override(tmp_path):
     assert vendor_fetch.fetch(str(manifest), str(out), log=lambda _m: None)
     assert (out / "lib" / "src" / "a.js").read_bytes() == replacement
     (tmp_path / "patched.js").write_bytes(b"changed")
-    with pytest.raises(vendor_fetch.VendorError, match="override.*sha256 mismatch"):
+    with pytest.raises(vendor_fetch.VendorError, match=r"override.*sha256 mismatch"):
         vendor_fetch.fetch(str(manifest), str(out), force=True, log=lambda _m: None)
     assert (out / "lib" / "src" / "a.js").read_bytes() == replacement
 

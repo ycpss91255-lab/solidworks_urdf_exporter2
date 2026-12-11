@@ -4,7 +4,8 @@ The editor page imports three.js and urdf-loader as ES modules.  They are not
 committed to git; ``web/vendor.json`` pins each npm tarball by version and by
 the registry's sha512 ``integrity``, and this module downloads the tarball,
 verifies it, and extracts only the files the manifest lists into
-``web/vendor/<name>/``.  A mismatched hash is an error, never a warning.
+``web/vendor/<name>/``. A manifest entry can replace an extracted file with a
+hash-checked local copy that carries a downstream patch.
 
 It runs from the hatchling build hook (``hatch_build.py``) on every wheel,
 sdist and editable build, and from ``build_exe.py`` before PyInstaller, so an
@@ -77,6 +78,10 @@ def load_manifest(manifest_path=MANIFEST):
                                   f"'{key}': {pkg}")
         for rel in _all_rel_paths(pkg):
             _check_rel(rel)
+        for override in pkg.get("overrides", []):
+            _check_rel(override["source"])
+            if override["path"] not in pkg["files"]:
+                raise VendorError(f"override must name an extracted file: {override['path']!r}")
     return packages, hashlib.sha256(raw).hexdigest()
 
 
@@ -189,7 +194,7 @@ def verify_integrity(data, integrity, what):
                           f"(expected {want}, got {got})")
 
 
-def _extract_package(pkg, out_root):
+def _extract_package(pkg, out_root, manifest_dir):
     label = f"{pkg['name']}@{pkg['version']}"
     data = _download(pkg["tarball"])
     verify_integrity(data, pkg["integrity"], label)
@@ -214,6 +219,16 @@ def _extract_package(pkg, out_root):
             raise VendorError(f"{label}: {extra['path']} sha256 mismatch "
                               f"(expected {extra['sha256']}, got {got})")
         _write(os.path.join(dest, *extra["path"].split("/")), body)
+    for override in pkg.get("overrides", []):
+        rel = override["path"]
+        source = os.path.join(manifest_dir, *override["source"].split("/"))
+        with open(source, "rb") as f:
+            body = f.read()
+        got = hashlib.sha256(body).hexdigest()
+        if got != override["sha256"]:
+            raise VendorError(f"{label}: override {rel} sha256 mismatch "
+                              f"(expected {override['sha256']}, got {got})")
+        _write(os.path.join(dest, *rel.split("/")), body)
 
 
 def _write(path, data):
@@ -254,11 +269,12 @@ def fetch(manifest_path=MANIFEST, vendor_dir=VENDOR_DIR, force=False, log=print)
         return False
     packages, digest = load_manifest(manifest_path)
     staging = vendor_dir + ".partial"
+    manifest_dir = os.path.dirname(os.path.abspath(manifest_path))
     shutil.rmtree(staging, ignore_errors=True)
     try:
         for pkg in packages:
             log(f"[vendor_fetch] {pkg['name']}@{pkg['version']} <- {pkg['tarball']}")
-            _extract_package(pkg, staging)
+            _extract_package(pkg, staging, manifest_dir)
         _write(os.path.join(staging, STAMP_NAME), (digest + "\n").encode("ascii"))
         shutil.rmtree(vendor_dir, ignore_errors=True)
         os.replace(staging, vendor_dir)
