@@ -76,6 +76,20 @@ def test_load_reads_a_file_strictly(tmp_path):
         jointcfg.load(str(path))
 
 
+def test_package_config_reports_duplicate_keys_with_context(tmp_path):
+    from sw2robot.exporter.package_mounts import (
+        PackageJointConfigError,
+        package_joint_config_errors,
+        read_package_config,
+    )
+
+    path = tmp_path / "demo.joints.yaml"
+    path.write_text(_TWO_PAIRS, encoding="utf-8")
+    with pytest.raises(PackageJointConfigError, match=r"demo_description.*demo\.joints\.yaml.*duplicate key"):
+        with package_joint_config_errors("demo_description", path):
+            read_package_config(tmp_path, "demo")
+
+
 def test_checked_in_files_load_strictly_and_validate_clean():
     assert len(CHECKED_IN) >= 5, CHECKED_IN
     for path in CHECKED_IN:

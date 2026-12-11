@@ -249,6 +249,15 @@ def test_shared_mesh_key_warns_and_applies_nowhere():
     assert len(lines) == 1 and "WARN" in lines[0]
 
 
+def test_renamed_mesh_copies_preserve_original_source_identity():
+    copied = _SHARED.replace('<visual><geometry><mesh filename="../meshes/arm.stl"',
+                             '<visual name="source_mesh:arm.stl"><geometry>'
+                             '<mesh filename="../meshes/arm-renamed.stl"')
+    index = _index(copied.replace('source_mesh:arm.stl', 'source_mesh:unique_arm.stl', 1))
+    assert index.match("unique_arm").key == "arm_1"
+    assert _index(copied).match("arm").how == "ambiguous"
+
+
 def test_resolver_rules():
     index = _index(_SHARED)
     assert index.resolve("arm_1") == ("arm_1", None)
