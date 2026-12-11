@@ -762,7 +762,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 
-    config = jointcfg.load(config_path) if config_path else None
+    config_bytes = Path(config_path).read_bytes() if config_path else None
+    config = jointcfg.loads(config_bytes.decode("utf-8")) if config_bytes is not None else None
     # density (kg/m^3) for the auto-computed link inertias: explicit arg wins,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):
@@ -863,7 +864,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     elif not os.path.exists(tmpl) or not os.path.samefile(config_path, tmpl):
         from .ros_export import _atomic_write
 
-        _atomic_write(tmpl, Path(config_path).read_bytes())
+        _atomic_write(tmpl, config_bytes)
 
     # Persist any closed-loop data beside the package so a LATER ROS 2 export --
     # the CLI here OR the editor's ZIP download, which both only see the on-disk
