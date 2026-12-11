@@ -926,6 +926,7 @@ PACKAGE_XML_ROS2 = """<?xml version="1.0"?>
   <license>TODO</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher</exec_depend>
   <exec_depend>joint_state_publisher_gui</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <exec_depend>launch</exec_depend>
@@ -949,12 +950,15 @@ install(DIRECTORY urdf{mesh_install} launch rviz config
 ament_package()
 """
 
-# {name} = package name, {robot} = urdf file stem.  Reads the plain URDF (not
-# xacro) and brings up robot_state_publisher + joint_state_publisher_gui + RViz.
+# {name} = package name, {robot} = URDF file stem.
 DISPLAY_LAUNCH_ROS2 = '''import os
+import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition, UnlessCondition
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
@@ -964,7 +968,9 @@ def generate_launch_description():
     with open(urdf) as f:
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
-    return LaunchDescription([
+    actions = [
+        DeclareLaunchArgument("gui", default_value="true"),
+        DeclareLaunchArgument("rviz", default_value="true"),
         Node(
             package="robot_state_publisher",
             executable="robot_state_publisher",
@@ -975,14 +981,25 @@ def generate_launch_description():
             package="joint_state_publisher_gui",
             executable="joint_state_publisher_gui",
             output="screen",
+            condition=IfCondition(LaunchConfiguration("gui")),
         ),
         Node(
             package="rviz2",
             executable="rviz2",
             output="screen",
             arguments=["-d", rviz],
+            condition=IfCondition(LaunchConfiguration("rviz")),
         ),
-    ])
+    ]
+    if any(joint.get("type") != "fixed"
+           for joint in ET.fromstring(robot_description).findall("joint")):
+        actions.append(Node(
+            package="joint_state_publisher",
+            executable="joint_state_publisher",
+            output="screen",
+            condition=UnlessCondition(LaunchConfiguration("gui")),
+        ))
+    return LaunchDescription(actions)
 '''
 
 # A minimal RViz2 config so the robot shows up immediately (RobotModel from the
@@ -1151,6 +1168,7 @@ PACKAGE_XML_ROS2_COUPLED = """<?xml version="1.0"?>
   <license>TODO</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher</exec_depend>
   <exec_depend>joint_state_publisher_gui</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <exec_depend>launch</exec_depend>
@@ -1193,9 +1211,13 @@ ament_package()
 # publishes on joint_states_source; the relay solves the loop closure for the
 # dependent joints and republishes on joint_states, which RSP consumes.
 DISPLAY_LAUNCH_ROS2_COUPLED = '''import os
+import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition, UnlessCondition
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
@@ -1206,7 +1228,9 @@ def generate_launch_description():
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
     closures = os.path.join(pkg, "config", "loop_closures.yaml")
-    return LaunchDescription([
+    actions = [
+        DeclareLaunchArgument("gui", default_value="true"),
+        DeclareLaunchArgument("rviz", default_value="true"),
         Node(
             package="robot_state_publisher",
             executable="robot_state_publisher",
@@ -1218,20 +1242,32 @@ def generate_launch_description():
             executable="joint_state_publisher_gui",
             output="screen",
             remappings=[("joint_states", "joint_states_source")],
+            condition=IfCondition(LaunchConfiguration("gui")),
         ),
         Node(
             package="{name}",
             executable="loop_closure_relay.py",
             output="screen",
             parameters=[{{"urdf_file": urdf, "config_file": closures}}],
+            condition=IfCondition(LaunchConfiguration("gui")),
         ),
         Node(
             package="rviz2",
             executable="rviz2",
             output="screen",
             arguments=["-d", rviz],
+            condition=IfCondition(LaunchConfiguration("rviz")),
         ),
-    ])
+    ]
+    if any(joint.get("type") != "fixed"
+           for joint in ET.fromstring(robot_description).findall("joint")):
+        actions.append(Node(
+            package="joint_state_publisher",
+            executable="joint_state_publisher",
+            output="screen",
+            condition=UnlessCondition(LaunchConfiguration("gui")),
+        ))
+    return LaunchDescription(actions)
 '''
 
 # A standalone rclpy node, pure numpy FK (no {{}} .format -- shipped verbatim).

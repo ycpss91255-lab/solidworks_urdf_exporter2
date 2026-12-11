@@ -578,7 +578,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     under controller_manager.  ``launch/gz_sim.launch.py`` +
     ``config/ros_gz_bridge.yaml`` run the same xacro in Gazebo with
     ``plugin:=gz_ros2_control/GazeboSimSystem``, which also switches on the
-    gz_ros2_control system plugin in the ros2_control xacro; the robot is
+    gz_ros2_control system plugin in the ros2_control xacro for models with
+    movable joints. Fixed models spawn without controllers. The robot is
     spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`) and ``gz_sensors``
     (``[GzSensor]``, placed by ``gz_placements``) are added to it and
     bridged to ROS.  A mimic joint
@@ -645,6 +646,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         imported_joints = set().union(*(mount.joints for mount in package_mounts))
         driven = [joint for joint in driven if joint["name"] not in imported_joints]
     joints = [j["name"] for j in driven]
+    has_movable_joints = any(j.get("type") != "fixed" for j in root.findall("joint"))
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
     # macro can be instantiated twice and pointed at real hardware
     ros2_control, gazebo = build_ros2_control_elements(
@@ -656,6 +658,13 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                       for j in driven if j["type"] != "continuous"
                       and j["lower_limit"] < j["upper_limit"]})
     gazebo = gz_ros2_control_xacro_conditional(gazebo)
+    if not has_movable_joints:
+        # Keep the existing mock and real hardware entry points. Gazebo needs
+        # no controller manager for a fixed model, but may still have sensors.
+        hardware_only = ET.Element("xacro:unless", value=gazebo.attrib["value"])
+        hardware_only.append(ros2_control)
+        ros2_control = hardware_only
+        del gazebo[:]
     # sensors only exist in Gazebo, so they sit in the same conditional
     gazebo.extend(_gz_sensor_elements(urdf_text, gz_sensors, gz_placements)
                   if gz_sensors else [])
@@ -682,9 +691,19 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             description_file=f"urdf/{urdf_stem}_control.urdf.xacro",
             xacro_args={"plugin": GZ_HARDWARE_PLUGIN},
             spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
-            controllers=["joint_state_broadcaster", *controller_names],
+            controllers=["joint_state_broadcaster", *controller_names]
+            if has_movable_joints else [],
             bridge_config=_GZ_BRIDGE_YAML,
             rviz_config=f"rviz/{urdf_stem}.rviz")
+        # Jazzy's spawner can exit successfully on SIGINT before activating
+        # any controllers. Ignore that exit once launch has begun shutting down.
+        gz_launch = gz_launch.replace(
+            "        def _on_spawner_exit(event, context):\n",
+            "        def _on_spawner_exit(event, context):\n"
+            "            if context.is_shutdown:\n"
+            "                return []\n",
+            1,
+        )
     display_files = []
     control_entry = ROS2_CONTROL_URDF_XACRO.format(
         name=pkg, robot=urdf_stem, macro=macro, world=ROS2_CONTROL_WORLD_LINK)
