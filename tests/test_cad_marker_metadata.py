@@ -241,7 +241,9 @@ def test_exported_package_has_no_cad_marker_comments(tmp_path, ros_version):
             tmp_path, "robot", ros_version=ros_version, urdf_text=source))
         assert any(name.endswith(".urdf") for name in files)
         if ros_version == 2:
-            assert any(name.endswith(".module.xacro") for name in files)
+            entry = ET.fromstring(files["robot_description/urdf/robot_description.urdf.xacro"])
+            macro = entry.find("{http://ros.org/wiki/xacro}macro[@name='robot_description']")
+            assert macro is not None
         assert not any("cad_axes." in name for name in files)
         assert all(marker.encode() not in data
                    for name, data in files.items() for marker in markers), [
