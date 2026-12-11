@@ -14,6 +14,7 @@ from sw2robot.exporter.package_revision import (
 from sw2robot.exporter.ros_export import (
     _has_nested_ros_description,
     _ros2_control_files,
+    write_ros_description_files,
 )
 from sw2robot.exporter.state import GraphState
 
@@ -72,6 +73,23 @@ def test_default_expansion_keeps_comments_and_optional_origins(tmp_path):
     root = reframed.find("link[@name='base_link']")
     assert root.find("visual/origin").get("xyz") == "1 3 -2"
     assert root.find("collision/origin") is not None
+
+
+def test_reexport_removes_owned_legacy_xacros(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    output = tmp_path / "output"
+    package = "child_description"
+    legacy = [
+        (f"{package}/urdf/{package}.module.xacro", b"<robot/>"),
+        (f"{package}/urdf/{package}.display.xacro", b"<robot/>"),
+    ]
+    write_ros_description_files(source, output, package, legacy, ros_version=2)
+    robot = '<robot name="child"><link name="base_link"/></robot>'
+    files = _ros2_control_files(robot, etree.fromstring(robot), package, package)
+    write_ros_description_files(source, output, package, files, ros_version=2)
+    assert all(not (output / name).exists() for name, _ in legacy)
+    assert (output / package / "urdf" / f"{package}.urdf.xacro").is_file()
 
 
 @pytest.mark.parametrize("legacy_leaf", [False, True])

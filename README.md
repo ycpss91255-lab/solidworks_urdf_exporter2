@@ -691,9 +691,9 @@ and pass a distinct prefix and a mount pose for each occurrence.
                  ns="gripper"/>
   <link name="base_link"/>
   <xacro:gripper.gripper_description parent_link="base_link" prefix="left__"
-                                     xyz="0.1 0.2 0" rpy="0 0 0"/>
+                                     xyz="0.1 0.2 0" rpy="0 0 0" mount_joint="1"/>
   <xacro:gripper.gripper_description parent_link="base_link" prefix="right__"
-                                     xyz="0.1 -0.2 0" rpy="0 0 3.14159265"/>
+                                     xyz="0.1 -0.2 0" rpy="0 0 3.14159265" mount_joint="1"/>
 </robot>
 ```
 

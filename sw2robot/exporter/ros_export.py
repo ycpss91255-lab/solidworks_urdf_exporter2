@@ -3260,11 +3260,13 @@ def _has_nested_ros_description(working):
     # actual package files because the destination setting can be cleared.
     from .package_revision import package_xacro_entry
 
-    return any(
-        manifest.parent != working
-        and package_xacro_entry(manifest.parent / "urdf", manifest.parent.name)
-        for manifest in working.rglob("package.xml")
-    )
+    for manifest in working.rglob("package.xml"):
+        if manifest.parent == working:
+            continue
+        urdf = manifest.parent / "urdf"
+        if package_xacro_entry(urdf, manifest.parent.name) or any(urdf.glob("*.module.xacro")):
+            return True
+    return False
 
 
 def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version, *,
