@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 from . import jointcfg
 from .mesh import (
@@ -859,6 +860,10 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not config_path:
         jointcfg.write_template(model, tmpl)
+    elif not os.path.exists(tmpl) or not os.path.samefile(config_path, tmpl):
+        from .ros_export import _atomic_write
+
+        _atomic_write(tmpl, Path(config_path).read_bytes())
 
     # Persist any closed-loop data beside the package so a LATER ROS 2 export --
     # the CLI here OR the editor's ZIP download, which both only see the on-disk
