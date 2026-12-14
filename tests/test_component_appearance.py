@@ -18,8 +18,8 @@ import trimesh
 
 from sw2robot.exporter import model
 
-PART_GREEN = (86, 214, 104)       # the part document's own appearance
-OVERRIDE_BLUE = (45, 98, 185)     # set on one component in the assembly
+PART_GREEN = (80, 210, 100)       # the part document's own appearance
+OVERRIDE_BLUE = (40, 100, 180)     # set on one component in the assembly
 
 _NO_OVERRIDE = [-1.0] * 9
 
@@ -80,7 +80,7 @@ class _Component:
         return 2                                   # resolved
 
     def GetPathName(self):
-        return r"C:\cad\cart.SLDPRT"
+        return r"C:\cad\panel.SLDPRT"
 
     @property
     def Transform2(self):
@@ -127,8 +127,8 @@ def assembly(monkeypatch):
     monkeypatch.setattr(mesh, "as_iface", lambda obj, _name: obj)
     part = _PartDoc()
     return _AssemblyDoc([
-        _Component("cart-1", part, (0.0, 0.0, 0.0)),
-        _Component("cart-2", part, (1.0, 0.0, 0.0), override=OVERRIDE_BLUE),
+        _Component("panel-1", part, (0.0, 0.0, 0.0)),
+        _Component("panel-2", part, (1.0, 0.0, 0.0), override=OVERRIDE_BLUE),
     ])
 
 
@@ -139,11 +139,11 @@ def _rgba(rgb):
 def test_component_override_is_read_per_instance(assembly):
     comps = {c.name: c for c in model.extract_components(assembly)}
 
-    assert comps["cart-2"].color is not None, "component override ignored"
-    np.testing.assert_allclose(comps["cart-2"].color, _rgba(OVERRIDE_BLUE),
+    assert comps["panel-2"].color is not None, "component override ignored"
+    np.testing.assert_allclose(comps["panel-2"].color, _rgba(OVERRIDE_BLUE),
                                atol=1e-6)
     # the other instance has no override: its mesh carries the part colour
-    assert comps["cart-1"].color is None
+    assert comps["panel-1"].color is None
 
 
 def _green_mesh(path):
@@ -164,28 +164,28 @@ def test_override_reaches_urdf_material_and_visual_mesh(assembly, tmp_path):
     from sw2robot.exporter.ros_export import build_ros_description
 
     comps = model.extract_components(assembly)
-    pkg = tmp_path / "cart"
+    pkg = tmp_path / "panel"
     (pkg / "meshes").mkdir(parents=True)
-    _green_mesh(str(pkg / "meshes" / "cart.glb"))
+    _green_mesh(str(pkg / "meshes" / "panel.glb"))
     for c in comps:
-        c.mesh_file = "meshes/cart.glb"          # one mesh per part file
-    graph = model.to_graph_state(comps, {}, {"cart-1"}, "cart", "cart.SLDASM")
+        c.mesh_file = "meshes/panel.glb"          # one mesh per part file
+    graph = model.to_graph_state(comps, {}, {"panel-1"}, "panel", "panel.SLDASM")
     graph.save(str(pkg / "graph.json"))
 
     build(str(pkg))
 
-    root = ET.parse(pkg / "urdf" / "cart.urdf").getroot()
+    root = ET.parse(pkg / "urdf" / "panel.urdf").getroot()
     material = {link.get("name"): link.find("visual/material/color")
                 for link in root.findall("link")}
-    overridden = next(n for n in material if n.startswith("cart_2"))
-    plain = next(n for n in material if n.startswith("cart_1")
+    overridden = next(n for n in material if n.startswith("panel_2"))
+    plain = next(n for n in material if n.startswith("panel_1")
                  or n == "base_link")
     np.testing.assert_allclose(
         [float(v) for v in material[overridden].get("rgba").split()],
         _rgba(OVERRIDE_BLUE), atol=1e-6)
     assert material[plain] is None
 
-    files = dict(build_ros_description(str(pkg), "cart"))
+    files = dict(build_ros_description(str(pkg), "panel"))
     urdf = ET.fromstring(next(v for k, v in files.items()
                               if k.endswith(".urdf")))
     visual = {link.get("name"): link.find("visual/geometry/mesh").get("filename")
@@ -205,7 +205,7 @@ class _SubAssembly(_Component):
         super().__init__(name, sub_doc, (0.0, 0.0, 0.0), override=override)
 
     def GetPathName(self):
-        return r"C:\cad\rack.SLDASM"
+        return r"C:\cad\module.SLDASM"
 
 
 def test_multiconfig_warning_names_each_instance_reusing_mate_structure(
@@ -242,26 +242,26 @@ def test_multiconfig_warning_names_each_instance_reusing_mate_structure(
 
 
 def test_repeated_subassemblies_keep_their_own_overrides(assembly):
-    green, blue = (48, 165, 84), (44, 97, 185)
-    sub_doc = _AssemblyDoc([_Component("cart-1", _PartDoc(), (0, 0, 0))])
+    green, blue = (50, 160, 80), (40, 90, 180)
+    sub_doc = _AssemblyDoc([_Component("panel-1", _PartDoc(), (0, 0, 0))])
     top = _AssemblyDoc([
-        _SubAssembly("rack-1", sub_doc, green),
-        _SubAssembly("rack-2", sub_doc, blue),
-        _SubAssembly("rack-3", sub_doc),
+        _SubAssembly("module-1", sub_doc, green),
+        _SubAssembly("module-2", sub_doc, blue),
+        _SubAssembly("module-3", sub_doc),
     ])
     comps = model.extract_components(top)
     graph = model.to_graph_state(
-        comps, {}, set(), "rack", "rack.SLDASM",
+        comps, {}, set(), "module", "module.SLDASM",
         subassemblies=model.extract_subgraphs(top, comps),
     )
     children, _, _ = model._expand_subassemblies(
-        graph, comps, {}, set(), expand=["rack"])
+        graph, comps, {}, set(), expand=["module"])
     colors = {child.name: child.color for child in children}
 
     assert colors == {
-        "rack-1/cart-1": _rgba(green),
-        "rack-2/cart-1": _rgba(blue),
-        "rack-3/cart-1": None,
+        "module-1/panel-1": _rgba(green),
+        "module-2/panel-1": _rgba(blue),
+        "module-3/panel-1": None,
     }
 
 
@@ -269,14 +269,14 @@ def test_nested_occurrence_colors_reach_ros_meshes(assembly, tmp_path):
     from sw2robot.exporter.export import build
     from sw2robot.exporter.ros_export import build_ros_description
 
-    green, blue = (48, 165, 84), (44, 97, 185)
+    green, blue = (50, 160, 80), (40, 90, 180)
     part = _PartDoc()
     sub_doc = _AssemblyDoc([
-        _Component("cart-1", part, (0, 0, 0), override=green),
+        _Component("panel-1", part, (0, 0, 0), override=green),
     ])
     top = _AssemblyDoc(
-        [_SubAssembly(f"rack-{i}", sub_doc) for i in range(1, 4)],
-        [_Component(f"rack-{i}/cart-1", part, (i, 0, 0), override=color)
+        [_SubAssembly(f"module-{i}", sub_doc) for i in range(1, 4)],
+        [_Component(f"module-{i}/panel-1", part, (i, 0, 0), override=color)
          for i, color in enumerate((green, blue, None), 1)],
     )
     comps = model.extract_components(top)
@@ -285,19 +285,19 @@ def test_nested_occurrence_colors_reach_ros_meshes(assembly, tmp_path):
     subgraphs = model.extract_subgraphs(top, comps)
     for children, _, _ in subgraphs.values():
         for child in children:
-            child.mesh_file = "meshes/cart.glb"
+            child.mesh_file = "meshes/panel.glb"
     graph = model.to_graph_state(
-        comps, {}, {"rack-1"}, "rack", "rack.SLDASM",
+        comps, {}, {"module-1"}, "module", "module.SLDASM",
         subassemblies=subgraphs, deep_worlds=worlds,
         deep_colors=colors, hidden=hidden,
     )
     (tmp_path / "meshes").mkdir()
-    _green_mesh(str(tmp_path / "meshes" / "cart.glb"))
+    _green_mesh(str(tmp_path / "meshes" / "panel.glb"))
     graph.save(str(tmp_path / "graph.json"))
     config = tmp_path / "joints.yaml"
-    config.write_text("expand: [rack]\n", encoding="utf-8")
+    config.write_text("expand: [module]\n", encoding="utf-8")
     build(str(tmp_path), config_path=str(config))
-    files = dict(build_ros_description(str(tmp_path), "rack"))
+    files = dict(build_ros_description(str(tmp_path), "module"))
     urdf = ET.fromstring(next(data for path, data in files.items()
                              if path.endswith(".urdf")))
     by_name = {os.path.basename(path): data for path, data in files.items()}
@@ -309,41 +309,41 @@ def test_nested_occurrence_colors_reach_ros_meshes(assembly, tmp_path):
                 by_name[os.path.basename(visual.get("filename"))])
     assert len(mesh_colors) == 3
     assert next(value for name, value in mesh_colors.items()
-                if name.startswith("rack_2")) == {blue}
+                if name.startswith("module_2")) == {blue}
     assert next(value for name, value in mesh_colors.items()
-                if name.startswith("rack_3")) == {PART_GREEN}
+                if name.startswith("module_3")) == {PART_GREEN}
     assert {green} in mesh_colors.values()
 
 
 def _subgraph_children(outer_override):
     part = _PartDoc()
     sub_doc = _AssemblyDoc([
-        _Component("cart-1", part, (0.0, 0.0, 0.0)),
-        _Component("cart-2", part, (1.0, 0.0, 0.0), override=OVERRIDE_BLUE),
+        _Component("panel-1", part, (0.0, 0.0, 0.0)),
+        _Component("panel-2", part, (1.0, 0.0, 0.0), override=OVERRIDE_BLUE),
     ])
-    top = _AssemblyDoc([_SubAssembly("rack-1", sub_doc, outer_override)])
+    top = _AssemblyDoc([_SubAssembly("module-1", sub_doc, outer_override)])
     comps = model.extract_components(top)
     graph = model.to_graph_state(
-        comps, {}, set(), "rack", "rack.SLDASM",
+        comps, {}, set(), "module", "module.SLDASM",
         subassemblies=model.extract_subgraphs(top, comps),
     )
-    children, _, _ = model.from_graph(graph, expand=["rack"])
+    children, _, _ = model.from_graph(graph, expand=["module"])
     return {c.name.split("/")[-1]: c.color for c in children}
 
 
 def test_override_inside_a_sub_assembly_reaches_its_child(assembly):
     colors = _subgraph_children(outer_override=None)
 
-    np.testing.assert_allclose(colors["cart-2"], _rgba(OVERRIDE_BLUE),
+    np.testing.assert_allclose(colors["panel-2"], _rgba(OVERRIDE_BLUE),
                                atol=1e-6)
-    assert colors["cart-1"] is None
+    assert colors["panel-1"] is None
 
 
 def test_an_outer_override_wins_over_the_childrens(assembly):
     red = (200, 30, 30)
     colors = _subgraph_children(outer_override=red)
 
-    for name in ("cart-1", "cart-2"):
+    for name in ("panel-1", "panel-2"):
         np.testing.assert_allclose(colors[name], _rgba(red), atol=1e-6)
 
 
@@ -367,17 +367,17 @@ def test_composed_sub_assembly_mesh_paints_overridden_children(
     monkeypatch.setattr(mesh, "_save_3dxml", lambda *_: True)
     monkeypatch.setattr(trimesh, "load", fake_load)
     sub_doc = _AssemblyDoc([
-        _Component("cart-1", _PartDoc(), (0.0, 0.0, 0.0)),
-        _Component("cart-2", _PartDoc(), (1.0, 0.0, 0.0),
+        _Component("panel-1", _PartDoc(), (0.0, 0.0, 0.0)),
+        _Component("panel-2", _PartDoc(), (1.0, 0.0, 0.0),
                    override=OVERRIDE_BLUE),
     ])
-    out = str(tmp_path / "rack.glb")
+    out = str(tmp_path / "module.glb")
     meshes = tmp_path / "meshes"
     meshes.mkdir()
     by_path = {}
 
     assert mesh._compose_from_parts(
-        None, sub_doc, r"C:\cad\rack.SLDASM", out, str(meshes), by_path)
+        None, sub_doc, r"C:\cad\module.SLDASM", out, str(meshes), by_path)
 
     def face_counts(path):
         colors = _load_mesh_metres(str(path)).visual.face_colors[:, :3]
