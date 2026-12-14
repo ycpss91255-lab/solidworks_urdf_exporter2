@@ -154,6 +154,7 @@
   'subasm.thMode': '模式',
   'subasm.thPath': '文件',
   'subasm.packageTitle': 'ROS 2 软件包导入',
+  'subasm.packageInstallDiffers': '已安装的软件包与子装配体的最新导出不同。请重新安装子软件包，并用 source 加载其工作区。',
   'subasm.packageCadSourceSkipped': '子装配体的工作文件夹不可用，且已安装的软件包没有 CAD 源清单，因此已跳过 CAD 源检查。请将 work_dir 设置为子装配体的工作文件夹。',
   'subasm.packageHelp': '从已加载环境的 ROS 2 工作空间选择模块。此设置应用于 ROS 2 导出。',
   'subasm.packageImported': '已导入',

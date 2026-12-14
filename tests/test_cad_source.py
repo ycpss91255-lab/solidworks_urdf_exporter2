@@ -263,6 +263,16 @@ def test_parent_warns_when_official_child_was_reexported_without_reinstall(tmp_p
     def diagnostic():
         return package_revision_diagnostic(parent, path, "servo-1", "fingertip", work_dir=work)
 
+    server = _server(tmp_path, parent, """\
+packages: {servo-1: {package: fingertip, work_dir: ../child}}
+""")
+
+    def editor_warning(base):
+        code, data = _get_json(base, "/api/subassembly_packages")
+        assert code == 200
+        mount = next(item["mount"] for item in data["instances"] if item["name"] == "servo-1")
+        return mount["installed_export_differs"]
+
     assert diagnostic() is None
     visual = '<visual><geometry><sphere radius="0.02"/></geometry></visual>'
     write_ros_description_package(
@@ -270,8 +280,11 @@ def test_parent_warns_when_official_child_was_reexported_without_reinstall(tmp_p
     entry = "urdf/fingertip.urdf.xacro"
     assert (installed / entry).read_bytes() != (exported / entry).read_bytes()
     assert "reinstall the child" in (diagnostic() or "")
-    shutil.copytree(exported, installed, dirs_exist_ok=True)
-    assert diagnostic() is None
+    with server as (base, _):
+        assert editor_warning(base) is True
+        shutil.copytree(exported, installed, dirs_exist_ok=True)
+        assert diagnostic() is None
+        assert editor_warning(base) is False
 
 
 @pytest.mark.parametrize(

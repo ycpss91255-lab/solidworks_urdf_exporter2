@@ -714,6 +714,11 @@ with no legacy metadata skips the corresponding check. Revision diagnostics
 are warnings. The revision comparison covers part poses, mate constraints and
 CAD mass properties. Re-export the child after a CAD change to refresh its
 revision metadata.
+For a configured child working folder, the parent also compares the on-disk
+ROS 2 export at its saved destination or beside the working folder with the
+installed description files. A downloaded ZIP does not update that on-disk
+reference. If the editor reports a difference, rebuild and source the
+workspace that contains the intended child export.
 
 In the browser editor, open **CAD Sub-assemblies** and use **ROS 2 package
 imports** to select an occurrence and a module discovered through
