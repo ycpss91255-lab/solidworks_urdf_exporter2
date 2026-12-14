@@ -57,6 +57,7 @@ def make_manifest(work_dir, assembly, configuration, references, cad_version,
         configurations.setdefault(Path(source).resolve(), set()).add(config)
     files = []
     directories = {}
+    external_directories = {}
     for source, configs in configurations.items():
         external = not source.is_relative_to(root)
         entry = {
@@ -77,8 +78,15 @@ def make_manifest(work_dir, assembly, configuration, references, cad_version,
                     directories[relative_dir] = _cad_names(source.parent)
                 except OSError:
                     pass
+        elif source.suffix.lower() == ".sldasm":
+            location = _relative(source.parent, work_dir)
+            if location not in external_directories:
+                try:
+                    external_directories[location] = _cad_names(source.parent)
+                except OSError:
+                    pass
     files.sort(key=lambda item: (item["path"], item.get("location", "")))
-    return {
+    manifest = {
         "version": 1,
         "header": {
             "cad_version": cad_version,
@@ -89,6 +97,9 @@ def make_manifest(work_dir, assembly, configuration, references, cad_version,
         "files": files,
         "directories": directories,
     }
+    if external_directories:
+        manifest["external_directories"] = external_directories
+    return manifest
 
 
 def public_manifest(manifest):
@@ -200,6 +211,7 @@ def _check_file(path, work_dir, source_root=None, changed_paths=None, *,
         paths = {} if changed_paths is not None else None
         manifest = load_manifest(path)
         if fallback_directories and source_root is not None and "directories" not in manifest:
+            source_root = Path(source_root).resolve()
             directories = {}
             for entry in manifest["files"]:
                 if not entry.get("external"):
@@ -284,6 +296,10 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                 _inside(parent_root, relative): names
                 for relative, names in manifest.get("directories", {}).items()
             }
+            parent_directories.update({
+                (pkg_dir / location).resolve(): names
+                for location, names in manifest.get("external_directories", {}).items()
+            })
         except (OSError, ValueError, KeyError, TypeError):
             pass
     mounted_changes = {}

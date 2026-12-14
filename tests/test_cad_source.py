@@ -228,7 +228,7 @@ def test_revision_follows_official_child_working_graph(tmp_path, monkeypatch, le
     assert "does not match" in package_revision_diagnostic(
         parent, path, "servo-1", "fingertip", **kwargs)
 
-@pytest.mark.parametrize("location", ["sibling", "destination", "work-dir"])
+@pytest.mark.parametrize("location", ["sibling", "destination", "work-dir", "nested", "external"])
 def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
     monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
     example = Path(__file__).parents[1] / "examples" / "jefy"
@@ -245,7 +245,7 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
         child_work, "leg_right_krs", workspace, ros_version=2, urdf_text=urdf))
     parent = Path(write_ros_description_package(
         parent_work, "jefy", workspace, ros_version=2, urdf_text=urdf))
-    if location == "destination":
+    if location in {"destination", "nested", "external"}:
         save_ros_package_destination(parent_work, workspace)
         parent = parent_work
     mapped = location == "work-dir"
@@ -258,12 +258,13 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
     save_manifest(metadata_dir, manifest if mapped else public_manifest(manifest))
     parent_leg = parent / assembly.name
     shutil.copyfile(assembly, parent_leg)
-    if location == "destination":
+    if location in {"destination", "nested", "external"}:
         parent_assembly = parent / "jefy.SLDASM"
         shutil.copyfile(example / "cad" / parent_assembly.name, parent_assembly)
-        child_folder = parent / "child-cad"
-        child_folder.mkdir()
-        parent_leg = parent_leg.rename(child_folder / parent_leg.name)
+        if location in {"nested", "external"}:
+            child_folder = (parent if location == "nested" else tmp_path) / "child-cad"
+            child_folder.mkdir()
+            parent_leg = parent_leg.rename(child_folder / parent_leg.name)
         save_manifest(parent, make_manifest(
             parent, parent_assembly, "Default", [(parent_leg, "Default")], "34.0", "0.1"))
     spec = {"package": child.name, "work_dir": "../../../leg-working"} if mapped else child.name
@@ -273,18 +274,18 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
     assert report["mounts"][instance.name] == {
         "package": child.name, "status": "unchanged", "changes": [],
     }
-    if location == "destination":
+    if location in {"destination", "nested", "external"}:
         added = parent_leg.with_name("added.SLDPRT")
         shutil.copyfile(example / "cad" / "body_krs.SLDPRT", added)
         (added.parent / "~$lock.SLDPRT").touch()
         (added.parent / "notes.txt").touch()
         report = check_package(parent, source_root=parent,
                                config={"packages": {instance.name: spec}})
+        change = {"path": added.name, "status": "new", "configurations": []}
+        if location != "external":
+            change["parent_paths"] = [added.relative_to(parent).as_posix()]
         assert report["mounts"][instance.name] == {
-            "package": child.name, "status": "changed", "changes": [{
-                "path": added.name, "status": "new", "configurations": [],
-                "parent_paths": ["child-cad/added.SLDPRT"],
-            }],
+            "package": child.name, "status": "changed", "changes": [change],
         }
     if mapped:
         (metadata_dir / MANIFEST_FILE).unlink()
