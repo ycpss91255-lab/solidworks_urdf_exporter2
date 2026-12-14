@@ -176,7 +176,8 @@ def test_issue_284_subassembly_mode_on_a_name_with_hash(tmp_path):
         assert rows["servo-1"] == ("auto", "saved")
 
 
-def test_issue_359_delete_entire_rerooted_fingertip(tmp_path):
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_issue_359_delete_entire_rerooted_fingertip(tmp_path, newline):
     from sw2robot.exporter.export import build
 
     pkg = tmp_path / "fingertip"
@@ -188,7 +189,9 @@ def test_issue_359_delete_entire_rerooted_fingertip(tmp_path):
     with _open_package(pkg) as base:
         code, resp = _post_json(base, "/api/set_base", {"link": "fingertip_front_2"})
         assert code == 200, resp
-        config_before = config.read_bytes()
+        config_before = config.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", newline)
+        assert newline in config_before
+        config.write_bytes(config_before)
         urdf_before = urdf.read_bytes()
         links = [link.attrib["name"] for link in ET.fromstring(urdf_before).findall("link")]
         assert len(links) == 3
