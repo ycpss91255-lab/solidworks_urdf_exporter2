@@ -195,7 +195,26 @@ try {
       },
     },
   });
-  assert.match(await panel.evaluate(node => node.innerText), /rear_left[^\n]*\/example\/share\/leg_left_krs/);
+  const searchedText = {
+    en: ['package unavailable', 'Searched'],
+    ja: ['パッケージを参照できません', '検索先:'],
+    'zh-TW': ['無法存取套件', '已搜尋'],
+    'zh-CN': ['无法访问软件包', '已搜索'],
+  };
+  const missingSeparators = [];
+  for (const [lang, [status, searched]] of Object.entries(searchedText)) {
+    await page.evaluate(lang => window.setLang(lang), lang);
+    await page.$eval('#cad-source-status details[data-package="leg_left_krs"]', group => {
+      group.open = true;
+    });
+    const row = await panel.evaluate(node => node.innerText.split('\n').find(line =>
+      line.startsWith('rear_left — ') && line.includes('/example/share/leg_left_krs')));
+    const expected = `rear_left — ${status} — ${searched} /example/share/leg_left_krs`;
+    if (!row?.startsWith(expected)) missingSeparators.push({ lang, expected, row });
+    if (screenshotPrefix) await panel.screenshot({ path: screenshotPrefix + '-searched-' + lang + '.png' });
+  }
+  console.log(`Searched path separator: ${4 - missingSeparators.length}/4 locales`);
+  assert.deepEqual(missingSeparators, []);
 
   console.log('PASS  package counts, collapsed and expanded details, and four UI languages');
 } finally {
