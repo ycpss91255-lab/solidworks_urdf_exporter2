@@ -284,6 +284,23 @@ def _frame_box_points(component, axes):
     if silhouette.geom_type != "Polygon" or not silhouette.interiors:
         return [points]
 
+    # Fill small mounting holes before their edges enter the strip sweep.
+    # Measure both spans against the shorter in-plane component dimension.
+    hole_limit = 0.15 * min((hi - lo)[plane]) / pitch
+    openings = [
+        ring for ring in silhouette.interiors
+        if np.ptp(np.asarray(ring.coords), axis=0).max() > hole_limit
+    ]
+    if not openings:
+        return [points]
+    silhouette = Polygon(silhouette.exterior, openings)
+
+    # Reject a partition that would add slivers. Retaining the original box
+    # here keeps the tessellated geometry covered.
+    min_side = max(1e-6, 10 * pitch)
+    if hi[depth] - lo[depth] <= min_side:
+        return [points]
+
     partitions = []
     for axis in range(2):
         edges = sorted({point[axis] for ring in (silhouette.exterior, *silhouette.interiors)
@@ -319,7 +336,9 @@ def _frame_box_points(component, axes):
             for (near, far), intervals in strips_by_span.items():
                 for start, end in intervals:
                     bounds.append((near, start, far, end) if axis else (start, near, end, far))
-            if 1 < len(bounds) <= 32:
+            if 1 < len(bounds) <= 32 and all(
+                pitch * min(c - a, d - b) > min_side for a, b, c, d in bounds
+            ):
                 partitions.append(bounds)
     if not partitions:
         return [points]
