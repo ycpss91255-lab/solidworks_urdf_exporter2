@@ -33,11 +33,21 @@ if ! fetch_packages azure.archive.ubuntu.com; then
   fi
 fi
 
-if ! apt-get install "${install_options[@]}" --no-download "${packages[@]}"; then
-  echo '::warning::Gazebo offline apt install failed; discarding archives and retrying once'
-  rm -f /var/cache/apt/archives/*.deb
+# APT can accept a same-size cached archive and discover corruption only
+# during unpacking, after dpkg has already modified the installation.
+bad_archives=0
+for deb in /var/cache/apt/archives/*.deb; do
+  [ -e "$deb" ] || continue
+  if ! dpkg-deb --fsys-tarfile "$deb" >/dev/null 2>&1; then
+    echo "::warning::Discarding corrupt Gazebo apt archive: ${deb##*/}"
+    rm -f -- "$deb"
+    bad_archives=1
+  fi
+done
+if ((bad_archives)); then
   download_packages
-  apt-get install "${install_options[@]}" --no-download "${packages[@]}"
 fi
+
+apt-get install "${install_options[@]}" --no-download "${packages[@]}"
 # Drop superseded archives before saving a new weekly cache.
 apt-get autoclean

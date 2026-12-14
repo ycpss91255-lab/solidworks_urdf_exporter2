@@ -113,7 +113,7 @@ def test_gazebo_install_restores_main_cache_and_leaves_time_for_simulation(wf):
 
     warmer = yaml.safe_load(CI_YML.with_name("gz-apt-cache.yml").read_text("utf-8"))
     triggers = warmer.get("on", warmer.get(True))
-    assert set(triggers) == {"push", "schedule"}
+    assert set(triggers) == {"push", "schedule", "workflow_dispatch"}
     assert triggers["push"]["branches"] == ["main"]
     assert set(triggers["push"]["paths"]) == {
         ".github/scripts/gz-apt-packages.txt", ".github/scripts/gz-apt-install.sh",
@@ -216,13 +216,24 @@ def test_gazebo_apt_stall_switches_mirror_and_stops(fake_gazebo_apt, stall_on):
         assert operation in call.split()[1:]
 
 
-@pytest.mark.parametrize("retry_exit", [0, 100])
-def test_gazebo_apt_discards_corrupt_archives_and_retries_once(fake_gazebo_apt, retry_exit):
+@pytest.mark.parametrize("install_exit", [0, 100])
+def test_gazebo_apt_replaces_only_corrupt_archives_before_install(fake_gazebo_apt, install_exit):
     directory, script, env, log = fake_gazebo_apt
     archives = Path(env["APT_ARCHIVES"])
     package = archives / "gazebo.deb"
     package.write_bytes(b"bad!")
+    retained = archives / "retained.deb"
+    retained.write_bytes(b"good")
     (archives / "lock").touch()
+    dpkg_deb = directory / "dpkg-deb"
+    dpkg_deb.write_text(
+        '#!/bin/bash\n'
+        '[[ "$1" == --fsys-tarfile ]] || exit 99\n'
+        'echo "check ${2##*/}" >> "$APT_LOG"\n'
+        '[[ $(cat "$2") == good ]]\n',
+        encoding="utf-8",
+    )
+    dpkg_deb.chmod(0o755)
     apt = directory / "apt-get"
     apt.write_text(
         """#!/bin/bash
@@ -231,6 +242,7 @@ package="$APT_ARCHIVES/gazebo.deb"
 case " $* " in
   *" update "*) echo update >> "$APT_LOG" ;;
   *" --download-only "*)
+    [[ $(cat "$APT_ARCHIVES/retained.deb") == good ]] || exit 99
     if [[ -f "$package" ]]; then
       echo cached >> "$APT_LOG"
     else
@@ -241,7 +253,7 @@ case " $* " in
   *" --no-download "*)
     echo install >> "$APT_LOG"
     [[ $(cat "$package") == good ]] || exit 100
-    exit "$RETRY_EXIT"
+    exit "$INSTALL_EXIT"
     ;;
   *" autoclean "*) echo autoclean >> "$APT_LOG" ;;
   *) exit 99 ;;
@@ -251,15 +263,15 @@ esac
     )
     apt.chmod(0o755)
     result = subprocess.run(
-        ["bash", str(script)], env={**env, "RETRY_EXIT": str(retry_exit)},
+        ["bash", str(script)], env={**env, "INSTALL_EXIT": str(install_exit)},
         timeout=5, check=False,
     )
-    assert result.returncode == retry_exit
-    expected = ["update", "cached", "install", "download", "install"]
-    if retry_exit == 0:
+    assert result.returncode == install_exit
+    expected = ["update", "cached", "check gazebo.deb", "check retained.deb", "download", "install"]
+    if install_exit == 0:
         expected.append("autoclean")
     assert log.read_text("utf-8").splitlines() == expected
-    assert package.read_bytes() == b"good"
+    assert package.read_bytes() == retained.read_bytes() == b"good"
     assert (archives / "lock").is_file()
 
 

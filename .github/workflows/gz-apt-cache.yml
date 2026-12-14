@@ -6,6 +6,7 @@ on:
     paths:
       - .github/scripts/gz-apt-packages.txt
       - .github/scripts/gz-apt-install.sh
+  workflow_dispatch:
   schedule:
     - cron: '23 2 * * 1'
 
