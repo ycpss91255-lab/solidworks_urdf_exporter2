@@ -1,0 +1,52 @@
+name: Warm Gazebo APT cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/scripts/gz-apt-packages.txt
+      - .github/scripts/gz-apt-install.sh
+  schedule:
+    - cron: '23 2 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gz-apt-cache-main
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    container: ros:jazzy-ros-base
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Set Gazebo apt cache week
+        id: gz-cache-week
+        run: date -u '+week=%G-W%V' >> "$GITHUB_OUTPUT"
+
+      - name: Restore Gazebo apt downloads
+        id: gz-apt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: gz-apt-v2-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt', '.github/scripts/gz-apt-install.sh') }}-${{ steps.gz-cache-week.outputs.week }}
+          restore-keys: gz-apt-v2-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt', '.github/scripts/gz-apt-install.sh') }}-
+
+      - name: Install and verify Gazebo packages
+        id: gz-install
+        if: steps.gz-apt-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 9
+        run: bash .github/scripts/gz-apt-install.sh
+
+      - name: Save Gazebo apt downloads
+        if: steps.gz-apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: ${{ steps.gz-apt-cache.outputs.cache-primary-key }}

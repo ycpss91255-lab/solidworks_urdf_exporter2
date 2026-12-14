@@ -910,7 +910,7 @@ jobs:
           name: ros-desc-packages
           path: artifacts
 
-      # Cache entries are immutable. Refresh weekly as apt package versions change.
+      # The main-branch Gazebo APT cache workflow publishes the weekly key.
       - name: Set Gazebo apt cache week
         id: gz-cache-week
         run: date -u '+week=%G-W%V' >> "$GITHUB_OUTPUT"
@@ -920,20 +920,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /var/cache/apt/archives/*.deb
-          key: gz-apt-v1-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt') }}-${{ steps.gz-cache-week.outputs.week }}
-          restore-keys: gz-apt-v1-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt') }}-
+          key: gz-apt-v2-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt', '.github/scripts/gz-apt-install.sh') }}-${{ steps.gz-cache-week.outputs.week }}
+          restore-keys: gz-apt-v2-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt', '.github/scripts/gz-apt-install.sh') }}-
 
       - name: Install colcon + Gazebo + gz_ros2_control
         id: gz-install
-        timeout-minutes: 7
+        timeout-minutes: 9
         run: bash .github/scripts/gz-apt-install.sh
-
-      - name: Save Gazebo apt downloads
-        if: steps.gz-apt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: /var/cache/apt/archives/*.deb
-          key: ${{ steps.gz-apt-cache.outputs.cache-primary-key }}
 
       - name: colcon build
         shell: bash

@@ -9,6 +9,10 @@ export DEBIAN_FRONTEND=noninteractive
 # The container normally deletes downloaded archives after each apt operation.
 rm -f /etc/apt/apt.conf.d/docker-clean
 
+download_packages() {
+  timeout --kill-after=5s 110s apt-get "${apt_options[@]}" install "${install_options[@]}" --download-only "${packages[@]}"
+}
+
 fetch_packages() {
   local mirror=$1 source
   for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
@@ -18,7 +22,7 @@ fetch_packages() {
 
   # Reserve time for dpkg and only retry the operations that use the network.
   timeout --kill-after=5s 60s apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update &&
-    timeout --kill-after=5s 110s apt-get "${apt_options[@]}" install "${install_options[@]}" --download-only "${packages[@]}"
+    download_packages
 }
 
 if ! fetch_packages azure.archive.ubuntu.com; then
@@ -29,6 +33,11 @@ if ! fetch_packages azure.archive.ubuntu.com; then
   fi
 fi
 
-apt-get install "${install_options[@]}" --no-download "${packages[@]}"
+if ! apt-get install "${install_options[@]}" --no-download "${packages[@]}"; then
+  echo '::warning::Gazebo offline apt install failed; discarding archives and retrying once'
+  rm -f /var/cache/apt/archives/*.deb
+  download_packages
+  apt-get install "${install_options[@]}" --no-download "${packages[@]}"
+fi
 # Drop superseded archives before saving a new weekly cache.
 apt-get autoclean
