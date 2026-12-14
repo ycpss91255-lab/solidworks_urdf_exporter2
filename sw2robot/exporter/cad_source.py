@@ -202,7 +202,9 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
     from .package_mounts import read_package_config
     from .package_revision import (
         PACKAGE_NAME,
+        _ament_shares,
         _installed_urdf_dir,
+        _local_package_urdf_dir,
         child_metadata_path,
         child_work_dir,
     )
@@ -260,15 +262,22 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
         package = spec.get("package") if isinstance(spec, dict) else spec
         if not isinstance(package, str) or not PACKAGE_NAME.fullmatch(package):
             continue
+        try:
+            work_dir = child_work_dir(pkg_dir, spec)
+        except ValueError:
+            work_dir = None
         urdf_dir = _installed_urdf_dir(package)
-        if urdf_dir is None:
-            result = {"status": "package_unavailable", "changes": []}
+        searched = []
+        if urdf_dir is None and not (work_dir and (work_dir / MANIFEST_FILE).is_file()):
+            urdf_dir, searched = _local_package_urdf_dir(package, pkg_dir)
+        manifest_path = child_metadata_path(work_dir, urdf_dir, MANIFEST_FILE)
+        if manifest_path is None:
+            if work_dir is not None:
+                searched.insert(0, str((work_dir / MANIFEST_FILE).resolve()))
+            searched.extend(str(share / "ament_index/resource_index/packages" / package)
+                            for share in _ament_shares())
+            result = {"status": "package_unavailable", "changes": [], "searched": searched}
         else:
-            try:
-                work_dir = child_work_dir(pkg_dir, spec)
-            except ValueError:
-                work_dir = None
-            manifest_path = child_metadata_path(work_dir, urdf_dir, MANIFEST_FILE)
             source = instances.get(instance)
             child_root = parent_root
             if source:
@@ -303,6 +312,11 @@ def format_report(report):
     lines.extend(f"  {file_line(item)}" for item in report["changes"])
     for instance, mounted in report["mounts"].items():
         lines.append(f"  {instance} ({mounted['package']}): {mounted['status']}")
+        if "searched" in mounted:
+            lines.append("    Searched workspace, configured work_dir and AMENT_PREFIX_PATH: "
+                         + ", ".join(mounted["searched"]))
+            lines.append("    Export the child beside the parent, set work_dir to its CAD "
+                         "working folder, or source its ROS workspace.")
         lines.extend(f"    {file_line(item)}" for item in mounted["changes"])
     return "\n".join(lines)
 
