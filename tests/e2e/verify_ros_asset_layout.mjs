@@ -4,6 +4,7 @@ import puppeteer from 'puppeteer-core';
 const base = process.argv[2] ?? 'http://localhost:8090';
 const screenshot = process.argv[3];
 const warningScreenshot = process.argv[4];
+const resetShots = process.argv[5];
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
@@ -96,6 +97,9 @@ try {
     assert.equal(descriptionOnly.get('colcon_ignore'), '0');
     assert.equal((await (await fetch(base + '/api/info')).json()).colcon_ignore, false);
     await page.click('#expdescriptiononly');
+    if (resetShots) {
+      await (await page.$('#exportbox')).screenshot({ path: resetShots + '/ros-destination-before.png' });
+    }
     const [reset] = await Promise.all([
       page.waitForResponse(r => r.url().endsWith('/api/reset_overrides')),
       page.click('#reset-ros-destination'),
@@ -103,6 +107,9 @@ try {
     assert.ok(reset.ok());
     await page.waitForFunction(() => document.querySelector('#exprospkgdir').value === '');
     assert.equal((await (await fetch(base + '/api/info')).json()).ros_pkg_dir, '');
+    if (resetShots) {
+      await (await page.$('#exportbox')).screenshot({ path: resetShots + '/ros-destination-after.png' });
+    }
     const zipOnly = await exportAgain();
     assert.equal(zipOnly.has('ros_pkg_dir'), false);
     assert.equal(zipOnly.has('colcon_ignore'), false);

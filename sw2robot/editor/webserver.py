@@ -3738,6 +3738,10 @@ def _reset_joint_rows(graph, config, pkg_dir, doc, rows):
                 if key not in ("joints", "link_names", "joint_names", "mass_only")}
     model = build_model(graph, config=baseline, meshes_dir=os.path.join(pkg_dir, "meshes"))
     defaults = {(joint.parent, joint.child): joint for joint in model.joints}
+    # Master references use the configured row's id, and the CAD multiplier
+    # assumes the master has the same direction as in the automatic tree.
+    master_ids = {defaults[edge].name: row.key for row in doc.rows()
+                  if (edge := (row.parent, row.child)) in defaults}
     for row in rows:
         for key in (
             "lower", "upper", "axis_point", "axis_dir", "flip_axis", "mimic",
@@ -3756,7 +3760,9 @@ def _reset_joint_rows(graph, config, pkg_dir, doc, rows):
             if joint.config_axis_point is not None:
                 doc.set_row_value(row, "axis_point", joint.config_axis_point)
         if joint.mimic:
-            doc.set_row_value(row, "mimic", joint.mimic)
+            master_id = master_ids.get(joint.mimic["joint"])
+            if master_id is not None:
+                doc.set_row_value(row, "mimic", {**joint.mimic, "joint": master_id})
 
 
 def _flip_joint_in_yaml(doc, child, joint_names):
