@@ -95,6 +95,10 @@
   body.resizing { cursor: col-resize; user-select: none; }
   #panel h1 { font-size: var(--text-heading); margin: 0 0 4px; color: #fff; }
   #status { color: #8a93a3; font-size: var(--text-label); margin-bottom: 8px; }
+  #cad-source-status { overflow-wrap: anywhere; }
+  #cad-source-status ul { margin-block: 4px; padding-inline-start: 20px; }
+  .cad-source-package { list-style: none; }
+  .cad-source-package summary { cursor: pointer; }
   #picker { border: 1px solid #333; border-radius: 4px; padding: 8px;
             margin-bottom: 8px; background: #1e2126; }
   #picker label { font-size: var(--text-compact); color: #8a93a3; display: block; }

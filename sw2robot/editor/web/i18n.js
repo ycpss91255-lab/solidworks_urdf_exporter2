@@ -4,6 +4,10 @@
   // paths) and are resolved server-side; we only translate UI chrome. --------
   const I18N = {
     'cadSource.label': { en: a => `CAD source: ${a.status}`, ja: a => `CAD ソース: ${a.status}` },
+    'cadSource.instances': {
+      en: a => `${a.count} ${a.count === 1 ? 'instance' : 'instances'}`,
+      ja: a => `${a.count} インスタンス`,
+    },
     'cadSource.unchanged': { en: 'unchanged', ja: '変更なし' },
     'cadSource.changed': { en: 'changed', ja: '変更あり' },
     'cadSource.missing': { en: 'missing', ja: '見つかりません' },
