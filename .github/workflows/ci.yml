@@ -545,6 +545,7 @@ jobs:
           sh tests/e2e/verify_fixture.sh examples/fingertip 8103 verify_type_optimistic.mjs
           E2E_PORT=8104 sh tests/e2e/verify_cad_frames.sh
           sh tests/e2e/verify_fixture.sh examples/fingertip 8105 verify_shiftclick.mjs
+          sh tests/e2e/verify_fixture.sh examples/quadruped 8107 verify_type_change_pose.mjs
 
       - name: Verify translucent overlays from the underside
         env:
@@ -704,6 +705,7 @@ jobs:
           node repros/urdf-input-no-hidden-4xx.mjs
           node repros/quadruped-root-rotate-then-rename.mjs
           node repros/boxbot-joint-rename-keeps-angle.mjs
+          node repros/quadruped-kinematics-moved-api-set-frame-only-s34701.mjs
 
       - name: Upload the fuzzer's failure artifacts (on failure)
         if: failure()
