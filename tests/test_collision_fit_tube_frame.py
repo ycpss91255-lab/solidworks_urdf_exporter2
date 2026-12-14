@@ -1,4 +1,6 @@
-"""Regression fixture for a welded square-tube ladder frame."""
+"""Regression fixtures for rectangular frames and ordinary CAD parts."""
+
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,30 +18,82 @@ def _tube(length, center, *, upright=False):
     return tube.apply_translation(center)
 
 
-@pytest.mark.parametrize("welded", [False, True], ids=["separate", "welded"])
-def test_multi_box_tube_ladder_keeps_openings_free(welded):
-    rails = [_tube(1.5, [x, 0, 0], upright=True) for x in (-0.35, 0.35)]
-    rungs = [_tube(0.62, [0, y, 0]) for y in (-0.65, 0, 0.65)]
+@pytest.mark.parametrize(("welded", "columns", "hole_sides", "max_boxes", "max_overreach"), [
+    pytest.param(False, 1, 0, 5, 1.01, id="separate"),
+    pytest.param(True, 1, 0, 8, 1.25, id="welded"),
+    pytest.param(True, 1, 32, 8, 1.25, id="ladder-with-hole"),
+    pytest.param(True, 2, 32, 32, 1.55, id="four-openings-round-hole"),
+    pytest.param(True, 2, 4, 32, 1.55, id="four-openings-square-hole"),
+])
+def test_multi_box_tube_ladder_keeps_openings_free(
+    welded, columns, hole_sides, max_boxes, max_overreach,
+):
+    rail_x = (-0.35, 0.35) if columns == 1 else (-0.70, 0, 0.70)
+    rung_x = (0,) if columns == 1 else (-0.35, 0.35)
+    rung_y = (-0.65, 0, 0.65) if columns == 1 else (-0.70, 0, 0.70)
+    rails = [_tube(1.5, [x, 0, 0], upright=True) for x in rail_x]
+    rungs = [_tube(0.62, [x, y, 0]) for x in rung_x for y in rung_y]
     members = rails + rungs
     mesh = (trimesh.boolean.union(members, engine="manifold")
             if welded else trimesh.util.concatenate(members))
+    if hole_sides:
+        drill = trimesh.creation.cylinder(radius=0.008, height=0.12, sections=hole_sides)
+        drill.apply_translation([rail_x[0], 0.20, 0])
+        undrilled_volume = mesh.volume
+        mesh = trimesh.boolean.difference([mesh, drill], engine="manifold")
+        assert undrilled_volume - mesh.volume > 2e-6
     assert sum(part.volume > 0 for part in mesh.split()) == (1 if welded else 5)
 
     boxes = fit_multi_box(mesh)
-    opening = np.array([0.60, 0.55, 0.10])
-    centers = np.array([[0, -0.325, 0], [0, 0.325, 0]])
+    opening_height = rung_y[-1] - 0.10
+    centers = np.array([[x, y / 2, 0] for x in rung_x for y in (rung_y[0], rung_y[-1])])
     # Probe the entire passage through the frame, inset 10 mm from its edges.
     grid = np.stack(np.meshgrid(
-        np.linspace(-0.29, 0.29, 25), np.linspace(-0.265, 0.265, 25),
+        np.linspace(-0.29, 0.29, 25),
+        np.linspace(0.01 - opening_height / 2, opening_height / 2 - 0.01, 25),
         np.linspace(-0.05, 0.05, 5), indexing="ij"), axis=-1).reshape(-1, 3)
     clearance = union_signed_distance(boxes, (centers[:, None] + grid).reshape(-1, 3))
+    clear_passages = np.all(clearance.reshape(len(centers), -1) > 0, axis=1).sum()
     largest = max((np.sort(box.size)[::-1] for box in boxes), key=np.prod)
     # Sum box volumes, counting overlaps, against the outer member envelopes.
-    overreach = sum(np.prod(box.size) for box in boxes) / (2 * 1.5 + 3 * 0.62) / 0.01
-    print(f"{len(boxes)=}, {largest=}, {opening=}, {overreach=:.4f}, "
-          f"opening kept free: {np.all(clearance > 0)}")
-    assert np.all(clearance > 0), "a fitted box intrudes into a ladder opening"
-    assert 5 <= len(boxes) <= (8 if welded else 5)
+    overreach = sum(np.prod(box.size) for box in boxes) / (len(rails) * 1.5 + len(rungs) * 0.62) / 0.01
+    print(f"{len(boxes)=}, {largest=}, {overreach=:.4f}, "
+          f"clear passages: {clear_passages}/{len(centers)}")
+    assert clear_passages == len(centers), "a fitted box intrudes into a frame opening"
+    assert 5 <= len(boxes) <= max_boxes
     assert largest[1] <= 0.12
-    assert overreach <= (1.25 if welded else 1.01)
+    assert overreach <= max_overreach
     assert np.max(union_signed_distance(boxes, mesh.vertices)) <= 1e-6
+
+
+@pytest.mark.parametrize(("dimensions", "bore", "max_overreach"), [
+    pytest.param((0.3, 0.2, 0.01), 0, 1.00001, id="solid-plate"),
+    pytest.param((0.1, 0.08, 0.06), 0.01, 1.013, id="block-with-square-bore"),
+])
+def test_multi_box_solid_part_limits(dimensions, bore, max_overreach):
+    mesh = trimesh.creation.box(dimensions)
+    if bore:
+        cutter = trimesh.creation.box((bore, bore, dimensions[2] + 0.02))
+        mesh = trimesh.boolean.difference([mesh, cutter], engine="manifold")
+    boxes = fit_multi_box(mesh)
+    overreach = sum(np.prod(box.size) for box in boxes) / mesh.volume
+    print(f"{len(boxes)=}, {overreach=:.6f}")
+    assert len(boxes) == 1
+    assert overreach <= max_overreach
+    assert np.max(union_signed_distance(boxes, mesh.vertices)) <= 1e-6
+
+
+@pytest.mark.parametrize(("name", "count", "degenerate"), [
+    ("leg_right_krs__foot_right_krs_1", 43, 0),
+    ("body_servo_krs_1", 470, 27),
+])
+def test_multi_box_preserves_jefy_box_counts(name, count, degenerate):
+    mesh_dir = Path(__file__).resolve().parents[1] / "examples" / "jefy" / "meshes"
+    loaded = trimesh.load(mesh_dir / f"{name}.3dxml")
+    mesh = loaded.to_geometry() if isinstance(loaded, trimesh.Scene) else loaded
+    boxes = fit_multi_box(mesh)
+    # Match the review's 1e-6 threshold in the original millimetre mesh units.
+    thin_count = sum(min(box.size) <= 1e-6 for box in boxes)
+    print(f"{name}: {len(boxes)=}, {thin_count=}")
+    assert len(boxes) == count
+    assert thin_count <= degenerate
