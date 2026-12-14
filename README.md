@@ -570,6 +570,12 @@ A key wins over another link's URDF name. A mesh several links share
 whole name no single link: the build warns and applies the entry nowhere.
 There is no partial-name matching, with two exceptions. The selectors
 `base:`, `exclude:`, `expand:` and `no_expand:` keep matching part of a name.
+
+Set `respect_cad_lock_rotation: true` in `joints.yaml` to infer a fixed
+connection from a SolidWorks concentric mate with **Lock rotation** enabled.
+A LimitAngle joint still supplies its travel and prefers an unlocked
+concentric mate for its pivot. The setting defaults to false. Re-extract
+the assembly to record the CAD flags.
 A port `parent:` that names no link but is part of a link's name still lands
 on the first such link for now, with a warning naming the key to write; this
 will stop working in a later release. A `gazebo_sensors:` `link:` is the URDF

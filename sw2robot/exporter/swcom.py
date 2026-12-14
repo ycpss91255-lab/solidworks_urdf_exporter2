@@ -521,7 +521,7 @@ def _makepy_solidworks():
                 print(f"  makepy failed for {tlbname}: {e!r}")
 
 
-def as_iface(obj, iface_name):
+def as_iface(obj, iface_name, *, query=False):
     """Wrap a (possibly dynamic) COM object as a typed SolidWorks interface.
 
     Returns the typed wrapper so methods with [out] params work, or ``obj``
@@ -541,6 +541,8 @@ def as_iface(obj, iface_name):
     # method's dispid through the one IDispatch, so no QueryInterface is needed.
     raw = getattr(obj, "_oleobj_", obj)
     try:
+        if query:
+            raw = raw.QueryInterface(cls.CLSID, pythoncom.IID_IDispatch)
         return cls(raw)
     except Exception:
         return obj

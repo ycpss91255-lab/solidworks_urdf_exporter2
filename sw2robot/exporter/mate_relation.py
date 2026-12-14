@@ -455,6 +455,18 @@ def classify_edge_auto(rec):
     return mate_relation(rec).joint
 
 
+def _concentric_is_locked(rec, mate):
+    return (rec.get("respect_cad_lock_rotation") is True
+            and mate["type"] == "CONCENTRIC"
+            and mate.get("lock_rotation") is True)
+
+
+def _constraint_mates(rec):
+    """Mates as constraints, with opted-in concentric locks read as locks."""
+    return [dict(m, type="LOCK") if _concentric_is_locked(rec, m) else m
+            for m in map(_as_dict, rec.get("mates") or ())]
+
+
 def _auto_joint(rec):
     """(jtype, axis, note) the build infers for one edge record."""
     if rec.get("force_fixed"):
@@ -473,7 +485,7 @@ def _auto_joint(rec):
             f"reference axis {ra['name']!r} drawn in CAD"
     if rec.get("fastener"):
         return "fixed", None, "fastener welded fixed"
-    mates = rec.get("mates")
+    mates = _constraint_mates(rec)
     if mates:
         try:
             geo = _geometry(mates)
@@ -492,6 +504,10 @@ def _auto_joint(rec):
         except Exception as e:
             _report.note("inferred", f"geometric classify failed ({e!r}); "
                   f"using mate-type heuristic")
+    if rec.get("respect_cad_lock_rotation") is True and any(
+        m["type"] == "LOCK" for m in mates
+    ):
+        return "fixed", None, "mate locks the pair"
     jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
     return jt, ax, None
 
@@ -553,6 +569,7 @@ def _concentric_axis_of(rec):
         recs = _dedup_geo(rec.get("mates") or [])
     except Exception:
         return None
+    recs.sort(key=lambda m: _concentric_is_locked(rec, m))
     for m in recs:
         if m.get("type") in ("CONCENTRIC", "HINGE"):
             pts, dirs = m.get("points") or [], m.get("dirs") or []
@@ -839,7 +856,7 @@ def mate_relation(rec):
     -------
     MateRelation
     """
-    mates = rec.get("mates")
+    mates = _constraint_mates(rec)
     geometry = None
     if mates:
         try:

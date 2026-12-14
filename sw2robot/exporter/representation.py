@@ -57,6 +57,7 @@ def _mate_rules(config):
     config = config if isinstance(config, Mapping) else {}
     return {"min_radius": config.get("strict_min_radius"),
             "use_limit_joints": config.get("use_limit_joints", True),
+            "respect_cad_lock_rotation": config.get("respect_cad_lock_rotation") is True,
             "fasteners": (config.get("fastener"), config.get("not_fastener"))}
 
 
@@ -147,6 +148,7 @@ class RepresentationPolicy:
     tree: InstanceTree | None = None
     modes: Mapping = field(default_factory=dict)
     default: str = MODE_AUTO
+    respect_cad_lock_rotation: bool = False
     _movable: dict = field(default_factory=dict, repr=False)
     _turning: dict | None = field(default=None, repr=False)
 
@@ -299,7 +301,8 @@ class RepresentationPolicy:
                     sub, self._subs, min_radius=self.min_radius,
                     use_limit_joints=self.use_limit_joints,
                     turning=self.turning, part_path=part_path,
-                    fasteners=self.fasteners)
+                    fasteners=self.fasteners,
+                    respect_cad_lock_rotation=self.respect_cad_lock_rotation)
         return self._movable[part_path]
 
     def decide(self, node, frame_only=False):

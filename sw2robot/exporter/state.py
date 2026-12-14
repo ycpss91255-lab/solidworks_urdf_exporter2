@@ -181,6 +181,7 @@ class MateGeo(BaseModel):
     # lets a build-time sub-assembly expansion re-attach the mate to the
     # correct CHILD instead of the collapsed instance
     owners: list[str] = []
+    lock_rotation: bool | None = None
 
 
 class MateEdge(BaseModel):

@@ -53,6 +53,7 @@ from .mate_relation import (
     _BEARING_RADIAL_TOL,
     _COUPLING_MATES,
     _ET_PLANE,
+    _constraint_mates,
     _dedup_geo,
     _edge_is_weak,
     _mate_constraints,
@@ -2103,6 +2104,13 @@ def build_mate_graph(doc, comps):
             axis = None
             geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
                    "radii": [], "owners": []}
+            if mtype == CONCENTRIC:
+                feature = as_iface(m, "IFeature", query=True)
+                definition = as_iface(safe_call(feature, "GetDefinition"),
+                                      "IConcentricMateFeatureData")
+                locked = _com_int(safe_prop(definition, "LockRotation"))
+                if locked is not None:
+                    geo["lock_rotation"] = bool(locked)
             for i in range(ne):
                 me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
                 rc = as_iface(safe_prop(me, "ReferenceComponent"), "IComponent2")
@@ -2923,7 +2931,7 @@ def _demote_globally_locked(comps, adjacency, edge):
             if inst_a != inst_b:
                 continue
         try:
-            recs = _dedup_geo(rec.get("mates") or [])
+            recs = _dedup_geo(_constraint_mates(rec))
         except Exception:
             continue
         axes, flags = [], set()
@@ -6139,14 +6147,15 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     return out
 
 
-def _edge_rec(e):
+def _edge_rec(e, respect_cad_lock_rotation=False):
     """MateEdge -> internal adjacency record."""
     ax = None
     if e.axis_point and e.axis_dir:
         ax = (np.asarray(e.axis_point, float), np.asarray(e.axis_dir, float))
     return {"types": list(e.types), "axis": ax,
             "mates": [g.model_dump() for g in e.mates] if e.mates else [],
-            "force_fixed": bool(getattr(e, "force_fixed", False))}
+            "force_fixed": bool(getattr(e, "force_fixed", False)),
+            "respect_cad_lock_rotation": respect_cad_lock_rotation}
 
 
 def _lock_record():
@@ -6561,7 +6570,8 @@ def _path_to_held(start, allowed, neighbors, held):
 
 def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     min_radius=None, hardware=None, fasteners=None,
-                    turning=(), weld_fasteners=False):
+                    turning=(), weld_fasteners=False,
+                    respect_cad_lock_rotation=False):
     """Hidden parts to keep as frame-only links because visible parts hang on
     them.
 
@@ -6630,7 +6640,7 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
         welded = _hardware_names(graph, fasteners) & names
 
     def movable(edge):
-        rec = _edge_rec(edge)
+        rec = _edge_rec(edge, respect_cad_lock_rotation)
         if strict:
             rec["strict"] = True
             rec["strict_min_radius"] = min_radius
@@ -6741,7 +6751,9 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                 if not _excluded(cs.name, cs.link_name, exclude)]
     names = {cs.name for cs in included}
     hidden = names.intersection(getattr(graph, "hidden", None) or [])
+    respect_cad_lock_rotation = bool(policy and policy.respect_cad_lock_rotation)
     anchors, locks = _hidden_anchors(graph, names, hidden, use_limit_joints,
+                                     respect_cad_lock_rotation=respect_cad_lock_rotation,
                                      fasteners=fasteners,
                                      weld_fasteners=weld_fasteners)
     if hidden:
@@ -6759,7 +6771,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     for e in graph.edges:
         if e.a not in names or e.b not in names:
             continue
-        adjacency[frozenset((e.a, e.b))] = _edge_rec(e)
+        adjacency[frozenset((e.a, e.b))] = _edge_rec(e, respect_cad_lock_rotation)
     for pair in locks:
         adjacency.setdefault(pair, _lock_record())
     ground = {g for g in graph.ground if g in names}
@@ -6882,7 +6894,8 @@ def _lock_mate_less_children(comps, adjacency, ground):
 def _transform_rec(rec, T):
     """Adjacency record with all geometry mapped through 4x4 ``T``."""
     R = T[:3, :3]
-    out = {"types": list(rec["types"]), "axis": None, "mates": []}
+    out = {"types": list(rec["types"]), "axis": None, "mates": [],
+           "respect_cad_lock_rotation": rec.get("respect_cad_lock_rotation", False)}
     if rec.get("axis") is not None:
         p, d = rec["axis"]
         out["axis"] = (R @ np.asarray(p, float) + T[:3, 3],
@@ -7031,7 +7044,8 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
 
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
-                         part_path=None, fasteners=None):
+                         part_path=None, fasteners=None,
+                         respect_cad_lock_rotation=False):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
     movable joint?  Internal edges are judged in strict mode (sub-assembly
     fastener heuristics).  Recurses so a rigid wrapper around a moving unit
@@ -7049,7 +7063,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     seen_turning = turning.get(part_path, ())
     hardware = _hardware_names(sub, fasteners)
     for e in sub.edges:
-        rec = _edge_rec(e)
+        rec = _edge_rec(e, respect_cad_lock_rotation)
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -7062,7 +7076,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
             _seen.add(p)
             if _subgraph_is_movable(subs[p], subs, _seen, min_radius,
                                     use_limit_joints, turning, p,
-                                    fasteners):
+                                    fasteners, respect_cad_lock_rotation):
                 return True
     return False
 
@@ -7272,7 +7286,8 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
 
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
-                fasteners=None, weld_fasteners=True, mass=None):
+                fasteners=None, weld_fasteners=True, mass=None,
+                respect_cad_lock_rotation=False):
     """Splice the internals of sub-assembly instance ``inst`` into the build.
 
     Parameters
@@ -7305,7 +7320,8 @@ weld_fasteners
     supports, locks = _hidden_anchors(
         sub, names, set(view.hidden), use_limit_joints, strict=True,
         min_radius=min_radius, hardware=hardware, fasteners=fasteners,
-        turning=turning, weld_fasteners=weld_fasteners)
+        turning=turning, weld_fasteners=weld_fasteners,
+        respect_cad_lock_rotation=respect_cad_lock_rotation)
     print(f"      expanding sub-assembly '{inst.name}' "
           f"({len(sub.components)} children)")
     used_links = {c.link_name for c in comps}
@@ -7365,7 +7381,8 @@ weld_fasteners
     for e in sub.edges:
         if e.a not in name_map or e.b not in name_map:
             continue
-        rec = _transform_rec(_edge_rec(e), sub_to_world(e.a, e.b))
+        rec = _transform_rec(_edge_rec(e, respect_cad_lock_rotation),
+                             sub_to_world(e.a, e.b))
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -7474,6 +7491,7 @@ weld_fasteners
             rec2 = adjacency.setdefault(
                 frozenset((tgt, other)),
                 {"types": [], "axis": None, "mates": []})
+            rec2["respect_cad_lock_rotation"] = respect_cad_lock_rotation
             for g in gs:
                 rec2["types"].append(g["type"])
                 rec2["mates"].append(g)
@@ -7592,7 +7610,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
             weld_fasteners=weld_fasteners,
-            mass=mass if hidden_mass else None)
+            mass=mass if hidden_mass else None,
+            respect_cad_lock_rotation=policy.respect_cad_lock_rotation)
 
 
 # ====================================================================
