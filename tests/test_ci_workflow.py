@@ -10,7 +10,12 @@ through the merge queue.  For that to work the workflow must:
 * run no macOS job: the fork does not require (or run) macOS CI (see #40).
 """
 
+import os
 import re
+import shutil
+import subprocess
+import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -108,6 +113,79 @@ def test_gazebo_install_caches_only_debs_and_leaves_time_for_simulation(wf):
     assert "hashFiles('.github/scripts/gz-apt-packages.txt')" in restore["with"]["key"]
     assert save["with"]["key"] == "${{ steps.gz-apt-cache.outputs.cache-primary-key }}"
     assert install["timeout-minutes"] <= 7 < job["timeout-minutes"]
+
+
+@pytest.fixture
+def fake_gazebo_apt(tmp_path):
+    if sys.platform != "linux" or not shutil.which("bash") or not shutil.which("timeout"):
+        pytest.skip("requires Linux Bash and GNU timeout")
+    scripts = CI_YML.parents[1] / "scripts"
+    script = tmp_path / "gz-apt-install.sh"
+    # Redirect system paths into the fixture before running the installer as-is.
+    contents = (scripts / script.name).read_text("utf-8")
+    for system_path in ("/etc/apt", "/var/cache/apt/archives"):
+        contents = contents.replace(system_path, str(tmp_path / system_path.lstrip("/")))
+    script.write_text(contents, encoding="utf-8")
+    shutil.copyfile(scripts / "gz-apt-packages.txt", tmp_path / "gz-apt-packages.txt")
+    sources = tmp_path / "etc/apt/sources.list"
+    sources.parent.mkdir(parents=True)
+    sources.write_text("deb http://archive.ubuntu.com/ubuntu noble main\n", encoding="utf-8")
+    archives = tmp_path / "var/cache/apt/archives"
+    archives.mkdir(parents=True)
+    log = tmp_path / "apt.log"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "APT_LOG": str(log),
+        "APT_SOURCES": str(sources),
+        "APT_ARCHIVES": str(archives),
+    }
+    # Run real GNU timeout with deadlines scaled 100x for a fast wall-clock test.
+    timeout = tmp_path / "timeout"
+    timeout.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "kill_after, limit, *command = sys.argv[1:]\n"
+        "kill_seconds = float(kill_after.split('=')[1].removesuffix('s')) / 100\n"
+        "seconds = float(limit.removesuffix('s')) / 100\n"
+        f"os.execv({shutil.which('timeout')!r}, "
+        "['timeout', f'--kill-after={kill_seconds}s', str(seconds), *command])\n",
+        encoding="utf-8",
+    )
+    timeout.chmod(0o755)
+    return tmp_path, script, env, log
+
+
+@pytest.mark.parametrize("stall_on", ["update", "--download-only"])
+def test_gazebo_apt_stall_switches_mirror_and_stops(fake_gazebo_apt, stall_on):
+    directory, script, env, log = fake_gazebo_apt
+    apt = directory / "apt-get"
+    apt.write_text(
+        '#!/bin/bash\n'
+        'printf "%s %s\\n" "$(cut -d/ -f3 "$APT_SOURCES")" "$*" >> "$APT_LOG"\n'
+        '[[ " $* " != *" $STALL_ON "* ]] || exec sleep 20\n',
+        encoding="utf-8",
+    )
+    apt.chmod(0o755)
+    started = time.monotonic()
+    result = subprocess.run(
+        ["bash", str(script)], env={**env, "STALL_ON": stall_on},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+    )
+    elapsed = time.monotonic() - started
+    print(f"{stall_on}: two-mirror failure after {elapsed:.2f} s (100x scaled deadlines)")
+    assert result.returncode == 1
+    assert elapsed < 5
+    calls = log.read_text("utf-8").splitlines()
+    expected = [
+        (mirror, operation)
+        for mirror in ("azure.archive.ubuntu.com", "archive.ubuntu.com")
+        for operation in (("update",) if stall_on == "update" else ("update", "--download-only"))
+    ]
+    assert len(calls) == len(expected)
+    for call, (mirror, operation) in zip(calls, expected, strict=True):
+        assert call.split()[0] == mirror
+        assert operation in call.split()[1:]
 
 
 def _runs_on_values(job):
