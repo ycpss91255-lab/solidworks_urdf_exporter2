@@ -415,7 +415,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          uv pip install --system ".[ui]"
+          uv pip install --system ".[ui,coacd]"
 
       - name: Build the fingertip example into a URDF package
         run: |
@@ -545,6 +545,12 @@ jobs:
           sh tests/e2e/verify_fixture.sh examples/fingertip 8103 verify_type_optimistic.mjs
           E2E_PORT=8104 sh tests/e2e/verify_cad_frames.sh
           sh tests/e2e/verify_fixture.sh examples/fingertip 8105 verify_shiftclick.mjs
+
+      - name: Verify translucent overlays from the underside
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+        run: sh tests/e2e/verify_fixture.sh examples/hook_robot 8106 verify_underside_overlays.mjs
 
       - name: Server log (on failure)
         if: failure()
