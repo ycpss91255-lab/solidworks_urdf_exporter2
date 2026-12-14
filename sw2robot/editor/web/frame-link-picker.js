@@ -200,4 +200,6 @@ async function save(resetToDefault) {
   }
 }
 apply.addEventListener('click', () => save(false));
-reset.addEventListener('click', () => save(true));
+reset.addEventListener('click', () => {
+  if (confirm(t('reset.confirm', { scope: t('reset.frameLinks') }))) save(true);
+});

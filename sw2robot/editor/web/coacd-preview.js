@@ -345,11 +345,14 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
   const rosPkgDir = (exprospkgdir?.value || '').trim();
   const packageInfo = packageState.currentInfo;
   const colconIgnore = !!expcolconignore?.checked;
-  const layout = !mujoco && ros === 2
-    && (rosPkgDir || (colconIgnore && !packageInfo?.colcon_ignore) || packageInfo?.ros_pkg_dir)
-    ? '&ros_pkg_dir=' + encodeURIComponent(rosPkgDir)
-      + (colconIgnore ? '&colcon_ignore=1' : '')
-    : '';
+  const layoutParams = new URLSearchParams();
+  if (!mujoco && ros === 2) {
+    if (rosPkgDir || packageInfo?.ros_pkg_dir) layoutParams.set('ros_pkg_dir', rosPkgDir);
+    if (colconIgnore || packageInfo?.colcon_ignore_owned) {
+      layoutParams.set('colcon_ignore', colconIgnore ? '1' : '0');
+    }
+  }
+  const layout = layoutParams.size ? '&' + layoutParams : '';
   const requestOptions = layout ? { headers: { 'X-Sw2robot-Export-Layout': '1' } } : {};
   let fullQuery = query + layout +
     (variant ? `&variant=${encodeURIComponent(variant)}` : '') +
@@ -408,8 +411,13 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       throw new Error(msg);
     }
     if (layout && packageInfo) {
-      packageInfo.ros_pkg_dir = rosPkgDir;
-      packageInfo.colcon_ignore ||= colconIgnore;
+      const response = await fetch('/api/info');
+      if (response.ok && packageInfo === packageState.currentInfo) {
+        const info = await response.json();
+        packageInfo.ros_pkg_dir = info.ros_pkg_dir;
+        packageInfo.colcon_ignore = info.colcon_ignore;
+        packageInfo.colcon_ignore_owned = info.colcon_ignore_owned;
+      }
     }
     const blob = await resp.blob();
     const cd = resp.headers.get('Content-Disposition') || '';

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
-const [url, screenshot] = process.argv.slice(2);
+const [url, screenshot, afterReset] = process.argv.slice(2);
 const chromePath = process.env.CHROME_PATH;
 assert.ok(chromePath, 'Set CHROME_PATH to a Chromium executable');
 const chromeArgs = (process.env.CHROME_ARGS ?? '').split(',')
@@ -14,6 +14,7 @@ const browser = await puppeteer.launch({
 });
 try {
   const page = await browser.newPage();
+  page.on('dialog', dialog => dialog.accept());
   await page.setViewport({ width: 1500, height: 950 });
   await page.goto(url + '?lang=en', { waitUntil: 'networkidle2' });
   await page.waitForFunction(() => !!document.querySelector('urdf-manipulator')?.robot);
@@ -87,6 +88,18 @@ try {
   await page.click(resetC);
   assert.equal(await page.$eval('[data-frame-name="MountC"] input', box => box.checked), true);
   await apply(['MountA', 'MountB', 'MountC']);
+  await page.click('[data-frame-name="MountC"] input');
+  await apply(['MountA', 'MountB']);
+  if (afterReset) await page.screenshot({ path: screenshot });
+  const [resetResponse] = await Promise.all([
+    page.waitForResponse(res => res.url().endsWith('/api/reset_overrides')),
+    page.click('#frame-link-reset'),
+  ]);
+  assert.ok(resetResponse.ok());
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('#frame-link-rows input')].every(box => box.checked));
+  await page.waitForFunction(() => !!document.querySelector('urdf-manipulator')?.robot?.links.MountC);
+  if (afterReset) await page.screenshot({ path: afterReset });
   await page.click('[data-frame-name="MountC"] input');
   await page.click('[data-frame-name="MountA"] input');
   await page.click('[data-frame-name="MountB"] input');

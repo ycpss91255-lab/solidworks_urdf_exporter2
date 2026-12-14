@@ -82,5 +82,5 @@ def run(required, screenshot):
 
 
 if __name__ == "__main__":
-    run(False, sys.argv[1:2])
+    run(False, sys.argv[1:3])
     run(True, [])

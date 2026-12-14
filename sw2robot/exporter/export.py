@@ -1359,7 +1359,9 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             mass_only=mass_only)
 
     if colcon_ignore:
-        Path(pkg_dir, "COLCON_IGNORE").touch(exist_ok=True)
+        from .ros_export import set_colcon_ignore
+
+        set_colcon_ignore(pkg_dir, True)
     return desc_dir, isaac_dir, mjcf_dir
 
 

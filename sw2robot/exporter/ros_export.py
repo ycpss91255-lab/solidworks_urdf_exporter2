@@ -3273,11 +3273,46 @@ class RosPackageLayoutError(ValueError):
     """The ROS description cannot be placed safely at the requested destination."""
 
 
-def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=False):
+def owns_colcon_ignore(pkg_dir):
+    marker = Path(pkg_dir, "COLCON_IGNORE")
+    owner = Path(pkg_dir, ".sw2robot-colcon-ignore")
+    try:
+        return (not marker.is_symlink() and marker.stat().st_size == 0
+                and os.path.samefile(marker, owner))
+    except FileNotFoundError:
+        return False
+
+
+def set_colcon_ignore(pkg_dir, enabled):
+    marker = Path(pkg_dir, "COLCON_IGNORE")
+    owner = Path(pkg_dir, ".sw2robot-colcon-ignore")
+    if owns_colcon_ignore(pkg_dir):
+        if not enabled:
+            marker.unlink()
+            owner.unlink(missing_ok=True)
+        return
+    if not enabled:
+        return
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        return
+    try:
+        owner.unlink(missing_ok=True)
+        os.link(marker, owner)
+    except OSError:
+        marker.unlink(missing_ok=True)
+        raise
+
+
+def validate_ros_package_layout(pkg_dir, dest_dir, pkg=None, *, colcon_ignore=False,
+                                remove_colcon_ignore=False):
     from .export_log import check_export_log_package
 
     working = Path(pkg_dir).resolve()
-    ignored = colcon_ignore or (working / "COLCON_IGNORE").exists()
+    ignored = colcon_ignore or (
+        (working / "COLCON_IGNORE").exists()
+        and not (remove_colcon_ignore and owns_colcon_ignore(working)))
     destination = Path(dest_dir).resolve() if dest_dir is not None else None
     output = (destination / pkg).resolve() if destination is not None and pkg else None
     if ignored and any(path is not None and path.is_relative_to(working)
@@ -3310,8 +3345,10 @@ def _has_nested_ros_description(working):
 
 def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version, *,
                                 colcon_ignore=False, description_only=False,
-                                mesh_dir=None, generated_paths=None):
-    validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore)
+                                mesh_dir=None, generated_paths=None,
+                                remove_colcon_ignore=False):
+    validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore,
+                                remove_colcon_ignore=remove_colcon_ignore)
     _write_files(dest_dir, files)
     from .cad_source import MANIFEST_FILE
 

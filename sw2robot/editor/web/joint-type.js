@@ -101,7 +101,11 @@ const resetAllJoints = document.getElementById('reset-all-joints');
 viewer.addEventListener('urdf-processed', () => {
   resetAllJoints.hidden = packageState.currentInfo?.mode !== 'cad';
 });
-resetAllJoints.addEventListener('click', () => resetJointOverrides(resetAllJoints));
+resetAllJoints.addEventListener('click', () => {
+  if (confirm(t('reset.confirm', { scope: t('reset.joints') }))) {
+    resetJointOverrides(resetAllJoints);
+  }
+});
 
 async function persistTypeChanges(changes, { reload = false } = {}) {
   try {

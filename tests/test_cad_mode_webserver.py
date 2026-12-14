@@ -1057,12 +1057,12 @@ def test_reset_joint_overrides_preserves_configured_edges(server):
     })
     assert status == 200, result
     current = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert {"parent": row["parent"], "child": row["child"]} in current["joints"]
+    restored = next(item for item in current["joints"] if item["child"] == TIP_LINK)
+    assert restored["parent"] == row["parent"]
+    assert "safety_controller" not in restored
     assert _joint(_served_urdf(base), REV_JOINT).get("type") == "revolute"
     assert _post(base, "/api/reset_overrides", {"section": "joints"})[0] == 200
-    assert all("type" not in row for row in yaml.safe_load(
-        path.read_text(encoding="utf-8")
-    )["joints"])
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "revolute"
 
 
 def test_reset_joint_restores_cad_mimic(tmp_path):

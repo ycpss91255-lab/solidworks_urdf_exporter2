@@ -12,6 +12,7 @@ const browser = await puppeteer.launch({
 });
 try {
   const page = await browser.newPage();
+  page.on('dialog', dialog => dialog.accept());
   const settled = () => page.waitForFunction(() => {
     const viewer = document.querySelector('urdf-manipulator');
     return !!viewer?.robot && getComputedStyle(document.querySelector('#loadbar')).display === 'none';

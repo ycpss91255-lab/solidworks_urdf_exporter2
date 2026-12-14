@@ -74,7 +74,7 @@ def test_variant_keeps_the_foot_joints(first_build, tmp_path, capsys):
 def test_expanded_foot_with_cad_type_uses_its_movable_mate(first_build, tmp_path):
     _, config = first_build
     rows = [
-        {key: value for key, value in row.items() if key != "type"}
+        {**row, "type": "from_cad"}
         if row["child"] in FEET else row
         for row in config["joints"]
     ]

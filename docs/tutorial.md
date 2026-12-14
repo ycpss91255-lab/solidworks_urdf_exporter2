@@ -305,11 +305,15 @@ actions return the full inventory.
 The joint, inertial, collision, CAD frame link, and root pose controls also
 offer resets. Scripts can POST `{"section": "collision"}` to
 `/api/reset_overrides` to remove all shared collision entries. Other supported
-sections are `inertial`, `frame_links`, `root_pose`, and `joints`.
+sections are `inertial`, `frame_links`, `root_pose`, `joints`, and
+`ros_destination`. Resetting inertial values also clears mass and density
+overrides. Resetting the ROS 2 destination clears the saved location and
+leaves previously written packages on disk.
 For `joints`, optionally include a displayed URDF `child` link name to limit
 the reset to one joint. The reset preserves configured parent-child edges.
-A configured edge with no type uses the CAD-inferred type for that pair.
-An unchanged SW2URDF edge inherits the type from its SW2URDF configuration.
+Rows without a type are fixed. Joint reset restores generated CAD defaults,
+including inferred axes and mimic couplings. If the generated tree uses a
+different edge, the reset row uses `type: from_cad` to infer that pair's type.
 The response reports `changed`. The active configuration's separate override
 layer can be reset directly from Joint configuration.
 

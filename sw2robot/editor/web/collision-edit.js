@@ -480,7 +480,7 @@ function renderPanel() {
   if (replaced) { html += ` <span class="cl-note">${t('coll.replaced')}</span>`; }
   if (packageState.currentInfo?.mode === 'cad') {
     html += ' ' + btn('cl-reset', t('common.resetDefault'))
-      + ' ' + btn('cl-reset-all', t('common.resetAllOverrides'));
+      + ' ' + btn('cl-reset-all', t('reset.collision'));
   }
   html += '</div>';
   if (!replaced && d.mode === 'coacd') {
@@ -643,6 +643,7 @@ function wirePanel(el) {
     save('Reset link collision');
   });
   on('cl-reset-all', 'click', () => {
+    if (!confirm(t('reset.confirm', { scope: t('reset.collision') }))) return;
     pendingSaves += 1;
     saveChain = saveChain.then(async () => {
       try {

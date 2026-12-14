@@ -7,6 +7,7 @@ import {
   exprospkgdir, expurdf, expvariant,
 } from './dom.js';
 import { collisionState, packageState } from './state.js';
+import { resetOverrides } from './reset-overrides.js';
 // ---- export names: thread the chosen package + URDF + robot names into the
 // ZIP links.  The ROS1/ROS2/glb downloads are plain <a download> links; on click
 // we rewrite their ?name=&urdf=&robotname= from these fields so the exported
@@ -41,9 +42,28 @@ export function refreshExportName({ resetLayout }) {
   refreshExportVariants();
   if (resetLayout) {
     if (exprospkgdir) { exprospkgdir.value = packageState.currentInfo?.ros_pkg_dir || ''; }
-    if (expcolconignore) { expcolconignore.checked = false; }
+    if (expcolconignore) {
+      expcolconignore.checked = !!packageState.currentInfo?.colcon_ignore_owned;
+    }
   }
 }
+const resetDestination = document.getElementById('reset-ros-destination');
+resetDestination?.addEventListener('click', async () => {
+  const info = packageState.currentInfo;
+  if (!info) return;
+  resetDestination.disabled = true;
+  try {
+    await resetOverrides('ros_destination');
+    if (info === packageState.currentInfo) {
+      info.ros_pkg_dir = '';
+      exprospkgdir.value = '';
+    }
+  } catch (error) {
+    log(error.message, 'err');
+  } finally {
+    resetDestination.disabled = false;
+  }
+});
 
 // the build variants the export box offers: the joint config's, re-read when
 // a package loads and whenever the list is opened (the sub-assembly panel may

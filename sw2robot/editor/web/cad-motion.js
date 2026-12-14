@@ -140,6 +140,8 @@ export async function openCadMotion() {
         button.type = 'button';
         button.dataset.action = action;
         button.addEventListener('click', async () => {
+          if (action.startsWith('reset_')
+              && !confirm(t('reset.confirm', { scope: t(label) }))) return;
           fieldset.disabled = true;
           error.textContent = '';
           try {
@@ -159,7 +161,8 @@ export async function openCadMotion() {
       if (kind === 'lock_rotation' && rows[kind].length) {
         addSectionAction('lock_all_concentric', 'cadMotion.lockAll');
       }
-      addSectionAction('reset_' + kind, 'cadMotion.resetAll');
+      addSectionAction('reset_' + kind,
+        kind === 'solving' ? 'reset.solving' : 'reset.lockRotation');
       for (const row of rows[kind]) {
         controlsByKey.set(row.key, addControl(section, fieldset, kind, row, info, error));
       }

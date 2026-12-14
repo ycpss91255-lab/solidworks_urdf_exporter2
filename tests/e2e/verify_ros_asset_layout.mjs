@@ -73,7 +73,7 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() =>
       document.querySelector('#exprospkgdir').value.replaceAll('\\', '/') === '../ROS packages'
-      && !document.querySelector('#expcolconignore').checked);
+      && document.querySelector('#expcolconignore').checked);
     assert.equal((await (await fetch(base + '/api/info')).json()).colcon_ignore, true);
     if (screenshot) {
       const reloadedPanel = await page.$('#exportbox');
@@ -89,13 +89,20 @@ try {
     };
     await page.type('#exppkg', 'typed_pkg');
     await page.click('#expdescriptiononly');
+    await page.click('#expcolconignore');
     const descriptionOnly = await exportAgain();
     assert.equal(descriptionOnly.get('description_only'), '1');
     assert.equal(descriptionOnly.get('ros_pkg_dir').replaceAll('\\', '/'), '../ROS packages');
-    assert.equal(descriptionOnly.has('colcon_ignore'), false);
+    assert.equal(descriptionOnly.get('colcon_ignore'), '0');
+    assert.equal((await (await fetch(base + '/api/info')).json()).colcon_ignore, false);
     await page.click('#expdescriptiononly');
-    await page.$eval('#exprospkgdir', input => { input.value = ''; });
-    assert.equal((await exportAgain()).get('ros_pkg_dir'), '');
+    const [reset] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/reset_overrides')),
+      page.click('#reset-ros-destination'),
+    ]);
+    assert.ok(reset.ok());
+    await page.waitForFunction(() => document.querySelector('#exprospkgdir').value === '');
+    assert.equal((await (await fetch(base + '/api/info')).json()).ros_pkg_dir, '');
     const zipOnly = await exportAgain();
     assert.equal(zipOnly.has('ros_pkg_dir'), false);
     assert.equal(zipOnly.has('colcon_ignore'), false);

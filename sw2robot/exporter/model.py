@@ -1409,7 +1409,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
             # with an axis
             movable = (j.get("type") in _MOVABLE_TYPES
                        and j.get("axis_dir") is None)
-            prefer_axis = j.get("type") is None and j.get("axis_dir") is None
+            prefer_axis = j.get("type") == "from_cad" and j.get("axis_dir") is None
             p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
             c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
             if p_exp:
@@ -1427,7 +1427,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
         out.append({"name": j.get("name"),
                     "row": (row_index or {}).get(id(j)),
                     "parent": np_, "child": nc,
-                    "type": j.get("type"),
+                    "type": j.get("type") or "fixed",
                     "lower": j.get("lower"), "upper": j.get("upper"),
                     "axis_point": j.get("axis_point"),
                     "axis_dir": j.get("axis_dir"),
@@ -4923,7 +4923,8 @@ def _config_parent_map(comps, adjacency, base, directed):
             inferred, inferred_axis, note = classify_edge_auto(rec) if rec else (None, None, None)
         except Exception:
             inferred, inferred_axis, note = None, None, None
-        jtype = d.get("type") or inferred or "fixed"
+        from_cad = d.get("type") == "from_cad"
+        jtype = (inferred or "fixed") if from_cad else (d.get("type") or "fixed")
         lj = rec.get("limit_joint")
         ax = None
         if d.get("axis_dir"):
@@ -4933,7 +4934,7 @@ def _config_parent_map(comps, adjacency, base, directed):
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
-            if ax is None and d.get("type") is None:
+            if ax is None and from_cad:
                 ax = inferred_axis
         if jtype == "planar":
             if ax is None:
@@ -6836,7 +6837,9 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
         if s is None:
             extra.append(u)
             continue
-        if u["parent"] == s["parent"] and u.get("type") in (None, s.get("type")):
+        if u["parent"] == s["parent"] and u.get("type", "fixed") in (
+            "from_cad", s.get("type")
+        ):
             if u.get("axis_dir") is not None:
                 s.pop("reference_axis", None)
             for k, v in u.items():

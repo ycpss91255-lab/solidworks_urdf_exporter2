@@ -253,6 +253,7 @@ function _renderMassList(data) {
   const apply = applyLinkEdit;
   const post = postArgs;
   card.querySelector('.inertial-clear-all')?.addEventListener('click', async event => {
+    if (!confirm(t('reset.confirm', { scope: t('mass.inertialResetAll') }))) return;
     const button = event.currentTarget;
     button.disabled = true;
     try {
