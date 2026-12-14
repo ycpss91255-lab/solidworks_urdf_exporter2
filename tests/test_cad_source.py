@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from test_expand import _get_json, _server, make_graph
 
 from sw2robot.exporter.cad_source import (
@@ -15,9 +16,13 @@ from sw2robot.exporter.cad_source import (
     save_manifest,
 )
 from sw2robot.exporter.check import main
-from sw2robot.exporter.package_revision import REVISION_FILE
+from sw2robot.exporter.package_revision import (
+    REVISION_FILE,
+    package_revision_diagnostic,
+    revision_metadata,
+)
 from sw2robot.exporter.ros_export import write_ros_description_package
-from sw2robot.exporter.state import GraphState
+from sw2robot.exporter.state import GraphState, SubGraph
 
 
 def test_cad_source_detects_one_changed_part(tmp_path, capsys):
@@ -57,10 +62,11 @@ def test_cad_source_detects_one_changed_part(tmp_path, capsys):
     destination = tmp_path / "output"
     kwargs = {"ros_version": 2, "package_revision": True, "pkg_name": name}
     package = Path(write_ros_description_package(work, "t", destination, **kwargs))
-    exported = package / "urdf" / MANIFEST_FILE
+    assert not list(package.rglob("sw2robot_*.json"))
+    exported = work / MANIFEST_FILE
     assert (exported.parent / REVISION_FILE).is_file()
     baseline = exported.read_bytes()
-    assert baseline == manifest_bytes(public_manifest(manifest))
+    assert baseline == manifest_bytes(manifest)
     assert b"\r" not in baseline
     assert str(tmp_path).encode() not in baseline
     assert check_manifest(json.loads(baseline), work, source_root=source)["changes"] == changed
@@ -82,7 +88,8 @@ def test_cad_source_detects_one_changed_part(tmp_path, capsys):
     ]
 
 
-def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch, legacy):
     parent_cad = tmp_path / "parent"
     parent_cad.mkdir()
     assembly = parent_cad / "parent.SLDASM"
@@ -94,11 +101,16 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch):
     part = child_cad / "horn.SLDPRT"
     part.write_bytes(b"horn")
 
+    official = Path(__file__).parents[1] / "examples" / "fingertip"
+    child_graph = GraphState.load(official / "graph.json")
     graph = make_graph()
     component = graph.components[1]
-    graph.subassemblies[str(child)] = graph.subassemblies.pop(component.part_path)
+    graph.subassemblies.pop(component.part_path)
+    graph.subassemblies[str(child)] = SubGraph.model_validate(child_graph.model_dump())
     component.part_path = str(child)
-    server = _server(tmp_path, graph, "packages: {servo-1: servo_description}\n")
+    config = ("packages: {servo-1: servo_description}\n" if legacy else
+              "packages: {servo-1: {package: servo_description, work_dir: ../child-work}}\n")
+    server = _server(tmp_path, graph, config)
     save_manifest(server.pkg, make_manifest(
         server.pkg, assembly, "Default", [(child, "Closed")], "34.0", "0.1"
     ))
@@ -110,8 +122,12 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch):
     marker.touch()
     urdf = share / "servo_description/urdf"
     urdf.mkdir(parents=True)
-    child_manifest = make_manifest(urdf, child, "Closed", [(part, "Short")], "34.0", "0.1")
-    (urdf / MANIFEST_FILE).write_bytes(manifest_bytes(public_manifest(child_manifest)))
+    work = server.pkg.parent / "child-work"
+    work.mkdir()
+    (work / "graph.json").write_text(child_graph.model_dump_json(), encoding="utf-8")
+    metadata_dir = urdf if legacy else work
+    child_manifest = make_manifest(metadata_dir, child, "Closed", [(part, "Short")], "34.0", "0.1")
+    save_manifest(metadata_dir, public_manifest(child_manifest) if legacy else child_manifest)
     part.write_bytes(b"Horn")
     with server as (base, _):
         code, report = _get_json(base, "/api/cad_source")
@@ -123,6 +139,39 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch):
         "status": "changed",
         "changes": [{"path": "horn.SLDPRT", "status": "changed", "configurations": ["Short"]}],
     }}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_revision_follows_official_child_working_graph(tmp_path, monkeypatch, legacy):
+    official = Path(__file__).parents[1] / "examples" / "fingertip"
+    child = GraphState.load(official / "graph.json")
+    parent = make_graph()
+    path = parent.components[1].part_path
+    parent.subassemblies[path] = SubGraph.model_validate(child.model_dump())
+    work = tmp_path / "child"
+    work.mkdir()
+    install = tmp_path / "install"
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(install))
+    marker = install / "share/ament_index/resource_index/packages/fingertip"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    urdf = install / "share/fingertip/urdf"
+    urdf.mkdir(parents=True)
+    (urdf / "fingertip.urdf.xacro").write_text(
+        '<robot xmlns:xacro="http://ros.org/wiki/xacro">'
+        '<xacro:macro name="fingertip" params="mount_joint:=0"/></robot>', encoding="utf-8")
+    metadata_dir = urdf if legacy else work
+    kwargs = {} if legacy else {"work_dir": work}
+    graph_file = work / "graph.json"
+    graph_file.write_text(child.model_dump_json(), encoding="utf-8")
+    revision = metadata_dir / REVISION_FILE
+    revision.write_bytes(revision_metadata(work))
+    assert package_revision_diagnostic(parent, path, "servo-1", "fingertip", **kwargs) is None
+    child.sw2urdf_config_xml = "<changed/>"
+    graph_file.write_text(child.model_dump_json(), encoding="utf-8")
+    revision.write_bytes(revision_metadata(work))
+    assert "does not match" in package_revision_diagnostic(
+        parent, path, "servo-1", "fingertip", **kwargs)
 
 def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
     from contextlib import nullcontext
