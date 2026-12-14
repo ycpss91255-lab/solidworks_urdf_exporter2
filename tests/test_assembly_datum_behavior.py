@@ -84,12 +84,19 @@ def test_assembly_limit_angle_preserves_hinge_travel(monkeypatch, normal, bounds
     assert (joint.lower, joint.upper) == pytest.approx(expected)
 
 
-def test_assembly_edge_to_plane_limit_angle_leaves_hinge_unlimited(monkeypatch):
+@pytest.mark.parametrize(("part_type", "assembly_type"), [
+    pytest.param(LINE, PLANE, id="part-edge-asm-plane"),
+    pytest.param(PLANE, LINE, id="part-face-asm-axis"),
+])
+def test_assembly_line_plane_limit_angle_leaves_hinge_unlimited(
+    monkeypatch, part_type, assembly_type,
+):
     a, b, comps = _two_parts()
     hinge = [_mate(1, a, b, CYL, CYL, Z), _coincident_plane(a, b, Z)]
     datum = _orient(6, b)
-    datum.MateEntity(0).ReferenceType = LINE
-    # The assembly plane normal is 60 degrees from the edge.
+    datum.MateEntity(0).ReferenceType = part_type
+    datum.MateEntity(1).ReferenceType = assembly_type
+    # The line and plane normal are 60 degrees apart.
     datum.MateEntity(1).EntityParams[3:6] = [0.5, np.sqrt(3) / 2, 0.0]
     datum.GetDefinition = lambda: SimpleNamespace(
         MinimumAngle=np.radians(10), MaximumAngle=np.radians(80), Angle=np.radians(30),
