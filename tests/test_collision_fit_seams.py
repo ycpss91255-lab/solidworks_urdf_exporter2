@@ -78,3 +78,14 @@ def test_multi_box_fits_one_box_per_tube(seamed):
     )
     np.testing.assert_array_equal(mesh.vertices, original_vertices)
     np.testing.assert_array_equal(mesh.faces, original_faces)
+
+
+def test_multi_box_preserves_coincident_welded_solids():
+    box = trimesh.creation.box(extents=(0.1, 0.1, 0.1))
+    shifted = box.copy().apply_translation((0.3, 0, 0))
+    mesh = trimesh.util.concatenate([box, shifted, shifted])
+
+    boxes = fit_multi_box(mesh)
+
+    assert len(boxes) == 3
+    assert union_signed_distance(boxes, [[0.15, 0, 0]])[0] == pytest.approx(0.1)
