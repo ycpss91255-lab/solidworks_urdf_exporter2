@@ -1,17 +1,18 @@
 """A free WIDTH mate bounds a prismatic joint's travel (issue #59).
 
-A cart slides in a slotted rail.  The real end stops are a free width mate:
-the rail's slot faces (outer, ``a0 < a1``) and the cart's tab faces (inner,
-``b0 < b1``) along the slide axis.  From the assembled pose the cart can move
+A free width mate pairs a frame's outer faces (``a0 < a1``) with a
+slider's inner faces (``b0 < b1``) along the motion axis. The slider can move
 ``[a0 - b0, a1 - b1]``.  A limit distance mate on the same pair is only a
-position helper (min 0, max 100 m), so its range must be intersected with the
-width range, not used on its own.
+position helper with a wider range. The two ranges must be intersected.
 
 Driven through :func:`extract_limit_joints` with fake mate features shaped
 like the SolidWorks API objects (``IFeature`` / ``IMate2`` / ``IMateEntity2``
 / feature data).  ``as_iface`` is patched to identity.  Lengths in metres,
 as the API returns them.
 """
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -105,32 +106,34 @@ def _identity_as_iface(monkeypatch):
 
 COMPS = [ComponentState(name=n, link_name=n,
                         world=[float(x) for x in np.eye(4).flatten()])
-         for n in ("rail-1", "cart-1")]
+         for n in ("frame-1", "slider-1")]
 X = np.array([1.0, 0.0, 0.0])
 
-# the issue's numbers, in metres, along +x
-A0, A1 = -0.550, 1.705008      # slot faces on the rail
-B0, B1 = -0.550, -0.512        # tab faces on the cart
+# Synthetic face positions in metres along +x
+A0, A1 = -0.6, 1.5      # slot faces on the frame
+B0, B1 = -0.6, -0.5        # tab faces on the slider
 
 
-def _width_feature(constraint=SW_MATE_WIDTH_FREE, normal=(1.0, 0.0, 0.0)):
-    """Width selections (rail slot faces) first, then tab selections (cart)."""
+def _width_feature(constraint=SW_MATE_WIDTH_FREE, normal=(1.0, 0.0, 0.0),
+                   names=None):
+    """Width selections (frame slot faces) first, then tab selections (slider)."""
     n = np.asarray(normal, float)
-    ents = [_Entity("rail-1", (A0, 0.2, 0.1), -n),
-            _Entity("rail-1", (A1, 0.2, 0.1), n),
-            _Entity("cart-1", (B0, 0.3, 0.1), -n),
-            _Entity("cart-1", (B1, 0.3, 0.1), n)]
+    outer, inner = names if names is not None else [c.name for c in COMPS]
+    ents = [_Entity(outer, (A0, 0.2, 0.1), -n),
+            _Entity(outer, (A1, 0.2, 0.1), n),
+            _Entity(inner, (B0, 0.3, 0.1), -n),
+            _Entity(inner, (B1, 0.3, 0.1), n)]
     return _Feature("MateWidth", _Mate(SW_MATE_WIDTH, ents),
                     _WidthData(constraint))
 
 
-def _distance_feature(cart_first=True):
-    """The 0..100 m position helper: cart face 512 mm from a rail face."""
-    cart = _Entity("cart-1", (B1, 0.3, 0.1), (1.0, 0.0, 0.0))
-    rail = _Entity("rail-1", (B1 - 0.512, 0.2, 0.1), (1.0, 0.0, 0.0))
-    ents = [cart, rail] if cart_first else [rail, cart]
+def _distance_feature(slider_first=True):
+    """The 0..100 m position helper: slider face 0.5 m from a frame face."""
+    slider = _Entity("slider-1", (B1, 0.3, 0.1), (1.0, 0.0, 0.0))
+    frame = _Entity("frame-1", (B1 - 0.5, 0.2, 0.1), (1.0, 0.0, 0.0))
+    ents = [slider, frame] if slider_first else [frame, slider]
     return _Feature("MateDistanceDim", _Mate(SW_MATE_DISTANCE, ents),
-                    _DistanceData(0.0, 100.0, 0.512))
+                    _DistanceData(0.0, 100.0, 0.5))
 
 
 def _travel_of(spec, moving, direction):
@@ -146,7 +149,21 @@ def _travel_of(spec, moving, direction):
 
 
 def _pair_specs(specs):
-    return [s for s in specs if {s["a"], s["b"]} == {"rail-1", "cart-1"}]
+    return [s for s in specs if {s["a"], s["b"]} == {"frame-1", "slider-1"}]
+
+
+def test_round_width_travel_with_example_components():
+    """Inject synthetic mate selections into the official fingertip graph."""
+    path = Path(__file__).resolve().parents[1] / "examples/fingertip/graph.json"
+    graph = json.loads(path.read_text(encoding="utf-8"))
+    components = [ComponentState.model_validate(c) for c in graph["components"]]
+    outer, inner = [c.name for c in components[:2]]
+    specs = model.extract_limit_joints(
+        _Doc([_width_feature(names=(outer, inner))]), components)
+    assert len(specs) == 1
+    assert specs[0]["type"] == "prismatic"
+    assert _travel_of(specs[0], inner, X) == pytest.approx(
+        (0.0, 2.0), rel=0, abs=1e-9)
 
 
 def test_free_width_mate_gives_prismatic_travel():
@@ -156,49 +173,47 @@ def test_free_width_mate_gives_prismatic_travel():
     spec = specs[0]
     assert spec["type"] == "prismatic"
     assert abs(abs(float(np.asarray(spec["axis_dir"]) @ X)) - 1.0) < 1e-9
-    lo, hi = _travel_of(spec, "cart-1", X)
+    lo, hi = _travel_of(spec, "slider-1", X)
     assert lo == pytest.approx(A0 - B0, abs=1e-9)       # 0
-    assert hi == pytest.approx(A1 - B1, abs=1e-9)       # 2.217008
+    assert hi == pytest.approx(A1 - B1, abs=1e-9)       # 2.0
 
 
 def test_width_mate_reads_the_same_when_its_normal_is_reversed():
     specs = _pair_specs(model.extract_limit_joints(
         _Doc([_width_feature(normal=(-1.0, 0.0, 0.0))]), COMPS))
     assert len(specs) == 1
-    lo, hi = _travel_of(specs[0], "cart-1", X)
+    lo, hi = _travel_of(specs[0], "slider-1", X)
     assert lo == pytest.approx(0.0, abs=1e-9)
-    assert hi == pytest.approx(2.217008, abs=1e-9)
+    assert hi == pytest.approx(2.0, abs=1e-9)
 
 
-@pytest.mark.parametrize("cart_first", [True, False])
-def test_limit_distance_and_width_on_one_pair_intersect(cart_first):
-    """The issue's cart: a 0..100 m limit distance helper plus the free width
-    stop.  Extract must give one joint with [0, 2.217008] m, not
-    [-100.512, 99.488] m."""
+@pytest.mark.parametrize("slider_first", [True, False])
+def test_limit_distance_and_width_on_one_pair_intersect(slider_first):
+    """The two mates yield one joint bounded by their common range."""
     specs = _pair_specs(model.extract_limit_joints(
-        _Doc([_distance_feature(cart_first), _width_feature()]), COMPS))
+        _Doc([_distance_feature(slider_first), _width_feature()]), COMPS))
     assert len(specs) == 1
-    lo, hi = _travel_of(specs[0], "cart-1", X)
+    lo, hi = _travel_of(specs[0], "slider-1", X)
     assert lo == pytest.approx(0.0, abs=1e-9)
-    assert hi == pytest.approx(2.217008, abs=1e-9)
+    assert hi == pytest.approx(2.0, abs=1e-9)
 
 
 def test_width_listed_before_the_limit_distance_still_intersects():
     specs = _pair_specs(model.extract_limit_joints(
         _Doc([_width_feature(), _distance_feature()]), COMPS))
     assert len(specs) == 1
-    lo, hi = _travel_of(specs[0], "cart-1", X)
+    lo, hi = _travel_of(specs[0], "slider-1", X)
     assert lo == pytest.approx(0.0, abs=1e-9)
-    assert hi == pytest.approx(2.217008, abs=1e-9)
+    assert hi == pytest.approx(2.0, abs=1e-9)
 
 
 def test_plain_limit_distance_keeps_its_zero_minimum_reading():
     specs = _pair_specs(model.extract_limit_joints(
         _Doc([_distance_feature()]), COMPS))
     assert len(specs) == 1
-    lo, hi = _travel_of(specs[0], "cart-1", X)
-    assert lo == pytest.approx(-100.512, abs=1e-9)
-    assert hi == pytest.approx(99.488, abs=1e-9)
+    lo, hi = _travel_of(specs[0], "slider-1", X)
+    assert lo == pytest.approx(-100.5, abs=1e-9)
+    assert hi == pytest.approx(99.5, abs=1e-9)
 
 
 def test_centered_width_mate_is_not_a_joint():

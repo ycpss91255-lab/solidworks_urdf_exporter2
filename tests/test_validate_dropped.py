@@ -276,9 +276,10 @@ def test_a_part_the_build_moves_is_not_trusted(tmp_path, cad_y):
     from sw2robot.exporter.validate import warn_dropped_geometry
 
     (tmp_path / "meshes").mkdir()
-    at = {"finger_off": (0.1, 0.023, 0), "finger_on": (0, 0, 0),
+    # The 30 mm offset must clear the mate correction's 20 mm threshold.
+    at = {"slider_off": (0.1, 0.03, 0), "slider_on": (0, 0, 0),
           "partner_a": (0, 0, 0.1), "partner_b": (0.1, 0, 0.1),
-          "lost_part": (0, 0.023, 0)}
+          "lost_part": (0, 0.03, 0)}
     shift = np.array([0.0, cad_y, 0.0])
     components = []
     for i, (name, xyz) in enumerate(at.items()):
@@ -290,22 +291,22 @@ def test_a_part_the_build_moves_is_not_trusted(tmp_path, cad_y):
             "part_path": name.split("_")[0] + ".SLDPRT", "configuration": name})
         trimesh.creation.box(extents=(0.008 + 0.001 * i, 0.008, 0.008)).export(
             tmp_path / "meshes" / f"{name}.glb")
-    concentric = [{"a": finger, "b": partner, "types": ["CONCENTRIC"],
+    concentric = [{"a": slider, "b": partner, "types": ["CONCENTRIC"],
                    "axis_point": list(shift), "axis_dir": [1, 0, 0],
                    "force_fixed": True,
-                   "mates": [{"type": "CONCENTRIC", "owners": [finger],
+                   "mates": [{"type": "CONCENTRIC", "owners": [slider],
                               "points": [list(shift)], "dirs": [[1, 0, 0]]}]}
-                  for finger, partner in (("finger_on", "partner_a"),
-                                          ("finger_off", "partner_b"))]
+                  for slider, partner in (("slider_on", "partner_a"),
+                                          ("slider_off", "partner_b"))]
     coincident = [{"a": "partner_a", "b": other, "types": ["COINCIDENT"],
                    "force_fixed": True} for other in ("partner_b", "lost_part")]
     graph = {"robot_name": "snap", "source_assembly": "snap.SLDASM",
              "components": components, "edges": concentric + coincident,
-             "ground": ["finger_off"],
+             "ground": ["slider_off"],
              "deep_worlds": {c["name"]: c["world"] for c in components}}
     (tmp_path / "graph.json").write_text(json.dumps(graph))
     yml = tmp_path / "snap.joints.yaml"
-    yml.write_text("base: finger_off\n")
+    yml.write_text("base: slider_off\n")
     build(str(tmp_path), config_path=str(yml), check_geometry=False)
 
     def check(lost):
@@ -317,11 +318,11 @@ def test_a_part_the_build_moves_is_not_trusted(tmp_path, cad_y):
         tree.write(checked)
         return warn_dropped_geometry(str(tmp_path), str(checked), graph)
 
-    assert check({"lost_part"}) == ["finger_off", "lost_part"]
+    assert check({"lost_part"}) == ["slider_off", "lost_part"]
     assert check({"partner_a", "lost_part"}) == [
-        "finger_off", "partner_a", "lost_part"]
+        "slider_off", "partner_a", "lost_part"]
     assert check({"partner_a", "partner_b", "lost_part"}) == [
-        "finger_off", "partner_a", "partner_b", "lost_part"]
+        "slider_off", "partner_a", "partner_b", "lost_part"]
 
 def test_links_renamed_from_zero_over_parts_numbered_from_one(tmp_path):
     """A row of identical modules on one mesh file, with links renamed from 0
@@ -388,21 +389,21 @@ def test_load_glb_verts_reads_3dxml_in_metres():
     assert 0.1 < extents.max() < 0.2
 
 
-_CART_URDF = """<robot name="cart">
+_MODULE_URDF = """<robot name="module">
   <link name="base_link"><visual>
     <geometry><mesh filename="../meshes/base.glb"/></geometry></visual></link>
-  <link name="cart_1"><visual>
-    <geometry><mesh filename="../meshes/cart_composed.glb"/></geometry></visual>
+  <link name="module_1"><visual>
+    <geometry><mesh filename="../meshes/module_composed.glb"/></geometry></visual>
   </link>
-  <joint name="cart" type="fixed"><parent link="base_link"/>
-    <child link="cart_1"/><origin xyz="0 0 0.1"/></joint>
+  <joint name="module" type="fixed"><parent link="base_link"/>
+    <child link="module_1"/><origin xyz="0 0 0.1"/></joint>
 </robot>
 """
 
 
 @pytest.mark.parametrize("hidden, unreported", [
-    (["cart-1/slot-1"], ["slot-1"]),
-    (["cart-1/stop-1"], ["pad-1"]),
+    (["module-1/plate-1"], ["plate-1"]),
+    (["module-1/bracket-1"], ["insert-1"]),
 ])
 def test_hidden_components_are_not_reported_missing(tmp_path, hidden,
                                                     unreported):
@@ -420,10 +421,10 @@ def test_hidden_components_are_not_reported_missing(tmp_path, hidden,
 
     (tmp_path / "meshes").mkdir()
     (tmp_path / "urdf").mkdir()
-    at = {"frame-1": (0.0, 0.0, 0.0), "slot-1": (0.2, 0.0, 0.0),
-          "bolt-1": (-0.2, 0.0, 0.0), "stop-1/pad-1": (0.0, 0.2, 0.0)}
-    sizes = {"frame-1": (0.10, 0.04, 0.02), "slot-1": (0.03, 0.03, 0.03),
-             "bolt-1": (0.01, 0.01, 0.04), "stop-1/pad-1": (0.02, 0.05, 0.01)}
+    at = {"frame-1": (0.0, 0.0, 0.0), "plate-1": (0.2, 0.0, 0.0),
+          "block-1": (-0.2, 0.0, 0.0), "bracket-1/insert-1": (0.0, 0.2, 0.0)}
+    sizes = {"frame-1": (0.10, 0.04, 0.02), "plate-1": (0.03, 0.03, 0.03),
+             "block-1": (0.01, 0.01, 0.04), "bracket-1/insert-1": (0.02, 0.05, 0.01)}
 
     def box(name):
         b = trimesh.creation.box(extents=sizes[name])
@@ -438,11 +439,11 @@ def test_hidden_components_are_not_reported_missing(tmp_path, hidden,
         b.export(tmp_path / file_of(name))
     base = trimesh.creation.box(extents=(0.3, 0.3, 0.01))
     base.export(tmp_path / "meshes" / "base.glb")
-    # the composed mesh holds the frame only: the slot or the stop
-    # sub-assembly is hidden in the CAD; the bolt is really lost
-    box("frame-1").export(tmp_path / "meshes" / "cart_composed.glb")
-    urdf = tmp_path / "urdf" / "cart.urdf"
-    urdf.write_text(_CART_URDF)
+    # the composed mesh holds the frame only: the plate or the bracket
+    # sub-assembly is hidden in the CAD; the block is really lost
+    box("frame-1").export(tmp_path / "meshes" / "module_composed.glb")
+    urdf = tmp_path / "urdf" / "module.urdf"
+    urdf.write_text(_MODULE_URDF)
 
     def world(xyz):
         w = np.eye(4)
@@ -450,35 +451,35 @@ def test_hidden_components_are_not_reported_missing(tmp_path, hidden,
         return list(w.flatten())
 
     graph = {
-        "robot_name": "cart", "source_assembly": "cart.SLDASM",
+        "robot_name": "module", "source_assembly": "module.SLDASM",
         "components": [
             {"name": "base", "link_name": "base_link", "part_path": "base.SLDPRT",
              "world": world((0, 0, -0.1)), "mesh_file": "meshes/base.glb"},
-            {"name": "cart-1", "link_name": "cart_1", "is_subassembly": True,
-             "part_path": "cart.SLDASM", "world": world((0, 0, 0)),
-             "mesh_file": "meshes/cart_composed.glb"}],
-        "edges": [{"a": "base", "b": "cart-1", "types": ["COINCIDENT"],
+            {"name": "module-1", "link_name": "module_1", "is_subassembly": True,
+             "part_path": "module.SLDASM", "world": world((0, 0, 0)),
+             "mesh_file": "meshes/module_composed.glb"}],
+        "edges": [{"a": "base", "b": "module-1", "types": ["COINCIDENT"],
                    "force_fixed": True}],
         "ground": ["base"],
-        "subassemblies": {"cart.SLDASM": {"components": [
+        "subassemblies": {"module.SLDASM": {"components": [
             {"name": n.split("/")[0], "link_name": n.split("/")[0],
              "part_path": n.split("/")[0] + ".SLDPRT",
              "world": world(at[n]), "mesh_file": file_of(n)}
-            for n in ("frame-1", "slot-1", "bolt-1")]}},
-        "deep_worlds": {"base": world((0, 0, -0.1)), "cart-1": world((0, 0, 0)),
-                        "cart-1/stop-1": world((0, 0.2, 0)),
-                        **{f"cart-1/{n}": world(xyz) for n, xyz in at.items()}},
+            for n in ("frame-1", "plate-1", "block-1")]}},
+        "deep_worlds": {"base": world((0, 0, -0.1)), "module-1": world((0, 0, 0)),
+                        "module-1/bracket-1": world((0, 0.2, 0)),
+                        **{f"module-1/{n}": world(xyz) for n, xyz in at.items()}},
         "hidden": hidden,
     }
     model = build_model(GraphState.model_validate(graph))
     exempt = dropped_geometry_exempt(model, graph)
-    # the stop's pad is a part of a nested sub-assembly: the check finds its
+    # the bracket's insert is a part of a nested sub-assembly: the check finds its
     # mesh file by its part name (it is added after the build, which reads
-    # the cart's own parts only)
-    graph["subassemblies"]["cart.SLDASM"]["components"].append(
-        {"name": "pad-1", "mesh_file": file_of("stop-1/pad-1")})
+    # the module's own parts only)
+    graph["subassemblies"]["module.SLDASM"]["components"].append(
+        {"name": "insert-1", "mesh_file": file_of("bracket-1/insert-1")})
     missing = warn_dropped_geometry(str(tmp_path), str(urdf), graph,
                                     skip_components=exempt)
-    assert "bolt-1" in missing
+    assert "block-1" in missing
     for name in unreported:
         assert name not in missing
