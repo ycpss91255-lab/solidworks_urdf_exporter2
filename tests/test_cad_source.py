@@ -189,6 +189,41 @@ def test_revision_follows_official_child_working_graph(tmp_path, monkeypatch, le
     assert "does not match" in package_revision_diagnostic(
         parent, path, "servo-1", "fingertip", **kwargs)
 
+@pytest.mark.parametrize("mapped", [False, True], ids=["sibling", "work-dir"])
+def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, mapped):
+    monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
+    example = Path(__file__).parents[1] / "examples" / "jefy"
+    graph = GraphState.load(example / "graph.json")
+    instance = next(c for c in graph.components if c.name == "leg_right_krs-1")
+    workspace = tmp_path / "workspace" / "src"
+    child_work = tmp_path / "leg-working"
+    parent_work = tmp_path / "parent-working"
+    child_work.mkdir()
+    parent_work.mkdir()
+    graph.save(parent_work / "graph.json")
+    urdf = '<robot name="example"><link name="base_link"/></robot>'
+    child = Path(write_ros_description_package(
+        child_work, "leg_right_krs", workspace, ros_version=2, urdf_text=urdf))
+    parent = Path(write_ros_description_package(
+        parent_work, "jefy", workspace, ros_version=2, urdf_text=urdf))
+    source = tmp_path / "cad"
+    source.mkdir()
+    assembly = source / "leg_right_krs.SLDASM"
+    shutil.copyfile(example / "cad" / assembly.name, assembly)
+    metadata_dir = child_work if mapped else child / "urdf"
+    manifest = make_manifest(metadata_dir, assembly, "Default", [], "34.0", "0.1")
+    save_manifest(metadata_dir, manifest if mapped else public_manifest(manifest))
+    if not mapped:
+        shutil.copyfile(assembly, parent / assembly.name)
+    spec = {"package": child.name, "work_dir": "../../../leg-working"} if mapped else child.name
+    if mapped:
+        shutil.rmtree(child)
+    report = check_package(parent, source_root=parent, config={"packages": {instance.name: spec}})
+    assert report["mounts"][instance.name] == {
+        "package": child.name, "status": "unchanged", "changes": [],
+    }
+
+
 def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -266,3 +301,4 @@ def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
             loaded_bytes = (copies / item["path"]).read_bytes()
             assert item["sha256"] == hashlib.sha256(loaded_bytes).hexdigest()
             assert "external" not in item
+
