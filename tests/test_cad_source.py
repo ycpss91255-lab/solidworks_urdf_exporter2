@@ -230,7 +230,9 @@ def test_revision_follows_official_child_working_graph(tmp_path, monkeypatch, le
     assert "does not match" in package_revision_diagnostic(
         parent, path, "servo-1", "fingertip", **kwargs)
 
-@pytest.mark.parametrize("location", ["sibling", "destination", "work-dir", "nested", "external"])
+@pytest.mark.parametrize(
+    "location", ["sibling", "destination", "work-dir", "nested", "external", "installed-first"]
+)
 def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
     monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
     example = Path(__file__).parents[1] / "examples" / "jefy"
@@ -276,6 +278,32 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
     assert report["mounts"][instance.name] == {
         "package": child.name, "status": "unchanged", "changes": [],
     }
+    if location == "installed-first":
+        overlay = tmp_path / "install"
+        share = overlay / "share"
+        shutil.copytree(child, share / child.name)
+        marker = share / "ament_index/resource_index/packages" / child.name
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+
+        workspace_assembly = source / "workspace" / assembly.name
+        workspace_assembly.parent.mkdir()
+        shutil.copyfile(example / "cad" / "leg_left_krs.SLDASM", workspace_assembly)
+        save_manifest(metadata_dir, public_manifest(
+            make_manifest(metadata_dir, workspace_assembly, "Default", [], "34.0", "0.1")
+        ))
+        config = {"packages": {instance.name: spec}}
+        workspace_row = check_package(parent, source_root=parent, config=config)["mounts"][
+            instance.name
+        ]
+        assert workspace_row["status"] == "changed"
+        assert len(workspace_row["changes"]) == 1
+        monkeypatch.setenv("AMENT_PREFIX_PATH", str(overlay))
+        installed_row = check_package(parent, source_root=parent, config=config)["mounts"][
+            instance.name
+        ]
+        assert installed_row == {"package": child.name, "status": "unchanged", "changes": []}
+        return
     if location in {"destination", "nested", "external"}:
         added = parent_leg.with_name("added.SLDPRT")
         shutil.copyfile(example / "cad" / "body_krs.SLDPRT", added)
