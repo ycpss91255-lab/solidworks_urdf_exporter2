@@ -12,6 +12,7 @@ from pathlib import Path
 
 from lxml import etree
 
+from .cad_source import MANIFEST_FILE
 from .state import GraphState
 
 REVISION_FILE = "sw2robot_revision.json"
@@ -189,17 +190,40 @@ def child_metadata_path(work_dir, urdf_dir, filename):
 
 def package_revision_diagnostic(graph, path, instance, package, *, work_dir=None):
     """Return the export warning for an unresolved or stale module, if any."""
+    diagnostic, skipped = package_revision_status(graph, path, instance, package, work_dir=work_dir)
+    if not skipped:
+        return diagnostic
+    warning = ("The CAD-source check was skipped because the child working folder "
+               "is unavailable and the installed package has no CAD-source manifest. "
+               "To enable the check, set work_dir to the child working folder.")
+    label = diagnostic or f"packages: {instance!r} uses {package!r}"
+    return f"{label}. {warning}"
+
+
+def package_revision_status(graph, path, instance, package, *, work_dir=None):
+    """Return the revision diagnostic and whether the CAD-source check was skipped."""
     urdf = _installed_urdf_dir(package)
     label = f"packages: {instance!r} uses {package!r}"
     if urdf is None:
         return (f"{label}, which is not installed in the sourced ROS workspace; "
-                "source the child workspace to verify its CAD revision and link frames")
+                "source the child workspace to verify its CAD revision and link frames"), False
     if package_xacro_entry(urdf, package) is None:
-        return f"{label}, but its installed xacro entry point is missing"
+        return f"{label}, but its installed xacro entry point is missing", False
     revision = child_metadata_path(work_dir, urdf, REVISION_FILE)
-    if not revision.is_file() and (work_dir is None or not work_dir.is_dir()):
-        return (f"{label}, but its child working folder is unavailable and there is no "
-                "legacy revision metadata; set work_dir to verify its CAD revision")
+    work_unavailable = work_dir is None or not work_dir.is_dir()
+    skipped = work_unavailable and not (urdf / MANIFEST_FILE).is_file()
+    if not revision.is_file() and work_unavailable:
+        if skipped:
+            problem = "its legacy revision metadata is missing"
+        else:
+            problem = ("its child working folder is unavailable and there is no legacy revision "
+                       "metadata; set work_dir to verify its CAD revision")
+    else:
+        problem = _revision_problem(graph, path, revision)
+    return (f"{label}, but {problem}" if problem else None), skipped
+
+
+def _revision_problem(graph, path, revision):
     try:
         metadata = json.loads(revision.read_text(encoding="utf-8"))
         digest = metadata.get("graph_sha256") if isinstance(metadata, dict) else None
@@ -207,14 +231,14 @@ def package_revision_diagnostic(graph, path, instance, package, *, work_dir=None
                 or metadata.get("version") != _REVISION_VERSION):
             raise ValueError("unsupported revision metadata")
     except (OSError, ValueError):
-        return (f"{label}, but revision metadata is missing or unsupported; "
+        return ("revision metadata is missing or unsupported; "
                 "re-export the child with --package-revision or package_revision: true "
                 "to verify its CAD revision")
     assembly = graph.subassemblies.get(path)
     if assembly is None or not assembly.components:
-        return f"{label}, but the saved parent CAD graph has no subassembly revision to compare"
+        return "the saved parent CAD graph has no subassembly revision to compare"
     if digest != _revision(graph, assembly, frozenset({path})):
-        return (f"{label}, but the installed package revision does not match the saved CAD "
+        return ("the installed package revision does not match the saved CAD "
                 "subassembly graph; check the exported configuration and reinstall the child")
     return None
 

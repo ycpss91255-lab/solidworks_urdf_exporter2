@@ -5707,7 +5707,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             PACKAGE_NAME,
             child_work_dir,
             installed_module_packages,
-            package_revision_diagnostic,
+            package_revision_status,
         )
         from sw2robot.exporter.ros_export import _atomic_write, ros_pkg_name
 
@@ -5738,10 +5738,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         raise ValueError("packages: expected CAD instance names as keys")
                     package, prefix = package_mount_settings(name, spec)
                     diagnostic = None
+                    cad_source_check_skipped = False
                     if name not in instances:
                         diagnostic = f"packages: unknown subassembly instance {name!r}"
                     elif isinstance(package, str) and PACKAGE_NAME.fullmatch(package):
-                        diagnostic = package_revision_diagnostic(
+                        diagnostic, cad_source_check_skipped = package_revision_status(
                             graph, instances[name], name, package,
                             work_dir=child_work_dir(Path(yml).parent, spec))
                     mounts[name] = {
@@ -5749,6 +5750,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "prefix": prefix if isinstance(prefix, str) else "",
                         "automatic_prefix": not isinstance(spec, dict) or "prefix" not in spec,
                         "diagnostic": diagnostic,
+                        "cad_source_check_skipped": cad_source_check_skipped,
                     }
                 payload = {"installed": installed, "instances": [
                     {"name": name, "mount": mounts.get(name)}

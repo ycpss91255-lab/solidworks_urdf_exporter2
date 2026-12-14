@@ -199,6 +199,10 @@
     'subasm.thMode': { en: 'mode', ja: 'mode' },
     'subasm.thPath': { en: 'file', ja: 'ファイル' },
     'subasm.packageTitle': { en: 'ROS 2 package imports', ja: 'ROS 2 パッケージのインポート' },
+    'subasm.packageCadSourceSkipped': {
+      en: 'The CAD-source check was skipped because the child working folder is unavailable and the installed package has no CAD-source manifest. Set work_dir to the child working folder.',
+      ja: '子アセンブリの作業フォルダーを利用できず、インストール済みのパッケージに CAD ソースマニフェストがないため、CAD ソースの確認をスキップしました。work_dir に子アセンブリの作業フォルダーを指定してください。',
+    },
     'subasm.packageHelp': { en: 'Choose a module from the sourced ROS 2 workspace. This selection applies to ROS 2 exports.', ja: '読み込んだ ROS 2 ワークスペースからモジュールを選択します。設定は ROS 2 エクスポートに適用されます。' },
     'subasm.packageImported': { en: 'Imported', ja: 'インポート済み' },
     'subasm.packageLabel': { en: 'Package', ja: 'パッケージ' },

@@ -223,6 +223,14 @@ def test_revision_follows_official_child_working_graph(tmp_path, monkeypatch, le
     revision.write_bytes(revision_metadata(work))
     if not legacy:
         (urdf / REVISION_FILE).write_bytes(b"{}")
+    else:
+        diagnostic = package_revision_diagnostic(parent, path, "servo-1", "fingertip")
+        assert diagnostic.count("CAD-source check was skipped") == 1
+        assembly = tmp_path / "fingertip.SLDASM"
+        assembly.write_bytes(b"CAD")
+        save_manifest(urdf, public_manifest(make_manifest(
+            urdf, assembly, "Default", [], "34.0", "0.1",
+        )))
     assert package_revision_diagnostic(parent, path, "servo-1", "fingertip", **kwargs) is None
     child.sw2urdf_config_xml = "<changed/>"
     graph_file.write_text(child.model_dump_json(), encoding="utf-8")
