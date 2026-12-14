@@ -1,6 +1,7 @@
 // Start the editor on a writable copy of examples/jefy with --no-browser.
 // Set AMENT_PREFIX_PATH for that server to a test install containing the
 // module name passed below and revision metadata that differs from Jefy.
+// Omit the CAD-source manifest so a mount without work_dir reports the skip.
 // Set CHROME_PATH to an installed Chrome or Chromium executable.
 // Usage: node verify_package_import.mjs URL PACKAGE [SCREENSHOT]
 import assert from 'node:assert/strict';
@@ -56,6 +57,7 @@ try {
   assert.equal(mount.package, modulePackage);
   assert.equal(mount.prefix, 'arm_');
   assert.match(mount.diagnostic, /does not match/);
+  assert.equal(mount.cad_source_check_skipped, true);
   console.log('PASS: selecting a package and explicit prefix rebuilds the CAD package');
   await page.waitForFunction(selector => document.querySelector(selector)
     .selectedOptions[0].textContent.includes('Imported'), {}, field('instance'));
@@ -82,9 +84,11 @@ try {
       });
     }
     console.log(`${lang}: ${warning}`);
-    if (!warning.includes(expected)) { results.push(lang); }
+    if (!warning.includes(expected) || (lang !== 'en' && warning.includes(skippedWarnings.en))) {
+      results.push(lang);
+    }
   }
-  assert.deepEqual(results, [], 'languages with missing localized CAD-source skip warning');
+  assert.deepEqual(results, [], 'languages with incorrect localized CAD-source skip warning');
 
   await waitForEditor(page, `${base}?lang=en`, robotReady);
   await page.click('#subassemblybtn');

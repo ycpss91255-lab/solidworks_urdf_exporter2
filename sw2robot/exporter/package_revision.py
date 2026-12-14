@@ -190,26 +190,37 @@ def child_metadata_path(work_dir, urdf_dir, filename):
 
 def package_revision_diagnostic(graph, path, instance, package, *, work_dir=None):
     """Return the export warning for an unresolved or stale module, if any."""
+    diagnostic, skipped = package_revision_status(graph, path, instance, package, work_dir=work_dir)
+    if not skipped:
+        return diagnostic
+    warning = ("The CAD-source check was skipped because the child working folder "
+               "is unavailable and the installed package has no CAD-source manifest. "
+               "To enable the check, set work_dir to the child working folder.")
+    label = diagnostic or f"packages: {instance!r} uses {package!r}"
+    return f"{label}. {warning}"
+
+
+def package_revision_status(graph, path, instance, package, *, work_dir=None):
+    """Return the revision diagnostic and whether the CAD-source check was skipped."""
     urdf = _installed_urdf_dir(package)
     label = f"packages: {instance!r} uses {package!r}"
     if urdf is None:
         return (f"{label}, which is not installed in the sourced ROS workspace; "
-                "source the child workspace to verify its CAD revision and link frames")
+                "source the child workspace to verify its CAD revision and link frames"), False
     if package_xacro_entry(urdf, package) is None:
-        return f"{label}, but its installed xacro entry point is missing"
+        return f"{label}, but its installed xacro entry point is missing", False
     revision = child_metadata_path(work_dir, urdf, REVISION_FILE)
     work_unavailable = work_dir is None or not work_dir.is_dir()
+    skipped = work_unavailable and not (urdf / MANIFEST_FILE).is_file()
     if not revision.is_file() and work_unavailable:
-        problem = ("its child working folder is unavailable and there is no legacy revision "
-                   "metadata; set work_dir to verify its CAD revision")
+        if skipped:
+            problem = "its legacy revision metadata is missing"
+        else:
+            problem = ("its child working folder is unavailable and there is no legacy revision "
+                       "metadata; set work_dir to verify its CAD revision")
     else:
         problem = _revision_problem(graph, path, revision)
-    if work_unavailable and not (urdf / MANIFEST_FILE).is_file():
-        skipped = ("The CAD-source check was skipped because the child working folder "
-                   "is unavailable and the installed package has no CAD-source manifest. "
-                   "Set work_dir to the child working folder")
-        return f"{label}, but {problem}. {skipped}" if problem else f"{label}. {skipped}"
-    return f"{label}, but {problem}" if problem else None
+    return (f"{label}, but {problem}" if problem else None), skipped
 
 
 def _revision_problem(graph, path, revision):

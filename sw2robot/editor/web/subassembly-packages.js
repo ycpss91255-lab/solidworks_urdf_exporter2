@@ -35,6 +35,9 @@ export async function addPackageMountEditor(section) {
         name, name === instance.name)).join('');
     const packageOptions = packages.map(pkg => optionHtml(
       pkg, pkg, pkg, pkg === mount?.package)).join('');
+    const diagnostic = [mount?.diagnostic,
+      mount?.cad_source_check_skipped ? t('subasm.packageCadSourceSkipped') : null,
+    ].filter(Boolean).join('. ');
     section.innerHTML = `
       <h3>${t('subasm.packageTitle')}</h3>
       <p>${t('subasm.packageHelp')}</p>
@@ -49,7 +52,7 @@ export async function addPackageMountEditor(section) {
           pattern="[a-zA-Z0-9_]*" value="${htmlEsc(mount?.prefix ?? '')}"></label>
         <button type="submit">${t('subasm.packageApply')}</button>
       </form>
-      <p role="status">${htmlEsc(mount?.diagnostic ?? '')}</p>`;
+      <p role="status">${htmlEsc(diagnostic)}</p>`;
     const form = section.querySelector('form');
     const { instance: instanceSelect, package: packageSelect, automatic, prefix } = form.elements;
     const syncControls = () => {
