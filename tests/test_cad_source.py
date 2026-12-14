@@ -108,6 +108,8 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch, lega
     child.write_bytes(b"child")
     part = child_cad / "horn.SLDPRT"
     part.write_bytes(b"horn")
+    other_part = parent_cad / "horn.SLDPRT"
+    other_part.write_bytes(b"other horn")
 
     official = Path(__file__).parents[1] / "examples" / "fingertip"
     child_graph = GraphState.load(official / "graph.json")
@@ -147,6 +149,24 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch, lega
         "status": "changed",
         "changes": [{"path": "horn.SLDPRT", "status": "changed", "configurations": ["Short"]}],
     }}
+    save_manifest(server.pkg, make_manifest(
+        server.pkg, assembly, "Default", [(part, "Short"), (other_part, "Default")],
+        "34.0", "0.1"
+    ))
+    part.write_bytes(b"changed child horn")
+    other_part.write_bytes(b"changed parent horn")
+    overlapping = check_package(server.pkg, "t")
+    assert [change["path"] for change in overlapping["changes"]] == [
+        "child/horn.SLDPRT", "horn.SLDPRT",
+    ]
+    assert overlapping["mounts"]["servo-1"]["changes"] == [{
+        "path": "horn.SLDPRT", "status": "changed", "configurations": ["Short"],
+        "parent_paths": ["child/horn.SLDPRT"],
+    }]
+    save_manifest(server.pkg, make_manifest(
+        server.pkg, assembly, "Default", [(child, "Closed")], "34.0", "0.1"
+    ))
+    part.write_bytes(b"Horn")
     if not legacy:
         relocated = tmp_path / "relocated"
         shutil.copytree(parent_cad, relocated)
@@ -156,6 +176,22 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch, lega
         assert check_package(server.pkg, "t", source_root=relocated)["mounts"]["servo-1"] == {
             "package": "servo_description", "status": "source_unavailable", "changes": [],
         }
+    else:
+        other_child = parent_cad / "other" / child.name
+        other_child.parent.mkdir()
+        other_child.write_bytes(b"child")
+        other_horn = other_child.with_name(part.name)
+        other_horn.write_bytes(b"different horn")
+        graph.components.append(component.model_copy(
+            update={"name": "servo-2", "part_path": str(other_child)},
+        ))
+        graph.subassemblies[str(other_child)] = graph.subassemblies[str(child)]
+        graph.save(server.pkg / "graph.json")
+        mounted = check_package(server.pkg, config={"packages": {
+            "servo-1": "servo_description", "servo-2": "servo_description",
+        }})["mounts"]
+        assert [mount["changes"][0]["path"] for mount in mounted.values()] == [part.name] * 2
+        assert [mount["changes"][0]["source_index"] for mount in mounted.values()] == [0, 1]
 
 
 @pytest.mark.parametrize("legacy", [False, True])
