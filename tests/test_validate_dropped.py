@@ -276,9 +276,10 @@ def test_a_part_the_build_moves_is_not_trusted(tmp_path, cad_y):
     from sw2robot.exporter.validate import warn_dropped_geometry
 
     (tmp_path / "meshes").mkdir()
-    at = {"slider_off": (0.1, 0.02, 0), "slider_on": (0, 0, 0),
+    # The 30 mm offset must clear the mate correction's 20 mm threshold.
+    at = {"slider_off": (0.1, 0.03, 0), "slider_on": (0, 0, 0),
           "partner_a": (0, 0, 0.1), "partner_b": (0.1, 0, 0.1),
-          "lost_part": (0, 0.02, 0)}
+          "lost_part": (0, 0.03, 0)}
     shift = np.array([0.0, cad_y, 0.0])
     components = []
     for i, (name, xyz) in enumerate(at.items()):
