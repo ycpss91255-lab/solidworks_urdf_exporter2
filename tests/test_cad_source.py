@@ -220,7 +220,13 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
     metadata_dir = child_work if mapped else child / "urdf"
     manifest = make_manifest(metadata_dir, assembly, "Default", [], "34.0", "0.1")
     save_manifest(metadata_dir, manifest if mapped else public_manifest(manifest))
-    shutil.copyfile(assembly, parent / assembly.name)
+    parent_leg = parent / assembly.name
+    shutil.copyfile(assembly, parent_leg)
+    if location == "destination":
+        parent_assembly = parent / "jefy.SLDASM"
+        shutil.copyfile(example / "cad" / parent_assembly.name, parent_assembly)
+        save_manifest(parent, make_manifest(
+            parent, parent_assembly, "Default", [(parent_leg, "Default")], "34.0", "0.1"))
     spec = {"package": child.name, "work_dir": "../../../leg-working"} if mapped else child.name
     if mapped:
         shutil.rmtree(child)
