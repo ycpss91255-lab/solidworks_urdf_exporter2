@@ -11,6 +11,7 @@ place when any parent assembly is built, without annotating it again there:
 """
 
 from itertools import product
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -916,6 +917,51 @@ def test_ros2_package_mount_strips_legacy_cad_axis_and_keeps_other_comments(tmp_
         "x:sw2robot_import_installed_description.mount", _XACRO_NS
     ) is not None
     assert macro.find("link[@name='${prefix}slider_group_1__slider_base']") is None
+
+
+def test_parent_export_reports_skipped_child_cad_source_check(tmp_path, monkeypatch, caplog):
+    from sw2robot.exporter.cad_source import check_package, make_manifest, save_manifest
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "fingertip"
+    child_graph = GraphState.load(example / "graph.json")
+    _ros2_package(tmp_path, _graph(_parent_payload()))
+    work = tmp_path / "child"
+    work.mkdir()
+    child_graph.save(work / "graph.json")
+    assembly = work / "fingertip.SLDASM"
+    assembly.write_bytes(b"assembly")
+    part = work / "finger.SLDPRT"
+    part.write_bytes(b"original")
+    save_manifest(work, make_manifest(work, assembly, "Default", [(part, "Default")],
+                                      "34.0", "0.1"))
+    part.write_bytes(b"modified")
+
+    install = tmp_path / "install"
+    share = install / "share"
+    marker = share / "ament_index/resource_index/packages/fingertip_description"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    urdf = share / "fingertip_description/urdf"
+    urdf.mkdir(parents=True)
+    (urdf / "fingertip_description.module.xacro").touch()
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(install))
+
+    instance = "slider_group-1"
+    package = "fingertip_description"
+    mapped = {"packages": {instance: {"package": package, "work_dir": "child"}}}
+    legacy = {"packages": {instance: package}}
+    changes = check_package(tmp_path, config=mapped)["mounts"][instance]["changes"]
+    assert [(item["path"], item["status"]) for item in changes] == [(part.name, "changed")]
+    assert check_package(tmp_path, config=legacy)["mounts"][instance]["changes"] == []
+
+    files = dict(build_ros_description(tmp_path, "line", ros_version=2,
+                                       packages=legacy["packages"]))
+    assert package in files["line_description/package.xml"].decode()
+    warnings = [message for message in caplog.messages
+                if package in message and "CAD-source check was skipped" in message]
+    assert len(warnings) == 1, caplog.text
+    assert "set work_dir" in warnings[0]
 
 
 def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
