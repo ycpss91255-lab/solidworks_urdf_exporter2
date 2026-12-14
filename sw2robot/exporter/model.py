@@ -1271,7 +1271,7 @@ def _edge_has_axis(rec):
     return bool(geo) and geo[1] is not None
 
 
-def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
+def _bind_expanded(members, others, adjacency, movable, ref, other_ref, *, prefer_axis=False):
     """Pick the member of an expanded sub-assembly a joint row means.
 
     The row's joint is the mate that carries the sub-assembly to the row's
@@ -1289,6 +1289,8 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
         ``frozenset((a, b)) -> mate edge record``.
     movable : bool
         Whether the row's type is revolute / continuous / prismatic.
+    prefer_axis : bool
+        For an inferred type, prefer an axial mate when one is available.
     ref, other_ref : str
         The row's references, for the warnings.
 
@@ -1308,6 +1310,11 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
                 continue
             hits.append(m)
             break
+    if prefer_axis:
+        axial = [m for m in hits if any(
+            _edge_has_axis(adjacency.get(frozenset((m, o)), {})) for o in others
+        )]
+        hits = axial or hits
     if not hits:
         need = "a mate with an axis" if movable else "a mate"
         print(f"      WARN: joint config '{ref}' names an expanded "
@@ -1400,17 +1407,18 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
         if adjacency is not None:
             # a row that states its own axis needs only a mate, not one
             # with an axis
-            movable = (j.get("type", "fixed") in _MOVABLE_TYPES
+            movable = (j.get("type") in _MOVABLE_TYPES
                        and j.get("axis_dir") is None)
+            prefer_axis = j.get("type") == "from_cad" and j.get("axis_dir") is None
             p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
             c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
             if p_exp:
                 np_ = _bind_expanded(p_cands, c_cands, adjacency, movable,
-                                     pa, ca) or np_
+                                     pa, ca, prefer_axis=prefer_axis) or np_
                 p_cands = [np_] if np_ else p_cands
             if c_exp:
                 nc = _bind_expanded(c_cands, p_cands, adjacency, movable,
-                                    ca, pa) or nc
+                                    ca, pa, prefer_axis=prefer_axis) or nc
         if np_ and nc and np_ == nc:
             continue
         if not (np_ and nc):
@@ -1419,7 +1427,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
         out.append({"name": j.get("name"),
                     "row": (row_index or {}).get(id(j)),
                     "parent": np_, "child": nc,
-                    "type": j.get("type", "fixed"),
+                    "type": j.get("type") or "fixed",
                     "lower": j.get("lower"), "upper": j.get("upper"),
                     "axis_point": j.get("axis_point"),
                     "axis_dir": j.get("axis_dir"),
@@ -4910,8 +4918,13 @@ def _config_parent_map(comps, adjacency, base, directed):
                   f"cycle ({child} is already an ancestor of {parent}); "
                   "skipped")
             continue
-        jtype = d.get("type", "fixed")
         rec = adjacency.get(frozenset((child, parent)), {})
+        try:
+            inferred, inferred_axis, note = classify_edge_auto(rec) if rec else (None, None, None)
+        except Exception:
+            inferred, inferred_axis, note = None, None, None
+        from_cad = d.get("type") == "from_cad"
+        jtype = (inferred or "fixed") if from_cad else (d.get("type") or "fixed")
         lj = rec.get("limit_joint")
         ax = None
         if d.get("axis_dir"):
@@ -4921,6 +4934,8 @@ def _config_parent_map(comps, adjacency, base, directed):
             ax = (pt, np.asarray(d["axis_dir"], float))
         else:
             ax = _row_axis(rec, jtype, by_name[child], by_name[parent])
+            if ax is None and from_cad:
+                ax = inferred_axis
         if jtype == "planar":
             if ax is None:
                 ax = _planar_mate_axis(rec)
@@ -4955,16 +4970,9 @@ def _config_parent_map(comps, adjacency, base, directed):
         # look at, and without it a configured build (which is every build once
         # a package has a joints.yaml) reports nothing at all.  Say so when the
         # config disagrees -- that is the user's own decision, not a guess.
-        note = None
-        if rec:
-            try:
-                inferred, _iax, inote = classify_edge_auto(rec)
-            except Exception:
-                inferred, inote = None, None
-            note = inote
-            if inferred and inferred != jtype:
-                note = ((note + "; ") if note else "") + \
-                    f"config sets {jtype} (inference said {inferred})"
+        if inferred and inferred != jtype:
+            note = ((note + "; ") if note else "") + \
+                f"config sets {jtype} (inference said {inferred})"
         edge_info[(child, parent)] = {
             "name": d.get("name"),
             "type": jtype, "axis": ax, "note": note,
@@ -6829,7 +6837,9 @@ def _sw2urdf_merge_directed(sw2_directed, user_directed):
         if s is None:
             extra.append(u)
             continue
-        if u["parent"] == s["parent"] and u.get("type") == s.get("type"):
+        if u["parent"] == s["parent"] and u.get("type", "fixed") in (
+            "from_cad", s.get("type")
+        ):
             if u.get("axis_dir") is not None:
                 s.pop("reference_axis", None)
             for k, v in u.items():

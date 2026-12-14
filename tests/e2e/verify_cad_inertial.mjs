@@ -15,6 +15,7 @@ const browser = await puppeteer.launch({
 
 try {
   const page = await browser.newPage();
+  page.on('dialog', dialog => dialog.accept());
   await waitForEditor(page, base + '?lang=en', () =>
     document.querySelector('#masschip')?.getClientRects().length
     && document.querySelector('urdf-manipulator')?.robot);
@@ -61,11 +62,37 @@ try {
     await openDetails();
     const current = await metadata();
     assert.deepEqual(current.current_inertial, current.inertial);
-    if (screenshot) { await page.screenshot({path: screenshot}); }
+    if (screenshot && mode !== 'reset-evidence') { await page.screenshot({path: screenshot}); }
     await submit('.inertial-clear', {}, 200);
     await page.waitForFunction(selector =>
       document.querySelector(selector)?.textContent.includes('CAD'), {}, summary);
     assert.deepEqual((await metadata()).current_inertial, original.current_inertial);
+    if (mode === 'reset-evidence') {
+      const massEdit = await page.evaluate(async name => (await fetch('/api/set_masses', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({link: name, mass: 0.5}),
+      })).ok, link);
+      assert.ok(massEdit);
+      await page.reload({waitUntil: 'domcontentloaded'});
+      await page.waitForSelector('#masschip', {visible: true});
+      await page.click('#masschip');
+      await openDetails();
+      assert.equal((await metadata()).current_mass, 0.5);
+      const reset = await page.waitForSelector('.inertial-clear-all', {visible: true});
+      await reset.scrollIntoView();
+      await page.screenshot({path: screenshot + '/mass-before.png'});
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url().endsWith('/api/reset_overrides')),
+        reset.click(),
+      ]);
+      assert.ok(response.ok());
+      await openDetails();
+      await page.waitForNetworkIdle({idleTime: 400});
+      assert.deepEqual((await metadata()).current_inertial, original.current_inertial);
+      await (await page.waitForSelector('.inertial-clear-all', {visible: true})).scrollIntoView();
+      await page.screenshot({path: screenshot + '/mass-after.png'});
+    }
     console.log('PASS CAD inertial editor, validation, export and reset');
   }
 } finally {

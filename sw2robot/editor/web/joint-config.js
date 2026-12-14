@@ -9,6 +9,7 @@ const yaml = byId('yaml');
 const from = byId('from');
 const to = byId('to');
 const save = byId('save');
+const reset = byId('reset');
 const move = byId('move');
 const endpoint = '/api/joint_config';
 const drafts = new Map();
@@ -33,6 +34,8 @@ async function request(body) {
 
 function renderLayer() {
   yaml.value = drafts.get(scope.value) ?? data?.[`${scope.value}_yaml`] ?? '';
+  reset.hidden = scope.value !== 'override';
+  reset.disabled = !data?.sections.includes(data.configuration);
 }
 
 function render(result) {
@@ -52,6 +55,7 @@ function render(result) {
 
 async function edit(body) {
   save.disabled = true;
+  reset.disabled = true;
   move.disabled = true;
   scope.disabled = true;
   yaml.readOnly = true;
@@ -73,6 +77,7 @@ async function edit(body) {
     message.textContent = error.message;
   } finally {
     save.disabled = !data;
+    reset.disabled = !data?.sections.includes(data.configuration);
     move.disabled = !to.value;
     scope.disabled = !data;
     yaml.readOnly = !data;
@@ -83,6 +88,7 @@ button.addEventListener('click', () => {
   data = null;
   drafts.clear();
   scope.value = 'shared';
+  reset.hidden = true;
   yaml.value = '';
   byId('name').textContent = '';
   byId('default').hidden = true;
@@ -97,3 +103,6 @@ save.addEventListener('click', () => edit({
   configuration: data.configuration, scope: scope.value, yaml: yaml.value,
 }));
 move.addEventListener('click', () => edit({ from: from.value, to: to.value }));
+reset.addEventListener('click', () => edit({
+  configuration: data.configuration, scope: 'override', yaml: '',
+}));

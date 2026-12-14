@@ -4,16 +4,33 @@ import puppeteer from 'puppeteer-core';
 const base = process.argv[2] ?? 'http://localhost:8090';
 const screenshot = process.argv[3];
 const warningScreenshot = process.argv[4];
+const resetShots = process.argv[5];
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
-  defaultViewport: { width: 1600, height: 1000 },
+  defaultViewport: { width: 1500, height: 950 },
 });
 try {
   const client = await browser.target().createCDPSession();
   await client.send('Browser.setDownloadBehavior', { behavior: 'deny' });
   const page = await browser.newPage();
   page.on('dialog', dialog => dialog.accept());
+  if (!screenshot?.endsWith('/before.png')) {
+    const widths = {};
+    for (const lang of ['en', 'ja', 'zh-TW', 'zh-CN']) {
+      await page.goto(base + '/?lang=' + lang, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(lang =>
+        document.documentElement.lang === lang
+        && document.querySelector('urdf-manipulator')?.robot, {}, lang);
+      await page.waitForSelector('#exprospkgdir', { visible: true });
+      widths[lang] = await page.$eval('#exprospkgdir', input =>
+        input.getBoundingClientRect().width);
+    }
+    console.log('ROS 2 destination widths at 1500x950 (px)', widths);
+    for (const [lang, width] of Object.entries(widths)) {
+      assert.ok(width >= 180, `${lang} ROS 2 destination width ${width}px must be at least 180px`);
+    }
+  }
   await page.goto(base + '/?lang=en', { waitUntil: 'domcontentloaded' });
   const panel = await page.waitForSelector('#exportbox', { visible: true });
   if (screenshot?.endsWith('/before.png')) {
@@ -73,7 +90,7 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() =>
       document.querySelector('#exprospkgdir').value.replaceAll('\\', '/') === '../ROS packages'
-      && !document.querySelector('#expcolconignore').checked);
+      && document.querySelector('#expcolconignore').checked);
     assert.equal((await (await fetch(base + '/api/info')).json()).colcon_ignore, true);
     if (screenshot) {
       const reloadedPanel = await page.$('#exportbox');
@@ -89,13 +106,26 @@ try {
     };
     await page.type('#exppkg', 'typed_pkg');
     await page.click('#expdescriptiononly');
+    await page.click('#expcolconignore');
     const descriptionOnly = await exportAgain();
     assert.equal(descriptionOnly.get('description_only'), '1');
     assert.equal(descriptionOnly.get('ros_pkg_dir').replaceAll('\\', '/'), '../ROS packages');
-    assert.equal(descriptionOnly.has('colcon_ignore'), false);
+    assert.equal(descriptionOnly.get('colcon_ignore'), '0');
+    assert.equal((await (await fetch(base + '/api/info')).json()).colcon_ignore, false);
     await page.click('#expdescriptiononly');
-    await page.$eval('#exprospkgdir', input => { input.value = ''; });
-    assert.equal((await exportAgain()).get('ros_pkg_dir'), '');
+    if (resetShots) {
+      await (await page.$('#exportbox')).screenshot({ path: resetShots + '/ros-destination-before.png' });
+    }
+    const [reset] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/reset_overrides')),
+      page.click('#reset-ros-destination'),
+    ]);
+    assert.ok(reset.ok());
+    await page.waitForFunction(() => document.querySelector('#exprospkgdir').value === '');
+    assert.equal((await (await fetch(base + '/api/info')).json()).ros_pkg_dir, '');
+    if (resetShots) {
+      await (await page.$('#exportbox')).screenshot({ path: resetShots + '/ros-destination-after.png' });
+    }
     const zipOnly = await exportAgain();
     assert.equal(zipOnly.has('ros_pkg_dir'), false);
     assert.equal(zipOnly.has('colcon_ignore'), false);

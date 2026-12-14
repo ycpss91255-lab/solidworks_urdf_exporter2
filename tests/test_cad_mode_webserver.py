@@ -998,6 +998,218 @@ def test_cad_motion_bulk_lock_rebuilds_once(server, monkeypatch):
     assert len(rebuilt) == 1
 
 
+@pytest.mark.parametrize("kind", ["solving", "lock_rotation"])
+def test_cad_motion_section_reset_removes_yaml_key(server, kind):
+    import yaml
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    _add_free_concentric_hinge(pkg)
+    assert _post(base, path, {"kind": "solving", "key": "", "value": "rigid"})[0] == 200
+    assert _post(base, path, {"action": "lock_all_concentric"})[0] == 200
+    before = yaml.safe_load(_joints_yaml(pkg))
+    status, result = _post(base, path, {"action": f"reset_{kind}"})
+    assert status == 200, result
+    assert yaml.safe_load(_joints_yaml(pkg)) == {
+        key: value for key, value in before.items() if key != kind
+    }
+    assert all(row["source"] == "cad" for row in result[kind])
+    if kind == "solving":
+        assert result["top_level"]["source"] == "cad"
+
+
+@pytest.mark.parametrize(("section", "keys"), [
+    ("frame_links", {"coordinate_system_links": []}),
+    ("root_pose", {"root_xyz": [0.01, 0, 0], "root_rpy": [0, 0, 0.1]}),
+    ("collision", {"collision": {TIP_LINK: {"mode": "none"}}}),
+    ("inertial", {"inertial": {TIP_LINK: {"mass": 0.5}},
+                  "masses": {TIP_LINK: 0.5}, "densities": {TIP_LINK: 1000}}),
+])
+def test_reset_override_section_removes_keys(server, section, keys):
+    import yaml
+
+    base, pkg = server
+    path = next(pkg.glob("*.joints.yaml"))
+    original = yaml.safe_load(path.read_text(encoding="utf-8"))
+    path.write_text(yaml.safe_dump({**original, **keys}), encoding="utf-8")
+    status, result = _post(base, "/api/reset_overrides", {"section": section})
+    assert status == 200, result
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == {
+        key: value for key, value in original.items() if key not in keys
+    }
+
+
+def test_reset_joint_overrides_preserves_configured_edges(server):
+    import yaml
+
+    base, pkg = server
+    path = next(pkg.glob("*.joints.yaml"))
+    original = yaml.safe_load(path.read_text(encoding="utf-8"))
+    row = next(row for row in original["joints"] if row["type"] == "revolute")
+    row["safety_controller"] = {"k_position": 0.7}
+    path.write_text(yaml.safe_dump(original), encoding="utf-8")
+    assert _post(base, "/api/set_types", {"changes": [{
+        "name": REV_JOINT, "child": TIP_LINK, "type": "fixed",
+    }]})[0] == 200
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
+    status, result = _post(base, "/api/reset_overrides", {
+        "section": "joints", "child": TIP_LINK,
+    })
+    assert status == 200, result
+    current = yaml.safe_load(path.read_text(encoding="utf-8"))
+    restored = next(item for item in current["joints"] if item["child"] == TIP_LINK)
+    assert restored["parent"] == row["parent"]
+    assert "safety_controller" not in restored
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "revolute"
+    assert _post(base, "/api/reset_overrides", {"section": "joints"})[0] == 200
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "revolute"
+
+
+def test_reset_joint_restores_cad_mimic(tmp_path):
+    _check_loop_joint_reset(tmp_path)
+
+
+def test_reset_reversed_tree_has_no_dangling_mimics(tmp_path):
+    _check_loop_joint_reset(tmp_path, reversed_tree=True)
+
+
+def _check_loop_joint_reset(tmp_path, *, reversed_tree=False):
+    import yaml
+    from test_loop_mimic import _parallelogram
+
+    from sw2robot.editor import webserver
+    from sw2robot.exporter.jointcfg import write_template
+    from sw2robot.exporter.jointref import row_id
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    graph = _parallelogram()
+    graph.save(str(tmp_path / "graph.json"))
+    model = build_model(graph)
+    (tmp_path / "urdf").mkdir()
+    write_urdf(model, str(tmp_path / "urdf" / "t.urdf"))
+    path = tmp_path / "t.joints.yaml"
+    write_template(model, str(path))
+    if reversed_tree:
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config["joints"] = [
+            {"parent": parent, "child": child, "type": "fixed"}
+            for parent, child in [("base", "outlink"), ("outlink", "coupler"),
+                                  ("coupler", "inlink")]
+        ]
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    follower = next(j for j in model.joints if j.mimic)
+    httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        assert _get_json(base, f"/api/open?path={tmp_path}")["mode"] == "cad"
+        original = _joint(_served_urdf(base), follower.name).find("mimic").attrib
+        code, result = _post(base, "/api/reset_overrides", {"section": "joints"})
+        assert code == 200, result
+        if not reversed_tree:
+            mimic = _joint(_served_urdf(base), follower.name).find("mimic")
+            assert mimic is not None and mimic.attrib == original
+        rows = yaml.safe_load(path.read_text(encoding="utf-8"))["joints"]
+        names = {row_id(row) for row in rows}
+        assert [(row_id(row), row["mimic"]["joint"]) for row in rows
+                if row.get("mimic") and row["mimic"]["joint"] not in names] == []
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_reset_joint_restores_exporter_axis(server, monkeypatch):
+    import yaml
+
+    from sw2robot.exporter import model
+    from sw2robot.exporter.jointcfg import write_template
+    from sw2robot.exporter.state import GraphState
+
+    base, pkg = server
+    auto_parent_map = model._auto_parent_map
+
+    def inferred_axis(comps, adjacency, root):
+        parents, edges = auto_parent_map(comps, adjacency, root)
+        edge = next(edge for edge in edges.values() if edge["type"] == "revolute")
+        edge["axis"] = ([0.01, 0.02, 0.03], [1.0, 0.0, 0.0])
+        return parents, edges
+
+    monkeypatch.setattr(model, "_auto_parent_map", inferred_axis)
+    graph = GraphState.load(str(pkg / "graph.json"))
+    defaults = model.build_model(graph)
+    path = pkg / "fingertip.joints.yaml"
+    write_template(defaults, str(path))
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    row = next(row for row in cfg["joints"] if row["child"] == TIP_LINK)
+    expected = {key: row[key] for key in ("axis_dir", "axis_point")}
+    row.update(axis_dir=[0, 1, 0], axis_point=[0, 0, 0])
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    code, result = _post(base, "/api/reset_overrides", {
+        "section": "joints", "child": TIP_LINK,
+    })
+    assert code == 200, result
+    current = yaml.safe_load(path.read_text(encoding="utf-8"))
+    restored = next(row for row in current["joints"] if row["child"] == TIP_LINK)
+    assert {key: restored.get(key) for key in expected} == expected
+    assert _joint(_served_urdf(base), REV_JOINT).find("axis").get("xyz") == "1 0 0"
+
+
+def test_reset_ros_destination_keeps_exported_files(server):
+    from sw2robot.editor import webserver
+
+    base, pkg = server
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, ros_pkg_dir="../ros")
+    exported = pkg.parent / "ros" / "fingertip_description" / "package.xml"
+    assert exported.is_file()
+    assert _get_json(base, "/api/info")["ros_pkg_dir"]
+    assert _get_json(base, "/api/ros2_package")["enabled"]
+    code, result = _post(base, "/api/reset_overrides", {"section": "ros_destination"})
+    assert code == 200 and result["changed"], result
+    assert _get_json(base, "/api/info")["ros_pkg_dir"] == ""
+    assert _post(base, "/api/reset_overrides", {"section": "joints"})[0] == 200
+    assert not _get_json(base, "/api/ros2_package")["enabled"]
+    assert not (pkg.parent / "fingertip_description").exists()
+    assert exported.is_file()
+
+
+def test_unticking_colcon_removes_only_exporter_marker(server):
+    from sw2robot.editor import webserver
+
+    _, pkg = server
+    marker = pkg / "COLCON_IGNORE"
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=True)
+    assert marker.is_file()
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=False)
+    assert not marker.exists()
+    marker.write_text("user-owned", encoding="utf-8")
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=True)
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=False)
+    assert marker.read_text(encoding="utf-8") == "user-owned"
+
+
+def test_colcon_ignore_works_without_hard_links(tmp_path, monkeypatch):
+    import errno
+
+    from sw2robot.exporter import ros_export
+
+    def unsupported(*args):
+        raise OSError(errno.ENOTSUP, "hard links are unavailable")
+
+    monkeypatch.setattr(ros_export.os, "link", unsupported)
+    ros_export.set_colcon_ignore(tmp_path, True)
+    marker = tmp_path / "COLCON_IGNORE"
+    assert marker.is_file()
+    ros_export.set_colcon_ignore(tmp_path, False)
+    assert not marker.exists()
+    ros_export.set_colcon_ignore(tmp_path, True)
+    replacement = tmp_path / "external-marker"
+    replacement.touch()
+    replacement.replace(marker)
+    ros_export.set_colcon_ignore(tmp_path, False)
+    assert marker.is_file()
+
+
 @pytest.mark.parametrize("kind", ["planar", "floating"])
 def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
     import time

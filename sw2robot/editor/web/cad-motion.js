@@ -39,6 +39,7 @@ function refreshPackage(info) {
 }
 
 function addStaleNotice(container, overrides) {
+  container.querySelector('.cadmotion-stale')?.remove();
   const list = element('ul');
   for (const kind of Object.keys(controls)) {
     for (const [key, value] of Object.entries(overrides?.[kind] ?? {})) {
@@ -56,7 +57,7 @@ function addStaleNotice(container, overrides) {
   notice.setAttribute('role', 'status');
   notice.append(element('strong', 'cadMotion.staleTitle'), list,
     element('p', 'cadMotion.staleHelp'));
-  container.append(notice);
+  container.prepend(notice);
 }
 
 function addControl(container, fieldset, kind, row, info, error) {
@@ -128,22 +129,26 @@ export async function openCadMotion() {
     const rows = await request();
     if (packageState.currentInfo !== info) { panel.remove(); return; }
     addStaleNotice(fieldset, rows.stale_overrides);
-    addControl(fieldset, fieldset, 'solving', rows.top_level, info, error);
+    const showTopLevel = addControl(fieldset, fieldset, 'solving', rows.top_level, info, error);
     for (const kind of Object.keys(controls)) {
       const section = element('details');
       section.open = true;
       section.append(element('summary', 'cadMotion.' + kind));
       const controlsByKey = new Map();
-      if (kind === 'lock_rotation' && rows[kind].length) {
-        const lockAll = element('button', 'cadMotion.lockAll');
-        lockAll.type = 'button';
-        lockAll.dataset.action = 'lock_all_concentric';
-        lockAll.addEventListener('click', async () => {
+      function addSectionAction(action, label) {
+        const button = element('button', label);
+        button.type = 'button';
+        button.dataset.action = action;
+        button.addEventListener('click', async () => {
+          if (action.startsWith('reset_')
+              && !confirm(t('reset.confirm', { scope: t(label) }))) return;
           fieldset.disabled = true;
           error.textContent = '';
           try {
-            const updated = await request({ action: 'lock_all_concentric' });
-            for (const row of updated.lock_rotation) { controlsByKey.get(row.key)?.(row); }
+            const updated = await request({ action });
+            for (const row of updated[kind]) { controlsByKey.get(row.key)?.(row); }
+            if (kind === 'solving') { showTopLevel(updated.top_level); }
+            addStaleNotice(fieldset, updated.stale_overrides);
             refreshPackage(info);
           } catch (failure) {
             error.textContent = failure.message;
@@ -151,8 +156,13 @@ export async function openCadMotion() {
             fieldset.disabled = false;
           }
         });
-        section.append(lockAll);
+        section.append(button);
       }
+      if (kind === 'lock_rotation' && rows[kind].length) {
+        addSectionAction('lock_all_concentric', 'cadMotion.lockAll');
+      }
+      addSectionAction('reset_' + kind,
+        kind === 'solving' ? 'reset.solving' : 'reset.lockRotation');
       for (const row of rows[kind]) {
         controlsByKey.set(row.key, addControl(section, fieldset, kind, row, info, error));
       }

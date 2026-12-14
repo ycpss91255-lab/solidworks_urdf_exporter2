@@ -240,6 +240,9 @@ function _renderMassList(data) {
     // shrink-to-fit card wider than the table (which pushed columns off-screen)
     '<div style="font-size:11px;color:#8a93a3;margin-bottom:8px;max-width:640px">' +
     t('mass.listHelp') + '</div>' + summary +
+    (packageState.currentInfo?.mode === 'cad'
+      ? `<button type="button" class="inertial-clear-all">${t('mass.inertialResetAll')}</button>`
+      : '') +
     '<table class="rntable"><thead><tr>' +
     `<th>${t('mass.thLink')}</th><th>${t('mass.thMaterial')}</th>` +
     `<th>${t('mass.thMass')}</th><th>${t('mass.thByMass')}</th>` +
@@ -249,6 +252,16 @@ function _renderMassList(data) {
 
   const apply = applyLinkEdit;
   const post = postArgs;
+  card.querySelector('.inertial-clear-all')?.addEventListener('click', async event => {
+    if (!confirm(t('reset.confirm', { scope: t('mass.inertialResetAll') }))) return;
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await apply(post('/api/reset_overrides', { section: 'inertial' }), { rebuild: true });
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   card.querySelectorAll('tr[data-link]').forEach(tr => {
     const ln = tr.dataset.link;

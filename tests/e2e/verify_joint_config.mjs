@@ -1,6 +1,6 @@
 // Prepare the package with python tests/e2e/joint_config_fixture.py <package>.
 // Serve it with python -m sw2robot.editor.webserver <package> --port 18401 --no-browser.
-// Run with node tests/e2e/verify_joint_config.mjs [URL] [screenshot.png] [zh-TW.png].
+// Run with node tests/e2e/verify_joint_config.mjs [URL] [screenshot.png] [zh-TW.png] [reset-shot-dir].
 // Set CHROME_PATH to a Chrome or Chromium executable. CHROME_ARGS is optional.
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
@@ -78,6 +78,18 @@ try {
   const info = await (await fetch(url + '/api/info')).json();
   assert.match(await (await fetch(url + info.urdf)).text(), /name="edited_closed"/);
   console.log('PASS rebuild failure restores configuration and URDF');
+  const resetShots = process.argv[5];
+  const dialog = await page.$('#joint-config-dialog');
+  const reset = '#joint-config-reset';
+  await page.waitForSelector(reset + ':enabled', { visible: true });
+  if (resetShots) await dialog.screenshot({ path: resetShots + '/joint-config-before.png' });
+  const cleared = await submit(reset);
+  assert.ok(!cleared.sections.includes('Closed'));
+  assert.equal(cleared.effective.root_link_name, 'edited_shared');
+  assert.equal(await page.$eval('#joint-config-yaml', el => el.value.trim()), '');
+  await page.waitForSelector(reset + ':disabled', { visible: true });
+  if (resetShots) await dialog.screenshot({ path: resetShots + '/joint-config-after.png' });
+  console.log('PASS joint configuration reset restores shared defaults');
   for (const [lang, label, save] of [
     ['zh-TW', '關節組態', '儲存設定'],
     ['zh-CN', '关节配置', '保存设置'],

@@ -71,6 +71,18 @@ def test_variant_keeps_the_foot_joints(first_build, tmp_path, capsys):
     assert len(_revolute_children(pkg / "urdf" / "jefy_legs.urdf")) == 8
 
 
+def test_expanded_foot_with_cad_type_uses_its_movable_mate(first_build, tmp_path):
+    _, config = first_build
+    rows = [
+        {**row, "type": "from_cad"}
+        if row["child"] in FEET else row
+        for row in config["joints"]
+    ]
+    pkg = _rebuild(first_build, tmp_path, {"expand": ["foot"], "joints": rows})
+    moving = _revolute_children(pkg / "urdf" / "jefy.urdf")
+    assert all(f"{foot}__{HORN}" in moving for foot in FEET)
+
+
 def test_unmated_expanded_row_warns(capsys):
     """No part of the expanded sub-assembly mates with the other end: say so."""
     import numpy as np

@@ -9,7 +9,7 @@ import {
   wireJointSliderKeys, wireMultiDofFields,
 } from './joint-rows.js';
 import {
-  applyAxisFlip, applyJointLimits, applyTypeChanges,
+  applyAxisFlip, applyJointLimits, applyTypeChanges, resetJointOverrides,
 } from './joint-type.js';
 import { loadRobot } from './load.js';
 import { clearMimic, updateMimic } from './mimic.js';
@@ -300,6 +300,8 @@ export function jointPanelHtml(j, parentLink, childLink) {
       `<div class="jp-row">` +
         `<span class="jp-lbl">${t('jp.lblType')}</span>` +
         `<select class="jp-type t-${curType}">${typeOpts}</select>` +
+        (packageState.currentInfo?.mode === 'cad'
+          ? `<button class="jp-reset">${t('common.resetOverrides')}</button>` : '') +
       `</div>` + body +
     `</div>`);
 }
@@ -329,6 +331,9 @@ export function wireJointPanel(el, j) {
   // mimic joint controls: edit multiplier/offset, or unlink the coupling
   const childLink = [...(j.urdfNode?.children ?? [])]
     .find(e => e.tagName === 'child')?.getAttribute('link') ?? '';
+  panel.querySelector('.jp-reset')?.addEventListener('click', event => {
+    resetJointOverrides(event.currentTarget, childLink);
+  });
   const mimMult = panel.querySelector('.jp-mim-mult');
   const mimOff = panel.querySelector('.jp-mim-off');
   if (mimMult) {

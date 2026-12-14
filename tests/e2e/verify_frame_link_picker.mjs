@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
-const [url, screenshot] = process.argv.slice(2);
+const [url, screenshot, afterReset] = process.argv.slice(2);
 const chromePath = process.env.CHROME_PATH;
 assert.ok(chromePath, 'Set CHROME_PATH to a Chromium executable');
 const chromeArgs = (process.env.CHROME_ARGS ?? '').split(',')
@@ -14,6 +14,7 @@ const browser = await puppeteer.launch({
 });
 try {
   const page = await browser.newPage();
+  page.on('dialog', dialog => dialog.accept());
   await page.setViewport({ width: 1500, height: 950 });
   await page.goto(url + '?lang=en', { waitUntil: 'networkidle2' });
   await page.waitForFunction(() => !!document.querySelector('urdf-manipulator')?.robot);
@@ -44,7 +45,8 @@ try {
 
   async function apply(expected) {
     const response = page.waitForResponse(res =>
-      new URL(res.url()).pathname === '/api/frame_links' && res.request().method() === 'POST');
+      ['/api/frame_links', '/api/reset_overrides'].includes(new URL(res.url()).pathname)
+      && res.request().method() === 'POST');
     await page.click('#frame-link-apply');
     const result = await response;
     assert.ok(result.ok(), await result.text());
@@ -67,7 +69,7 @@ try {
   await page.click('[data-frame-name="MountB"] button');
   assert.equal(await page.$eval('[data-frame-name="MountB"] button', button =>
     button.getAttribute('aria-pressed')), 'true');
-  if (screenshot) await page.screenshot({ path: screenshot });
+  if (screenshot && !afterReset) await page.screenshot({ path: screenshot });
   const duringReload = await page.evaluate(() => new Promise(resolve => {
     const viewer = document.querySelector('urdf-manipulator');
     viewer.addEventListener('urdf-change', () => {
@@ -81,6 +83,24 @@ try {
   assert.equal(await page.$eval('[data-frame-name="MountB"] button', button =>
     button.getAttribute('aria-pressed')), 'false', 'the replacement robot has no stale highlight');
   console.log('PASS: the CAD frame highlight clears at viewer reload and stays clear');
+  const resetC = '[data-frame-name="MountC"] .frame-link-row-reset';
+  assert.ok(await page.$(resetC), 'each CAD frame has a reset to its default');
+  await page.click(resetC);
+  assert.equal(await page.$eval('[data-frame-name="MountC"] input', box => box.checked), true);
+  await apply(['MountA', 'MountB', 'MountC']);
+  await page.click('[data-frame-name="MountC"] input');
+  await apply(['MountA', 'MountB']);
+  if (afterReset) await page.screenshot({ path: screenshot });
+  const [resetResponse] = await Promise.all([
+    page.waitForResponse(res => res.url().endsWith('/api/reset_overrides')),
+    page.click('#frame-link-reset'),
+  ]);
+  assert.ok(resetResponse.ok());
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('#frame-link-rows input')].every(box => box.checked));
+  await page.waitForFunction(() => !!document.querySelector('urdf-manipulator')?.robot?.links.MountC);
+  if (afterReset) await page.screenshot({ path: afterReset });
+  await page.click('[data-frame-name="MountC"] input');
   await page.click('[data-frame-name="MountA"] input');
   await page.click('[data-frame-name="MountB"] input');
   await apply([]);
