@@ -53,12 +53,9 @@ export function translateCadSource(preserveDisclosure = true) {
     status: statusText(report.status),
   });
   const list = panel.querySelector('ul');
-  const disclosure = new Map();
-  if (preserveDisclosure) {
-    for (const details of list.querySelectorAll('details')) {
-      disclosure.set(details.dataset.package, details.open);
-    }
-  }
+  const previousGroups = new Map(preserveDisclosure
+    ? [...list.querySelectorAll('details')].map(details => [details.dataset.package, details.dataset])
+    : []);
   list.replaceChildren();
   const parentChanges = report?.changes ?? [];
   const mountedPaths = new Set(mounts.flatMap(([, result]) =>
@@ -77,9 +74,19 @@ export function translateCadSource(preserveDisclosure = true) {
     const count = t('cadSource.instances', { count: instances.length });
     const details = document.createElement('details');
     details.dataset.package = name;
-    details.open = disclosure.get(name) ?? issues.size > 0;
+    details.dataset.unchanged = String(issues.size === 0);
+    const previous = previousGroups.get(name);
+    const newlyChanged = previous?.unchanged === 'true' && issues.size > 0;
+    const userOpen = newlyChanged ? undefined : previous?.userOpen;
+    if (userOpen !== undefined) details.dataset.userOpen = userOpen;
+    details.open = userOpen === undefined ? issues.size > 0 : userOpen === 'true';
     const summary = document.createElement('summary');
     summary.textContent = `${name} (${count}) — ${status}`;
+    summary.addEventListener('click', event => {
+      event.preventDefault();
+      details.open = !details.open;
+      details.dataset.userOpen = String(details.open);
+    });
     const children = document.createElement('ul');
     for (const [instance, result] of instances) {
       const searched = result.searched?.length

@@ -158,6 +158,19 @@ try {
   assert.match((await state())[0].summary, /changed/);
   assert.equal((await state())[0].open, true, 'refresh expands the untouched group that just changed');
   assert.match(await panel.evaluate(node => node.innerText), /shin\.SLDPRT/);
+  assert.equal((await state())[1].open, false);
+
+  refreshedReport = report;
+  await refresh();
+  assert.deepEqual((await state()).map(group => group.open), [false, false]);
+  await page.focus('#cad-source-status details[data-package="leg_left_krs"] summary');
+  await page.keyboard.press('Enter');
+  assert.equal((await state())[0].open, true);
+  await page.keyboard.press('Enter');
+  assert.equal((await state())[0].open, false);
+  refreshedReport = sharedChange;
+  await refresh();
+  assert.equal((await state())[0].open, true, 'a new change supersedes an earlier manual collapse');
 
   await page.click('#cad-source-status details[data-package="leg_left_krs"] summary');
   await page.click('#cad-source-status details[data-package="leg_right_krs"] summary');
