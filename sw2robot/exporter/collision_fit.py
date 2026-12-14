@@ -261,9 +261,80 @@ def fit_single_primitive(mesh, method, taken=()):
     return Primitive(name, kind, tuple(xyz), tuple(rpy), **size)
 
 
+def _frame_box_points(component, axes, points):
+    """Partition a rectangular frame silhouette into full-depth strips."""
+    from shapely.errors import ShapelyError
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+
+    local = points @ axes
+    lo, hi = local.min(axis=0), local.max(axis=0)
+    depth = int(np.argmin(hi - lo))
+    plane = [axis for axis in range(3) if axis != depth]
+    # Snap coplanar edges so tessellation noise does not create extra strips.
+    pitch = (hi - lo).max() * 1e-7
+    projected = np.rint((local[:, plane] - lo[plane]) / pitch)
+    triangles = [Polygon(triangle) for triangle in projected[component.faces]]
+    try:
+        silhouette = unary_union([triangle for triangle in triangles if triangle.area > 0])
+    except ShapelyError:
+        return [points]
+    if silhouette.geom_type != "Polygon" or not silhouette.interiors:
+        return [points]
+
+    partitions = []
+    for axis in range(2):
+        edges = sorted({point[axis] for ring in (silhouette.exterior, *silhouette.interiors)
+                        for point in ring.coords})
+        if len(edges) > 33:
+            continue
+        strips_by_span = {}
+        other = 1 - axis
+        for start, end in zip(edges, edges[1:]):
+            lower = list(silhouette.bounds[:2])
+            upper = list(silhouette.bounds[2:])
+            lower[axis], upper[axis] = start, end
+            strip = silhouette.intersection(box(*lower, *upper))
+            for region in getattr(strip, "geoms", (strip,)):
+                if not region.area:
+                    continue
+                a, b, c, d = region.bounds
+                # Allow the area of one grid unit along the longer edge.
+                if (c - a) * (d - b) - region.area > max(c - a, d - b):
+                    break
+                region_lo, region_hi = (a, b), (c, d)
+                span = (region_lo[other], region_hi[other])
+                intervals = strips_by_span.setdefault(span, [])
+                if intervals and intervals[-1][1] == region_lo[axis]:
+                    intervals[-1] = (intervals[-1][0], region_hi[axis])
+                else:
+                    intervals.append((region_lo[axis], region_hi[axis]))
+            else:
+                continue
+            break
+        else:
+            bounds = []
+            for (near, far), intervals in strips_by_span.items():
+                for start, end in intervals:
+                    bounds.append((near, start, far, end) if axis else (start, near, end, far))
+            if 1 < len(bounds) <= 32:
+                partitions.append(bounds)
+    if not partitions:
+        return [points]
+
+    result = []
+    for a, b, c, d in min(partitions, key=len):
+        lower, upper = lo.copy(), hi.copy()
+        lower[plane] += pitch * (np.array([a, b]) - 1)
+        upper[plane] = lo[plane] + pitch * (np.array([c, d]) + 1)
+        result.append(np.array([lower, upper]) @ axes.T)
+    return result
+
+
 def fit_multi_box(mesh, taken=()):
     """Enclose each face-connected volumetric component in an oriented box.
 
+    Split rectangular frame silhouettes into strips to preserve openings.
     Assign each lower-dimensional fragment to the closest original box
     using its nearest vertex, then expand that box along its existing axes.
     If the entire mesh is lower-dimensional, enclose it in one thin box.
@@ -290,7 +361,7 @@ def fit_multi_box(mesh, taken=()):
         except QhullError:
             # Retain a box for a volumetric component even if the hull fails.
             axes = np.eye(3)
-        groups.append((axes, [points]))
+        groups.extend((axes, [group]) for group in _frame_box_points(component, axes, points))
     leftovers.extend(vertices[~mesh.referenced_vertices, None, :])
 
     if not groups:

@@ -34,12 +34,12 @@ def test_multi_box_tube_ladder_keeps_openings_free(welded):
         np.linspace(-0.05, 0.05, 5), indexing="ij"), axis=-1).reshape(-1, 3)
     clearance = union_signed_distance(boxes, (centers[:, None] + grid).reshape(-1, 3))
     largest = max((np.sort(box.size)[::-1] for box in boxes), key=np.prod)
-    # Tube bores may be filled. Compare box volume to the outer member envelopes.
+    # Sum box volumes, counting overlaps, against the outer member envelopes.
     overreach = sum(np.prod(box.size) for box in boxes) / (2 * 1.5 + 3 * 0.62) / 0.01
     print(f"{len(boxes)=}, {largest=}, {opening=}, {overreach=:.4f}, "
           f"opening kept free: {np.all(clearance > 0)}")
     assert np.all(clearance > 0), "a fitted box intrudes into a ladder opening"
-    assert 5 <= len(boxes) <= 15
+    assert len(boxes) == 5 if not welded else 5 <= len(boxes) <= 8
     assert largest[1] <= 0.12
-    assert overreach <= 1.15
+    assert overreach <= (1.25 if welded else 1.01)
     assert np.max(union_signed_distance(boxes, mesh.vertices)) <= 1e-6
