@@ -37,17 +37,16 @@ try {
   await page.waitForFunction(() => document.querySelector('.jp-type:enabled')?.value === 'revolute');
   await shot('.jpanel', 'joint-after');
 
-  const rootReset = '#root-pose-reset';
-  const rootYaw = '#r_y';
-  const defaultYaw = await page.$eval(rootYaw, input => input.value);
-  await change('/api/set_root_pose', () => page.click('#rootbox .rot[data-ax="2"][data-s="1"]'));
-  await page.waitForFunction(() => Number(document.querySelector('#r_y').value) === 90);
-  await shot('#rootbox', 'root-pose-before');
-  await change('/api/reset_overrides', () => page.click(rootReset));
-  await page.waitForFunction(yaw => document.querySelector('#r_y').value === yaw, {}, defaultYaw);
-  await shot('#rootbox', 'root-pose-after');
-
-  if (!await page.$('.jp-type')) await openLink();
+  // Start from the persisted row reset so a rebuild from the previous click
+  // cannot replace the joint panel while the next change is being applied.
+  const reopen = async () => {
+    await waitForEditor(page, base + '?lang=en', name =>
+      document.querySelector('urdf-manipulator')?.robot &&
+      [...document.querySelectorAll('.joint .jname')].some(node => node.textContent === name),
+    { args: [link] });
+    await openLink();
+  };
+  await reopen();
   await page.waitForSelector('.jp-type:enabled');
   await change('/api/set_types', () => page.select('.jp-type', 'fixed'));
   await page.waitForFunction(() => document.querySelector('.jp-type:enabled')?.value === 'fixed');
@@ -66,7 +65,7 @@ try {
   };
   await shotAllJoints('all-joints-before');
   await change('/api/reset_overrides', () => confirmReset(allJoints));
-  if (!await page.$('.jp-type')) await openLink();
+  await reopen();
   await page.waitForFunction(() => document.querySelector('.jp-type:enabled')?.value === 'revolute');
   await shotAllJoints('all-joints-after');
 
@@ -87,6 +86,16 @@ try {
   await change('/api/reset_overrides', () => confirmReset(scopedReset));
   await page.waitForFunction(() => document.querySelector('#li_coll .cl-mode')?.value === 'mesh');
   await shot('#li_coll', 'collision-after');
+
+  const rootReset = '#root-pose-reset';
+  await page.waitForSelector(rootReset, { visible: true });
+  const defaultYaw = await page.$eval('#r_y', input => input.value);
+  await change('/api/set_root_pose', () => page.click('#rootbox .rot[data-ax="2"][data-s="1"]'));
+  await page.waitForFunction(() => Number(document.querySelector('#r_y').value) === 90);
+  await shot('#rootbox', 'root-pose-before');
+  await change('/api/reset_overrides', () => page.click(rootReset));
+  await page.waitForFunction(yaw => document.querySelector('#r_y').value === yaw, {}, defaultYaw);
+  await shot('#rootbox', 'root-pose-after');
   console.log('PASS joint-row, root pose, all joint overrides, and collision resets');
 } finally {
   await browser.close();
