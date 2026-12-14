@@ -77,4 +77,3 @@ def test_default_package_bytes_ignore_cad_flag(tmp_path):
     after = package_bytes()
     assert after == before
     print(f"jefy: {len(after)} files, {sum(map(len, after.values()))} identical bytes")
-
