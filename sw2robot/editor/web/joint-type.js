@@ -69,7 +69,15 @@ function patchJointTypeLive(j, type) {
     // the background rebuild persists the authoritative range for next reload.
     if (!(hi > lo)) { j.limit = { lower: -Math.PI, upper: Math.PI }; }
   }
-  withJointOpSuppressed(() => j.setJointValue(0));
+  // A follower's pose is driven by its leader even when only its type changed.
+  const leader = j.mimicJoint && viewer.robot.joints[j.mimicJoint];
+  withJointOpSuppressed(() => {
+    if (leader) {
+      j.updateFromMimickedJoint(...leader.jointValue);
+    } else {
+      j.setJointValue(0);
+    }
+  });
 }
 
 // re-render everything that reads a joint's type WITHOUT touching the 3D scene
