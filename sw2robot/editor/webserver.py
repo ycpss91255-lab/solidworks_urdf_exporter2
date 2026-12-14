@@ -4515,17 +4515,45 @@ def _urdf_root_link(pkg_dir, urdf_rel):
     return parsed["root_link"] if parsed else None
 
 
-def _list_packages(root):
-    out = []
-    if not os.path.isdir(root):
-        return out
-    for name in sorted(os.listdir(root), key=str.lower):
-        d = os.path.join(root, name)
+def _xacro_only(path):
+    for directory in (os.path.join(path, "urdf"), path):
         try:
-            pkg, _rel = _resolve_package(d)
-            out.append({"name": name, "path": pkg})
-        except (ValueError, OSError):
+            with os.scandir(directory) as entries:
+                if any(entry.name.lower().endswith(".xacro")
+                       and not entry.name.startswith(".") and entry.is_file()
+                       for entry in entries):
+                    return True
+        except OSError:
             continue
+    return False
+
+
+def _list_packages(root, *, include_unavailable=False):
+    """Scan direct children and one nested level below the configured root."""
+    out = []
+    if not root:
+        return out
+
+    def scan(directory, depth):
+        try:
+            names = sorted(os.listdir(directory), key=lambda name: (name.lower(), name))
+        except OSError:
+            return
+        for name in names:
+            path = os.path.join(directory, name)
+            try:
+                pkg, _rel = _resolve_package(path)
+            except (ValueError, OSError):
+                if not os.path.isdir(path):
+                    continue
+                if include_unavailable and _xacro_only(path):
+                    out.append({"name": name, "path": path, "reason": "xacro_only"})
+                if depth == 1 and not os.path.islink(path) and not name.startswith("."):
+                    scan(path, depth + 1)
+            else:
+                out.append({"name": name, "path": pkg})
+
+    scan(os.path.abspath(root), 1)
     return out
 
 
@@ -6484,7 +6512,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/cad_motion":
                 return self._cad_motion()
             if path == "/api/list":
-                return self._send_json(_list_packages(cls.root_dir))
+                return self._send_json(_list_packages(
+                    cls.root_dir, include_unavailable=query.get("include_unavailable") == ["1"]))
             if path == "/api/version":
                 # current build vs the latest GitHub Release (cached; ?force=1
                 # re-checks).  Drives the in-browser update banner / version chip.
@@ -6798,8 +6827,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         if e.startswith(("~$", ".")):
                             continue
                         if os.path.isdir(full):
-                            dirs.append({"name": e, "path": full,
-                                         "package": _dir_is_package(full)})
+                            package = _dir_is_package(full)
+                            entry = {"name": e, "path": full, "package": package}
+                            if not package and _xacro_only(full):
+                                entry["reason"] = "xacro_only"
+                            dirs.append(entry)
                         elif e.lower().endswith((".sldasm", ".sldprt", ".urdf")):
                             files.append({"name": e, "path": full})
                 except OSError as e:
