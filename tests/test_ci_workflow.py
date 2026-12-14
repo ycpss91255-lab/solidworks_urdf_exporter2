@@ -217,20 +217,30 @@ def test_gazebo_apt_stall_switches_mirror_and_stops(fake_gazebo_apt, stall_on):
 
 
 @pytest.mark.parametrize("install_exit", [0, 100])
-def test_gazebo_apt_replaces_only_corrupt_archives_before_install(fake_gazebo_apt, install_exit):
+@pytest.mark.parametrize("corrupt_member", ["control", "data"])
+def test_gazebo_apt_replaces_only_corrupt_archives_before_install(
+    fake_gazebo_apt, install_exit, corrupt_member,
+):
     directory, script, env, log = fake_gazebo_apt
     archives = Path(env["APT_ARCHIVES"])
     package = archives / "gazebo.deb"
-    package.write_bytes(b"bad!")
+    package.write_text(corrupt_member, encoding="utf-8")
     retained = archives / "retained.deb"
     retained.write_bytes(b"good")
     (archives / "lock").touch()
     dpkg_deb = directory / "dpkg-deb"
     dpkg_deb.write_text(
         '#!/bin/bash\n'
-        '[[ "$1" == --fsys-tarfile ]] || exit 99\n'
-        'echo "check ${2##*/}" >> "$APT_LOG"\n'
-        '[[ $(cat "$2") == good ]]\n',
+        'case "$1" in\n'
+        '  --ctrl-tarfile) member=control ;;\n'
+        '  --fsys-tarfile) member=data ;;\n'
+        '  *) exit 99 ;;\n'
+        'esac\n'
+        'contents=$(cat "$2")\n'
+        'if [[ "$1" == --fsys-tarfile || "$contents" == "$member" ]]; then\n'
+        '  echo "check ${2##*/}" >> "$APT_LOG"\n'
+        'fi\n'
+        '[[ "$contents" != "$member" ]]\n',
         encoding="utf-8",
     )
     dpkg_deb.chmod(0o755)
