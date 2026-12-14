@@ -6157,7 +6157,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return {"name": None, "urdf": None, "mode": None}
         # 'cad' = joints.yaml + build() path; 'urdf' = direct overlay editing
         # (the frontend gates URDF-only controls such as inertial editing on this)
-        from sw2robot.exporter.ros_export import owns_colcon_ignore, read_ros_package_destination
+        from sw2robot.exporter.ros_export import (
+            owns_colcon_ignore,
+            read_ros_package_destination,
+        )
 
         src, cfg = _graph_origin(cls.pkg_dir)   # one graph.json read, not two
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
