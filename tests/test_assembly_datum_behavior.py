@@ -84,6 +84,23 @@ def test_assembly_limit_angle_preserves_hinge_travel(monkeypatch, normal, bounds
     assert (joint.lower, joint.upper) == pytest.approx(expected)
 
 
+def test_assembly_edge_to_plane_limit_angle_leaves_hinge_unlimited(monkeypatch):
+    a, b, comps = _two_parts()
+    hinge = [_mate(1, a, b, CYL, CYL, Z), _coincident_plane(a, b, Z)]
+    datum = _orient(6, b)
+    datum.MateEntity(0).ReferenceType = LINE
+    # The assembly plane normal is 60 degrees from the edge.
+    datum.MateEntity(1).EntityParams[3:6] = [0.5, np.sqrt(3) / 2, 0.0]
+    datum.GetDefinition = lambda: SimpleNamespace(
+        MinimumAngle=np.radians(10), MaximumAngle=np.radians(80), Angle=np.radians(30),
+    )
+    adj, ground = _extract(monkeypatch, comps, a, b, hinge, [datum])
+    graph = to_graph_state(comps, adj, ground, "t", "t.SLDASM")
+    joint, = build_model(graph, base_hint=a.Name2).joints
+    assert joint.jtype == "revolute"
+    assert (joint.lower, joint.upper) == pytest.approx((-np.pi, np.pi))
+
+
 @pytest.mark.parametrize("redundant", [False, True], ids=["orient-only", "orient-plus-plane"])
 @pytest.mark.parametrize("kind", [2, 6], ids=["perpendicular", "angle"])
 def test_subassembly_orientation_datum_stays_locked(monkeypatch, kind, redundant):
