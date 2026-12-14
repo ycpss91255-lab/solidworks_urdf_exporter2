@@ -101,30 +101,34 @@ def _installed_urdf_dir(package):
 
 
 def _local_package_urdf_dir(package, parent_dir):
-    """Find an exported description beside the parent or under its ROS source tree."""
-    parent = Path(parent_dir).resolve()
+    """Find a generated package at the saved destination or beside the parent."""
     from .ros_export import read_ros_package_destination
 
-    destination = read_ros_package_destination(parent)
+    parent = Path(parent_dir).resolve()
     roots = [parent.parent]
-    if destination:
-        roots.insert(0, (parent / destination).resolve())
+    try:
+        destination = read_ros_package_destination(parent)
+        if destination:
+            roots.insert(0, (parent / destination).resolve())
+    except (OSError, ValueError, RuntimeError):
+        pass
     source = next((folder for folder in parent.parents if folder.name == "src"), None)
-    candidates = [root / package for root in roots]
     if source is not None:
-        candidates.append(source / package)
-    for candidate in dict.fromkeys(candidates):
-        if candidate != parent and (candidate / "package.xml").is_file():
+        roots.append(source)
+    searched = []
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    for root in dict.fromkeys(roots):
+        candidate = root / package
+        manifest = candidate / "package.xml"
+        searched.append(str(manifest))
+        if candidate == parent:
+            continue
+        try:
+            name = etree.parse(str(manifest), parser).findtext("name")
+        except (OSError, etree.XMLSyntaxError):
+            continue
+        if name == package:
             return candidate / "urdf", []
-    searched = [str(candidate) for candidate in dict.fromkeys(candidates)]
-    if source is not None:
-        for folder, dirs, files in os.walk(source):
-            if "package.xml" in files:
-                dirs.clear()
-                candidate = Path(folder)
-                if candidate != parent and candidate.name == package:
-                    return candidate / "urdf", []
-        searched.append(f"{source}/**/{package}")
     return None, searched
 
 

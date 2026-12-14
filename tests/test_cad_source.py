@@ -23,7 +23,10 @@ from sw2robot.exporter.package_revision import (
     package_revision_diagnostic,
     revision_metadata,
 )
-from sw2robot.exporter.ros_export import write_ros_description_package
+from sw2robot.exporter.ros_export import (
+    save_ros_package_destination,
+    write_ros_description_package,
+)
 from sw2robot.exporter.state import GraphState, SubGraph
 
 
@@ -189,8 +192,8 @@ def test_revision_follows_official_child_working_graph(tmp_path, monkeypatch, le
     assert "does not match" in package_revision_diagnostic(
         parent, path, "servo-1", "fingertip", **kwargs)
 
-@pytest.mark.parametrize("mapped", [False, True], ids=["sibling", "work-dir"])
-def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, mapped):
+@pytest.mark.parametrize("location", ["sibling", "destination", "work-dir"])
+def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
     monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
     example = Path(__file__).parents[1] / "examples" / "jefy"
     graph = GraphState.load(example / "graph.json")
@@ -206,6 +209,10 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, mapped):
         child_work, "leg_right_krs", workspace, ros_version=2, urdf_text=urdf))
     parent = Path(write_ros_description_package(
         parent_work, "jefy", workspace, ros_version=2, urdf_text=urdf))
+    if location == "destination":
+        save_ros_package_destination(parent_work, workspace)
+        parent = parent_work
+    mapped = location == "work-dir"
     source = tmp_path / "cad"
     source.mkdir()
     assembly = source / "leg_right_krs.SLDASM"
@@ -230,7 +237,7 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, mapped):
     report = check_package(parent, config={"packages": {instance.name: spec}})
     row = report["mounts"][instance.name]
     assert row["status"] == "package_unavailable"
-    assert str(child) in row["searched"]
+    assert str(child / "package.xml") in row["searched"]
     assert str(overlay / "share/ament_index/resource_index/packages" / child.name) in row["searched"]
     if mapped:
         assert str(metadata_dir / MANIFEST_FILE) in row["searched"]
