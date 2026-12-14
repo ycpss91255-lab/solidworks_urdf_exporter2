@@ -8,8 +8,11 @@ Drives a real in-process HTTP server against a freshly-built copy of the
 committed fingertip example (which HAS a graph.json, so it is a CAD package).
 """
 
+import http.client
 import json
+import os
 import shutil
+import sys
 import threading
 import time
 import urllib.request
@@ -77,6 +80,76 @@ def _free_port():
     p = s.getsockname()[1]
     s.close()
     return p
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing semantics")
+def test_cad_motion_save_retries_windows_reader(server, monkeypatch):
+    base, pkg = server
+    config = next(pkg.glob("*.joints.yaml"))
+    replace = os.replace
+    collisions = 0
+    block_next_replace = False
+
+    def replace_with_reader(source, target):
+        nonlocal collisions, block_next_replace
+        if Path(target) == config and block_next_replace:
+            block_next_replace = False
+            # A normal Python reader on Windows does not share delete access.
+            with config.open("rb"):
+                try:
+                    return replace(source, target)
+                except PermissionError:
+                    collisions += 1
+                    raise
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "replace", replace_with_reader)
+    attempts = 30
+    failures = []
+    value = "rigid"
+    for _ in range(attempts):
+        block_next_replace = True
+        try:
+            status, row = _post(base, "/api/cad_motion",
+                                {"kind": "solving", "key": "", "value": value})
+            if status != 200 or row.get("effective") != value:
+                failures.append((status, row))
+            else:
+                value = "flexible" if value == "rigid" else "rigid"
+        except (http.client.RemoteDisconnected, json.JSONDecodeError) as error:
+            failures.append(type(error).__name__)
+
+    leftovers = list(pkg.glob(f"{config.name}.*.tmp"))
+    print(f"Windows sharing collisions: {collisions}/{attempts}; "
+          f"failed saves: {len(failures)}/{attempts}; temp files: {len(leftovers)}")
+    assert collisions == attempts
+    assert not failures
+    assert not leftovers
+    assert _get_json(base, "/api/cad_motion")["top_level"]["effective"] == "flexible"
+
+
+def test_cad_motion_save_reports_persistent_permission_error(server, monkeypatch):
+    base, pkg = server
+    config = next(pkg.glob("*.joints.yaml"))
+    original = config.read_bytes()
+    replace = os.replace
+    attempts = 0
+
+    def replace_denied(source, target):
+        nonlocal attempts
+        if Path(target) == config:
+            attempts += 1
+            raise PermissionError("config is busy")
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "replace", replace_denied)
+    status, body = _post(base, "/api/cad_motion",
+                         {"kind": "solving", "key": "", "value": "rigid"})
+    assert status == 500
+    assert "config is busy" in body["error"]
+    assert attempts == 5
+    assert config.read_bytes() == original
+    assert not list(pkg.glob(f"{config.name}.*.tmp"))
 
 
 def _get(base, path):
