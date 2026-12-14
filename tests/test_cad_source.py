@@ -326,4 +326,3 @@ def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
             loaded_bytes = (copies / item["path"]).read_bytes()
             assert item["sha256"] == hashlib.sha256(loaded_bytes).hexdigest()
             assert "external" not in item
-
