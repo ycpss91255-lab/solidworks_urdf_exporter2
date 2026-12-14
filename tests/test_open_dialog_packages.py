@@ -3,13 +3,37 @@ import os
 import shutil
 import threading
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlencode
+
+import pytest
 
 from sw2robot.editor import webserver
 from sw2robot.exporter.export import build
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+@contextmanager
+def _open_dialog_server(root, monkeypatch):
+    monkeypatch.setattr(webserver._Handler, "root_dir", str(root))
+    server, _ = webserver._bind_free_port(webserver._Handler, 0)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def _browse(base, path):
+    with urllib.request.urlopen(base + "/api/fs?" + urlencode({"path": path}),
+                                timeout=5) as response:
+        assert response.status == 200
+        return json.load(response)
 
 
 def test_open_dialog_lists_official_packages_two_levels_down(tmp_path, monkeypatch):
@@ -33,12 +57,7 @@ def test_open_dialog_lists_official_packages_two_levels_down(tmp_path, monkeypat
     shutil.copyfile(group / "fingertip" / "urdf" / "fingertip.urdf",
                     beyond_limit / "fingertip.urdf")
 
-    monkeypatch.setattr(webserver._Handler, "root_dir", str(root))
-    server, _ = webserver._bind_free_port(webserver._Handler, 0)
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-    thread.start()
-    base = f"http://127.0.0.1:{server.server_address[1]}"
-    try:
+    with _open_dialog_server(root, monkeypatch) as base:
         with urllib.request.urlopen(base + "/api/list", timeout=5) as response:
             assert json.load(response) == expected
         unavailable = {"name": description.name, "path": str(description), "reason": "xacro_only"}
@@ -66,15 +85,77 @@ def test_open_dialog_lists_official_packages_two_levels_down(tmp_path, monkeypat
             assert {"name": group.name, "path": str(group), "package": False} in (
                 json.load(response)["dirs"]
             )
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
 
 
 def _package(path):
     (path / "urdf").mkdir(parents=True)
     (path / "urdf" / "robot.urdf").touch()
+
+
+@pytest.mark.parametrize("target_kind", ["dangling", "loop", "denied"])
+def test_open_dialog_fs_skips_broken_symlinks(tmp_path, monkeypatch, target_kind):
+    root = tmp_path / "workspace"
+    _package(root / "good")
+    locked = tmp_path / "locked"
+    target = locked / "target"
+    target.mkdir(parents=True)
+    link = root / "broken.urdf"
+    targets = {"dangling": tmp_path / "missing", "loop": link, "denied": target}
+    try:
+        link.symlink_to(targets[target_kind], target_is_directory=True)
+    except (NotImplementedError, OSError) as error:
+        pytest.skip(f"directory symlinks unavailable: {error}")
+
+    if target_kind == "denied":
+        locked.chmod(0)
+    try:
+        if target_kind == "denied":
+            try:
+                link.stat()
+            except PermissionError:
+                pass
+            else:
+                pytest.skip("directory permissions do not block traversal")
+        with _open_dialog_server(root, monkeypatch) as base:
+            result = _browse(base, root)
+        assert [row["name"] for row in result["dirs"]] == ["good"]
+        assert result["files"] == []
+    finally:
+        locked.chmod(0o700)
+
+
+def test_open_dialog_does_not_descend_into_invalid_cad_package(tmp_path, monkeypatch):
+    _package(tmp_path / "bad")
+    (tmp_path / "bad" / "graph.json").write_text("{invalid", encoding="utf-8")
+    _package(tmp_path / "good")
+    with _open_dialog_server(tmp_path, monkeypatch) as base:
+        for query in ("", "?include_unavailable=1"):
+            with urllib.request.urlopen(base + "/api/list" + query, timeout=5) as response:
+                assert [row["name"] for row in json.load(response)] == ["good"]
+
+
+def test_open_dialog_fs_bounds_directory_reads(tmp_path, monkeypatch):
+    folders = [tmp_path / f"folder-{index:03}" for index in range(450)]
+    for folder in folders:
+        folder.mkdir()
+    (tmp_path / "late.urdf").touch()
+
+    reads = []
+
+    def count(original):
+        def read(path):
+            reads.append(Path(path))
+            return original(path)
+        return read
+
+    monkeypatch.setattr(os, "listdir", count(os.listdir))
+    monkeypatch.setattr(os, "scandir", count(os.scandir))
+    with _open_dialog_server(tmp_path, monkeypatch) as base:
+        result = _browse(base, tmp_path)
+    assert [row["name"] for row in result["dirs"]] == [folder.name for folder in folders[:400]]
+    assert [row["name"] for row in result["files"]] == ["late.urdf"]
+    assert len(reads) <= 401
+    assert set(reads) <= {tmp_path, *folders[:400]}
 
 
 def test_same_name_packages_have_distinct_relative_paths(tmp_path):
