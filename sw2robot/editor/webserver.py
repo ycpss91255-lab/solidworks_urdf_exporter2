@@ -1008,6 +1008,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
         build_ros_description,
         read_ros_package_destination,
         ros_pkg_name,
+        save_package_revision,
         save_ros_package_destination,
         validate_ros_package_layout,
         write_ros_description_files,
@@ -1097,6 +1098,8 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 }
                 ros2_package_state.remember_written_package(
                     pkg_dir, robot_name, destination, options, generated, source)
+    if ros_version == 2:
+        save_package_revision(pkg_dir, robot_name)
     return pkg, buf.getvalue()
 
 

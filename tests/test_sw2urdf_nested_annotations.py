@@ -1034,18 +1034,20 @@ def test_ros2_revision_metadata_is_opt_in(tmp_path):
     assert dict(build_ros_description(tmp_path, "line", ros_version=2)) == defaults
 
     metadata = tmp_path / "sw2robot_revision.json"
-    from_option = dict(build_ros_description(tmp_path, "line", ros_version=2,
-                                              package_revision=True))
+    output = tmp_path / "export"
+    write_ros_description_package(tmp_path, "line", output, ros_version=2,
+                                  package_revision=True)
     revision = metadata.read_bytes()
-    assert revision and from_option == defaults
+    assert revision
+    config.unlink()
+    write_ros_description_package(tmp_path, "line", output, ros_version=2)
+    assert metadata.read_bytes() == revision
     config.write_text("package_revision: true\n", encoding="utf-8")
     from_yaml = dict(build_ros_description(tmp_path, "line", ros_version=2))
     assert metadata.read_bytes() == revision
     assert from_yaml == defaults
-    assert dict(build_ros_description(tmp_path, "line", ros_version=2,
-                                      package_revision=False)) == defaults
 
-    output = tmp_path / "export"
+    metadata.unlink()
     write_ros_description_package(tmp_path, "line", output, ros_version=2)
     assert metadata.read_bytes() == revision
     write_ros_description_package(tmp_path, "line", output, ros_version=2,

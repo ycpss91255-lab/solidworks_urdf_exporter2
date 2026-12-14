@@ -70,7 +70,10 @@ def test_cad_source_detects_one_changed_part(tmp_path, capsys):
     assert b"\r" not in baseline
     assert str(tmp_path).encode() not in baseline
     assert check_manifest(json.loads(baseline), work, source_root=source)["changes"] == changed
+    (package / "urdf" / MANIFEST_FILE).write_bytes(baseline)
+    (package / "urdf" / REVISION_FILE).write_bytes((work / REVISION_FILE).read_bytes())
     write_ros_description_package(work, "t", destination, **kwargs)
+    assert not list(package.rglob("sw2robot_*.json"))
     assert exported.read_bytes() == baseline
 
     next_manifest = make_manifest(work, assembly, "Default", reversed(references), "34.0", "0.1")
@@ -166,6 +169,8 @@ def test_revision_follows_official_child_working_graph(tmp_path, monkeypatch, le
     graph_file.write_text(child.model_dump_json(), encoding="utf-8")
     revision = metadata_dir / REVISION_FILE
     revision.write_bytes(revision_metadata(work))
+    if not legacy:
+        (urdf / REVISION_FILE).write_bytes(b"{}")
     assert package_revision_diagnostic(parent, path, "servo-1", "fingertip", **kwargs) is None
     child.sw2urdf_config_xml = "<changed/>"
     graph_file.write_text(child.model_dump_json(), encoding="utf-8")

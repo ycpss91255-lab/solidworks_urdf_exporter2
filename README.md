@@ -1102,19 +1102,19 @@ sw2robot-check output/<robot> --json      # the build's log goes to stderr
 
 SolidWorks extraction writes `sw2robot_cad_source.json` beside `graph.json`.
 It records one SHA-256 fingerprint per source file and every referenced
-configuration. ROS description exports write a portable copy under `urdf/`.
+configuration in the working folder.
 Exporting again preserves the last extraction's fingerprints. Re-extract from
 SolidWorks to record a new CAD revision.
 
 ```bash
 sw2robot-check output/<robot> --cad-source --json
-sw2robot-check output/<robot>_description --cad-source --source-root /path/to/cad
 ```
 
 The editor checks the package and its mounted sub-packages on open and before
 rebuild and export. Working manifests also track new CAD files in directories
-that supplied files at extraction. Portable manifests need the corresponding
-CAD directory, and references outside that directory are reported as unavailable.
+that supplied files at extraction. For older packages with a portable manifest
+in `urdf/`, pass `--source-root /path/to/cad`. References outside that directory
+are reported as unavailable.
 
 `sw2robot-sim` loads an exported MJCF in MuJoCo and runs it for a moment,
 starting from the `home` keyframe. It reports parts that start overlapping,

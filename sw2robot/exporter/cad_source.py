@@ -269,10 +269,6 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
             except ValueError:
                 work_dir = None
             manifest_path = child_metadata_path(work_dir, urdf_dir, MANIFEST_FILE)
-            if manifest_path.parent != urdf_dir:
-                result = _check_file(manifest_path, work_dir)
-                report["mounts"][instance] = {"package": package, **result}
-                continue
             source = instances.get(instance)
             child_root = parent_root
             if source:
@@ -286,7 +282,11 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                     child_root = matching[0].parent
                 else:
                     child_root = None
-            result = _check_file(manifest_path, urdf_dir, child_root)
+            if manifest_path.parent == urdf_dir:
+                result = _check_file(manifest_path, urdf_dir, child_root)
+            else:
+                result = _check_file(manifest_path, work_dir,
+                                     child_root if source_root is not None else None)
         report["mounts"][instance] = {"package": package, **result}
     return report
 
