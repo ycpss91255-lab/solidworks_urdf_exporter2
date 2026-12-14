@@ -41,6 +41,7 @@ from __future__ import annotations
 import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -291,7 +292,7 @@ def _frame_box_points(component, axes):
             continue
         strips_by_span = {}
         other = 1 - axis
-        for start, end in zip(edges, edges[1:]):
+        for start, end in pairwise(edges):
             lower = list(silhouette.bounds[:2])
             upper = list(silhouette.bounds[2:])
             lower[axis], upper[axis] = start, end
