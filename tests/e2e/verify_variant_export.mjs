@@ -30,6 +30,8 @@ const EXTRA_ARGS = (process.env.CHROME_ARGS ?? '')
 const browser = await puppeteer.launch({
   executablePath: CHROME, headless: 'new',
   args: ['--no-sandbox', ...EXTRA_ARGS] });
+const client = await browser.target().createCDPSession();
+await client.send('Browser.setDownloadBehavior', { behavior: 'deny' });
 const page = await browser.newPage();
 // the default-mass gate asks before exporting a package whose links still
 // carry a guessed SolidWorks mass; this check is about the variant, so go on

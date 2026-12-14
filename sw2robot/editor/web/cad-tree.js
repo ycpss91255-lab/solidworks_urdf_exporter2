@@ -265,12 +265,6 @@ framesBtn?.addEventListener('click', () => {
   rebuild();
 });
 
-// compMeta (with the CAD paths) arrives on its own request, often after the
-// first render: re-render once it brings groups the tree has not shown yet
-let metaSig = '';
-treeState.onCompMeta = () => {
-  const sig = hasCadGroups() ? 'g' : '';
-  if (sig === metaSig) { return; }
-  metaSig = sig;
-  if (viewer.robot && sig) { rebuild(); }
-};
+// Metadata can arrive after the initial render and supplies both group
+// paths and row state such as frame-only and review flags.
+treeState.onCompMeta = rebuild;

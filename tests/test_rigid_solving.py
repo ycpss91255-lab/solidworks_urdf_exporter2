@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from test_classify_geo import O, Z, coinc_planes, conc, dup
 from test_expand import _comp, _edge, make_graph
+from test_golden_cad_pipeline import without_link_key_stamps
 
 from sw2robot.exporter.cad_motion import inventory, read_overrides
 from sw2robot.exporter.model import (
@@ -162,7 +163,7 @@ def test_legacy_urdf_matches_main_bytes(tmp_path):
     path = tmp_path / "legacy.urdf"
     write_urdf(model, str(path))
     urdf = path.read_bytes()
-    assert hashlib.sha256(urdf).hexdigest() == (
+    assert hashlib.sha256(without_link_key_stamps(urdf)).hexdigest() == (
         "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
     )
 

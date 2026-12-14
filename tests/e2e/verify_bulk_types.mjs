@@ -1,121 +1,137 @@
-// Verify optimistic bulk joint-type updates and persistence on the quadruped.
+// Verify MULTI-SELECT joint-type changes take the optimistic path: every
+// picked joint flips in the live model at once, with no robot reload, and the
+// whole batch is persisted in the background.
+//  A) sidebar checkboxes + #bulkset  -> applyTypeChanges
+//  B) 3D box-select + bulkType()     -> bulkSetType -> applyTypeChanges
+//
+// Works on any model with two or more joints, whatever their types: A first
+// sets the picked joints to fixed and then all of them to revolute, so the
+// second step flips every picked joint.  The original types are put back at
+// the end, so the served package is left as it was found.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
 
-const [url = 'http://localhost:8090', configPath] = process.argv.slice(2);
-if (!configPath) {
-  throw new Error('Usage: node verify_bulk_types.mjs <editor-url> <joints.yaml>');
-}
-
+const BASE = process.argv[2] ?? 'http://localhost:8090';
+const URL = BASE + (BASE.includes('?') ? '&' : '?') + 'lang=ja';
+const CHROME = process.env.CHROME_PATH
+  ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const EXTRA = (process.env.CHROME_ARGS ?? '').split(',').map(s => s.trim()).filter(Boolean);
+const MAX_PICKED = 3;
+const configPath = process.argv[3];
 function readConfig() {
   return JSON.parse(execFileSync('python', [
     '-c', 'import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin.buffer)))',
   ], { input: readFileSync(configPath), encoding: 'utf8' }));
 }
+let fail = 0;
+const check = (n, ok, d = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? '  -- ' + d : ''}`); if (!ok) fail++; };
 
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME_PATH
-    ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  headless: true,
-  args: process.env.CHROME_ARGS?.split(',') ?? ['--disable-gpu'],
+  executablePath: CHROME, headless: 'new', args: ['--disable-gpu', ...EXTRA] });
+const page = await browser.newPage();
+const errs = []; page.on('pageerror', e => errs.push(e.message.split('\n')[0]));
+await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+await page.waitForFunction(
+  () => [...document.querySelectorAll('#log div')]
+    .some(d => d.textContent.includes('カメラを調整しました')), { timeout: 60000 });
+
+// joint name -> type, as the live model has it
+const liveTypes = () => page.evaluate(() => Object.fromEntries(
+  Object.values(document.getElementById('viewer').robot.joints)
+    .map(j => [j.name, j.jointType])));
+
+// wait for every queued background persist, then read the URDF the server
+// now serves: joint name -> type
+const persistedTypes = () => page.evaluate(async () => {
+  const jt = await import('/joint-type.js');
+  const { packageState } = await import('/state.js');
+  // a persist queued while we waited extends the chain: settle until it stops
+  let chain;
+  do { chain = jt.typePersistChain; await chain; } while (chain !== jt.typePersistChain);
+  const urdf = await fetch(packageState.currentInfo.urdf + '?v=' + Date.now())
+    .then(r => r.text());
+  const doc = new DOMParser().parseFromString(urdf, 'application/xml');
+  return Object.fromEntries([...doc.querySelectorAll('robot > joint')]
+    .map(j => [j.getAttribute('name'), j.getAttribute('type')]));
 });
 
-let failures = 0;
-function check(label, ok, details = '') {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${details ? ' -- ' + details : ''}`);
-  if (!ok) failures += 1;
+// tick the sidebar checkbox of each joint in `names`, set them all to `type`
+// through #bulkset, and report the live model right after the (synchronous)
+// click handler returns
+const checkboxBulk = (names, type) => page.evaluate(async (names, type) => {
+  const { rows } = await import('/joint-rows.js');
+  const v = document.getElementById('viewer');
+  const robotBefore = v.robot;
+  rows.forEach(r => { r.pick.checked = names.includes(r.joint.name); });
+  document.getElementById('bulktype').value = type;
+  document.getElementById('bulkset').click();
+  return { types: names.map(n => v.robot.joints[n]?.jointType),
+           same: v.robot === robotBefore };
+}, names, type);
+
+const original = await liveTypes();
+const picked = Object.keys(original).slice(0, MAX_PICKED);
+check('the model has at least 2 joints to multi-select', picked.length >= 2,
+  JSON.stringify(original));
+
+// ---- A) checkbox multi-select (optimistic path) -----------------------------
+const initialConfig = configPath ? readConfig() : null;
+const a1 = await checkboxBulk(picked, 'fixed');
+if (initialConfig) {
+  const fixed = await persistedTypes();
+  check('quadruped: the three selected joints persisted as fixed', picked.length === 3
+    && picked.every(name => fixed[name] === 'fixed')
+    && Object.keys(original).filter(name => !picked.includes(name)).every(name => fixed[name] === original[name]));
+}
+check('checkbox bulk->fixed: every picked joint is fixed at once',
+  a1.types.every(t => t === 'fixed'), JSON.stringify(a1));
+const a2 = await checkboxBulk(picked, 'revolute');
+check('checkbox bulk->revolute: every picked joint flips at once',
+  a2.types.every(t => t === 'revolute'), JSON.stringify(a2));
+check('checkbox bulk: NO full robot reload (same object)',
+  a1.same && a2.same, `same=${a1.same},${a2.same}`);
+const savedA = await persistedTypes();
+check('checkbox bulk: the server saved every picked joint as revolute',
+  picked.every(n => savedA[n] === 'revolute'), JSON.stringify(savedA));
+
+// ---- B) 3D box-select everything -> bulkType('fixed') -----------------------
+const bsel = await page.evaluate(() => {
+  const v = document.getElementById('viewer');
+  const robotBefore = v.robot;
+  const mv = () => Object.values(v.robot.joints)
+    .filter(j => j.jointType !== 'fixed' && !j.mimicJoint).length;
+  const movBefore = mv();
+  window.sw2robot.boxSelect();
+  window.sw2robot.bulkType('fixed');
+  return { movBefore, movAfter: mv(), same: v.robot === robotBefore };
+});
+check('box-select bulk->fixed: flips synchronously to 0 movable',
+  bsel.movBefore >= picked.length && bsel.movAfter === 0, JSON.stringify(bsel));
+check('box-select bulk->fixed: NO full robot reload (same object)',
+  bsel.same === true, `same=${bsel.same}`);
+const savedB = await persistedTypes();
+check('box-select bulk: the server saved every joint as fixed',
+  Object.values(savedB).every(t => t === 'fixed'), JSON.stringify(savedB));
+
+if (initialConfig) {
+  const fixed = readConfig().joints;
+  check('quadruped: every fixture row persisted as fixed in joints.yaml',
+    fixed.length === initialConfig.joints.length && fixed.every(row => row.type === 'fixed'));
 }
 
-try {
-  const page = await browser.newPage();
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-  await page.waitForFunction(() => {
-    const robot = document.querySelector('#viewer').robot;
-    return robot && [...document.querySelectorAll('.joint .jtypesel')]
-      .filter(select => select.value !== 'fixed').length >= 3;
-  }, { timeout: 60_000 });
-
-  const waitForSave = () => page.waitForResponse(response =>
-    new URL(response.url()).pathname === '/api/set_types'
-    && response.request().method() === 'POST', { timeout: 60_000 });
-
-  async function checkSave(label, pending, expectedCount) {
-    const response = await pending;
-    const result = await response.json();
-    const request = JSON.parse(await response.request().fetchPostData());
-    const requested = request.changes.map(change => change.name);
-    const applied = result.applied ?? [];
-    check(`${label}: server saved the complete batch`,
-      response.ok() && requested.length === expectedCount
-      && applied.length === expectedCount && !(result.missed?.length)
-      && requested.every(name => applied.includes(name)),
-      JSON.stringify({ status: response.status(), ...result }));
-    await page.evaluate(async () => {
-      const { typePersistChain } = await import('/joint-type.js');
-      await typePersistChain;
-    });
-  }
-
-  const sidebarSave = waitForSave();
-  const sidebar = await page.evaluate(() => {
-    const viewer = document.querySelector('#viewer');
-    const robot = viewer.robot;
-    const movable = () => Object.values(robot.joints)
-      .filter(joint => joint.jointType !== 'fixed' && !joint.mimicJoint).length;
-    const before = movable();
-    const targets = [];
-    for (const row of document.querySelectorAll('.joint')) {
-      const select = row.querySelector('.jtypesel');
-      const pick = row.querySelector('.pick');
-      if (!select || select.value === 'fixed' || !pick) continue;
-      pick.checked = true;
-      targets.push(row.querySelector('.jname').textContent.trim());
-      if (targets.length === 3) break;
-    }
-    document.querySelector('#bulktype').value = 'fixed';
-    document.querySelector('#bulkset').click();
-    return { targets, before, after: movable(), same: viewer.robot === robot };
-  });
-  check('sidebar: all three selected joints flip synchronously',
-    sidebar.targets.length === 3 && sidebar.after === sidebar.before - 3);
-  check('sidebar: robot object is unchanged', sidebar.same);
-  await checkSave('sidebar', sidebarSave, 3);
-
-  const saved = readConfig();
-  const children = new Map(saved.joints.map(joint => [joint.child, joint.type]));
-  const stableNames = new Map(Object.entries(saved.link_names ?? {})
-    .map(([child, display]) => [display, child]));
-  const selectedChildren = sidebar.targets.map(display => stableNames.get(display) ?? display);
-  check('sidebar: exactly the selected joints are fixed in joints.yaml',
-    selectedChildren.length === 3 && selectedChildren.every(child => children.get(child) === 'fixed')
-    && [...children.values()].filter(type => type === 'fixed').length === 3,
-    selectedChildren.join(', '));
-
-  const boxSave = waitForSave();
-  const box = await page.evaluate(() => {
-    const viewer = document.querySelector('#viewer');
-    const robot = viewer.robot;
-    window.sw2robot.boxSelect();
-    window.sw2robot.bulkType('fixed');
-    const movable = Object.values(robot.joints)
-      .filter(joint => joint.jointType !== 'fixed' && !joint.mimicJoint).length;
-    return { movable, same: viewer.robot === robot };
-  });
-  check('box-select: remaining joints flip synchronously', box.movable === 0);
-  check('box-select: robot object is unchanged', box.same);
-  await checkSave('box-select', boxSave, sidebar.after);
-
-  const finalJoints = new Map(readConfig().joints.map(joint => [joint.child, joint.type]));
-  check('box-select: all fixture joints are fixed in joints.yaml',
-    finalJoints.size === sidebar.before
-    && [...children.keys()].every(child => finalJoints.get(child) === 'fixed'));
-  check('no page errors during bulk type changes', errors.length === 0, errors.join(' | '));
-} finally {
-  await browser.close();
+// ---- restore the types the package was served with ------------------------
+for (const type of new Set(Object.values(original))) {
+  if (type === 'fixed') { continue; }            // B left every joint fixed
+  await checkboxBulk(Object.keys(original).filter(n => original[n] === type), type);
 }
+const restored = await persistedTypes();
+check('the original joint types are restored',
+  Object.keys(original).every(n => restored[n] === original[n]),
+  `${JSON.stringify(original)} -> ${JSON.stringify(restored)}`);
 
-console.log(failures ? `${failures} FAILED` : 'ALL PASSED');
-process.exitCode = failures ? 1 : 0;
+check('no page errors during bulk type changes', errs.length === 0, errs.join(' | '));
+await browser.close();
+console.log(`\n${fail === 0 ? 'ALL PASSED' : fail + ' FAILED'}`);
+process.exit(fail === 0 ? 0 : 1);

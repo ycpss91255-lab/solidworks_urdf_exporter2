@@ -113,12 +113,22 @@ def _tolerant_console():
 
 
 def _pkg_paths(assembly_path, out_dir, robot_name):
-    if robot_name is None:
-        robot_name = safe_name(os.path.splitext(os.path.basename(assembly_path))[0])
-    else:
-        robot_name = safe_name(robot_name)
     if out_dir is None:
         out_dir = os.path.join(os.getcwd(), "output")
+    if robot_name is None:
+        stem = Path(assembly_path).stem
+        robot_name = safe_name(stem)
+        if not stem.isascii():
+            legacy = robot_name
+            robot_name = legacy.lower()
+            if legacy != robot_name and Path(out_dir, legacy).is_dir():
+                # Match the stored spelling even on case-insensitive filesystems.
+                existing = {entry.name for entry in Path(out_dir).iterdir()
+                            if entry.name in (legacy, robot_name) and entry.is_dir()}
+                if legacy in existing and robot_name not in existing:
+                    robot_name = legacy
+    else:
+        robot_name = safe_name(robot_name)
     pkg_dir = os.path.join(out_dir, robot_name)
     return robot_name, pkg_dir
 
@@ -1098,6 +1108,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                         exclude=exclude,
                         meshes_dir=os.path.join(pkg_dir, "meshes"))
     print(f"      {len(model.components)} links, {len(model.joints)} joints")
+    if isinstance(config, dict):
+        # `joint_names:` keyed by joint id (a reversed row's pair resolved)
+        urdf_kwargs["joint_overrides"] = model.joint_names
     # Gazebo sensors (joint config `gazebo_sensors:`): a rotated one gets a
     # frame link of its own, which has to be in the model before it is written
     from .ros_export import (
@@ -1111,7 +1124,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     gz_sensors_from_config(sensors_cfg)
     sensors_cfg = place_sensor_frames(model, sensors_cfg,
                                       cfg.get("link_names"),
-                                      cfg.get("joint_names"))
+                                      model.joint_names)
     # the working URDF keeps URDF-relative mesh paths (our viewer + skrobot
     # auto-limits resolve those); the portable ROS variant is a SEPARATE package.
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
@@ -1164,9 +1177,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # Refresh every build; drop stale files once a re-wire removes the loop.
     # (The editor re-runs build() on every edit, so this stays current.)
     import yaml as _yaml
-    joint_overrides = (config.get("joint_names") or {}
-                       if isinstance(config, dict) else {})
-    closures = _loop_closures_cfg(model, joint_overrides)
+    closures = _loop_closures_cfg(model, model.joint_names)
     cside = os.path.join(pkg_dir, "loop_closures.yaml")
     if closures:
         with open_lf(cside) as f:
@@ -1394,11 +1405,13 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
         sensors = variant_gz_sensors(sensors, normal_model(), expanded, plan,
                                      model, cfg.get("link_names"))
         sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
-                                      cfg.get("joint_names"))
+                                      model.joint_names)
+    if isinstance(config, dict):
+        urdf_kwargs = dict(urdf_kwargs, joint_overrides=model.joint_names)
     # Variant builds log their defaults without adding an editor sidecar.
     mass_only = _write_urdf_with_pose_check(
         model, urdf_path, record_actuator_defaults=False, **urdf_kwargs)
-    closures = _loop_closures_cfg(model, cfg.get("joint_names") or {}) or {}
+    closures = _loop_closures_cfg(model, model.joint_names) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,
         gazebo_sensors=sensors, variant_base=graph.robot_name, **package_opts)
@@ -1429,6 +1442,14 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames)
+    package = Path(pkg_dir)
+    if (config_path is None and robot_name is None
+            and not Path(assembly_path).stem.isascii()
+            and package.name != package.name.lower()):
+        # A legacy romanized package may contain the only copy of the user's edits.
+        saved_config = package / f"{package.name}.joints.yaml"
+        if saved_config.is_file():
+            config_path = saved_config
     return build(pkg_dir, config_path=config_path, base_hint=base_hint,
                  exclude=exclude, ros_pkg=ros_pkg, ros_version=ros_version,
                  ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
@@ -1491,7 +1512,7 @@ def main():
                     help="path to a .SLDASM assembly, or a single .SLDPRT part "
                          "(a lone part exports as a 1-link, 0-joint URDF)")
     ap.add_argument("-o", "--out", default=None)
-    ap.add_argument("-n", "--name", default=None)
+    ap.add_argument("-n", "--name", "--robot-name", default=None)
     ap.add_argument("--visible", action="store_true")
     ap.add_argument("--attach", action="store_true",
                     help="reuse the USER'S already-running SolidWorks instead "

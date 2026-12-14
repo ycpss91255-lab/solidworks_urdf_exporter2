@@ -146,11 +146,11 @@ def test_variant_export_keeps_mount_axis_in_zip_and_custom_destination(tmp_path)
             "ros_pkg_dir": destination, "colcon_ignore": 1,
         })
         with _export_layout(base, query) as archive:
-            relative = "t_servo_description/urdf/t_servo_description.module.xacro"
+            relative = "t_servo_description/urdf/t_servo_description.urdf.xacro"
             module = archive.read(relative)
             assert (destination / relative).read_bytes() == module
             macro = ET.fromstring(module).find("{http://ros.org/wiki/xacro}macro")
-            assert "sw2robot_mount_up_axis:=^|native" in macro.get("params").split()
+            assert "up_axis:=native" in macro.get("params").split()
         assert (config.parent / "COLCON_IGNORE").is_file()
 
 

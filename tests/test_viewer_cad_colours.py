@@ -18,7 +18,9 @@ check keeps the shading readable: a face turned 60 degrees from the camera
 must be clearly darker than the head-on face, and not black.
 
 The test needs a Chromium build (CHROME_PATH, or Chrome/Edge/Chromium found on
-the machine) and the ``websockets`` package. It is skipped when either is missing.
+the machine) and the ``websockets`` package; it is skipped when either is
+missing.  three.js comes from the vendored ``sw2robot/editor/web/vendor/``
+(filled by the package build); missing files fail the test, not skip it.
 """
 
 import asyncio
@@ -217,7 +219,12 @@ def _load_viewer(tmp_path_factory):
     if not browser:
         pytest.skip("no Chrome/Chromium/Edge found (set CHROME_PATH)")
     pytest.importorskip("websockets")
-    from sw2robot.editor import webserver
+
+    from sw2robot.editor import vendor_fetch, webserver
+
+    missing = vendor_fetch.missing_files()
+    assert not missing, (f"vendored web libraries missing ({missing[:3]} ...): "
+                         f"{vendor_fetch.FETCH_HINT}")
 
     def load(name, write_package, read_page):
         pkg = tmp_path_factory.mktemp(name) / name

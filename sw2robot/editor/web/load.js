@@ -63,6 +63,18 @@ function captureJointAngles(robot) {
   return angles;
 }
 
+// the same angles keyed by each joint's CHILD link: a joint rename keeps the
+// child's name, so the restore can still find the joint by it
+function childLinkOf(j) { return j.children.find(c => c.isURDFLink)?.name ?? null; }
+function captureAnglesByChild(robot) {
+  const byChild = {};
+  for (const j of Object.values(robot?.joints ?? {})) {
+    const c = childLinkOf(j);
+    if (c && j.jointType !== 'fixed' && !j.mimicJoint) { byChild[c] = { type: j.jointType, values: j.jointValue.slice() }; }
+  }
+  return byChild;
+}
+
 function removeLoadCover() {
   if (loadState.loadCover) {
     loadState.loadCover.removeFromParent();
@@ -80,6 +92,15 @@ viewer.addEventListener('geometry-loaded', () => {
   const restore = loadState.pendingRestore;
   loadState.pendingRestore = null;
   const loaded = viewer.robot;
+  // urdf-viewer has already put the new robot in the scene, but its pose, the
+  // camera follow and the cover removal wait for the frame below -- and the
+  // viewer's own render loop runs first in that frame.  Drawn now, the new
+  // robot (unposed, before the camera follows a re-root) would share a frame
+  // with the cover clone of the old one, and on a busy machine that frame stays
+  // up for the whole setup.  Keep it out of the picture until the callback
+  // shows it and drops the cover in the same task: one frame shows the old
+  // model, the next the new one.
+  if (loadState.loadCover) { loaded.visible = false; }
   requestAnimationFrame(() => {
     // A reload can start between this event and the frame (clearing viewer.robot
     // or swapping in the next model): this robot is gone, and the next load's own
@@ -88,66 +109,14 @@ viewer.addEventListener('geometry-loaded', () => {
       if (restore && !loadState.pendingRestore) { loadState.pendingRestore = restore; }
       return;
     }
-    addAxisMarkers(viewer.robot);
-    addOriginTriad(viewer.robot);
-    addPortMarkers(viewer.robot);  // dummy_link ports (mesh-less, else unseen)
-    applyPoseDrag();               // keep orbit/pose mode across reloads
-    buildGrid();
-    hiddenLinks.forEach(n => applyLinkVisibility(n));
-    viewState.tfNodes = [];                  // old robot's TF nodes died with it
-    undimAll();                    // restore shared (cached) materials!
-    applyPersistedColors();        // re-paint server-saved colour overrides
-    refreshMassHeat();             // ...then re-apply the heat view over them
-    collisionState.collisionLinks = new Set();    // fresh meshes wear no stale red
-    initCollision();
-    collPreviewReattach();
-    if (tfOn()) { setTF(true); }
-    if (restore) {
-      // joint edit reload: keep the camera, put the pose back
-      let n = 0;
-      withJointOpSuppressed(() => {
-        for (const [name, pose] of Object.entries(restore.angles)) {
-          const j = viewer.robot.joints[name];
-          if (j && j.jointType !== 'fixed' && !j.mimicJoint &&
-              (j.jointType === pose.type || (!isMultiDof(j.jointType) && !isMultiDof(pose.type)))) {
-            viewer.setJointValue(name, ...pose.values);
-            n += 1;
-          }
-        }
-      });
-      if (restore.linkWorlds) {
-        // the model jumped in scene space (re-root / root frame change):
-        // move the CAMERA by the same rigid transform so the view looks
-        // unchanged.  Any link present before and after gives it to us.
-        viewer.robot.updateMatrixWorld(true);
-        for (const [name, oldW] of restore.linkWorlds) {
-          // 'base_link' names a DIFFERENT physical link after a re-root
-          if (name === 'base_link') { continue; }
-          const l = viewer.robot.links[name];
-          if (!l) { continue; }
-          const S = l.matrixWorld.clone()
-            .multiply(oldW.clone().invert());
-          viewer.camera.position.applyMatrix4(S);
-          viewer.controls.target.applyMatrix4(S);
-          const R = new THREE.Matrix4().extractRotation(S);
-          viewer.camera.up.transformDirection(R);
-          viewer.camera.updateProjectionMatrix();
-          viewer.controls.update();
-          log(t('reroot.camFollow'), 'ok');
-          break;
-        }
-      }
-      buildJointRows(viewer.robot);
-      removeLoadCover();           // new robot is in place: drop the ghost
-      viewer.redraw();
-      log(t('pose.restored', { n }), 'ok');
-    } else {
+    try {
+      setUpLoadedRobot(restore);
+      collPreviewReattach();
+    } finally {
+      // even if a step above threw (the error still surfaces), never leave the
+      // new robot hidden behind a stale cover
+      loaded.visible = true;
       removeLoadCover();
-      fitView();
-    }
-    if (selectionState.reselectAfterLoad) {
-      const rl = selectionState.reselectAfterLoad; selectionState.reselectAfterLoad = null;
-      if (viewer.robot.links[rl]) { selectLink(rl); }   // keep the panel open
     }
   });
   statusEl.textContent = t('status.summary', {
@@ -157,6 +126,69 @@ viewer.addEventListener('geometry-loaded', () => {
     tail: meshStats.fail ? t('status.summaryFail', { n: meshStats.fail })
                          : t('status.summaryOk') });
 });
+
+// scene setup for a robot urdf-viewer has just finished loading; runs in the
+// first frame after geometry-loaded, while the robot is still hidden (above)
+function setUpLoadedRobot(restore) {
+  addAxisMarkers(viewer.robot);
+  addOriginTriad(viewer.robot);
+  addPortMarkers(viewer.robot);  // dummy_link ports (mesh-less, else unseen)
+  applyPoseDrag();               // keep orbit/pose mode across reloads
+  buildGrid();
+  hiddenLinks.forEach(n => applyLinkVisibility(n));
+  viewState.tfNodes = [];                  // old robot's TF nodes died with it
+  undimAll();                    // restore shared (cached) materials!
+  applyPersistedColors();        // re-paint server-saved colour overrides
+  refreshMassHeat();             // ...then re-apply the heat view over them
+  collisionState.collisionLinks = new Set();    // fresh meshes wear no stale red
+  initCollision();
+  if (tfOn()) { setTF(true); }
+  if (restore) {
+    // joint edit reload: keep the camera, put the pose back
+    let n = 0;
+    withJointOpSuppressed(() => {
+      for (const [name, joint] of Object.entries(viewer.robot.joints)) {
+        const pose = restore.angles[name] ?? restore.byChild?.[childLinkOf(joint)];
+        if (pose && joint.jointType !== 'fixed' && !joint.mimicJoint &&
+            (joint.jointType === pose.type || (!isMultiDof(joint.jointType) && !isMultiDof(pose.type)))) {
+          viewer.setJointValue(name, ...pose.values);
+          n += 1;
+        }
+      }
+    });
+    if (restore.linkWorlds) {
+      // the model jumped in scene space (re-root / root frame change):
+      // move the CAMERA by the same rigid transform so the view looks
+      // unchanged.  Any link present before and after gives it to us.
+      viewer.robot.updateMatrixWorld(true);
+      for (const [name, oldW] of restore.linkWorlds) {
+        // 'base_link' names a DIFFERENT physical link after a re-root
+        if (name === 'base_link') { continue; }
+        const l = viewer.robot.links[name];
+        if (!l) { continue; }
+        const S = l.matrixWorld.clone()
+          .multiply(oldW.clone().invert());
+        viewer.camera.position.applyMatrix4(S);
+        viewer.controls.target.applyMatrix4(S);
+        const R = new THREE.Matrix4().extractRotation(S);
+        viewer.camera.up.transformDirection(R);
+        viewer.camera.updateProjectionMatrix();
+        viewer.controls.update();
+        log(t('reroot.camFollow'), 'ok');
+        break;
+      }
+    }
+    buildJointRows(viewer.robot);
+    viewer.redraw();
+    log(t('pose.restored', { n }), 'ok');
+  } else {
+    fitView();
+  }
+  if (selectionState.reselectAfterLoad) {
+    const rl = selectionState.reselectAfterLoad; selectionState.reselectAfterLoad = null;
+    if (viewer.robot.links[rl]) { selectLink(rl); }   // keep the panel open
+  }
+}
 viewer.addEventListener('urdf-error', e => {
   treeState.pendingRobotViewMode = null;
   removeLoadCover();
@@ -288,7 +320,7 @@ function renderExportDiagnostics(info) {
 
 export function loadRobot(info, { drop = false, keepPose = false,
                            followCamera = false, previewOnly = false,
-                           restoreAngles = null } = {}) {
+                           restoreAngles = null, renamed = false } = {}) {
   const resetExportLayout = !keepPose && !previewOnly
     && (drop || info !== packageState.currentInfo);
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
@@ -313,7 +345,10 @@ export function loadRobot(info, { drop = false, keepPose = false,
         linkWorlds.set(n, l.matrixWorld.clone());
       }
     }
-    loadState.pendingRestore = { angles, linkWorlds };
+    // only a rename keeps every joint's child link: after a re-root a link
+    // may hang from a different joint
+    const byChild = renamed && viewer.robot ? captureAnglesByChild(viewer.robot) : null;
+    loadState.pendingRestore = { angles, byChild, linkWorlds };
   }
   if (!previewOnly) {
     if (keepPose && !drop) refreshCadSource();
@@ -344,11 +379,16 @@ export function loadRobot(info, { drop = false, keepPose = false,
   // cover the reload gap with a display-only clone of the current robot
   // (same world pose -> the swap is pixel-invisible); geometry/materials
   // are shared so this costs milliseconds
-  removeLoadCover();
-  if (!drop && viewer.robot?.parent && keepPose) {
-    loadState.loadCover = viewer.robot.clone(true);
-    loadState.loadCover.traverse(c => { c.raycast = () => {}; });
-    viewer.robot.parent.add(loadState.loadCover);
+  const coverable = !drop && keepPose && viewer.robot?.parent;
+  // A robot still hidden by geometry-loaded (this reload came before its setup
+  // frame) is not what the screen shows: the cover in place is, so keep it.
+  if (!(coverable && loadState.loadCover && !viewer.robot.visible)) {
+    removeLoadCover();
+    if (coverable) {
+      loadState.loadCover = viewer.robot.clone(true);
+      loadState.loadCover.traverse(c => { c.raycast = () => {}; });
+      viewer.robot.parent.add(loadState.loadCover);
+    }
   }
   meshStats.want = meshStats.done = meshStats.fail = 0;
   jointsEl.innerHTML = '';

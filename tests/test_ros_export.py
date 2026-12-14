@@ -4,7 +4,10 @@ package is built around one committed sample ``.3dxml`` mesh."""
 import io
 import os
 import re
+import runpy
 import shutil
+import sys
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -57,10 +60,13 @@ def _make_fixed_pkg(tmp_path, robot="rb"):
     pytest.param(2, True, id="ros2-coupled"),
     pytest.param(1, False, id="ros1"),
 ])
-def test_meshless_ros_package_installs_existing_directories(tmp_path, ros_version, coupled):
+def test_meshless_ros_package_installs_existing_directories(
+    tmp_path, monkeypatch, ros_version, coupled,
+):
     from sw2robot.exporter.ros_export import build_ros_description
     from sw2robot.exporter.state import ComponentState, GraphState, SubGraph
 
+    monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
     pkg_dir = _make_pkg(tmp_path, robot="parent")
     # The only geometry is an official fingertip mesh owned by the mounted
     # module. ROS 1 has no mounts, so exercise its template with a frame-only URDF.
@@ -91,7 +97,9 @@ def test_meshless_ros_package_installs_existing_directories(tmp_path, ros_versio
                                        urdf_text=urdf, **options))
     pkg = "parent_description"
     if ros_version == 2:
-        assert b"$(find fingertip_description)" in files[f"{pkg}/urdf/{pkg}.module.xacro"]
+        adapter = "sw2robot_import_fingertip_description.xacro"
+        assert f'filename="{adapter}"'.encode() in files[f"{pkg}/urdf/{pkg}.urdf.xacro"]
+        assert b"$(find fingertip_description)" in files[f"{pkg}/urdf/{adapter}"]
     assert (f"{pkg}/scripts/loop_closure_relay.py" in files) == coupled
     directories = {arc.split("/")[1] for arc in files if arc.count("/") >= 2}
     assert "meshes" not in directories
@@ -253,33 +261,42 @@ def test_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):
     assert robot.find(f"link[@name='{instance}']") is not None
 
 
-def test_ros2_standalone_package_exposes_a_reusable_module(tmp_path):
+def test_ros2_standalone_package_exposes_a_reusable_macro(tmp_path):
+    from hashlib import sha256
     from xml.etree import ElementTree as ET
 
     from sw2robot.exporter.ros_export import build_ros_description
 
     directory = "rb_description/urdf/"
-    entry = "rb_description.module.xacro"
+    entry = "rb_description.urdf.xacro"
     pkg_dir = _make_fixed_pkg(tmp_path)
     files = dict(build_ros_description(
         pkg_dir, "rb", ros_version=2, zero_origins=False))
+    assert not any(name.endswith((".module.xacro", ".display.xacro")) for name in files)
     assert directory + entry in files
     xacro = pytest.importorskip("xacro")
     for name, data in files.items():
         if name.startswith(directory):
             (tmp_path / "urdf" / name.removeprefix(directory)).write_bytes(data)
 
+    default = tmp_path / "urdf" / "default.xacro"
+    default.write_text(
+        '<robot xmlns:xacro="http://ros.org/wiki/xacro" name="host">'
+        f'<xacro:include filename="{entry}"/><link name="world"/>'
+        '<xacro:rb_description/></robot>', encoding="utf-8")
+    expanded = xacro.process_file(str(default)).documentElement.toxml(encoding="utf-8")
+    assert sha256(expanded).hexdigest() == (
+        "2841931dd37405dde14e0f7a0024aca4028cc336a55edd32d3952f24d7cf4af6")
+
     parent = tmp_path / "urdf" / "parent.xacro"
     parent.write_text(
         '<robot xmlns:xacro="http://ros.org/wiki/xacro" name="parent">'
         f'<xacro:include filename="{entry}" ns="module"/>'
         '<link name="host"/>'
-        '<xacro:module.rb_description_module parent="host" prefix="left__">'
-        '<origin xyz="1 2 3" rpy="0 0 1.57"/>'
-        '</xacro:module.rb_description_module>'
-        '<xacro:module.rb_description_module parent="host" prefix="right__">'
-        '<origin xyz="4 5 6" rpy="0 0 0"/>'
-        '</xacro:module.rb_description_module>'
+        '<xacro:module.rb_description parent_link="host" prefix="left__" mount_joint="1"'
+        ' xyz="1 2 3" rpy="0 0 1.57"/>'
+        '<xacro:module.rb_description parent_link="host" prefix="right__" mount_joint="1"'
+        ' xyz="4 5 6" rpy="0 0 0"/>'
         '</robot>', encoding="utf-8")
     robot = ET.fromstring(xacro.process_file(str(parent)).toxml())
     assert {link.get("name") for link in robot.findall("link")} == {
@@ -856,6 +873,47 @@ def test_ros2_package_runs_in_gz_sim(tmp_path):
     assert gz_plugin_findings(text) == []
 
 
+def test_gz_sim_all_fixed_has_no_control_system(tmp_path):
+    from xml.etree import ElementTree as ET
+
+    import yaml
+
+    from sw2robot.exporter.ros_export import GZ_SENSORS_SIDECAR, build_ros_description
+
+    pkg_dir = _make_joint_kinds_pkg(tmp_path)
+    path = tmp_path / "urdf" / "jk.urdf"
+    robot = ET.parse(path)
+    for joint in robot.findall("joint"):
+        joint.set("type", "fixed")
+        for element in list(joint):
+            if element.tag not in {"parent", "child", "origin"}:
+                joint.remove(element)
+    robot.write(path, encoding="utf-8")
+    (tmp_path / GZ_SENSORS_SIDECAR).write_text(yaml.safe_dump([
+        {"name": "base_imu", "type": "imu", "link": "base_link"},
+    ]), encoding="utf-8")
+
+    files = dict(build_ros_description(pkg_dir, "jk", ros_version=2))
+    launch = files["jk_description/launch/gz_sim.launch.py"].decode()
+    assert "CONTROLLERS = []" in launch
+    control = ET.fromstring(files["jk_description/urdf/jk_description.ros2_control.xacro"])
+    ns = {"xacro": "http://ros.org/wiki/xacro"}
+    macro = control.find("xacro:macro", ns)
+    gazebo = macro.find("xacro:if", ns)
+    hardware = macro.find("xacro:unless", ns)
+    assert macro.find("ros2_control") is None
+    assert [plugin.get("filename") for plugin in gazebo.findall("gazebo/plugin")] == [
+        "gz-sim-imu-system",
+    ]
+    sensor = gazebo.find("gazebo/sensor")
+    assert sensor.get("name") == "base_imu"
+    assert sensor.findtext("gz_frame_id") == "${prefix}base_link"
+    assert hardware.get("value") == gazebo.get("value")
+    assert hardware.find("ros2_control") is not None
+    bridge = yaml.safe_load(files["jk_description/config/ros_gz_bridge.yaml"])
+    assert [entry["ros_topic_name"] for entry in bridge] == ["/clock", "/base_imu"]
+
+
 def test_gz_sensors_from_the_joint_config_reach_gazebo_and_ros(tmp_path):
     """``gazebo_sensors:`` (as build() leaves it beside the package) puts each
     sensor in the Gazebo half of the ros2_control xacro, ``${prefix}``-ed
@@ -1051,6 +1109,87 @@ def test_build_ros2_description_layout(tmp_path):
     rviz = files["fing_description/rviz/fing_description.rviz"].decode()
     assert "RobotModel" in rviz
     assert "Fixed Frame: base_link" in rviz   # the urdf's first link
+
+
+@pytest.fixture
+def display_launch_stubs(monkeypatch, tmp_path):
+    def module(name, **exports):
+        stub = ModuleType(name)
+        vars(stub).update(exports)
+        monkeypatch.setitem(sys.modules, name, stub)
+
+    def package_share(name):
+        assert name == "arm_description"
+        return str(tmp_path / name)
+
+    def declare_argument(name, *, default_value):
+        return (name, default_value)
+
+    def if_condition(name):
+        return lambda arguments: arguments[name].strip().lower() in ("true", "1")
+
+    def unless_condition(name):
+        condition = if_condition(name)
+        return lambda arguments: not condition(arguments)
+
+    def node(*, package, executable, condition=None, **kwargs):
+        return SimpleNamespace(package=package, executable=executable, condition=condition)
+
+    module("ament_index_python.packages", get_package_share_directory=package_share)
+    module("launch", LaunchDescription=list)
+    module("launch.actions", DeclareLaunchArgument=declare_argument)
+    module("launch.conditions", IfCondition=if_condition, UnlessCondition=unless_condition)
+    module("launch.substitutions", LaunchConfiguration=str)
+    module("launch_ros.actions", Node=node)
+
+
+@pytest.mark.parametrize("coupled", [False, True], ids=["plain", "coupled"])
+@pytest.mark.parametrize("movable", [False, True], ids=["fixed", "movable"])
+@pytest.mark.parametrize(("gui", "rviz"), [
+    (False, False), (False, True), (True, False), (True, True), (None, None),
+], ids=["headless", "rviz-only", "gui-only", "both", "defaults"])
+def test_ros2_display_launch_nodes(tmp_path, display_launch_stubs, coupled, movable, gui, rviz):
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_fixed_pkg(tmp_path, robot="arm")
+    urdf = tmp_path / "urdf" / "arm.urdf"
+    if movable:
+        urdf.write_text(urdf.read_text(encoding="utf-8").replace(
+            'type="fixed"', 'type="continuous"'), encoding="utf-8")
+    files = dict(build_ros_description(
+        pkg_dir, "arm", ros_version=2,
+        loop_closures={"closures": [{}]} if coupled else None,
+    ))
+    for filename, content in files.items():
+        output = tmp_path / filename
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(content)
+    launch = tmp_path / "arm_description/launch/display.launch.py"
+    actions = runpy.run_path(str(launch))["generate_launch_description"]()
+    arguments = dict(action for action in actions if isinstance(action, tuple))
+    for name, value in (("gui", gui), ("rviz", rviz)):
+        if value is not None:
+            assert name in arguments
+            arguments[name] = str(value).lower()
+    started = sorted(
+        (action.package, action.executable)
+        for action in actions
+        if isinstance(action, SimpleNamespace)
+        and (action.condition is None or action.condition(arguments))
+    )
+    expected = [("robot_state_publisher", "robot_state_publisher")]
+    if gui is not False:
+        expected.append(("joint_state_publisher_gui", "joint_state_publisher_gui"))
+        if coupled:
+            expected.append(("arm_description", "loop_closure_relay.py"))
+    elif movable:
+        expected.append(("joint_state_publisher", "joint_state_publisher"))
+    if rviz is not False:
+        expected.append(("rviz2", "rviz2"))
+    assert started == sorted(expected)
+    assert b"<exec_depend>joint_state_publisher</exec_depend>" in files[
+        "arm_description/package.xml"
+    ]
 
 
 def test_invalid_ros_version_rejected(tmp_path):

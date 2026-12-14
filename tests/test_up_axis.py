@@ -340,6 +340,7 @@ def test_root_uses_assembly_axes_with_rotated_component(options, rotation, xyz):
 ])
 def test_ros2_xacro_preserves_urdf_root_rule(tmp_path, up_axis, authored, expected, capsys):
     import yaml
+    from xacro import process_file
 
     from sw2robot.exporter.export import build
     from sw2robot.exporter.ros_export import build_ros_description
@@ -356,9 +357,15 @@ def test_ros2_xacro_preserves_urdf_root_rule(tmp_path, up_axis, authored, expect
     urdf = build(str(tmp_path), config_path=str(config), check_geometry=False)
     assert "WARN: link pose" not in capsys.readouterr().out
     files = dict(build_ros_description(str(tmp_path), "r", ros_version=2))
-    macro = ET.fromstring(files["r_description/urdf/r_description.urdf.xacro"])
-    joint = next(j for j in macro.iter("joint")
-                 if j.find("child").get("link") == "${prefix}lid")
+    macro = tmp_path / "r_description.urdf.xacro"
+    macro.write_bytes(files["r_description/urdf/r_description.urdf.xacro"])
+    entry = tmp_path / "standalone.xacro"
+    entry.write_text(
+        '<robot name="standalone" xmlns:xacro="http://ros.org/wiki/xacro">'
+        '<xacro:include filename="r_description.urdf.xacro"/>'
+        '<link name="world"/><xacro:r_description/></robot>', encoding="utf-8")
+    robot = ET.fromstring(process_file(str(entry)).toxml())
+    joint = next(j for j in robot.findall("joint") if j.find("child").get("link") == "lid")
     xyz = [float(value) for value in joint.find("origin").get("xyz").split()]
     np.testing.assert_allclose(xyz, expected, atol=1e-6)
     np.testing.assert_allclose(xyz, _urdf_lid_xyz(urdf), atol=1e-9)

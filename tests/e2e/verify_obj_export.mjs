@@ -18,6 +18,8 @@ const browser = await puppeteer.launch({
   args: ['--no-sandbox', ...(process.env.CHROME_ARGS ?? '').split(',').filter(Boolean)],
 });
 try {
+  const client = await browser.target().createCDPSession();
+  await client.send('Browser.setDownloadBehavior', { behavior: 'deny' });
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 950 });
   page.on('dialog', dialog => dialog.accept());

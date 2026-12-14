@@ -236,6 +236,22 @@ def test_default_mass_links_flags_unset_and_default_density(tmp_path):
     assert flagged == {"nomat", "defdens", "water"}
 
 
+def test_legacy_auto_root_uses_recorded_component_for_mass_review(tmp_path):
+    from sw2robot.editor.webserver import _default_mass_links
+    from sw2robot.exporter.export import ROOT_FRAME_FILE
+    from sw2robot.exporter.state import ComponentState
+
+    component = ComponentState(name="Plate", link_name="plate", world=_eye())
+    pkg = _write_pkg(tmp_path, [component], {})
+    urdf = pkg / "urdf" / "demo.urdf"
+    urdf.write_text(urdf.read_text(encoding="utf-8").replace('name="plate"', 'name="base_link"'),
+                    encoding="utf-8")
+    (pkg / ROOT_FRAME_FILE).write_text(
+        '{"urdf":"demo.urdf","base_component":"plate"}', encoding="utf-8")
+
+    assert _default_mass_links(str(pkg), "urdf/demo.urdf") == {"plate"}
+
+
 def test_default_mass_links_respects_resolutions(tmp_path):
     """SW mass override, an editor density/mass override, and an explicit
     acknowledgement each clear the flag."""

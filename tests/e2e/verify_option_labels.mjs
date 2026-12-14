@@ -10,6 +10,7 @@ const browser = await puppeteer.launch({
 });
 const types = ['fixed', 'revolute', 'continuous', 'prismatic', 'planar', 'floating'];
 const modes = ['auto', 'expand', 'no_expand'];
+const massOnlyLabels = { en: 'mass-only', ja: '質量のみ', 'zh-TW': '僅質量', 'zh-CN': '仅质量' };
 const translations = {
   en: [types, modes],
   ja: [['固定', '回転', '連続回転', '直動', '平面', '浮動'], ['自動', '展開', '展開しない']],
@@ -28,6 +29,15 @@ try {
     const row = await options('.jtypesel');
     const bulk = await options('#bulktype');
     if (process.argv[3] && lang === 'zh-TW') {
+      const select = await page.$('.jtypesel');
+      // Show the rendered option without dispatching a joint-type edit.
+      const previous = await select.evaluate(element => {
+        const value = element.value;
+        element.value = 'mass_only';
+        return value;
+      });
+      await select.screenshot({ path: `${process.argv[3]}-mass-only.png` });
+      await select.evaluate((element, value) => { element.value = value; }, previous);
       await page.screenshot({ path: `${process.argv[3]}-joints.png` });
     }
     await page.click('#subassemblybtn');
@@ -40,7 +50,7 @@ try {
       ['parentAuto', 'driverJointAuto', 'cycleBreakAuto'].map(key => window.t('subasm.' + key)));
     const labels = (values, translated) => Object.fromEntries(values.map((value, i) =>
       [value, lang === 'en' ? value : `${translated[i]} (${value})`]));
-    const expectedTypes = { ...labels(types, jointLabels), mass_only: 'mass-only' };
+    const expectedTypes = { ...labels(types, jointLabels), mass_only: massOnlyLabels[lang] };
     const expectedModes = labels(modes, modeLabels);
     for (const [name, actual, expected] of [
       ['joint row', row, expectedTypes], ['bulk', bulk, expectedTypes],

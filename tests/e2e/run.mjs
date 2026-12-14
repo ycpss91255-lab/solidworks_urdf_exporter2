@@ -156,8 +156,11 @@ check('select: info card is scrollable (interactive)',
 const meshState = () => page.evaluate(t => {
   const link = document.getElementById('viewer').robot.links[t];
   let vis = 0, hid = 0;
+  // the link's visuals; its collider is never shown, so it is neither
   for (const c of link.children) {
-    if (!c.isURDFJoint && !c.userData.sw2robotMarker) { c.visible ? vis++ : hid++; }
+    if (!c.isURDFJoint && !c.isURDFCollider && !c.userData.sw2robotMarker) {
+      c.visible ? vis++ : hid++;
+    }
   }
   return { vis, hid };
 }, target);
@@ -173,24 +176,39 @@ check('eye: restores meshes', shown.hid === 0);
 await page.keyboard.press('Escape');
 
 // ---- 4. make-root: no blank frames, undo/redo round trip -------------------
-const baselineMeshes = await page.evaluate(() => {
-  const v = document.getElementById('viewer');
-  const countMeshes = () => {
+// What the user sees is what the renderer draws, so count it there: the robot
+// meshes a render call actually draws (visible all the way up -- a hidden
+// group's meshes keep visible=true; helpers excluded: the mirror-plane preview
+// is a mesh in the robot's own subtree and would not survive the reload).
+// Polling the scene graph on a timer instead counted states no frame showed,
+// and on a slow runner its first sample -- the "baseline" -- could land after
+// the click, when a reload was in flight.
+await page.evaluate(() => {
+  window.__drawnMeshes = () => {
     let m = 0;
-    // helpers only, never the robot: the mirror-plane preview is a mesh in
-    // the robot's own subtree, so counting it makes the baseline one higher
-    // than the count that survives the reload -- a phantom "blank frame"
-    v.world.traverse(c => {
-      if (c.isMesh && c.visible && !c.userData?.sw2robotMarker) { m++; }
+    document.getElementById('viewer').world.traverseVisible(c => {
+      if (c.isMesh && !c.userData?.sw2robotMarker) { m++; }
     });
     return m;
   };
-  // Sample the settled scene before clicking. The first timer tick can occur
-  // after re-rooting has added the load cover alongside the current robot.
-  const baseline = countMeshes();
-  window.__samples = [];
-  window.__t = setInterval(() => window.__samples.push(countMeshes()), 40);
-  return baseline;
+});
+// the deselect above may still be tearing down its highlight meshes; take
+// the baseline -- before the click -- only once the count has stopped changing
+let baseline = -1;
+for (let i = 0, prev = -1; i < 40; i++) {
+  baseline = await page.evaluate(() => window.__drawnMeshes());
+  if (baseline === prev) { break; }
+  prev = baseline;
+  await sleep(250);
+}
+await page.evaluate(() => {
+  const r = document.getElementById('viewer').renderer;
+  window.__frames = [];
+  window.__render = r.render;
+  r.render = function (...args) {
+    window.__frames.push(window.__drawnMeshes());
+    return window.__render.apply(this, args);
+  };
 });
 await page.evaluate(t => {
   [...document.querySelectorAll('.joint:not(.root)')]
@@ -198,15 +216,20 @@ await page.evaluate(t => {
     .querySelector('.mkroot').click();
 }, target);
 await sleep(9000);
-const samples = await page.evaluate(() => {
-  clearInterval(window.__t);
-  return window.__samples;
+const frames = await page.evaluate(() => {
+  document.getElementById('viewer').renderer.render = window.__render;
+  return window.__frames;
 });
 const newBase = (await rootPose()).base;
 check('make-root: base changed', newBase === target, `base=${newBase}`);
+// every frame draws one whole robot: the old one (or its cover) until the new
+// one is set up, then the new one -- never neither, never both
+const frameDetail = `frames=${frames.length} min=${Math.min(...frames)} `
+  + `max=${Math.max(...frames)} baseline=${baseline}`;
 check('make-root: no blank frames',
-      baselineMeshes > 0 && samples.length > 0 && Math.min(...samples) >= baselineMeshes * 0.95,
-      `min=${Math.min(...samples)} baseline=${baselineMeshes}`);
+      frames.length > 0 && Math.min(...frames) >= baseline * 0.95, frameDetail);
+check('make-root: no doubled frames',
+      frames.length > 0 && Math.max(...frames) <= baseline * 1.05, frameDetail);
 const rootRow = await page.evaluate(() =>
   document.querySelector('.joint.root .rootcomp')?.textContent);
 check('make-root: tree shows new component', rootRow?.includes(target),
@@ -236,8 +259,20 @@ check('root X+90: rpy changed',
       || Math.abs(rpyAfter[1] - rpyBefore[1]) > 1.0
       || Math.abs(rpyAfter[2] - rpyBefore[2]) > 1.0,
       JSON.stringify(rpyAfter));
-await page.evaluate(() => fetch('/api/undo', { method: 'POST' }));
-await sleep(5000);
+// drawn the way the rebuilt URDF draws it: the model turns 90 deg right away
+const turned = await page.evaluate(() => {
+  const q = document.getElementById('viewer').robot.quaternion;
+  return 2 * Math.acos(Math.min(1, Math.abs(q.w)));
+});
+check('root X+90: the model is drawn in the new root frame at once',
+      Math.abs(turned - Math.PI / 2) < 1e-3, `turned ${(turned * 180 / Math.PI).toFixed(1)} deg`);
+// the toolbar's undo (it reloads the robot), not a bare POST the page never sees
+await page.click('#undo');
+const unturned = await page.waitForFunction(() => {
+  const q = document.getElementById('viewer').robot?.quaternion;
+  return q && Math.abs(Math.abs(q.w) - 1) < 1e-9;
+}, { timeout: 30000 }).then(() => true, () => false);
+check('root X+90 undo: the reloaded model is drawn unturned', unturned);
 const rpyRestored = (await rootPose()).rpy;
 check('root X+90 undo: rpy restored',
       rpyRestored.every((v, i) => Math.abs(v - rpyBefore[i]) < 1e-6),

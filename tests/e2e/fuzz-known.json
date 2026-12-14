@@ -1,0 +1,9 @@
+{
+ "_comment": [
+  "Editor bugs fuzz.mjs has found and that are not fixed yet.  A finding whose",
+  "oracle matches and whose key starts with `key` is noted in the summary and",
+  "the sequence goes on, so one open bug does not stop every later seed.",
+  "Remove an entry once its bug is fixed; FUZZ_NO_KNOWN=1 ignores the list."
+ ],
+ "known": []
+}

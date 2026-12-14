@@ -48,6 +48,12 @@ _INERTIAL = re.compile(r"<inertial>.*?</inertial>", re.DOTALL)
 _MESH_INERTIA_METHOD = re.compile(r'<!-- sw2robot inertia="(?:mesh|hull)" -->')
 
 
+def without_link_key_stamps(urdf):
+    """Compare pre-v0.5.15 bytes independently of the new link provenance key."""
+    urdf = re.sub(rb'(?m)^ *<!-- sw2robot key="[^"\r\n]*" -->\r?\n', b"", urdf)
+    return re.sub(rb'(<!-- sw2robot) key="[^"\r\n]*" ', rb'\1 ', urdf)
+
+
 def _normalize(urdf_text):
     urdf_text = _INERTIAL.sub("<inertial/>", urdf_text)
     return _MESH_INERTIA_METHOD.sub('<!-- sw2robot inertia="mesh-or-hull" -->',
