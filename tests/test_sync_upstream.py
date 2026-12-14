@@ -121,21 +121,21 @@ def test_reusable_workflow_wires_caller_credentials_and_checkouts():
     caller = yaml.load((WORKFLOWS / "sync-upstream.yml").read_text(), Loader=yaml.BaseLoader)
     job = caller["jobs"]["sync"]
     assert "environment" not in job
-    assert job["secrets"] == {
-        "SYNC_APP_ID": "${{ secrets.SYNC_APP_ID }}",
-        "SYNC_APP_PRIVATE_KEY": "${{ secrets.SYNC_APP_PRIVATE_KEY }}",
-    }
+    assert job["secrets"] == "inherit"
     reusable_path = WORKFLOWS / Path(job["uses"]).name
     reusable = yaml.load(reusable_path.read_text(), Loader=yaml.BaseLoader)
     interface = reusable["on"]["workflow_call"]
     assert interface["inputs"].keys() == job["with"].keys()
-    assert interface["secrets"].keys() == job["secrets"].keys()
+    assert interface["secrets"] == {
+        "SYNC_APP_ID": {"required": "false"},
+        "SYNC_APP_PRIVATE_KEY": {"required": "false"},
+    }
     sync = reusable["jobs"]["sync"]
     assert sync["environment"] == "upstream-sync"
     steps = sync["steps"]
     token = next(step for step in steps if step.get("id") == "sync-token")
-    assert token["with"]["app-id"] == job["secrets"]["SYNC_APP_ID"]
-    assert token["with"]["private-key"] == job["secrets"]["SYNC_APP_PRIVATE_KEY"]
+    assert token["with"]["app-id"] == "${{ secrets.SYNC_APP_ID }}"
+    assert token["with"]["private-key"] == "${{ secrets.SYNC_APP_PRIVATE_KEY }}"
     assert token["with"]["owner"] == "${{ github.repository_owner }}"
     assert token["with"]["repositories"] == "${{ github.repository }}"
     assert {key: value for key, value in token["with"].items() if key.startswith("permission-")} == {
