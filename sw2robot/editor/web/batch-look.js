@@ -85,13 +85,11 @@ async function bulkSetDensity(d) {       // set material density on all (rebuild
                              d: d == null ? t('li.swValue') : d }));
   statusEl.textContent = t('status.rebuilding');
   try {
-    for (const n of links) {
-      const resp = await fetch('/api/set_material', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: n, density: d }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    }
+    const resp = await fetch('/api/set_material', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ links, density: d }) });
+    const r = await resp.json();
+    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('bulk.densityOk', { n: links.length }), 'ok');
     clearBoxSelection();
     loadRobot(packageState.currentInfo, { keepPose: true });
