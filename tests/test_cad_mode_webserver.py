@@ -1018,6 +1018,26 @@ def test_cad_motion_section_reset_removes_yaml_key(server, kind):
         assert result["top_level"]["source"] == "cad"
 
 
+@pytest.mark.parametrize(("section", "keys"), [
+    ("frame_links", {"coordinate_system_links": []}),
+    ("root_pose", {"root_xyz": [0.01, 0, 0], "root_rpy": [0, 0, 0.1]}),
+    ("collision", {"collision": {TIP_LINK: {"mode": "none"}}}),
+    ("inertial", {"inertial": {TIP_LINK: {"mass": 0.5}}}),
+])
+def test_reset_override_section_removes_keys(server, section, keys):
+    import yaml
+
+    base, pkg = server
+    path = next(pkg.glob("*.joints.yaml"))
+    original = yaml.safe_load(path.read_text(encoding="utf-8"))
+    path.write_text(yaml.safe_dump({**original, **keys}), encoding="utf-8")
+    status, result = _post(base, "/api/reset_overrides", {"section": section})
+    assert status == 200, result
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == {
+        key: value for key, value in original.items() if key not in keys
+    }
+
+
 @pytest.mark.parametrize("kind", ["planar", "floating"])
 def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
     import time
