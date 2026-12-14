@@ -277,9 +277,17 @@ def fit_multi_box(mesh, taken=()):
     if not len(vertices) or not np.isfinite(vertices).all():
         raise FitError("multi-box fitting needs finite mesh vertices")
 
+    # Exported faces can use different vertex indices at the same seam.
+    # Weld positions at 1e-8 m precision without changing the caller's mesh.
+    welded = mesh.copy()
+    welded.merge_vertices(merge_tex=True, merge_norm=True, digits_vertex=8)
+    # Keep existing connections if welding makes an edge non-manifold, as
+    # happens when two already-closed solids occupy the same space.
+    adjacency = np.vstack((mesh.face_adjacency, welded.face_adjacency))
+
     groups = []
     leftovers = []
-    for component in mesh.split(only_watertight=False, repair=False):
+    for component in welded.split(adjacency=adjacency, only_watertight=False, repair=False):
         points = np.asarray(component.vertices)
         if np.linalg.matrix_rank(points - points[0]) < 3:
             leftovers.append(points)
