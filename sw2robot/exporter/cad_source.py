@@ -270,6 +270,7 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
             ]
         except (OSError, ValueError, KeyError, TypeError):
             pass
+    mounted_changes = {}
     for instance, spec in mounts.items():
         package = spec.get("package") if isinstance(spec, dict) else spec
         if not isinstance(package, str) or not PACKAGE_NAME.fullmatch(package):
@@ -314,10 +315,18 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
             # Parent and child reports express paths relative to different CAD roots.
             for path, changes in child_changes.items():
                 parent_paths = sorted({change["path"] for change in parent_changes.get(path, [])})
-                if parent_paths:
-                    for change in changes:
+                for change in changes:
+                    if parent_paths:
                         change["parent_paths"] = parent_paths
+                    sources = mounted_changes.setdefault((package, change["path"]), {})
+                    sources.setdefault(path, []).append(change)
         report["mounts"][instance] = {"package": package, **result}
+    # Separate distinct sources that happen to share a package-relative path.
+    for sources in mounted_changes.values():
+        if len(sources) > 1:
+            for index, changes in enumerate(sources.values()):
+                for change in changes:
+                    change["source_index"] = index
     return report
 
 

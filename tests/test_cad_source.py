@@ -176,6 +176,22 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch, lega
         assert check_package(server.pkg, "t", source_root=relocated)["mounts"]["servo-1"] == {
             "package": "servo_description", "status": "source_unavailable", "changes": [],
         }
+    else:
+        other_child = parent_cad / "other" / child.name
+        other_child.parent.mkdir()
+        other_child.write_bytes(b"child")
+        other_horn = other_child.with_name(part.name)
+        other_horn.write_bytes(b"different horn")
+        graph.components.append(component.model_copy(
+            update={"name": "servo-2", "part_path": str(other_child)},
+        ))
+        graph.subassemblies[str(other_child)] = graph.subassemblies[str(child)]
+        graph.save(server.pkg / "graph.json")
+        mounted = check_package(server.pkg, config={"packages": {
+            "servo-1": "servo_description", "servo-2": "servo_description",
+        }})["mounts"]
+        assert [mount["changes"][0]["path"] for mount in mounted.values()] == [part.name] * 2
+        assert [mount["changes"][0]["source_index"] for mount in mounted.values()] == [0, 1]
 
 
 @pytest.mark.parametrize("legacy", [False, True])

@@ -119,6 +119,25 @@ try {
   assert.equal(distinctFiles.match(/shin\.SLDPRT/g)?.length, 2);
   assert.match(distinctFiles, /other\/shin\.SLDPRT/);
 
+  const separateChanges = ['child/shin.SLDPRT', 'other/shin.SLDPRT'];
+  await render({
+    ...sharedChange,
+    changes: separateChanges.map(path => ({ ...changedFile, path })),
+    mounts: {
+      ...sharedChange.mounts,
+      ...Object.fromEntries(['front_left', 'rear_left'].map((instance, index) => [
+        instance, { ...sharedChange.mounts[instance], changes: [
+          { ...changedFile, source_index: index, parent_paths: [separateChanges[index]] },
+        ] },
+      ])),
+    },
+  });
+  const separateSources = await panel.evaluate(node => node.innerText);
+  assert.equal(separateSources.match(/shin\.SLDPRT/g)?.length, 2);
+  for (const path of separateChanges) assert.ok(separateSources.includes(path));
+  assert.equal(await page.$eval('#cad-source-status > ul', list => list.childElementCount), 2);
+
+  await render(sharedChange);
   await page.click('#cad-source-status details[data-package="leg_left_krs"] summary');
   await page.click('#cad-source-status details[data-package="leg_right_krs"] summary');
   assert.deepEqual((await state()).map(group => group.open), [false, true]);

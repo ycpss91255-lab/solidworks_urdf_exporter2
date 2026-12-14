@@ -23,16 +23,22 @@ function statusText(status) {
 function showFiles(list, changes) {
   const files = new Map();
   for (const file of changes) {
-    if (!files.has(file.path)) {
-      files.set(file.path, { configurations: new Set(), statuses: new Set() });
+    const key = JSON.stringify([file.path, file.source_index]);
+    if (!files.has(key)) {
+      files.set(key, {
+        label: file.label ?? file.path,
+        configurations: new Set(), statuses: new Set(), instances: new Set(),
+      });
     }
-    const { configurations, statuses } = files.get(file.path);
+    const { configurations, statuses, instances } = files.get(key);
     for (const config of file.configurations ?? []) {
       if (config) configurations.add(config);
     }
     statuses.add(file.status);
+    if (file.instance) instances.add(file.instance);
   }
-  for (const [path, { configurations, statuses }] of files) {
+  for (const { label, configurations, statuses, instances } of files.values()) {
+    const path = instances.size ? `${label} [${[...instances].join(', ')}]` : label;
     const name = configurations.size ? `${path} (${[...configurations].join(', ')})` : path;
     addRow(list, `${name} — ${[...statuses].map(statusText).join(' / ')}`);
   }
@@ -81,11 +87,20 @@ export function translateCadSource(preserveDisclosure = true) {
         : '';
       addRow(children, `${instance} — ${statusText(result.status)}${searched}`);
     }
-    const changes = instances.flatMap(([, result]) => result.changes.flatMap(file => [
-      file,
-      ...parentChanges.filter(parent => file.parent_paths?.includes(parent.path))
-        .map(parent => ({ ...parent, path: file.path })),
-    ]));
+    const changes = instances.flatMap(([instance, result]) => result.changes.flatMap(file => {
+      const parentPath = file.parent_paths?.[0];
+      const ambiguous = file.source_index !== undefined;
+      const row = {
+        ...file,
+        label: ambiguous && parentPath ? parentPath : file.path,
+        instance: ambiguous && !parentPath ? instance : null,
+      };
+      return [
+        row,
+        ...parentChanges.filter(parent => file.parent_paths?.includes(parent.path))
+          .map(parent => ({ ...row, status: parent.status, configurations: parent.configurations })),
+      ];
+    }));
     const files = document.createElement('ul');
     showFiles(files, changes);
     details.append(summary, children);
