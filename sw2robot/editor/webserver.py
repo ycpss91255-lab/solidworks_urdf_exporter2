@@ -2709,6 +2709,11 @@ def _frame_links_payload(graph, cfg):
     from sw2robot.exporter.urdf_writer import emitted_link_names
 
     current = build_model(graph, config=cfg)
+    defaults = current
+    if "coordinate_system_links" in cfg:
+        defaults = build_model(graph, config={
+            key: value for key, value in cfg.items() if key != "coordinate_system_links"
+        })
     complete = build_model(graph, config={**cfg, "coordinate_system_links": "all"})
     overrides = cfg.get("link_names")
     emitted = emitted_link_names(complete, overrides)
@@ -2730,6 +2735,7 @@ def _frame_links_payload(graph, cfg):
         required.add(ref.group(1) if ref else datum.strip())
     return {
         "names": sorted(active),
+        "default_names": sorted({p.cad_frame for p in defaults.ports if p.cad_owner is not None}),
         "required": sorted(required & available),
         "frames": [
             {"name": p.cad_frame, "instance": p.cad_owner,

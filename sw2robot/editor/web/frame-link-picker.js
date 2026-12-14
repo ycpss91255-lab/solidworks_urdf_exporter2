@@ -15,6 +15,7 @@ const none = document.getElementById('frame-link-none');
 const all = document.getElementById('frame-link-all');
 let data = null;
 let selected = new Set();
+let resetRow = false;
 let busy = false;
 let marker = null;
 let previewButton = null;
@@ -55,6 +56,7 @@ function render() {
   search.setAttribute('aria-label', t('frameLinks.search'));
   if (!data) return;
   const required = new Set(data.required);
+  const defaults = new Set(data.default_names);
   const filter = search.value.trim().toLocaleLowerCase();
   let previous = null;
   let group;
@@ -90,7 +92,17 @@ function render() {
     preview.textContent = t('frameLinks.highlight');
     preview.setAttribute('aria-pressed', 'false');
     preview.addEventListener('click', () => highlight(frame, preview));
-    row.append(label, preview);
+    const resetItem = document.createElement('button');
+    resetItem.className = 'frame-link-row-reset';
+    resetItem.textContent = t('common.resetDefault');
+    resetItem.disabled = busy || required.has(frame.name);
+    resetItem.addEventListener('click', () => {
+      resetRow = true;
+      if (defaults.has(frame.name)) selected.add(frame.name);
+      else selected.delete(frame.name);
+      render();
+    });
+    row.append(label, preview, resetItem);
     group.append(row);
   }
 }
@@ -135,6 +147,7 @@ picker.addEventListener('toggle', async () => {
     const result = await request();
     if (stamp !== generation || !picker.open) return;
     data = result;
+    resetRow = false;
     selected = new Set([...data.names, ...data.required]);
     showStatus(data.frames.length ? '' : 'frameLinks.empty');
     render();
@@ -146,8 +159,13 @@ picker.addEventListener('toggle', async () => {
 viewer.addEventListener('urdf-change', clearPreview);
 viewer.addEventListener('urdf-processed', clearPreview);
 search.addEventListener('input', render);
-none.addEventListener('click', () => { selected = new Set(data.required); render(); });
+none.addEventListener('click', () => {
+  resetRow = false;
+  selected = new Set(data.required);
+  render();
+});
 all.addEventListener('click', () => {
+  resetRow = false;
   selected = new Set(data.frames.map(frame => frame.name));
   render();
 });
@@ -158,6 +176,8 @@ async function save(resetToDefault) {
   showStatus('frameLinks.rebuilding');
   render();
   try {
+    resetToDefault ||= resetRow && data.default_names.length === selected.size
+      && data.default_names.every(name => selected.has(name));
     if (resetToDefault) await resetOverrides('frame_links');
     const result = await request(resetToDefault ? undefined : {
       method: 'POST',
@@ -166,6 +186,7 @@ async function save(resetToDefault) {
     });
     if (stamp !== generation) return;
     data = result;
+    resetRow = false;
     selected = new Set([...data.names, ...data.required]);
     showStatus('frameLinks.saved');
     loadRobot(packageState.currentInfo, { keepPose: true });
