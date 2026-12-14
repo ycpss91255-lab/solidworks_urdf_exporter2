@@ -1,4 +1,4 @@
-﻿// Run against a built copy of examples/jefy with the editor E2E toolkit.
+// Run against a built copy of examples/jefy with the editor E2E toolkit.
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
 
@@ -73,7 +73,10 @@ try {
     assert.deepEqual((await state()).map(group => group.open), [true, false]);
     assert.match((await state())[0].summary, new RegExp(status === 'no_manifest'
       ? 'no source manifest' : status.replaceAll('_', ' ')));
-    if (file) assert.match(await panel.evaluate(node => node.innerText), new RegExp('leg_left_krs.*' + file));
+    if (file) {
+      const visible = await panel.evaluate(node => node.innerText);
+      assert.ok(visible.includes(`leg_left_krs.SLDASM (Default) — ${file}`));
+    }
     if (screenshotPrefix && file === 'changed') {
       await panel.screenshot({ path: screenshotPrefix + '-changed.png' });
     }
