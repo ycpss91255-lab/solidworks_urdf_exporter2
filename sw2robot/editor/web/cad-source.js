@@ -35,7 +35,12 @@ export function translateCadSource() {
   for (const [instance, result] of mounts) {
     const label = `${instance} (${result.package})`;
     if (result.changes.length) showFiles(result, label + ' \u00b7 ');
-    else add(`${label} \u2014 ${t('cadSource.' + result.status)}`);
+    else {
+      const detail = result.searched?.length
+        ? ' ' + t('cadSource.searched', { paths: result.searched.join(', ') })
+        : '';
+      add(`${label} \u2014 ${t('cadSource.' + result.status)}${detail}`);
+    }
   }
   list.hidden = !list.childElementCount;
 }
