@@ -67,6 +67,22 @@ def test_multi_box_tube_ladder_keeps_openings_free(
     assert np.max(union_signed_distance(boxes, mesh.vertices)) <= 1e-6
 
 
+def test_multi_box_welded_ladder_rejects_degenerate_strips():
+    def bar(size, center):
+        return trimesh.creation.box(size).apply_translation(center)
+
+    eps = 1e-6
+    rails = [bar([0.1, 1.5, 0.1], [x, 0, 0]) for x in (-0.35, 0.35)]
+    rungs = [bar([0.62, 0.1, 0.1], [0, y, 0]) for y in (0, 0.7)]
+    bottom = bar([0.8 + 2 * eps, 0.1, 0.1], [0, -0.7 - eps, 0])
+    mesh = trimesh.boolean.union([*rails, *rungs, bottom], engine="manifold")
+
+    boxes = fit_multi_box(mesh)
+    shortest_sides = [min(box.size) for box in boxes]
+    print(f"{len(boxes)} boxes, smallest side: {min(shortest_sides):.9g} m")
+    assert min(shortest_sides) > 0.01, f"shortest sides (m): {shortest_sides}"
+
+
 @pytest.mark.parametrize(("dimensions", "bore", "max_overreach"), [
     pytest.param((0.3, 0.2, 0.01), 0, 1.00001, id="solid-plate"),
     pytest.param((0.1, 0.08, 0.06), 0.01, 1.013, id="block-with-square-bore"),
