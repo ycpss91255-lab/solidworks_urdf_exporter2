@@ -871,6 +871,7 @@ class Component:
     # '180cm_wrist_L75') -- sharing one mesh/mass across them renders both as
     # the same variant, so exports must key on (part_path, configuration)
     configuration: str | None = None
+    solving: str | None = None
     # SolidWorks-native mass properties (part-local frame, SI), preferred over
     # the mesh estimate when present -- see skrobot.utils.inertia.transform_inertial
     sw_mass: float | None = None              # kg
@@ -1895,7 +1896,8 @@ def extract_components(doc, exclude=None, progress=None,
                                sw_mass=sw.get("mass"), sw_com=sw.get("com"),
                                sw_inertia=sw.get("inertia"),
                                sw_mass_overridden=sw.get("overridden", False),
-                               configuration=cfg))
+                               configuration=cfg,
+                               solving=_component_solving(ct) if is_asm else None))
     if n_skipped or n_excluded:
         print(f"      (skipped {n_skipped} suppressed/unnamed, "
               f"excluded {n_excluded} components)")
@@ -1903,6 +1905,11 @@ def extract_components(doc, exclude=None, progress=None,
     # regardless of the order SolidWorks happens to return components in.
     comps.sort(key=lambda c: c.name)
     return comps
+
+
+def _component_solving(component):
+    """The occurrence's SolidWorks solving mode, when available."""
+    return {0: "rigid", 1: "flexible"}.get(_com_int(safe_prop(component, "Solving")))
 
 
 def _entity_axis_world(me):
@@ -5958,7 +5965,8 @@ def _component_states(comps):
             sw_mass_overridden=c.sw_mass_overridden,
             mass_inherited_from=getattr(c, "mass_inherited_from", None),
             mass_target=c.mass_target,
-            configuration=getattr(c, "configuration", None))
+            configuration=getattr(c, "configuration", None),
+            solving=getattr(c, "solving", None))
             for c in comps]
 
 
@@ -5982,7 +5990,8 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    subassembly_coordinate_systems=None, reference_axes=None,
                    sw2urdf_marker=None, sw2urdf_config_xml=None,
                    part_coordinate_systems=None, configuration=None,
-                   configurations=None, subassembly_limit_joints=None):
+                   configurations=None, subassembly_limit_joints=None,
+                   deep_solving=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         subs[path] = SubGraph(components=_component_states(scomps),
@@ -6008,6 +6017,7 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                       sw2urdf_config_xml=sw2urdf_config_xml,
                       subassemblies=subs,
                       deep_worlds=deep_worlds or {}, hidden=hidden or [],
+                      deep_solving=deep_solving or {},
                       limit_joints=[LimitJoint(**j) for j in
                                     (limit_joints or [])],
                       configuration=configuration,
@@ -6020,7 +6030,7 @@ def _solidworks_source():
     return SourceInfo(cad="solidworks", extractor=f"sw2robot {__version__}")
 
 
-def capture_deep_worlds(doc):
+def capture_deep_worlds(doc, solving_out=None):
     """(worlds, hidden): full Name2 -> 16-float ROOT-frame transform for
     EVERY component at every depth (GetComponents(False) returns the
     flattened tree), plus the names of components that are HIDDEN.  Records
@@ -6037,6 +6047,12 @@ def capture_deep_worlds(doc):
             continue
         if not safe_prop(ct, "Visible"):
             hidden.append(name)
+        if solving_out is not None:
+            path = safe_prop(ct, "GetPathName") or ""
+            if path.lower().endswith(".sldasm"):
+                mode = _component_solving(ct)
+                if mode is not None:
+                    solving_out[name] = mode
         td = safe_prop(ct, "Transform2")
         try:
             world = transform_to_matrix(td.ArrayData)
@@ -7272,7 +7288,7 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
 
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
-                fasteners=None, weld_fasteners=True, mass=None):
+                fasteners=None, weld_fasteners=True, mass=None, rigid=False):
     """Splice the internals of sub-assembly instance ``inst`` into the build.
 
     Parameters
@@ -7362,7 +7378,7 @@ weld_fasteners
                 continue
         return T
 
-    for e in sub.edges:
+    for e in (() if rigid else sub.edges):
         if e.a not in name_map or e.b not in name_map:
             continue
         rec = _transform_rec(_edge_rec(e), sub_to_world(e.a, e.b))
@@ -7375,13 +7391,19 @@ weld_fasteners
                            for o in g.get("owners", [])]
         adjacency[frozenset((name_map[e.a], name_map[e.b]))] = rec
 
+    if rigid and children:
+        anchor = next((c for c in children if c.sub_anchor), children[0])
+        for child in children:
+            if child is not anchor:
+                adjacency[frozenset((anchor.name, child.name))] = _lock_record()
+
     # limit mates authored inside the sub-assembly: same sub-frame -> world
     # mapping as its edges, so the slide/hinge axis follows a flexible pose.
     # Collected, not attached: a side may sit in a nested sub-assembly that
     # is expanded later (see from_graph)
     n_lim = 0
     sub_limits = getattr(sub, "limit_joints", None) or []
-    for lj in (sub_limits if use_limit_joints else []):
+    for lj in (sub_limits if use_limit_joints and not rigid else []):
         if lj.a not in name_map or lj.b not in name_map:
             continue
         spec = _limit_spec(lj, inst.name + "/", sub_to_world(lj.a, lj.b))
@@ -7592,7 +7614,8 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
             turning=turning.get(inst.part_path), fasteners=fasteners,
             weld_fasteners=weld_fasteners,
-            mass=mass if hidden_mass else None)
+            mass=mass if hidden_mass else None,
+            rigid=policy.cad_rigid(view.node))
 
 
 # ====================================================================

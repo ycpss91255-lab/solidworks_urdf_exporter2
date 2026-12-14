@@ -374,6 +374,7 @@ TOP_LEVEL_KEYS = {
     "no_expand": "sub-assemblies to keep whole",
     "strict_min_radius": "fastener size limit",
     "use_limit_joints": "limit mates as joints",
+    "respect_cad_solving": "SolidWorks sub-assembly solving mode",
     "weld_fasteners": "fasteners welded to what they hold",
     "hidden_mass": "hidden parts' mass counted in expanded sub-assemblies",
     "fastener": "parts to treat as fasteners",

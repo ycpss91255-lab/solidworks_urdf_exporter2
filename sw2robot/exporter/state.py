@@ -131,6 +131,7 @@ class ComponentState(BaseModel):
     # geometry (length-configured tube), so mesh/mass exports key on
     # (part_path, configuration).  None on older extracts / single-config parts.
     configuration: str | None = None
+    solving: Literal["rigid", "flexible"] | None = None
 
     @field_validator("mesh_file", mode="before")
     @classmethod
@@ -372,6 +373,7 @@ class GraphState(BaseModel):
     # instances pose their internals differently per instance; expansion
     # prefers these actual worlds over (instance transform x local layout).
     deep_worlds: dict[str, list[float]] = {}
+    deep_solving: dict[str, Literal["rigid", "flexible"]] = {}
     # full nested Name2 of components that are HIDDEN in the assembly --
     # SolidWorks renders (and exports) without them, so the build drops them
     hidden: list[str] = []

@@ -31,8 +31,9 @@ NO_LOADED_PARTS = "no_loaded_parts"
 EXPAND = "expand"
 MOVES = "moves"
 RIGID = "rigid"
+CAD_RIGID = "cad_rigid"
 REASONS = (FRAME_ONLY, NO_EXPAND, HELD, NO_INTERNALS, NO_LOADED_PARTS,
-           EXPAND, MOVES, RIGID)
+           EXPAND, MOVES, RIGID, CAD_RIGID)
 
 # the modes a build variant gives an instance (variant.MODES)
 MODE_AUTO = "auto"
@@ -57,6 +58,7 @@ def _mate_rules(config):
     config = config if isinstance(config, Mapping) else {}
     return {"min_radius": config.get("strict_min_radius"),
             "use_limit_joints": config.get("use_limit_joints", True),
+            "respect_cad_solving": config.get("respect_cad_solving") is True,
             "fasteners": (config.get("fastener"), config.get("not_fastener"))}
 
 
@@ -79,6 +81,7 @@ class Representation:
         - ``no_internals``: the graph has no sub-graph for its file;
         - ``no_loaded_parts``: every part of it is suppressed or missing;
         - ``expand``: the config expands it;
+        - ``cad_rigid``: the opt-in applies SolidWorks Solve as Rigid;
         - ``moves``: nothing names it and a mate inside it moves;
         - ``rigid``: nothing names it and nothing inside it moves.
     """
@@ -106,7 +109,8 @@ class RepresentationPolicy:
     5. an instance whose parts are all hidden is kept whole;
     6. an instance ``expand`` names, or whose mode is ``expand``, is
        expanded;
-    7. otherwise the instance is expanded when a mate inside it moves
+    7. an instance solved as rigid in CAD is kept whole when opted in;
+    8. otherwise the instance is expanded when a mate inside it moves
        (:meth:`moves_inside`), and kept whole when none does.
 
     Parameters
@@ -135,6 +139,8 @@ class RepresentationPolicy:
         ``auto``, ``expand`` or ``no_expand``.
     default : str
         The mode of an instance ``modes`` does not list.
+    respect_cad_solving : bool
+        Apply the occurrence's recorded SolidWorks solving mode.
     """
 
     graph: object
@@ -147,6 +153,7 @@ class RepresentationPolicy:
     tree: InstanceTree | None = None
     modes: Mapping = field(default_factory=dict)
     default: str = MODE_AUTO
+    respect_cad_solving: bool = False
     _movable: dict = field(default_factory=dict, repr=False)
     _turning: dict | None = field(default=None, repr=False)
 
@@ -274,20 +281,47 @@ class RepresentationPolicy:
             f"{node.path}/{_field(cs, 'name', '')}" in self._hidden
             for cs in _field(sub, "components", ()))
 
+    def cad_rigid(self, node):
+        """Whether CAD solving locks this occurrence or an enclosing one."""
+        if not self.respect_cad_solving:
+            return False
+        solving = _field(self.graph, "deep_solving", {})
+        while node is not None:
+            if solving.get(node.path, _field(node.record, "solving")) == "rigid":
+                return True
+            node = node.parent
+        return False
+
     def moves_inside(self, node):
         """Whether a mate inside ``node``'s file, at any depth, moves.
 
         The mates are judged as the build judges the mates of an expanded
         instance (:func:`~.model._subgraph_is_movable`): in strict mode, with
         this policy's radius cut-off, limit mates and fastener rule.  The
-        answer is kept per file.
+        answer is kept per file unless the CAD solving mode applies per
+        occurrence.
 
         Returns
         -------
         bool
             False when the graph has no sub-graph for the file.
         """
+        if self.cad_rigid(node):
+            return False
         part_path = node.part_path
+        if self.respect_cad_solving:
+            if node.path not in self._movable:
+                from .model import _subgraph_is_movable
+
+                sub = node.subgraph
+                self._movable[node.path] = sub is not None and (
+                    _subgraph_is_movable(
+                        sub, {}, min_radius=self.min_radius,
+                        use_limit_joints=self.use_limit_joints,
+                        turning=self.turning, part_path=part_path,
+                        fasteners=self.fasteners)
+                    or any(self.moves_inside(child) for child in node.children))
+            return self._movable[node.path]
         if part_path not in self._movable:
             sub = self.subgraph(node)
             if sub is None:
@@ -331,6 +365,8 @@ class RepresentationPolicy:
             return Representation(False, NO_LOADED_PARTS)
         if self.names_expand(node.path):
             return Representation(True, EXPAND)
+        if self.cad_rigid(node):
+            return Representation(False, CAD_RIGID)
         if self.moves_inside(node):
             return Representation(True, MOVES)
         return Representation(False, RIGID)

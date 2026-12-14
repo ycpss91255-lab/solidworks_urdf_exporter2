@@ -610,6 +610,7 @@ _ROW_REASONS = {
     representation.NO_EXPAND: "one link (no_expand)",
     representation.EXPAND: "expanded (expand)",
     representation.MOVES: "expanded (auto: moves inside)",
+    representation.CAD_RIGID: "one link (SolidWorks Solve as Rigid)",
     representation.RIGID: "one link (auto: rigid inside)",
     representation.FRAME_ONLY: "one link (hidden in the CAD)",
     representation.NO_INTERNALS: "one link (no parts extracted)",

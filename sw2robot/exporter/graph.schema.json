@@ -157,6 +157,22 @@
           "default": null,
           "title": "Part Path"
         },
+        "solving": {
+          "anyOf": [
+            {
+              "enum": [
+                "rigid",
+                "flexible"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Solving"
+        },
         "sw_com": {
           "anyOf": [
             {
@@ -838,6 +854,18 @@
       },
       "title": "Coordinate Systems",
       "type": "array"
+    },
+    "deep_solving": {
+      "additionalProperties": {
+        "enum": [
+          "rigid",
+          "flexible"
+        ],
+        "type": "string"
+      },
+      "default": {},
+      "title": "Deep Solving",
+      "type": "object"
     },
     "deep_worlds": {
       "additionalProperties": {
