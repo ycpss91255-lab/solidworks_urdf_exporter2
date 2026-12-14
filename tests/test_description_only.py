@@ -116,6 +116,26 @@ def test_description_only_reports_all_problems_and_requires_override(exported):
     assert stale.stat().st_mtime == 1
 
 
+@pytest.mark.parametrize(("locale", "wording"), [
+    ("en_US", "Update the model description (URDF/xacro)"),
+    ("ja_JP", "モデル記述（URDF/xacro）"),
+    ("zh_TW", "更新模型描述（URDF/xacro）"),
+    ("zh_CN", "更新模型描述（URDF/xacro）"),
+])
+def test_build_cli_model_description_help(exported, monkeypatch, capsys, locale, wording):
+    from sw2robot.exporter.build import main
+
+    source, _ = exported
+    monkeypatch.setenv("LC_ALL", f"{locale}.UTF-8")
+    monkeypatch.setattr(sys, "argv", ["build", str(source), "--help"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--description-only" in help_text
+    assert wording in help_text
+
+
 def test_build_cli_preflights_description_only(exported, monkeypatch, capsys):
     from sw2robot.exporter.build import main
 
