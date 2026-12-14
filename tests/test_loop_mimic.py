@@ -101,6 +101,16 @@ def test_four_bar_loop_becomes_driver_plus_two_mimics():
         assert abs(abs(j.mimic["multiplier"]) - 1.0) < 1e-3
 
 
+def test_authored_rows_without_type_stay_fixed():
+    graph = _parallelogram()
+    rows = [{"parent": "base", "child": "inlink"},
+            {"parent": "inlink", "child": "coupler"},
+            {"parent": "base", "child": "outlink"}]
+    model = build_model(graph, config={"joints": rows})
+    assert len(model.joints) == 3
+    assert all(j.jtype == "fixed" for j in model.joints)
+
+
 def test_loop_mimic_round_trips_through_joints_yaml(tmp_path):
     # The editor rebuilds via build(--config joints.yaml), which takes the
     # DIRECTED branch and does NOT re-run auto loop detection -- so the mimic

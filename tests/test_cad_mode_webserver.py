@@ -1022,7 +1022,8 @@ def test_cad_motion_section_reset_removes_yaml_key(server, kind):
     ("frame_links", {"coordinate_system_links": []}),
     ("root_pose", {"root_xyz": [0.01, 0, 0], "root_rpy": [0, 0, 0.1]}),
     ("collision", {"collision": {TIP_LINK: {"mode": "none"}}}),
-    ("inertial", {"inertial": {TIP_LINK: {"mass": 0.5}}}),
+    ("inertial", {"inertial": {TIP_LINK: {"mass": 0.5}},
+                  "masses": {TIP_LINK: 0.5}, "densities": {TIP_LINK: 1000}}),
 ])
 def test_reset_override_section_removes_keys(server, section, keys):
     import yaml
@@ -1062,6 +1063,67 @@ def test_reset_joint_overrides_preserves_configured_edges(server):
     assert all("type" not in row for row in yaml.safe_load(
         path.read_text(encoding="utf-8")
     )["joints"])
+
+
+def test_reset_joint_restores_cad_mimic(tmp_path):
+    from test_loop_mimic import _parallelogram
+
+    from sw2robot.editor import webserver
+    from sw2robot.exporter.jointcfg import write_template
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.urdf_writer import write_urdf
+
+    graph = _parallelogram()
+    graph.save(str(tmp_path / "graph.json"))
+    model = build_model(graph)
+    (tmp_path / "urdf").mkdir()
+    write_urdf(model, str(tmp_path / "urdf" / "t.urdf"))
+    write_template(model, str(tmp_path / "t.joints.yaml"))
+    follower = next(j for j in model.joints if j.mimic)
+    httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        assert _get_json(base, f"/api/open?path={tmp_path}")["mode"] == "cad"
+        original = _joint(_served_urdf(base), follower.name).find("mimic").attrib
+        code, result = _post(base, "/api/reset_overrides", {"section": "joints"})
+        assert code == 200, result
+        mimic = _joint(_served_urdf(base), follower.name).find("mimic")
+        assert mimic is not None and mimic.attrib == original
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_reset_ros_destination_keeps_exported_files(server):
+    from sw2robot.exporter.ros_export import save_ros_package_destination
+
+    base, pkg = server
+    destination = pkg.parent / "ros"
+    destination.mkdir()
+    sentinel = destination / "exported-package"
+    sentinel.touch()
+    save_ros_package_destination(pkg, destination)
+    assert _get_json(base, "/api/info")["ros_pkg_dir"]
+    code, result = _post(base, "/api/reset_overrides", {"section": "ros_destination"})
+    assert code == 200 and result["changed"], result
+    assert _get_json(base, "/api/info")["ros_pkg_dir"] == ""
+    assert sentinel.is_file()
+
+
+def test_unticking_colcon_removes_only_exporter_marker(server):
+    from sw2robot.editor import webserver
+
+    _, pkg = server
+    marker = pkg / "COLCON_IGNORE"
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=True)
+    assert marker.is_file()
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=False)
+    assert not marker.exists()
+    marker.write_text("user-owned", encoding="utf-8")
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=True)
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=False)
+    assert marker.read_text(encoding="utf-8") == "user-owned"
 
 
 @pytest.mark.parametrize("kind", ["planar", "floating"])
