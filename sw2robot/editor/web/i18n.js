@@ -978,6 +978,7 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'fs.packageHint': { en: '(package — click to open)', ja: '(パッケージ — クリックで開く)' },
     'fs.recentHint': { en: '(recent — click to extract)', ja: '(最近のファイル — クリックで抽出)' },
     'fs.pkgRecentHint': { en: '(built package — click to open)', ja: '(抽出済みパッケージ — クリックで開く)' },
+    'fs.xacroOnlyHint': { en: '(Xacro only — generate a URDF to open)', ja: '(Xacro のみ — 開くには URDF を生成)' },
     'fs.empty': { en: '(empty, or no matching files)', ja: '(空、または対象ファイルなし)' },
     // SolidWorks status
     'sw.unsaved': { en: '⚠️ unsaved changes — press Ctrl+S in SolidWorks first; ', ja: '⚠️ 未保存の変更 — まず SolidWorks で Ctrl+S を押してください; ' },

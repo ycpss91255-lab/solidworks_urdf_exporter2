@@ -80,14 +80,19 @@ async function fsShow(path) {
   if (!r.path) {           // root view: recent SolidWorks files + built packages
     const [recent, pkgs] = await Promise.all([
       fetch('/api/recent').then(x => x.json()).catch(() => []),
-      fetch('/api/list').then(x => x.json()).catch(() => [])]);
+      fetch('/api/list?include_unavailable=1').then(x => x.json()).catch(() => [])]);
     for (const p of (recent || []).slice(0, 10)) {
       const nm = p.split(/[\\/]/).pop();
       tagCad(row('⭐', nm, () => { fsmodal.style.display = 'none'; openAny(p); },
                  t('fs.recentHint')), nm);
     }
-    for (const pk of (pkgs || []).slice(0, 10)) {
-      row('⭐📦', pk.name, () => { fsmodal.style.display = 'none';
+    for (const pk of pkgs || []) {
+      const label = pk.relative_path ?? pk.name;
+      if (pk.reason === 'xacro_only') {
+        row('📁', label, () => fsShow(pk.path), t('fs.xacroOnlyHint'));
+        continue;
+      }
+      row('⭐📦', label, () => { fsmodal.style.display = 'none';
                                   openServerPath(pk.path); },
           t('fs.pkgRecentHint'));
     }
@@ -98,7 +103,8 @@ async function fsShow(path) {
                                   openServerPath(dir.path); },
           t('fs.packageHint'));
     } else {
-      row('📁', dir.name, () => fsShow(dir.path));
+      row('📁', dir.name, () => fsShow(dir.path),
+          dir.reason === 'xacro_only' ? t('fs.xacroOnlyHint') : '');
     }
   }
   for (const f of r.files) {
