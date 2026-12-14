@@ -194,10 +194,21 @@ def check_manifest(manifest, work_dir, *, source_root=None, _changed_paths=None)
     return {"status": status, "changes": changes}
 
 
-def _check_file(path, work_dir, source_root=None, changed_paths=None):
+def _check_file(path, work_dir, source_root=None, changed_paths=None, *,
+                fallback_directories=None):
     try:
         paths = {} if changed_paths is not None else None
-        report = check_manifest(load_manifest(path), work_dir, source_root=source_root,
+        manifest = load_manifest(path)
+        if fallback_directories and source_root is not None and "directories" not in manifest:
+            directories = {}
+            for entry in manifest["files"]:
+                if not entry.get("external"):
+                    directory = _inside(source_root, entry["path"]).parent
+                    if directory in fallback_directories:
+                        relative = directory.relative_to(source_root).as_posix()
+                        directories[relative] = fallback_directories[directory]
+            manifest["directories"] = directories
+        report = check_manifest(manifest, work_dir, source_root=source_root,
                                 _changed_paths=paths)
         if changed_paths is not None:
             changed_paths.update(paths)
@@ -259,6 +270,7 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
         instances = {}
     parent_root = Path(source_root).resolve() if source_root is not None else None
     source_files = []
+    parent_directories = {}
     if working.is_file():
         try:
             manifest = load_manifest(working)
@@ -268,6 +280,10 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                 else _inside(parent_root, item["path"])
                 for item in manifest["files"]
             ]
+            parent_directories = {
+                _inside(parent_root, relative): names
+                for relative, names in manifest.get("directories", {}).items()
+            }
         except (OSError, ValueError, KeyError, TypeError):
             pass
     mounted_changes = {}
@@ -306,7 +322,8 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                 else:
                     child_root = None
             if manifest_path.parent == urdf_dir:
-                result = _check_file(manifest_path, urdf_dir, child_root, child_changes)
+                result = _check_file(manifest_path, urdf_dir, child_root, child_changes,
+                                     fallback_directories=parent_directories)
             elif source_root is not None and child_root is None:
                 result = {"status": "source_unavailable", "changes": []}
             else:
