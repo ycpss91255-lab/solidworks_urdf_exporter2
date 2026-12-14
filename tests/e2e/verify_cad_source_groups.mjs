@@ -33,6 +33,31 @@ try {
   await render(report);
 
   const panel = await page.$('#cad-source-status');
+  const headingCases = [
+    ['unchanged', {}, 'unchanged'],
+    ['changed', {}, 'changed'],
+    ['unchanged', { rear_left: 'changed' }, 'changed'],
+    ['unchanged', { rear_right: 'package_unavailable' }, 'package unavailable'],
+    ['changed', { front_left: 'package_unavailable', rear_right: 'changed' }, 'package unavailable'],
+    ['unchanged', { front_left: 'no_manifest', rear_left: 'changed' }, 'no source manifest'],
+    ['unchanged', { front_left: 'invalid_manifest', rear_left: 'source_unavailable' }, 'source unavailable'],
+    ['package_unavailable', { rear_right: 'changed' }, 'package unavailable'],
+  ];
+  const incorrectHeadings = [];
+  for (const [status, overrides, expected] of headingCases) {
+    const instances = Object.fromEntries(Object.entries(mounts).map(([name, instance]) => [
+      name, { ...instance, status: overrides[name] ?? instance.status },
+    ]));
+    await render({ ...report, status, mounts: instances });
+    const actual = await panel.$eval(':scope > span', node => node.textContent);
+    if (screenshotPrefix && overrides.rear_right === 'package_unavailable') {
+      await panel.screenshot({ path: screenshotPrefix + '-heading.png' });
+    }
+    if (actual !== `CAD source: ${expected}`) incorrectHeadings.push({ status, overrides, expected, actual });
+  }
+  console.log(`Jefy CAD source headings: ${headingCases.length - incorrectHeadings.length}/${headingCases.length} correct across ${Object.keys(mounts).length} instances`);
+  assert.deepEqual(incorrectHeadings, [], 'the heading shows the worst parent or child status');
+  await render(report);
   const rows = await page.$eval('#cad-source-status > ul', list => list.childElementCount);
   console.log('Jefy CAD source top-level rows: ' + rows);
   if (screenshotPrefix) await panel.screenshot({ path: screenshotPrefix + '-en.png' });
