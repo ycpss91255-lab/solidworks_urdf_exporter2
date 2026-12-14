@@ -83,6 +83,57 @@ try {
   }
   await render(report);
   assert.deepEqual((await state()).map(group => group.open), [false, false]);
+  const changedFile = { path: 'shin.SLDPRT', status: 'changed', configurations: ['Default'] };
+  const sharedChange = {
+    status: 'changed',
+    changes: [{ ...changedFile, path: 'child/shin.SLDPRT' }],
+    mounts: {
+      ...mounts,
+      front_left: { ...mounts.front_left, status: 'changed', changes: [changedFile] },
+      rear_left: { ...mounts.rear_left, status: 'changed', changes: [changedFile] },
+    },
+  };
+  await render(sharedChange);
+  const sharedRows = await panel.evaluate(node => ({
+    files: node.innerText.match(/shin\.SLDPRT/g)?.length ?? 0,
+    rows: node.querySelectorAll('li').length,
+    topLevel: node.querySelector(':scope > ul').childElementCount,
+  }));
+  console.log('Jefy shared change: ' + JSON.stringify(sharedRows));
+  if (screenshotPrefix) await panel.screenshot({ path: screenshotPrefix + '-shared.png' });
+  assert.equal(sharedRows.files, 1, 'one visible file for both instances and the parent');
+  assert.deepEqual(sharedRows, { files: 1, rows: 7, topLevel: 2 });
+  const visible = await panel.evaluate(node => node.innerText);
+  assert.match(visible, /front_left[^\n]*changed/);
+  assert.match(visible, /rear_left[^\n]*changed/);
+
+  await page.click('#cad-source-status details[data-package="leg_left_krs"] summary');
+  await page.click('#cad-source-status details[data-package="leg_right_krs"] summary');
+  assert.deepEqual((await state()).map(group => group.open), [false, true]);
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/cad_source') {
+      return request.respond({ json: sharedChange });
+    }
+    return request.continue();
+  });
+  await page.evaluate(async () => {
+    const { refreshCadSource } = await import('/cad-source.js');
+    await refreshCadSource();
+  });
+  assert.deepEqual((await state()).map(group => group.open), [false, true]);
+
+  await render({
+    ...report,
+    mounts: {
+      ...mounts,
+      rear_left: {
+        ...mounts.rear_left, status: 'package_unavailable', searched: ['/example/share/leg_left_krs'],
+      },
+    },
+  });
+  assert.match(await panel.evaluate(node => node.innerText), /rear_left[^\n]*\/example\/share\/leg_left_krs/);
+
   console.log('PASS  package counts, collapsed and expanded details, and four UI languages');
 } finally {
   await browser.close();
