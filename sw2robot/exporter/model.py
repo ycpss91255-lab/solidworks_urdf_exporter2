@@ -1271,7 +1271,7 @@ def _edge_has_axis(rec):
     return bool(geo) and geo[1] is not None
 
 
-def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
+def _bind_expanded(members, others, adjacency, movable, ref, other_ref, *, prefer_axis=False):
     """Pick the member of an expanded sub-assembly a joint row means.
 
     The row's joint is the mate that carries the sub-assembly to the row's
@@ -1289,6 +1289,8 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
         ``frozenset((a, b)) -> mate edge record``.
     movable : bool
         Whether the row's type is revolute / continuous / prismatic.
+    prefer_axis : bool
+        For an inferred type, prefer an axial mate when one is available.
     ref, other_ref : str
         The row's references, for the warnings.
 
@@ -1308,6 +1310,11 @@ def _bind_expanded(members, others, adjacency, movable, ref, other_ref):
                 continue
             hits.append(m)
             break
+    if prefer_axis:
+        axial = [m for m in hits if any(
+            _edge_has_axis(adjacency.get(frozenset((m, o)), {})) for o in others
+        )]
+        hits = axial or hits
     if not hits:
         need = "a mate with an axis" if movable else "a mate"
         print(f"      WARN: joint config '{ref}' names an expanded "
@@ -1402,15 +1409,16 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
             # with an axis
             movable = (j.get("type") in _MOVABLE_TYPES
                        and j.get("axis_dir") is None)
+            prefer_axis = j.get("type") is None and j.get("axis_dir") is None
             p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
             c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
             if p_exp:
                 np_ = _bind_expanded(p_cands, c_cands, adjacency, movable,
-                                     pa, ca) or np_
+                                     pa, ca, prefer_axis=prefer_axis) or np_
                 p_cands = [np_] if np_ else p_cands
             if c_exp:
                 nc = _bind_expanded(c_cands, p_cands, adjacency, movable,
-                                    ca, pa) or nc
+                                    ca, pa, prefer_axis=prefer_axis) or nc
         if np_ and nc and np_ == nc:
             continue
         if not (np_ and nc):

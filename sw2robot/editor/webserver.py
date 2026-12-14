@@ -5878,7 +5878,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     for row in rows:
                         for key in (
                             "type", "lower", "upper", "axis_point", "axis_dir", "flip_axis",
-                            "mimic", "effort", "velocity", "dynamics", "safety", "calibration",
+                            "mimic", "effort", "velocity", "dynamics", "safety",
+                            "safety_controller", "calibration",
                         ):
                             doc.remove_row_key(row, key)
                     if child is None:
