@@ -261,11 +261,15 @@ def fit_single_primitive(mesh, method, taken=()):
     return Primitive(name, kind, tuple(xyz), tuple(rpy), **size)
 
 
-def _frame_box_points(component, axes, points):
+def _frame_box_points(component, axes):
     """Partition a rectangular frame silhouette into full-depth strips."""
-    from shapely.errors import ShapelyError
     from shapely.geometry import Polygon, box
     from shapely.ops import unary_union
+
+    points = np.asarray(component.vertices)
+    # A closed genus-zero shell has no through-hole to preserve.
+    if component.is_watertight and component.euler_number == 2:
+        return [points]
 
     local = points @ axes
     lo, hi = local.min(axis=0), local.max(axis=0)
@@ -275,10 +279,7 @@ def _frame_box_points(component, axes, points):
     pitch = (hi - lo).max() * 1e-7
     projected = np.rint((local[:, plane] - lo[plane]) / pitch)
     triangles = [Polygon(triangle) for triangle in projected[component.faces]]
-    try:
-        silhouette = unary_union([triangle for triangle in triangles if triangle.area > 0])
-    except ShapelyError:
-        return [points]
+    silhouette = unary_union([triangle for triangle in triangles if triangle.area > 0])
     if silhouette.geom_type != "Polygon" or not silhouette.interiors:
         return [points]
 
@@ -325,7 +326,7 @@ def _frame_box_points(component, axes, points):
     result = []
     for a, b, c, d in min(partitions, key=len):
         lower, upper = lo.copy(), hi.copy()
-        lower[plane] += pitch * (np.array([a, b]) - 1)
+        lower[plane] = lo[plane] + pitch * (np.array([a, b]) - 1)
         upper[plane] = lo[plane] + pitch * (np.array([c, d]) + 1)
         result.append(np.array([lower, upper]) @ axes.T)
     return result
@@ -336,10 +337,11 @@ def fit_multi_box(mesh, taken=()):
 
     Split rectangular frame silhouettes into strips to preserve openings.
     Assign each lower-dimensional fragment to the closest original box
-    using its nearest vertex, then expand that box along its existing axes.
+    by minimum vertex-to-box distance, then expand that box along its existing axes.
     If the entire mesh is lower-dimensional, enclose it in one thin box.
     """
     from scipy.spatial import QhullError
+    from shapely.errors import ShapelyError
     from trimesh.bounds import oriented_bounds
 
     from .geometry import matrix_to_xyz_rpy
@@ -361,7 +363,11 @@ def fit_multi_box(mesh, taken=()):
         except QhullError:
             # Retain a box for a volumetric component even if the hull fails.
             axes = np.eye(3)
-        groups.extend((axes, [group]) for group in _frame_box_points(component, axes, points))
+        try:
+            box_points = _frame_box_points(component, axes)
+        except ShapelyError:
+            box_points = [points]
+        groups.extend((axes, [group]) for group in box_points)
     leftovers.extend(vertices[~mesh.referenced_vertices, None, :])
 
     if not groups:

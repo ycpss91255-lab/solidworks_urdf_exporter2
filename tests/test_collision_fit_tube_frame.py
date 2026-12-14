@@ -39,7 +39,7 @@ def test_multi_box_tube_ladder_keeps_openings_free(welded):
     print(f"{len(boxes)=}, {largest=}, {opening=}, {overreach=:.4f}, "
           f"opening kept free: {np.all(clearance > 0)}")
     assert np.all(clearance > 0), "a fitted box intrudes into a ladder opening"
-    assert len(boxes) == 5 if not welded else 5 <= len(boxes) <= 8
+    assert 5 <= len(boxes) <= (8 if welded else 5)
     assert largest[1] <= 0.12
     assert overreach <= (1.25 if welded else 1.01)
     assert np.max(union_signed_distance(boxes, mesh.vertices)) <= 1e-6
