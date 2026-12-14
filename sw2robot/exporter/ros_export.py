@@ -3273,13 +3273,17 @@ class RosPackageLayoutError(ValueError):
     """The ROS description cannot be placed safely at the requested destination."""
 
 
+def _colcon_marker_identity(marker):
+    stat = marker.lstat()
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
 def owns_colcon_ignore(pkg_dir):
     marker = Path(pkg_dir, "COLCON_IGNORE")
     owner = Path(pkg_dir, ".sw2robot-colcon-ignore")
     try:
-        return (not marker.is_symlink() and marker.stat().st_size == 0
-                and os.path.samefile(marker, owner))
-    except FileNotFoundError:
+        return _colcon_marker_identity(marker) == json.loads(owner.read_bytes())
+    except (OSError, ValueError):
         return False
 
 
@@ -3298,8 +3302,9 @@ def set_colcon_ignore(pkg_dir, enabled):
     except FileExistsError:
         return
     try:
-        owner.unlink(missing_ok=True)
-        os.link(marker, owner)
+        # Store the identity of the exact file created by this export. A plain
+        # marker predating ownership tracking is indistinguishable from a user's.
+        _atomic_write(owner, json.dumps(_colcon_marker_identity(marker)).encode("utf-8"))
     except OSError:
         marker.unlink(missing_ok=True)
         raise

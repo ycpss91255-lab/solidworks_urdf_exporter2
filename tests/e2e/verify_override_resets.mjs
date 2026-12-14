@@ -46,15 +46,17 @@ try {
     'Reset all collision overrides');
   const ask = () => new Promise(resolve => page.once('dialog', resolve));
   let prompt = ask();
-  await page.click(scopedReset);
+  const click = page.click(scopedReset);
   const cancel = await prompt;
   assert.match(cancel.message(), /collision/);
   await cancel.dismiss();
+  await click;
   assert.equal(await page.$eval('#li_coll .cl-mode', select => select.value), 'none');
   prompt = ask();
   await change('/api/reset_overrides', async () => {
-    await page.click(scopedReset);
+    const submit = page.click(scopedReset);
     await (await prompt).accept();
+    await submit;
   });
   await page.waitForFunction(() => document.querySelector('#li_coll .cl-mode')?.value === 'mesh');
   await shot('#li_coll', 'collision-after');

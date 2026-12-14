@@ -193,6 +193,16 @@ def forget_overwritten_package(pkg_dir, stem, pkg_name, destination):
         _state_path(pkg_dir, stem).unlink(missing_ok=True)
 
 
+def clear_package_destination(pkg_dir):
+    """Disable live refresh for disk exports and clear their shared destination."""
+    tracked = list(Path(pkg_dir, "urdf").glob("*.ros2-package.json"))
+    changed = bool(tracked or read_ros_package_destination(pkg_dir))
+    for path in tracked:
+        path.unlink(missing_ok=True)
+    save_ros_package_destination(pkg_dir, None)
+    return changed
+
+
 def regenerate_package(pkg_dir, stem, *, config=None, **current):
     state = _read_state(pkg_dir, stem)
     if state is None:

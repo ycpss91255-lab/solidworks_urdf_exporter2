@@ -69,7 +69,7 @@ try {
   await page.click('[data-frame-name="MountB"] button');
   assert.equal(await page.$eval('[data-frame-name="MountB"] button', button =>
     button.getAttribute('aria-pressed')), 'true');
-  if (screenshot) await page.screenshot({ path: screenshot });
+  if (screenshot && !afterReset) await page.screenshot({ path: screenshot });
   const duringReload = await page.evaluate(() => new Promise(resolve => {
     const viewer = document.querySelector('urdf-manipulator');
     viewer.addEventListener('urdf-change', () => {

@@ -1089,7 +1089,14 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
             if colcon_ignore is not None:
                 set_colcon_ignore(pkg_dir, colcon_ignore)
             if ros_pkg_dir is not None:
-                save_ros_package_destination(pkg_dir, destination)
+                if destination is None:
+                    from sw2robot.exporter.ros2_package_state import (
+                        clear_package_destination,
+                    )
+
+                    clear_package_destination(pkg_dir)
+                else:
+                    save_ros_package_destination(pkg_dir, destination)
             if source is not None:
                 options = {
                     "pkg_name": pkg_name, "urdf_name": urdf_name, "robot_tag": robot_tag,
@@ -5888,16 +5895,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json({"error": "an extraction is running"}, 409)
             try:
                 if section == "ros_destination":
-                    from sw2robot.exporter.ros_export import (
-                        read_ros_package_destination,
-                        save_ros_package_destination,
+                    from sw2robot.exporter.ros2_package_state import (
+                        clear_package_destination,
                     )
 
                     if not cls.pkg_dir:
                         raise ValueError("no package open")
                     with _ros2_package_lock:
-                        changed = bool(read_ros_package_destination(cls.pkg_dir))
-                        save_ros_package_destination(cls.pkg_dir, None)
+                        changed = clear_package_destination(cls.pkg_dir)
                     return self._send_json({"changed": changed})
                 graph, yml, txt = self._variant_inputs()
                 config = _yaml_config(txt)

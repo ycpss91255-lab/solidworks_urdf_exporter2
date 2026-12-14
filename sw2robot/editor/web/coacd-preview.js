@@ -352,7 +352,8 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       layoutParams.set('colcon_ignore', colconIgnore ? '1' : '0');
     }
   }
-  const layout = layoutParams.size ? '&' + layoutParams : '';
+  const layoutQuery = layoutParams.toString();
+  const layout = layoutQuery ? '&' + layoutQuery : '';
   const requestOptions = layout ? { headers: { 'X-Sw2robot-Export-Layout': '1' } } : {};
   let fullQuery = query + layout +
     (variant ? `&variant=${encodeURIComponent(variant)}` : '') +
@@ -411,9 +412,9 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       throw new Error(msg);
     }
     if (layout && packageInfo) {
-      const response = await fetch('/api/info');
-      if (response.ok && packageInfo === packageState.currentInfo) {
-        const info = await response.json();
+      const info = await fetch('/api/info').then(response =>
+        response.ok ? response.json() : null).catch(() => null);
+      if (info && packageInfo === packageState.currentInfo) {
         packageInfo.ros_pkg_dir = info.ros_pkg_dir;
         packageInfo.colcon_ignore = info.colcon_ignore;
         packageInfo.colcon_ignore_owned = info.colcon_ignore_owned;
