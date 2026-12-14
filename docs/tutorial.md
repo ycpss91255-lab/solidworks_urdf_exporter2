@@ -308,7 +308,8 @@ offer resets. Scripts can POST `{"section": "collision"}` to
 sections are `inertial`, `frame_links`, `root_pose`, and `joints`.
 For `joints`, optionally include a displayed URDF `child` link name to limit
 the reset to one joint. The reset preserves configured parent-child edges.
-A configured edge with no type uses the exporter's fixed default.
+A configured edge with no type uses the CAD-inferred type for that pair.
+An unchanged SW2URDF edge inherits the type from its SW2URDF configuration.
 The response reports `changed`. The active configuration's separate override
 layer can be reset directly from Joint configuration.
 

@@ -478,8 +478,10 @@ function renderPanel() {
   if (replaced) { modeSel = modeSel.replace('<select ', '<select disabled '); }
   let html = `<div class="cl-row">${t('coll.source')} ` + modeSel;
   if (replaced) { html += ` <span class="cl-note">${t('coll.replaced')}</span>`; }
-  html += ' ' + btn('cl-reset', t('common.resetDefault'))
-    + ' ' + btn('cl-reset-all', t('common.resetAllOverrides'));
+  if (packageState.currentInfo?.mode === 'cad') {
+    html += ' ' + btn('cl-reset', t('common.resetDefault'))
+      + ' ' + btn('cl-reset-all', t('common.resetAllOverrides'));
+  }
   html += '</div>';
   if (!replaced && d.mode === 'coacd') {
     const c = d.coacd ?? { quality: 'balanced' };

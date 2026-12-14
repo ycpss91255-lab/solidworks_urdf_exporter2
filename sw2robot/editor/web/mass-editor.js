@@ -241,7 +241,7 @@ function _renderMassList(data) {
     '<div style="font-size:11px;color:#8a93a3;margin-bottom:8px;max-width:640px">' +
     t('mass.listHelp') + '</div>' + summary +
     (packageState.currentInfo?.mode === 'cad'
-      ? `<button type="button" class="inertial-clear-all">${t('common.resetAllOverrides')}</button>`
+      ? `<button type="button" class="inertial-clear-all">${t('mass.inertialResetAll')}</button>`
       : '') +
     '<table class="rntable"><thead><tr>' +
     `<th>${t('mass.thLink')}</th><th>${t('mass.thMaterial')}</th>` +

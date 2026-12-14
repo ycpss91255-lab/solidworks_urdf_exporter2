@@ -386,6 +386,7 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'mass.thMaterial': { en: 'material', ja: '材質' },
     'mass.inertial': { en: 'Inertial properties', ja: '慣性特性' },
     'mass.inertialReset': { en: 'Clear overrides', ja: '上書きを解除' },
+    'mass.inertialResetAll': { en: 'Reset all inertial overrides', ja: '慣性の上書きをすべて解除' },
     'mass.inertialCad': { en: 'CAD', ja: 'CAD' },
     'mass.inertialVector': { en: 'Fill all three values or clear all three.',
       ja: '3 つすべて入力するか、すべて空欄にしてください。' },
