@@ -22,7 +22,7 @@ fetch_packages() {
 }
 
 if ! fetch_packages azure.archive.ubuntu.com; then
-  echo '::warning::Gazebo apt fetch failed on the Azure mirror; retrying with archive.ubuntu.com'
+  echo '::warning::Gazebo apt fetch failed; retrying with archive.ubuntu.com for Ubuntu packages'
   if ! fetch_packages archive.ubuntu.com; then
     echo '::error::Gazebo apt fetch failed on both Ubuntu mirrors'
     exit 1
@@ -30,3 +30,5 @@ if ! fetch_packages azure.archive.ubuntu.com; then
 fi
 
 apt-get install "${install_options[@]}" --no-download "${packages[@]}"
+# Drop superseded archives before saving a new weekly cache.
+apt-get autoclean

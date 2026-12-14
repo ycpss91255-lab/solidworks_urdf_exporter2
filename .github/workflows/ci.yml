@@ -910,12 +910,18 @@ jobs:
           name: ros-desc-packages
           path: artifacts
 
+      # Cache entries are immutable. Refresh weekly as apt package versions change.
+      - name: Set Gazebo apt cache week
+        id: gz-cache-week
+        run: date -u '+week=%G-W%V' >> "$GITHUB_OUTPUT"
+
       - name: Restore Gazebo apt downloads
         id: gz-apt-cache
         uses: actions/cache/restore@v4
         with:
           path: /var/cache/apt/archives/*.deb
-          key: gz-apt-v1-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt') }}
+          key: gz-apt-v1-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt') }}-${{ steps.gz-cache-week.outputs.week }}
+          restore-keys: gz-apt-v1-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt') }}-
 
       - name: Install colcon + Gazebo + gz_ros2_control
         id: gz-install
