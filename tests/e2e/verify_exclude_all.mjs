@@ -6,8 +6,8 @@ const base = process.argv[2] ?? 'http://localhost:8090';
 const messages = {
   en: 'exclude failed: cannot delete every link',
   ja: '除外に失敗: すべてのリンクを削除することはできません',
-  'zh-TW': '排除失敗：無法刪除所有連結',
-  'zh-CN': '排除失败：无法删除所有链接',
+  'zh-TW': '排除失敗：無法刪除所有連桿',
+  'zh-CN': '排除失败：无法删除所有连杆',
 };
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
@@ -33,8 +33,8 @@ try {
     assert.equal(response.status(), 400);
     actual[lang] = { message, code: (await response.json()).code };
     console.log(lang, actual[lang]);
-    if (process.env.SCREENSHOT_DIR) {
-      await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/exclude-${lang}.png` });
+    if (process.argv[3]) {
+      await page.screenshot({ path: `${process.argv[3]}/exclude-${lang}.png` });
     }
   }
   for (const [lang, expected] of Object.entries(messages)) {
