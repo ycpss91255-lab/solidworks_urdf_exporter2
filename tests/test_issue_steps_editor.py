@@ -12,6 +12,7 @@ import threading
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -42,10 +43,16 @@ def quadruped(_quadruped_built, tmp_path):
     tuple of (str, pathlib.Path)
         The server's base URL and the package directory.
     """
-    from sw2robot.editor import webserver
-
     pkg = tmp_path / "quadruped"
     shutil.copytree(_quadruped_built, pkg)
+    with _open_package(pkg) as base:
+        yield base, pkg
+
+
+@contextmanager
+def _open_package(pkg):
+    from sw2robot.editor import webserver
+
     with socket.socket() as s:
         s.bind(("", 0))
         port = s.getsockname()[1]
@@ -58,7 +65,7 @@ def quadruped(_quadruped_built, tmp_path):
         query = urllib.parse.quote(str(pkg))
         with urllib.request.urlopen(f"{base}/api/open?path={query}") as r:
             assert json.loads(r.read())["mode"] == "cad"
-        yield base, pkg
+        yield base
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -178,7 +185,7 @@ def test_issue_359_delete_entire_rerooted_fingertip(tmp_path):
     build(str(pkg), config_path=str(config), check_geometry=False)
     urdf = pkg / "urdf" / "fingertip.urdf"
 
-    with _server(pkg) as base:
+    with _open_package(pkg) as base:
         code, resp = _post_json(base, "/api/set_base", {"link": "fingertip_front_2"})
         assert code == 200, resp
         config_before = config.read_bytes()
