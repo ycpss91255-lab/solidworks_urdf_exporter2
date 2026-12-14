@@ -1400,7 +1400,7 @@ def resolve_directed(comps, joints_cfg, adjacency=None, row_index=None):
         if adjacency is not None:
             # a row that states its own axis needs only a mate, not one
             # with an axis
-            movable = (("type" not in j or j["type"] in _MOVABLE_TYPES)
+            movable = (j.get("type") in _MOVABLE_TYPES
                        and j.get("axis_dir") is None)
             p_cands, p_exp = _resolve_row_end(comps, pa, aliases)
             c_cands, c_exp = _resolve_row_end(comps, ca, aliases)
