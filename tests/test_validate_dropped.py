@@ -290,12 +290,12 @@ def test_a_part_the_build_moves_is_not_trusted(tmp_path, cad_y):
             "part_path": name.split("_")[0] + ".SLDPRT", "configuration": name})
         trimesh.creation.box(extents=(0.008 + 0.001 * i, 0.008, 0.008)).export(
             tmp_path / "meshes" / f"{name}.glb")
-    concentric = [{"a": finger, "b": partner, "types": ["CONCENTRIC"],
+    concentric = [{"a": slider, "b": partner, "types": ["CONCENTRIC"],
                    "axis_point": list(shift), "axis_dir": [1, 0, 0],
                    "force_fixed": True,
-                   "mates": [{"type": "CONCENTRIC", "owners": [finger],
+                   "mates": [{"type": "CONCENTRIC", "owners": [slider],
                               "points": [list(shift)], "dirs": [[1, 0, 0]]}]}
-                  for finger, partner in (("slider_on", "partner_a"),
+                  for slider, partner in (("slider_on", "partner_a"),
                                           ("slider_off", "partner_b"))]
     coincident = [{"a": "partner_a", "b": other, "types": ["COINCIDENT"],
                    "force_fixed": True} for other in ("partner_b", "lost_part")]

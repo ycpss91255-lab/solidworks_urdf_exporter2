@@ -352,7 +352,7 @@ def test_composed_sub_assembly_mesh_paints_overridden_children(
     from sw2robot.exporter import mesh
     from sw2robot.exporter.ros_export import _load_mesh_metres
 
-    accent = (11, 23, 42)
+    accent = (10, 20, 40)
 
     def fake_load(path, **kwargs):
         if not str(path).endswith(".3dxml"):
@@ -390,10 +390,8 @@ def test_composed_sub_assembly_mesh_paints_overridden_children(
         assert face_counts(tmp_path / cached) == {PART_GREEN: 11, accent: 1}
 
 
-class _Recorded:
-    """An IComponent2 answering with values read from a live SolidWorks 2023
-    session: a part whose own appearance is green, inserted twice, with a blue
-    component override on one instance."""
+class _AppearanceReadings:
+    """An IComponent2 stub with synthetic readings in the SolidWorks API format."""
 
     def __init__(self, has, v2, prop):
         self._has, self._v2, self.MaterialPropertyValues = has, v2, prop
@@ -405,15 +403,15 @@ class _Recorded:
         return self._v2
 
 
-def test_live_readings_of_an_instance_without_override():
+def test_readings_of_an_instance_without_override():
     # no override: Has is False, the array is all -1 and the property is
     # None -- even though the part itself has a colour
-    ct = _Recorded(False, (-1.0,) * 9, None)
+    ct = _AppearanceReadings(False, (-1.0,) * 9, None)
     assert model.component_appearance_color(ct) is None
 
 
-def test_live_readings_of_an_overridden_instance():
-    values = (45 / 255, 98 / 255, 185 / 255, 1.0, 1.0, 0.5, 0.3, 0.0, 0.0)
-    ct = _Recorded(True, values, values)
+def test_readings_of_an_overridden_instance():
+    values = tuple(_material_values(OVERRIDE_BLUE))
+    ct = _AppearanceReadings(True, values, values)
     np.testing.assert_allclose(model.component_appearance_color(ct),
                                _rgba(OVERRIDE_BLUE), atol=1e-6)
