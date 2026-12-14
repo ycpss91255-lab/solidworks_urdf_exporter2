@@ -4526,11 +4526,11 @@ def _open_dialog_probe(path, *, include_unavailable, validate_cad=False):
             continue
         name = entry.name.lower()
         if name.endswith(".urdf"):
-            if _cad_mode(path):
+            if validate_cad and _cad_mode(path):
                 try:
                     _cad_robot_name(path)
                 except ValueError:
-                    continue
+                    return False, False, entries
             return True, False, entries
         if include_unavailable and name.endswith(".xacro"):
             try:

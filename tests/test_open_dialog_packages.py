@@ -48,9 +48,19 @@ def test_open_dialog_lists_official_packages_two_levels_down(tmp_path, monkeypat
                  "reason": "xacro_only"},
                 expected[0], {**unavailable, "relative_path": "group/fingertip_description"}, expected[1],
             ]
+        # Browsing package rows should not deserialize their CAD graphs.
+        graph_reads = []
+        cad_robot_name = webserver._cad_robot_name
+
+        def read_graph(path):
+            graph_reads.append(path)
+            return cad_robot_name(path)
+
+        monkeypatch.setattr(webserver, "_cad_robot_name", read_graph)
         with urllib.request.urlopen(base + "/api/fs?" + urlencode({"path": group}),
                                     timeout=5) as response:
             assert {**unavailable, "package": False} in json.load(response)["dirs"]
+        assert graph_reads == []
         with urllib.request.urlopen(base + "/api/fs?" + urlencode({"path": root}),
                                     timeout=5) as response:
             assert {"name": group.name, "path": str(group), "package": False} in (
