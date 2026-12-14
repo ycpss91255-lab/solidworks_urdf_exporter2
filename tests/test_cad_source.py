@@ -261,6 +261,9 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
     if location == "destination":
         parent_assembly = parent / "jefy.SLDASM"
         shutil.copyfile(example / "cad" / parent_assembly.name, parent_assembly)
+        child_folder = parent / "child-cad"
+        child_folder.mkdir()
+        parent_leg = parent_leg.rename(child_folder / parent_leg.name)
         save_manifest(parent, make_manifest(
             parent, parent_assembly, "Default", [(parent_leg, "Default")], "34.0", "0.1"))
     spec = {"package": child.name, "work_dir": "../../../leg-working"} if mapped else child.name
@@ -270,6 +273,19 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
     assert report["mounts"][instance.name] == {
         "package": child.name, "status": "unchanged", "changes": [],
     }
+    if location == "destination":
+        added = parent_leg.with_name("added.SLDPRT")
+        shutil.copyfile(example / "cad" / "body_krs.SLDPRT", added)
+        (added.parent / "~$lock.SLDPRT").touch()
+        (added.parent / "notes.txt").touch()
+        report = check_package(parent, source_root=parent,
+                               config={"packages": {instance.name: spec}})
+        assert report["mounts"][instance.name] == {
+            "package": child.name, "status": "changed", "changes": [{
+                "path": added.name, "status": "new", "configurations": [],
+                "parent_paths": ["child-cad/added.SLDPRT"],
+            }],
+        }
     if mapped:
         (metadata_dir / MANIFEST_FILE).unlink()
     else:
