@@ -1,5 +1,113 @@
 {
   "$defs": {
+    "AssemblyMate": {
+      "description": "Mate in its owning assembly's frame. The datum is entity 1.",
+      "properties": {
+        "dirs": {
+          "default": [],
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "title": "Dirs",
+          "type": "array"
+        },
+        "etypes": {
+          "default": [],
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Etypes",
+          "type": "array"
+        },
+        "lock_rotation": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lock Rotation"
+        },
+        "owners": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Owners",
+          "type": "array"
+        },
+        "points": {
+          "default": [],
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "title": "Points",
+          "type": "array"
+        },
+        "radii": {
+          "default": [],
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Radii",
+          "type": "array"
+        },
+        "travel": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Travel"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "AssemblyMate",
+      "type": "object"
+    },
     "ComponentState": {
       "properties": {
         "appearance": {
@@ -758,6 +866,17 @@
     "SubGraph": {
       "description": "Internal structure of ONE sub-assembly part file, in ITS OWN frame.\n\nStored once per unique .SLDASM path; every instance of that sub-assembly\nreuses it (compose with the instance transform).  Lets the build phase\nexpand sub-assemblies whose internals actually move.",
       "properties": {
+        "assembly_mates": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/AssemblyMate"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "title": "Assembly Mates",
+          "type": "object"
+        },
         "components": {
           "default": [],
           "items": {
@@ -835,6 +954,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The raw CAD graph extracted from the assembly (UI/build independent).",
   "properties": {
+    "assembly_mates": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/AssemblyMate"
+        },
+        "type": "array"
+      },
+      "default": {},
+      "title": "Assembly Mates",
+      "type": "object"
+    },
     "assembly_mesh": {
       "anyOf": [
         {
