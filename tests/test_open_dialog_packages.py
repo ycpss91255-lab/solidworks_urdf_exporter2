@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import threading
 import urllib.request
@@ -19,7 +20,7 @@ def test_open_dialog_lists_official_packages_two_levels_down(tmp_path, monkeypat
         package = group / name
         shutil.copytree(EXAMPLES / name, package)
         build(str(package))
-        expected.append({"name": name, "path": str(package)})
+        expected.append({"name": name, "path": str(package), "relative_path": f"group/{name}"})
 
     description = group / "fingertip_description"
     (description / "urdf").mkdir(parents=True)
@@ -45,13 +46,71 @@ def test_open_dialog_lists_official_packages_two_levels_down(tmp_path, monkeypat
             assert json.load(response) == [
                 {"name": direct_description.name, "path": str(direct_description),
                  "reason": "xacro_only"},
-                {"name": group.name, "path": str(group), "reason": "xacro_only"},
-                expected[0], unavailable, expected[1],
+                expected[0], {**unavailable, "relative_path": "group/fingertip_description"}, expected[1],
             ]
         with urllib.request.urlopen(base + "/api/fs?" + urlencode({"path": group}),
                                     timeout=5) as response:
             assert {**unavailable, "package": False} in json.load(response)["dirs"]
+        with urllib.request.urlopen(base + "/api/fs?" + urlencode({"path": root}),
+                                    timeout=5) as response:
+            assert {"name": group.name, "path": str(group), "package": False} in (
+                json.load(response)["dirs"]
+            )
     finally:
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def _package(path):
+    (path / "urdf").mkdir(parents=True)
+    (path / "urdf" / "robot.urdf").touch()
+
+
+def test_same_name_packages_have_distinct_relative_paths(tmp_path):
+    for group in ("left", "right"):
+        _package(tmp_path / group / "robot_description")
+    assert [row["relative_path"] for row in webserver._list_packages(tmp_path)] == [
+        "left/robot_description", "right/robot_description",
+    ]
+
+
+def test_open_dialog_skips_generated_subtrees_but_lists_packages(tmp_path):
+    for folder in ("build", "install", "log", "node_modules"):
+        _package(tmp_path / folder / "nested")
+    _package(tmp_path / "build")
+    _package(tmp_path / "group" / "install")
+    rows = webserver._list_packages(tmp_path, include_unavailable=True)
+    assert [Path(row["path"]).relative_to(tmp_path).as_posix() for row in rows] == [
+        "build", "group/install",
+    ]
+
+
+def test_open_dialog_bounds_directory_reads(tmp_path, monkeypatch):
+    tree = tmp_path / "tree"
+    nodes = tmp_path / "nodes"
+    for group in range(10):
+        for child in range(10):
+            (tree / str(group) / str(child) / "deeper" / "deepest").mkdir(parents=True)
+    excluded = nodes / "node_modules"
+    for child in range(30):
+        (excluded / str(child)).mkdir(parents=True)
+
+    reads = []
+
+    def count(original):
+        def read(path):
+            reads.append(Path(path))
+            return original(path)
+        return read
+
+    monkeypatch.setattr(os, "listdir", count(os.listdir))
+    monkeypatch.setattr(os, "scandir", count(os.scandir))
+    assert webserver._list_packages(tree, include_unavailable=True) == []
+    assert len(reads) <= 111
+    assert all(len(path.relative_to(tree).parts) <= 2 for path in reads)
+
+    reads.clear()
+    assert webserver._list_packages(nodes, include_unavailable=True) == []
+    assert len(reads) <= 2
+    assert all(excluded not in path.parents for path in reads)
