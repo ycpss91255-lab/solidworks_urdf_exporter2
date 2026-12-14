@@ -251,7 +251,7 @@ def test_cad_motion_override_api(server, ros2):
             meshes = [m.get("filename") for m in packaged.findall(f".//{tag}/geometry/mesh")]
             assert meshes and all(path.endswith(suffix) for path in meshes)
         mesh = ros_urdf.parents[1] / meshes[0].removeprefix("package://fingertip_description/")
-        revision = ros_urdf.with_name("sw2robot_revision.json")
+        revision = pkg / "sw2robot_revision.json"
         assert revision.is_file()
         expected = ros_urdf.read_bytes()
         mesh.unlink()

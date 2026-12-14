@@ -2428,7 +2428,8 @@ def _edit_package_mount(body, instances, installed, packages):
         raise ValueError("choose an installed ROS 2 module package")
     spec = {"package": package}
     if package == previous_package and isinstance(previous, dict):
-        spec.update({key: previous[key] for key in ("urdf_stem", "macro") if key in previous})
+        spec.update({key: previous[key] for key in ("urdf_stem", "macro", "work_dir")
+                     if key in previous})
     directory = _installed_urdf_dir(package)
     stem = spec.get("urdf_stem")
     if directory is not None and (stem is None or not (directory / f"{stem}.urdf.xacro").is_file()):
@@ -5647,6 +5648,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         )
         from sw2robot.exporter.package_revision import (
             PACKAGE_NAME,
+            child_work_dir,
             installed_module_packages,
             package_revision_diagnostic,
         )
@@ -5683,7 +5685,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         diagnostic = f"packages: unknown subassembly instance {name!r}"
                     elif isinstance(package, str) and PACKAGE_NAME.fullmatch(package):
                         diagnostic = package_revision_diagnostic(
-                            graph, instances[name], name, package)
+                            graph, instances[name], name, package,
+                            work_dir=child_work_dir(Path(yml).parent, spec))
                     mounts[name] = {
                         "package": package if isinstance(package, str) else "",
                         "prefix": prefix if isinstance(prefix, str) else "",

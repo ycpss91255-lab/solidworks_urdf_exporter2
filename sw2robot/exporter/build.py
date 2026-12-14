@@ -45,7 +45,7 @@ def main():
     ap.add_argument("--allow-incomplete-meshes", action="store_true",
                     help="continue a description-only export with missing or stale meshes")
     ap.add_argument("--package-revision", action="store_true", default=None,
-                    help="include CAD graph revision metadata in a reusable ROS 2 package")
+                    help="save CAD graph revision metadata in the ROS 2 export's working folder")
     ap.add_argument("--collision",
                     choices=("copy", "hull", "coacd",
                              "primitive", "box", "cylinder", "sphere"),

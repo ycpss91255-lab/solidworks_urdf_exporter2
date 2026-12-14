@@ -19,6 +19,7 @@ from .jointcfg import ConfigError, loads
 from .model import _subassembly_instances, build_model, safe_name
 from .package_revision import (
     PACKAGE_NAME,
+    child_work_dir,
     _installed_urdf_dir,
     diagnose_package_revision,
     package_xacro_entry,
@@ -132,6 +133,7 @@ def validated_package_mounts(instances, parent_package, packages):
     prefixes = set()
     entries = {}
     for instance, spec in packages.items():
+        child_work_dir(".", spec)
         if instance not in instances:
             raise ValueError(f"packages: unknown subassembly instance {instance!r}")
         if any(other.startswith(instance + "/") for other in packages if other != instance):
@@ -439,7 +441,10 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         for name in members:
             links[name].clear()
             links[name].set("name", name)
-        diagnose_package_revision(graph, instances[instance], instance, package)
+        diagnose_package_revision(
+            graph, instances[instance], instance, package,
+            work_dir=child_work_dir(pkg_dir, packages[instance]),
+        )
         mounts.append(PackageMount(package, prefix, attachment.get("name"),
                                    members, set(internal_joints), references, outgoing, native_axis,
                                    entries.get(package)))

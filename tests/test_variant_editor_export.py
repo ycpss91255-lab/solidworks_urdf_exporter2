@@ -65,7 +65,7 @@ def test_regenerate_tracked_variant_with_current_config(tmp_path):
         assert not package_status(source, stem)["up_to_date"]
         build(source, **options)
         regenerate_package(source, stem)
-        revision = tmp_path / "t_servo_description/urdf/sw2robot_revision.json"
+        revision = config.parent / "sw2robot_revision.json"
         assert revision.is_file()
         assert package_status(source, stem)["up_to_date"]
 

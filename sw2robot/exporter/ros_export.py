@@ -3089,12 +3089,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     else:
         logging.getLogger(__name__).warning("%s", mapped_urdf_notice(f"{urdf_stem}_control.urdf.xacro"))
 
-    from .cad_source import MANIFEST_FILE, description_manifest
-
-    manifest = description_manifest(pkg_dir)
-    if manifest is not None:
-        files.append((f"{pkg}/urdf/{MANIFEST_FILE}", manifest))
-
     # The CLI and editor ZIP both use this file list. Mounted modules can
     # supply all geometry. Description-only exports can reference meshes that
     # will be restored after the export.
@@ -3109,12 +3103,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         mesh_install = f" {mesh_root}"
 
     if ros_version == 2:
-        if package_revision is True:
-            from .package_revision import REVISION_FILE, revision_metadata
-
-            revision = revision_metadata(pkg_dir)
-            if revision is not None:
-                files.append((f"{pkg}/urdf/{REVISION_FILE}", revision))
         # the root (first) link is the natural RViz fixed frame
         first_link = root.find("link")
         fixed_frame = (first_link.get("name") if first_link is not None
@@ -3185,6 +3173,15 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                       PACKAGE_XML.format(name=pkg, email=email).encode("utf-8")))
         files.append((f"{pkg}/CMakeLists.txt",
                       CMAKELISTS.format(name=pkg, mesh_install=mesh_install).encode("utf-8")))
+    if ros_version == 2:
+        from .package_revision import REVISION_FILE, revision_metadata
+
+        target = Path(pkg_dir, REVISION_FILE)
+        revision = revision_metadata(pkg_dir) if package_revision is True else None
+        if revision is None:
+            target.unlink(missing_ok=True)
+        else:
+            _atomic_write(target, revision)
     return files
 
 

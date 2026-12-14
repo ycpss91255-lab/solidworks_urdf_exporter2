@@ -951,7 +951,7 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     (child / "urdf/child_description.module.xacro").touch()
     export_parent()
     assert "revision metadata" in caplog.text
-    assert "re-export the child with --package-revision" in caplog.text
+    assert "child working folder is unavailable" in caplog.text
 
     source = tmp_path / "child"
     (source / "urdf").mkdir(parents=True)
@@ -963,6 +963,7 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     assert write_ros_description_package(
         source, "child", prefix / "share", ros_version=2, package_revision=True,
     ) == str(child)
+    packages["carts-1"] = {"package": "child_description", "work_dir": "child"}
     edge = sub.edges[0]
     edge.a, edge.b = edge.b, edge.a
     edge.types.reverse()
@@ -1032,24 +1033,24 @@ def test_ros2_revision_metadata_is_opt_in(tmp_path):
     config.write_text("package_revision: false\n", encoding="utf-8")
     assert dict(build_ros_description(tmp_path, "line", ros_version=2)) == defaults
 
-    metadata = f"{pkg}/urdf/sw2robot_revision.json"
+    metadata = tmp_path / "sw2robot_revision.json"
     from_option = dict(build_ros_description(tmp_path, "line", ros_version=2,
                                               package_revision=True))
-    revision = from_option.pop(metadata)
+    revision = metadata.read_bytes()
     assert revision and from_option == defaults
     config.write_text("package_revision: true\n", encoding="utf-8")
     from_yaml = dict(build_ros_description(tmp_path, "line", ros_version=2))
-    assert from_yaml.pop(metadata) == revision
+    assert metadata.read_bytes() == revision
     assert from_yaml == defaults
     assert dict(build_ros_description(tmp_path, "line", ros_version=2,
                                       package_revision=False)) == defaults
 
     output = tmp_path / "export"
     write_ros_description_package(tmp_path, "line", output, ros_version=2)
-    assert (output / metadata).read_bytes() == revision
+    assert metadata.read_bytes() == revision
     write_ros_description_package(tmp_path, "line", output, ros_version=2,
                                   package_revision=False)
-    assert not (output / metadata).exists()
+    assert not metadata.exists()
     actual = {path.relative_to(output).as_posix(): path.read_bytes()
               for path in output.rglob("*") if path.is_file()}
     ownership = json.loads(actual.pop(f"{pkg}/.sw2robot-generated.json"))

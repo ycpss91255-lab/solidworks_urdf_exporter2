@@ -46,7 +46,8 @@ def test_build_cli_places_description_in_workspace(tmp_path, monkeypatch):
     build.main()
 
     description = destination / "fingertip_description"
-    assert (description / "urdf" / "sw2robot_revision.json").is_file()
+    assert (working / "sw2robot_revision.json").is_file()
+    assert not list(description.rglob("sw2robot_*.json"))
     assert (working / "COLCON_IGNORE").is_file()
     assert (working / "package.xml").is_file()
     assert not (working.parent / description.name).exists()
@@ -99,7 +100,9 @@ def test_http_export_writes_description_and_marker(tmp_path):
 
         archive = _export_layout(base, query)
         relative = "t_description/urdf/sw2robot_revision.json"
-        assert (destination / relative).read_bytes() == archive.read(relative)
+        assert relative not in archive.namelist()
+        assert not (destination / relative).exists()
+        assert (config.parent / "sw2robot_revision.json").is_file()
         assert (config.parent / "COLCON_IGNORE").is_file()
         with urllib.request.urlopen(base + "/api/info") as info:
             metadata = json.load(info)
@@ -319,8 +322,7 @@ def test_ignored_jefy_subassembly_can_still_be_mounted_or_expanded(tmp_path, mon
                 package_revision=True)
     marker = working / "COLCON_IGNORE"
     assert not marker.exists()
-    package = share / "leg_description"
-    assert (package / "urdf/sw2robot_revision.json").is_file()
+    assert (working / "sw2robot_revision.json").is_file()
     index = share / "ament_index/resource_index/packages"
     index.mkdir(parents=True)
     (index / "leg_description").touch()
@@ -339,7 +341,8 @@ def test_ignored_jefy_subassembly_can_still_be_mounted_or_expanded(tmp_path, mon
             "package.xml": (urdf_dir.parent / "package.xml").read_bytes(),
         }
 
-    mounted = f"no_expand: [{instance.name}]\npackages:\n  {instance.name}: leg_description\n"
+    mounted = (f"no_expand: [{instance.name}]\npackages:\n"
+               f"  {instance.name}: {{package: leg_description, work_dir: ../asset/leg}}\n")
     expanded = f"expand: [{instance.name}]\n"
     before_mount = export_parent(mounted, tmp_path / "mount-before")
     before_expand = export_parent(expanded, tmp_path / "expand-before")

@@ -692,13 +692,25 @@ Imported geometry is unavailable when estimating the Gazebo spawn height.
 When a ROS 2 package will be imported by another export, enable revision
 metadata on the child export with `--ros2 --package-revision`, or set
 `package_revision: true` in the child's joints YAML. The metadata is optional
-and disabled by default. After installation in the sourced ROS workspace,
-the parent exporter compares the child's saved CAD graph revision with the
-parent's subassembly graph.
-A missing package, missing revision metadata, or a mismatch raises a warning
-without blocking export. The comparison covers saved assembly data such as
-part poses, mate constraints and CAD mass properties. Re-export and reinstall
-the child after a CAD change to refresh its revision metadata.
+and disabled by default. The child saves its revision and CAD source manifest
+beside its `graph.json`. Add `work_dir` to the parent's package mapping, relative
+to the parent's working folder:
+
+```yaml
+packages:
+  arm-1:
+    package: arm_description
+    work_dir: ../arm
+```
+
+With the child package installed in the sourced ROS workspace, the parent
+compares the child's saved revision with the parent's subassembly graph and
+can check the child's CAD sources. Older packages can supply either metadata
+file from their installed `urdf/` directory. An unavailable working folder
+with no legacy metadata skips the corresponding check. Revision diagnostics
+are warnings. The revision comparison covers part poses, mate constraints and
+CAD mass properties. Re-export the child after a CAD change to refresh its
+revision metadata.
 
 In the browser editor, open **CAD Sub-assemblies** and use **ROS 2 package
 imports** to select an occurrence and a module discovered through
