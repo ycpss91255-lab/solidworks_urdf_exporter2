@@ -12,6 +12,7 @@ from pathlib import Path
 
 from lxml import etree
 
+from .cad_source import MANIFEST_FILE
 from .state import GraphState
 
 REVISION_FILE = "sw2robot_revision.json"
@@ -198,6 +199,10 @@ def package_revision_diagnostic(graph, path, instance, package, *, work_dir=None
         return f"{label}, but its installed xacro entry point is missing"
     revision = child_metadata_path(work_dir, urdf, REVISION_FILE)
     if not revision.is_file() and (work_dir is None or not work_dir.is_dir()):
+        if not (urdf / MANIFEST_FILE).is_file():
+            return (f"{label}, but its child working folder is unavailable and there is no "
+                    "legacy revision metadata. The CAD-source check was skipped; "
+                    "set work_dir to verify its CAD sources and revision")
         return (f"{label}, but its child working folder is unavailable and there is no "
                 "legacy revision metadata; set work_dir to verify its CAD revision")
     try:
