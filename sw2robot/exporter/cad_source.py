@@ -57,6 +57,7 @@ def make_manifest(work_dir, assembly, configuration, references, cad_version,
         configurations.setdefault(Path(source).resolve(), set()).add(config)
     files = []
     directories = {}
+    external_directories = {}
     for source, configs in configurations.items():
         external = not source.is_relative_to(root)
         entry = {
@@ -77,8 +78,15 @@ def make_manifest(work_dir, assembly, configuration, references, cad_version,
                     directories[relative_dir] = _cad_names(source.parent)
                 except OSError:
                     pass
+        elif source.suffix.lower() == ".sldasm":
+            location = _relative(source.parent, work_dir)
+            if location not in external_directories:
+                try:
+                    external_directories[location] = _cad_names(source.parent)
+                except OSError:
+                    pass
     files.sort(key=lambda item: (item["path"], item.get("location", "")))
-    return {
+    manifest = {
         "version": 1,
         "header": {
             "cad_version": cad_version,
@@ -89,6 +97,9 @@ def make_manifest(work_dir, assembly, configuration, references, cad_version,
         "files": files,
         "directories": directories,
     }
+    if external_directories:
+        manifest["external_directories"] = external_directories
+    return manifest
 
 
 def public_manifest(manifest):
@@ -194,10 +205,26 @@ def check_manifest(manifest, work_dir, *, source_root=None, _changed_paths=None)
     return {"status": status, "changes": changes}
 
 
-def _check_file(path, work_dir, source_root=None, changed_paths=None):
+def _check_file(path, work_dir, source_root=None, changed_paths=None, *,
+                fallback_directories=None):
     try:
         paths = {} if changed_paths is not None else None
-        report = check_manifest(load_manifest(path), work_dir, source_root=source_root,
+        manifest = load_manifest(path)
+        if fallback_directories and source_root is not None and "directories" not in manifest:
+            source_root = Path(source_root).resolve()
+            directories = {}
+            for entry in manifest["files"]:
+                if not entry.get("external"):
+                    source = _inside(source_root, entry["path"])
+                    directory = source.parent
+                    if directory in fallback_directories:
+                        relative = directory.relative_to(source_root).as_posix()
+                        baseline = directories.setdefault(relative, set())
+                        baseline.add(source.name)
+            for relative, baseline in directories.items():
+                baseline.update(fallback_directories[_inside(source_root, relative)])
+            manifest["directories"] = directories
+        report = check_manifest(manifest, work_dir, source_root=source_root,
                                 _changed_paths=paths)
         if changed_paths is not None:
             changed_paths.update(paths)
@@ -259,6 +286,7 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
         instances = {}
     parent_root = Path(source_root).resolve() if source_root is not None else None
     source_files = []
+    parent_directories = {}
     if working.is_file():
         try:
             manifest = load_manifest(working)
@@ -268,6 +296,16 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                 else _inside(parent_root, item["path"])
                 for item in manifest["files"]
             ]
+            parent_directories = {
+                _inside(parent_root, relative): names
+                for relative, names in manifest.get("directories", {}).items()
+            }
+            external = manifest.get("external_directories")
+            if isinstance(external, dict):
+                parent_directories.update({
+                    (pkg_dir / location).resolve(): names
+                    for location, names in external.items()
+                })
         except (OSError, ValueError, KeyError, TypeError):
             pass
     mounted_changes = {}
@@ -306,7 +344,8 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                 else:
                     child_root = None
             if manifest_path.parent == urdf_dir:
-                result = _check_file(manifest_path, urdf_dir, child_root, child_changes)
+                result = _check_file(manifest_path, urdf_dir, child_root, child_changes,
+                                     fallback_directories=parent_directories)
             elif source_root is not None and child_root is None:
                 result = {"status": "source_unavailable", "changes": []}
             else:
