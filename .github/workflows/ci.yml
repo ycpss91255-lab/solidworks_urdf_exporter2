@@ -897,13 +897,11 @@ jobs:
     name: gz sim (ROS 2 Jazzy + Gazebo Harmonic)
     needs: ros-pkg-generate
     runs-on: ubuntu-latest
-    # most of the time is the apt install of Gazebo from archive.ubuntu.com,
-    # which has stalled long enough to pass 10 minutes on an otherwise green run
     timeout-minutes: 15
     container: ros:jazzy-ros-base
     steps:
       # checkout first: it cleans the workspace, which would delete the artifacts
-      - uses: actions/checkout@v4   # only for .github/scripts/apt-install.sh
+      - uses: actions/checkout@v4   # only for the Gazebo install and sensor scripts
         with:
           sparse-checkout: .github/scripts
 
@@ -912,11 +910,24 @@ jobs:
           name: ros-desc-packages
           path: artifacts
 
+      - name: Restore Gazebo apt downloads
+        id: gz-apt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: gz-apt-v1-jazzy-${{ runner.arch }}-${{ hashFiles('.github/scripts/gz-apt-packages.txt') }}
+
       - name: Install colcon + Gazebo + gz_ros2_control
-        run: |
-          bash .github/scripts/apt-install.sh python3-colcon-common-extensions \
-            ros-jazzy-xacro ros-jazzy-ros-gz ros-jazzy-gz-ros2-control \
-            ros-jazzy-ros2-control ros-jazzy-ros2-controllers
+        id: gz-install
+        timeout-minutes: 7
+        run: bash .github/scripts/gz-apt-install.sh
+
+      - name: Save Gazebo apt downloads
+        if: steps.gz-apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: ${{ steps.gz-apt-cache.outputs.cache-primary-key }}
 
       - name: colcon build
         shell: bash
