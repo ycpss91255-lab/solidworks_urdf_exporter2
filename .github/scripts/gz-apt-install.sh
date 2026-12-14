@@ -38,7 +38,7 @@ fi
 bad_archives=0
 for deb in /var/cache/apt/archives/*.deb; do
   [ -e "$deb" ] || continue
-  if ! dpkg-deb --fsys-tarfile "$deb" >/dev/null 2>&1; then
+  if ! dpkg-deb --ctrl-tarfile "$deb" >/dev/null 2>&1 || ! dpkg-deb --fsys-tarfile "$deb" >/dev/null 2>&1; then
     echo "::warning::Discarding corrupt Gazebo apt archive: ${deb##*/}"
     rm -f -- "$deb"
     bad_archives=1
