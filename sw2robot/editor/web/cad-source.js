@@ -90,7 +90,7 @@ export function translateCadSource(preserveDisclosure = true) {
     const children = document.createElement('ul');
     for (const [instance, result] of instances) {
       const searched = result.searched?.length
-        ? ' ' + t('cadSource.searched', { paths: result.searched.join(', ') })
+        ? ' — ' + t('cadSource.searched', { paths: result.searched.join(', ') })
         : '';
       addRow(children, `${instance} — ${statusText(result.status)}${searched}`);
     }
