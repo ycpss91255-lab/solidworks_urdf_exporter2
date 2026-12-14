@@ -1,7 +1,7 @@
 """SW2URDF payload links that carry no component (frame-only links).
 
 The add-in lets a link be only a coordinate system: a ``base_link`` that is
-the assembly's mount frame, or a grouping link such as ``rack_01`` whose
+the assembly's mount frame, or a grouping link such as ``frame_01`` whose
 children carry the parts.  The payload stores such a link with an empty
 ``SWComponentPIDs``.  The configured tree must survive: the frame link sits
 at its coordinate system, joins its parent with the configured joint, and its
@@ -83,76 +83,76 @@ def _payload(root):
         'xmlns:i="http://www.w3.org/2001/XMLSchema-instance">', 1)
 
 
-def _rack_payload():
-    """base_link (frame) -> rack_01 (frame) -> upright_01, cart_01."""
+def _frame_payload():
+    """base_link (frame) -> frame_01 (frame) -> upright_01, slider_01."""
     return _payload(_link(
         "base_link", None, _joint("", "", "Origin_global"), [
-            _link("rack_01", None,
-                  _joint("rack_01_joint", "fixed", "rack_frame"), [
-                      _link("upright_01", "upright-1@shelf",
+            _link("frame_01", None,
+                  _joint("frame_01_joint", "fixed", "frame_frame"), [
+                      _link("upright_01", "upright-1@assembly",
                             _joint("upright_01_joint", "fixed",
                                    "upright_frame")),
-                      _link("cart_01", "cart-1@shelf",
-                            _joint("cart_01_joint", "prismatic",
-                                   "cart_frame", "cart_axis")),
+                      _link("slider_01", "slider-1@assembly",
+                            _joint("slider_01_joint", "prismatic",
+                                   "slider_frame", "slider_axis")),
                   ]),
         ]))
 
 
-def _rack_graph(xml):
+def _frame_graph(xml):
     return GraphState(
-        robot_name="shelf", source_assembly="shelf.SLDASM",
+        robot_name="assembly", source_assembly="assembly.SLDASM",
         components=[_comp("upright-1", [1.0, 0.0, 0.0]),
-                    _comp("cart-1", [1.0, 0.5, 0.0])],
+                    _comp("slider-1", [1.0, 0.5, 0.0])],
         edges=[],
         ground=["upright-1"],
         coordinate_systems=[_coord("Origin_global", [0.0, 0.0, 0.0]),
-                            _coord("rack_frame", [1.0, 0.0, 0.0]),
+                            _coord("frame_frame", [1.0, 0.0, 0.0]),
                             _coord("upright_frame", [1.0, 0.0, 0.2]),
-                            _coord("cart_frame", [1.0, 0.5, 0.0])],
+                            _coord("slider_frame", [1.0, 0.5, 0.0])],
         reference_axes=[ReferenceAxisState(
-            name="cart_axis", document_point=[1.0, 0.5, 0.0],
+            name="slider_axis", document_point=[1.0, 0.5, 0.0],
             document_direction=[1.0, 0.0, 0.0])],
         sw2urdf_config_xml=xml,
     )
 
 
 def _build(xml, **config):
-    return build_model(_rack_graph(xml),
+    return build_model(_frame_graph(xml),
                        config={"sw2urdf_config": "require", "up_axis": "y",
                                **config})
 
 
 def test_frame_root_and_grouping_link_keep_the_configured_tree():
-    model = _build(_rack_payload())
+    model = _build(_frame_payload())
     assert model.base_link == "base_link"
     tree = {j.name: (j.parent, j.child, j.jtype) for j in model.joints}
     assert tree == {
-        "rack_01_joint": ("base_link", "rack_01", "fixed"),
-        "upright_01_joint": ("rack_01", "upright_01", "fixed"),
-        "cart_01_joint": ("rack_01", "cart_01", "prismatic"),
+        "frame_01_joint": ("base_link", "frame_01", "fixed"),
+        "upright_01_joint": ("frame_01", "upright_01", "fixed"),
+        "slider_01_joint": ("frame_01", "slider_01", "prismatic"),
     }
     # a grouping link with children is a link of the tree, not a port
-    assert "rack_01" not in {p.name for p in model.ports}
+    assert "frame_01" not in {p.name for p in model.ports}
 
 
 def test_frame_links_sit_at_their_coordinate_systems():
-    model = _build(_rack_payload())
+    model = _build(_frame_payload())
     by_name = {j.name: j for j in model.joints}
-    np.testing.assert_allclose(by_name["rack_01_joint"].xyz, [1.0, 0.0, 0.0],
+    np.testing.assert_allclose(by_name["frame_01_joint"].xyz, [1.0, 0.0, 0.0],
                                atol=1e-9)
     np.testing.assert_allclose(by_name["upright_01_joint"].xyz,
                                [0.0, 0.0, 0.2], atol=1e-9)
-    np.testing.assert_allclose(by_name["cart_01_joint"].xyz, [0.0, 0.5, 0.0],
+    np.testing.assert_allclose(by_name["slider_01_joint"].xyz, [0.0, 0.5, 0.0],
                                atol=1e-9)
-    np.testing.assert_allclose(by_name["cart_01_joint"].axis, [1.0, 0.0, 0.0])
+    np.testing.assert_allclose(by_name["slider_01_joint"].axis, [1.0, 0.0, 0.0])
 
 
 def test_frame_links_carry_no_geometry():
-    model = _build(_rack_payload())
+    model = _build(_frame_payload())
     frames = {c.link_name: c for c in model.components
-              if c.link_name in ("base_link", "rack_01")}
-    assert set(frames) == {"base_link", "rack_01"}
+              if c.link_name in ("base_link", "frame_01")}
+    assert set(frames) == {"base_link", "frame_01"}
     for comp in frames.values():
         assert comp.frame_only
         assert comp.mesh_file is None
@@ -160,11 +160,11 @@ def test_frame_links_carry_no_geometry():
 
 def test_a_component_less_leaf_is_still_a_port():
     xml = _payload(_link(
-        "base_link", "upright-1@shelf", _joint("", "", "upright_frame"), [
+        "base_link", "upright-1@assembly", _joint("", "", "upright_frame"), [
             _link("tool0", None, _joint("tool0_joint", "fixed",
-                                        "cart_frame")),
+                                        "slider_frame")),
         ]))
-    graph = _rack_graph(xml)
+    graph = _frame_graph(xml)
     graph.components = graph.components[:1]
     model = build_model(graph, config={"sw2urdf_config": "require"})
     assert "tool0" in {p.name for p in model.ports}

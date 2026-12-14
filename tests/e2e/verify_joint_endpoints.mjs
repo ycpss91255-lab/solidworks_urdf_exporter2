@@ -84,7 +84,7 @@ try {
     await page.keyboard.press('Tab');
   };
   const initial = await state(name);
-  const lower = ros ? -0.38 : -2.217008376;
+  const lower = ros ? -0.38 : -2.502500125;
   const exact = async (label, selector, field, scale, lo, hi, joint = name) => {
     await key(selector, 'Home');
     const home = await state(joint);

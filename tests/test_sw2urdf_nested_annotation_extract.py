@@ -20,8 +20,8 @@ from sw2robot.exporter import model
 from sw2robot.exporter.model import extract_subgraphs, to_graph_state
 from sw2robot.exporter.state import GraphState
 
-CART = r"C:\cad\cart_module.SLDASM"
-PAYLOAD = '<Link xmlns="http://schemas.datacontract.org/2004/07/SW2URDF">cart</Link>'
+SLIDER = r"C:\cad\slider_module.SLDASM"
+PAYLOAD = '<Link xmlns="http://schemas.datacontract.org/2004/07/SW2URDF">slider</Link>'
 MARKER = "URDF Export Configuration (v1.4)"
 
 
@@ -48,8 +48,8 @@ class _Assembly:
 
 
 class _Comp:
-    name = "carts-1"
-    part_path = CART
+    name = "slider_group-1"
+    part_path = SLIDER
     is_subassembly = True
     configuration = None
     color = None
@@ -61,27 +61,27 @@ def _no_com(monkeypatch):
     monkeypatch.setattr(model, "extract_components", lambda *a, **k: [])
     monkeypatch.setattr(model, "build_mate_graph", lambda *a, **k: ([], []))
     monkeypatch.setattr(model, "resolve_sw2urdf_pids",
-                        lambda _doc, xml: {"chassis-1@cart_module": "chassis-1"}
+                        lambda _doc, xml: {"platform-1@slider_module": "platform-1"}
                         if xml else {})
 
 
 def test_a_sub_assembly_attribute_is_extracted():
     sub_doc = _SubDocument([_folder(), _attribute(MARKER, PAYLOAD)])
-    top = _Assembly([_Component("carts-1", sub_doc)])
+    top = _Assembly([_Component("slider_group-1", sub_doc)])
     annotations = {}
     subgraphs = extract_subgraphs(top, [_Comp()], sw2urdf_out=annotations)
-    assert CART in subgraphs
-    assert annotations[CART] == {
+    assert SLIDER in subgraphs
+    assert annotations[SLIDER] == {
         "marker": MARKER, "config_xml": PAYLOAD,
-        "pid_names": {"chassis-1@cart_module": "chassis-1"}}
+        "pid_names": {"platform-1@slider_module": "platform-1"}}
 
 
 def test_a_sub_assembly_without_an_attribute_records_none():
     sub_doc = _SubDocument([_folder("Origin")])
-    top = _Assembly([_Component("carts-1", sub_doc)])
+    top = _Assembly([_Component("slider_group-1", sub_doc)])
     annotations = {}
     extract_subgraphs(top, [_Comp()], sw2urdf_out=annotations)
-    assert CART not in annotations
+    assert SLIDER not in annotations
 
 
 class _MultiConfigDocument(_SubDocument):
@@ -113,7 +113,7 @@ def test_subgraph_annotation_uses_instance_configuration(configuration, active, 
     sub_doc = _MultiConfigDocument([folder, copy(default), copy(folded), shared])
     sub_doc.ConfigurationManager = SimpleNamespace(
         ActiveConfiguration=SimpleNamespace(Name=active))
-    top = _Assembly([_Component("carts-1", sub_doc)])
+    top = _Assembly([_Component("slider_group-1", sub_doc)])
     comp = _Comp()
     comp.configuration = configuration
     annotations = {}
@@ -123,25 +123,25 @@ def test_subgraph_annotation_uses_instance_configuration(configuration, active, 
         [], [], [], "fixture", "fixture.SLDASM", subassemblies=subgraphs,
         subassembly_sw2urdf=annotations)
 
-    assert graph.subassemblies[CART].sw2urdf_config_xml == expected
+    assert graph.subassemblies[SLIDER].sw2urdf_config_xml == expected
     assert sub_doc.switch_requests == ([] if active == configuration else [configuration])
 
 
 def test_the_graph_keeps_every_nested_annotation():
     graph = to_graph_state(
         [], [], [], "line", "line.SLDASM",
-        subassemblies={CART: ([], [], [])},
-        subassembly_sw2urdf={CART: {
+        subassemblies={SLIDER: ([], [], [])},
+        subassembly_sw2urdf={SLIDER: {
             "marker": MARKER, "config_xml": PAYLOAD,
-            "pid_names": {"chassis-1@cart_module": "chassis-1"}}},
+            "pid_names": {"platform-1@slider_module": "platform-1"}}},
         part_sw2urdf_config_xml={r"C:\cad\sensor.SLDPRT": PAYLOAD})
-    sub = graph.subassemblies[CART]
+    sub = graph.subassemblies[SLIDER]
     assert sub.sw2urdf_config_xml == PAYLOAD
-    assert sub.sw2urdf_pid_names == {"chassis-1@cart_module": "chassis-1"}
+    assert sub.sw2urdf_pid_names == {"platform-1@slider_module": "platform-1"}
     assert graph.part_sw2urdf_config_xml == {r"C:\cad\sensor.SLDPRT": PAYLOAD}
     # and it survives a save/load round trip
     again = GraphState.model_validate_json(graph.model_dump_json())
-    assert again.subassemblies[CART].sw2urdf_config_xml == PAYLOAD
+    assert again.subassemblies[SLIDER].sw2urdf_config_xml == PAYLOAD
     assert again.part_sw2urdf_config_xml == graph.part_sw2urdf_config_xml
 
 
