@@ -213,8 +213,7 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, mapped):
     metadata_dir = child_work if mapped else child / "urdf"
     manifest = make_manifest(metadata_dir, assembly, "Default", [], "34.0", "0.1")
     save_manifest(metadata_dir, manifest if mapped else public_manifest(manifest))
-    if not mapped:
-        shutil.copyfile(assembly, parent / assembly.name)
+    shutil.copyfile(assembly, parent / assembly.name)
     spec = {"package": child.name, "work_dir": "../../../leg-working"} if mapped else child.name
     if mapped:
         shutil.rmtree(child)
@@ -222,6 +221,19 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, mapped):
     assert report["mounts"][instance.name] == {
         "package": child.name, "status": "unchanged", "changes": [],
     }
+    if mapped:
+        (metadata_dir / MANIFEST_FILE).unlink()
+    else:
+        shutil.rmtree(child)
+    overlay = tmp_path / "overlay"
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(overlay))
+    report = check_package(parent, config={"packages": {instance.name: spec}})
+    row = report["mounts"][instance.name]
+    assert row["status"] == "package_unavailable"
+    assert str(child) in row["searched"]
+    assert str(overlay / "share/ament_index/resource_index/packages" / child.name) in row["searched"]
+    if mapped:
+        assert str(metadata_dir / MANIFEST_FILE) in row["searched"]
 
 
 def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):

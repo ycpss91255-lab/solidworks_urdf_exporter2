@@ -100,6 +100,34 @@ def _installed_urdf_dir(package):
     return None
 
 
+def _local_package_urdf_dir(package, parent_dir):
+    """Find an exported description beside the parent or under its ROS source tree."""
+    parent = Path(parent_dir).resolve()
+    from .ros_export import read_ros_package_destination
+
+    destination = read_ros_package_destination(parent)
+    roots = [parent.parent]
+    if destination:
+        roots.insert(0, (parent / destination).resolve())
+    source = next((folder for folder in parent.parents if folder.name == "src"), None)
+    candidates = [root / package for root in roots]
+    if source is not None:
+        candidates.append(source / package)
+    for candidate in dict.fromkeys(candidates):
+        if candidate != parent and (candidate / "package.xml").is_file():
+            return candidate / "urdf", []
+    searched = [str(candidate) for candidate in dict.fromkeys(candidates)]
+    if source is not None:
+        for folder, dirs, files in os.walk(source):
+            if "package.xml" in files:
+                dirs.clear()
+                candidate = Path(folder)
+                if candidate != parent and candidate.name == package:
+                    return candidate / "urdf", []
+        searched.append(f"{source}/**/{package}")
+    return None, searched
+
+
 def package_xacro_entry(directory, package):
     """Find the reusable main macro, or the legacy module in older exports."""
     standard = directory / f"{package}.urdf.xacro"
@@ -147,12 +175,12 @@ def child_work_dir(parent_dir, spec):
 
 
 def child_metadata_path(work_dir, urdf_dir, filename):
-    """Prefer working metadata and fall back to older installed copies."""
+    """Prefer working metadata and fall back to a ROS package copy."""
     if work_dir is not None:
         working = work_dir / filename
         if working.is_file():
             return working
-    return urdf_dir / filename
+    return urdf_dir / filename if urdf_dir is not None else None
 
 
 def package_revision_diagnostic(graph, path, instance, package, *, work_dir=None):
