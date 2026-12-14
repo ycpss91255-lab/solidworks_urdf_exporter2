@@ -1,6 +1,7 @@
 import { escAttr, markHelper } from './bootstrap.js';
 import { pickHit } from './camera-reroot.js';
 import { viewer } from './dom.js';
+import { resetOverrides } from './reset-overrides.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, selectionState } from './state.js';
@@ -477,6 +478,8 @@ function renderPanel() {
   if (replaced) { modeSel = modeSel.replace('<select ', '<select disabled '); }
   let html = `<div class="cl-row">${t('coll.source')} ` + modeSel;
   if (replaced) { html += ` <span class="cl-note">${t('coll.replaced')}</span>`; }
+  html += ' ' + btn('cl-reset', t('common.resetDefault'))
+    + ' ' + btn('cl-reset-all', t('common.resetAllOverrides'));
   html += '</div>';
   if (!replaced && d.mode === 'coacd') {
     const c = d.coacd ?? { quality: 'balanced' };
@@ -632,6 +635,25 @@ function wirePanel(el) {
   const d = collState.draft;
   const on = (cls, ev, fn) => el.querySelectorAll('.' + cls)
     .forEach(n => n.addEventListener(ev, fn));
+  on('cl-reset', 'click', () => {
+    collState.draft = emptyEntry(collState.data);
+    collState.sel = null;
+    save('Reset link collision');
+  });
+  on('cl-reset-all', 'click', () => {
+    pendingSaves += 1;
+    saveChain = saveChain.then(async () => {
+      try {
+        await resetOverrides('collision');
+        refreshHistory();
+      } catch (e) {
+        log(t('coll.saveFail', { e: e.message }), 'err');
+      } finally {
+        pendingSaves -= 1;
+        if (pendingSaves === 0) await refreshCollisionConfig();
+      }
+    });
+  });
   on('cl-mode', 'change', e => {
     d.mode = e.target.value;
     if (d.mode === 'coacd' && !d.coacd) { d.coacd = { quality: 'balanced' }; }

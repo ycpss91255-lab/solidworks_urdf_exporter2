@@ -296,6 +296,22 @@ already set skips the rebuild.
 {"action": "lock_all_concentric"}
 ```
 
+Use `{"action": "reset_lock_rotation"}` or `{"action": "reset_solving"}` to
+restore the corresponding section to CAD defaults. Each action deletes its
+section from the joint configuration, including entries for missing CAD items.
+Resetting solving also restores normal top-level assembly solving. Both
+actions return the full inventory.
+
+The joint, inertial, collision, CAD frame link, and root pose controls also
+offer resets. Scripts can POST `{"section": "collision"}` to
+`/api/reset_overrides` to remove all shared collision entries. Other supported
+sections are `inertial`, `frame_links`, `root_pose`, and `joints`.
+For `joints`, optionally include a displayed URDF `child` link name to limit
+the reset to one joint. The reset preserves configured parent-child edges.
+A configured edge with no type uses the exporter's fixed default.
+The response reports `changed`. The active configuration's separate override
+layer can be reset directly from Joint configuration.
+
 ### Where the joint origin ends up {#joint-origin}
 
 A revolute joint's origin is placed **on its axis, where the coincident mate's

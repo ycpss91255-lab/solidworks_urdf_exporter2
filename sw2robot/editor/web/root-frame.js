@@ -2,6 +2,7 @@ import { originBtn, viewer } from './dom.js';
 import { originTriad } from './frames.js';
 import { typePersistChain } from './joint-type.js';
 import { loadRobot } from './load.js';
+import { resetOverrides } from './reset-overrides.js';
 import { op } from './session-log.js';
 import { packageState, treeState } from './state.js';
 import { THREE } from './three-setup.js';
@@ -17,6 +18,7 @@ export let rootDelta = new THREE.Matrix4();    // load frame -> CURRENT root fra
 const cadControls = document.getElementById('root-cad-controls');
 const cadSelect = document.getElementById('root-cad-frame');
 const cadName = document.getElementById('root-cad-name');
+const resetPose = document.getElementById('root-pose-reset');
 let cadRoot;
 let cadRequest = 0;
 let cadSaving = false;
@@ -129,6 +131,7 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
     if (r.error) { return; }
     setRootFields(r.rpy, r.xyz);
     rootMapping = r;
+    resetPose.hidden = packageState.currentInfo?.mode !== 'cad' || r.editable === false;
     renderRootMapping();
     for (const control of document.querySelectorAll('#rootbox .rot, #rootbox .rnum')) {
       control.disabled = r.editable === false;
@@ -212,6 +215,21 @@ function applyRootFields() {
 }
 ['r_r', 'r_p', 'r_y', 'r_x', 'r_yy', 'r_z'].forEach(id =>
   document.getElementById(id).addEventListener('change', applyRootFields));
+
+resetPose.addEventListener('click', async () => {
+  const info = packageState.currentInfo;
+  resetPose.disabled = true;
+  try {
+    if (await resetOverrides('root_pose') && packageState.currentInfo === info) {
+      loadRobot(info, { keepPose: true });
+      refreshHistory();
+    }
+  } catch (e) {
+    log(t('root.fail', { e: e.message }), 'err');
+  } finally {
+    resetPose.disabled = false;
+  }
+});
 
 // ---- undo / redo (server-side yaml snapshots) ----------------------------
 const undoBtn = document.getElementById('undo');

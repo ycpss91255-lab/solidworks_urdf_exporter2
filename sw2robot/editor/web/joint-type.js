@@ -7,6 +7,7 @@ import { isMultiDof, playRows, rows } from './joint-rows.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
+import { resetOverrides } from './reset-overrides.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, selectionState, treeState } from './state.js';
@@ -77,6 +78,30 @@ function refreshAfterTypeChange() {
 // serialize the background persists: the editor server is threaded, so two
 // overlapping /api/set_types calls would race the shared joints.yaml + build()
 export let typePersistChain = Promise.resolve();
+
+export async function resetJointOverrides(button, child) {
+  const info = packageState.currentInfo;
+  button.disabled = true;
+  try {
+    await typePersistChain;
+    if (info !== packageState.currentInfo) return;
+    if (await resetOverrides('joints', child) && info === packageState.currentInfo) {
+      selectionState.reselectAfterLoad = child;
+      loadRobot(info, { keepPose: true });
+      refreshHistory();
+    }
+  } catch (e) {
+    log(t('types.applyFail', { e: e.message }), 'err');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+const resetAllJoints = document.getElementById('reset-all-joints');
+viewer.addEventListener('urdf-processed', () => {
+  resetAllJoints.hidden = packageState.currentInfo?.mode !== 'cad';
+});
+resetAllJoints.addEventListener('click', () => resetJointOverrides(resetAllJoints));
 
 async function persistTypeChanges(changes, { reload = false } = {}) {
   try {

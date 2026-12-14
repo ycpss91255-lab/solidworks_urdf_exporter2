@@ -41,6 +41,7 @@
     'cadMotion.topLevel': { en: 'Top-level assembly', ja: 'トップレベルのアセンブリ' },
     'cadMotion.normal': { en: 'Normal solving', ja: '通常の解決方法' },
     'cadMotion.lockAll': { en: 'Lock all concentric mates', ja: 'すべての同心円合致の回転をロック' },
+    'cadMotion.resetAll': { en: 'Reset all to From CAD', ja: 'すべてを CAD の設定に戻す' },
     'cadMotion.cad': { en: 'CAD', ja: 'CAD' },
     'cadMotion.override': { en: 'Override', ja: '上書き' },
     'cadMotion.rigid': { en: 'Rigid', ja: '剛体' },
@@ -87,6 +88,9 @@
                        ja: '→ 同梱ファイル sw2robot/editor/web/vendor/ がありません。sw2robot を再インストールする（ソースチェックアウトなら `python -m sw2robot.editor.vendor_fetch` を実行する）とリロードしてください' },
     // common
     'common.close': { en: 'close', ja: '閉じる' },
+    'common.resetDefault': { en: 'Reset to default', ja: '既定値に戻す' },
+    'common.resetOverrides': { en: 'Reset overrides', ja: '上書き設定を解除' },
+    'common.resetAllOverrides': { en: 'Reset all overrides', ja: 'すべての上書き設定を解除' },
     'common.cancel': { en: 'cancel', ja: 'キャンセル' },
     'common.na': { en: '(n/a)', ja: '(なし)' },
     'common.none': { en: '(none)', ja: '(なし)' },

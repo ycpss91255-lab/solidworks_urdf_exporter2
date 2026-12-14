@@ -306,6 +306,7 @@
         </fieldset>
         <p id="joint-config-message" role="status"></p>
         <button id="joint-config-save" type="button" data-i18n="jointConfig.save">Save settings</button>
+        <button id="joint-config-reset" type="button" data-i18n="common.resetOverrides" hidden>Reset overrides</button>
         <button data-i18n="jointConfig.close">Close</button>
       </form>
     </dialog>
@@ -420,6 +421,7 @@
         <button id="frame-link-none" data-i18n="frameLinks.none">None</button>
         <button id="frame-link-all" data-i18n="frameLinks.all">All</button>
         <button id="frame-link-apply" data-i18n="frameLinks.apply" disabled>Apply and rebuild</button>
+        <button id="frame-link-reset" data-i18n="common.resetDefault" disabled>Reset to default</button>
       </div>
       <div id="frame-link-rows"></div>
       <div id="frame-link-status" role="status"></div>
@@ -458,6 +460,7 @@
         <span style="color:#8a93a3">xyz mm</span>
         <input class="rnum" id="r_x"><input class="rnum" id="r_yy">
         <input class="rnum" id="r_z">
+        <button id="root-pose-reset" data-i18n="common.resetDefault" hidden>Reset to default</button>
         <span style="color:#666;font-size: var(--text-compact)"
               data-i18n="ui.enterApply">(Enter で即適用)</span>
       </div>
@@ -524,6 +527,7 @@
         <option value="mass_only" data-i18n="ui.btMassOnly">mass-only</option>
       </select>
       <button id="bulkset" data-i18n="ui.set">Set</button>
+      <button id="reset-all-joints" data-i18n="common.resetAllOverrides" hidden>Reset all overrides</button>
       <button id="bulkdel" class="btn-ico"
               data-i18n-title="t.bulkDelete"
               title="Delete the selected joint/link(s) (and their subtrees)"

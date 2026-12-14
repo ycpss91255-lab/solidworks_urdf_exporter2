@@ -2491,6 +2491,13 @@ _SHARED_CAD_EDITS = {
 }
 _LINK_MAP_EDITS = {"/api/set_material", "/api/set_masses", "/api/set_collision", "/api/set_color"}
 _ROOT_CAD_FRAME_KEYS = ("world_link", "world_link_name")
+_RESET_OVERRIDE_SECTIONS = {
+    "collision": ("collision",),
+    "frame_links": ("coordinate_system_links",),
+    "inertial": ("inertial",),
+    "joints": ("joints", "mass_only"),
+    "root_pose": ("root_xyz", "root_rpy", "root_z_offset"),
+}
 
 
 def _rebuild_cad(pkg_dir, **kwargs):
@@ -5825,6 +5832,65 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json({"error": message}, status)
             return self._send_json({"link": link, "inertial": stored or None})
 
+    def _reset_overrides(self, body):
+        section = body.get("section") if isinstance(body, dict) else None
+        if not isinstance(section, str) or section not in _RESET_OVERRIDE_SECTIONS:
+            return self._send_json({"error": "unknown override section"}, 400)
+        child = body.get("child")
+        if "child" in body and (
+            section != "joints" or not isinstance(child, str) or not child
+        ):
+            return self._send_json({"error": "expected a joint child link"}, 400)
+        cls = type(self)
+        with _cad_config_lock:
+            if _job["running"]:
+                return self._send_json({"error": "an extraction is running"}, 409)
+            try:
+                graph, yml, txt = self._variant_inputs()
+                config = _yaml_config(txt)
+                keys = _RESET_OVERRIDE_SECTIONS[section]
+                active = (config.get("configurations") or {}).get(graph.configuration) or {}
+                if active.keys() & set(keys):
+                    return self._send_json({
+                        "error": "Reset these overrides in Joint configuration.",
+                    }, 409)
+                if section == "root_pose" and not _root_frame_metadata(
+                    cls.pkg_dir, cls.urdf_rel
+                ).get("editable", True):
+                    raise ValueError("The exported root frame is fixed by the model.")
+                doc = _parse_doc(txt)
+                if section == "joints":
+                    if child is None:
+                        rows = doc.rows()
+                    else:
+                        inverse = _link_names_inverse(txt, cls.pkg_dir, joint_entries=True)
+                        child = inverse.get(child, child)
+                        row = _row_by_child(doc, child)
+                        if row is None:
+                            raise ValueError("no configured joint for this child link")
+                        rows = [row]
+                    for row in rows:
+                        for key in (
+                            "type", "lower", "upper", "axis_point", "axis_dir", "flip_axis",
+                            "mimic", "effort", "velocity", "dynamics", "safety", "calibration",
+                        ):
+                            doc.remove_row_key(row, key)
+                    if child is None:
+                        doc.remove_section("mass_only")
+                    else:
+                        doc.update_list("mass_only", remove=[child])
+                else:
+                    for key in keys:
+                        doc.remove_section(key)
+                updated = doc.text
+                error = self._rebuild_cad_inertial_edit(yml, txt, updated, f"Reset {section}")
+                if error:
+                    status, message = error
+                    return self._send_json({"error": message}, status)
+                return self._send_json({"changed": updated != txt})
+            except (OSError, ValueError) as error:
+                return self._send_json({"error": str(error)}, 400)
+
     def _frame_links(self, *, save=False):
         import yaml
 
@@ -6136,12 +6202,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
         try:
             body = None
-            bulk = False
+            action = None
+            section_actions = {
+                "lock_all_concentric": "lock_rotation",
+                "reset_lock_rotation": "lock_rotation",
+                "reset_solving": "solving",
+            }
             if write:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                bulk = body == {"action": "lock_all_concentric"}
-                if not bulk and (not isinstance(body, dict) or set(body) != {"kind", "key", "value"}):
-                    raise ValueError("expected kind, key and value or action lock_all_concentric")
+                if isinstance(body, dict) and set(body) == {"action"}:
+                    action = body["action"]
+                    if not isinstance(action, str) or action not in section_actions:
+                        raise ValueError("unknown CAD motion action")
+                elif not isinstance(body, dict) or set(body) != {"kind", "key", "value"}:
+                    raise ValueError("expected an action or kind, key and value")
             with _cad_config_lock:
                 cls = type(self)
                 pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
@@ -6153,14 +6227,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
                 original = yml.read_bytes()
                 txt = original.decode("utf-8").replace("\r\n", "\n")
-                overrides = read_overrides(_yaml_config(txt) if write else _yaml_config(txt, graph))
+                config = _yaml_config(txt) if write else _yaml_config(txt, graph)
+                overrides = read_overrides(config)
                 rows = inventory(graph, overrides)
                 if not write:
                     return self._send_json(rows)
-                if bulk:
-                    kind = "lock_rotation"
-                    edits = dict.fromkeys((row["key"] for row in rows[kind]), True)
-                    label = "Lock all concentric mates"
+                if action:
+                    kind = section_actions[action]
+                    if action == "lock_all_concentric":
+                        edits = dict.fromkeys((row["key"] for row in rows[kind]), True)
+                        label = "Lock all concentric mates"
+                    else:
+                        edits = dict.fromkeys(overrides[kind])
+                        label = f"Reset CAD motion {kind}"
                 else:
                     kind, key, value = body["kind"], body["key"], body["value"]
                     if kind not in KINDS or not isinstance(key, str):
@@ -6176,8 +6255,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     edits = {key: value}
                     label = "Top-level solving" if row is rows["top_level"] else f"{kind}: {key}"
                 block = overrides[kind]
-                if all(block.get(key) == value for key, value in edits.items()):
-                    return self._send_json(rows if bulk else row)
+                reset = action and action.startswith("reset_")
+                unchanged = (kind not in config if reset
+                             else all(block.get(key) == value for key, value in edits.items()))
+                if unchanged:
+                    return self._send_json(rows if action else row)
                 for edit_key, edit_value in edits.items():
                     if edit_value is None:
                         block.pop(edit_key, None)
@@ -6196,7 +6278,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         print(f"[sw2robot.web] restoring CAD motion build failed: {restore_error!r}")
                     raise ValueError(f"CAD motion rebuild failed: {error}") from error
                 _remember_snapshot(pkg_dir, label, txt)
-                if bulk:
+                if action:
                     return self._send_json(inventory(graph, overrides))
                 row["source"] = "cad" if value is None else "override"
                 row["effective"] = row["cad"] if value is None else value
@@ -7278,6 +7360,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             }, 409)
             if parsed.path == "/api/joint_config":
                 return self._joint_config(write=True)
+            if parsed.path == "/api/reset_overrides":
+                return self._reset_overrides(read_json())
             if parsed.path == "/api/ros2_package":
                 return self._regenerate_ros2_package()
             if parsed.path == "/api/frame_links":

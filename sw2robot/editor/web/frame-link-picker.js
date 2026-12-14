@@ -1,6 +1,7 @@
 import { viewer } from './dom.js';
 import { makeTriad } from './frames.js';
 import { loadRobot } from './load.js';
+import { resetOverrides } from './reset-overrides.js';
 import { packageState } from './state.js';
 import { THREE } from './three-setup.js';
 
@@ -8,6 +9,7 @@ const picker = document.getElementById('frame-link-picker');
 const search = document.getElementById('frame-link-search');
 const rows = document.getElementById('frame-link-rows');
 const apply = document.getElementById('frame-link-apply');
+const reset = document.getElementById('frame-link-reset');
 const status = document.getElementById('frame-link-status');
 const none = document.getElementById('frame-link-none');
 const all = document.getElementById('frame-link-all');
@@ -49,6 +51,7 @@ function render() {
   clearPreview();
   rows.replaceChildren();
   apply.disabled = none.disabled = all.disabled = busy || !data?.frames.length;
+  reset.disabled = busy || !data;
   search.setAttribute('aria-label', t('frameLinks.search'));
   if (!data) return;
   const required = new Set(data.required);
@@ -149,19 +152,21 @@ all.addEventListener('click', () => {
   render();
 });
 
-apply.addEventListener('click', async () => {
+async function save(resetToDefault) {
   const stamp = generation;
   busy = true;
   showStatus('frameLinks.rebuilding');
   render();
   try {
-    const result = await request({
+    if (resetToDefault) await resetOverrides('frame_links');
+    const result = await request(resetToDefault ? undefined : {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ names: [...selected] }),
     });
     if (stamp !== generation) return;
     data = result;
+    selected = new Set([...data.names, ...data.required]);
     showStatus('frameLinks.saved');
     loadRobot(packageState.currentInfo, { keepPose: true });
   } catch (error) {
@@ -172,4 +177,6 @@ apply.addEventListener('click', async () => {
       render();
     }
   }
-});
+}
+apply.addEventListener('click', () => save(false));
+reset.addEventListener('click', () => save(true));
