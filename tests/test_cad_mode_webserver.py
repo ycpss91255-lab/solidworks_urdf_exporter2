@@ -8,8 +8,11 @@ Drives a real in-process HTTP server against a freshly-built copy of the
 committed fingertip example (which HAS a graph.json, so it is a CAD package).
 """
 
+import http.client
 import json
+import os
 import shutil
+import sys
 import threading
 import time
 import urllib.request
@@ -77,6 +80,76 @@ def _free_port():
     p = s.getsockname()[1]
     s.close()
     return p
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing semantics")
+def test_cad_motion_save_retries_windows_reader(server, monkeypatch):
+    base, pkg = server
+    config = next(pkg.glob("*.joints.yaml"))
+    replace = os.replace
+    collisions = 0
+    block_next_replace = False
+
+    def replace_with_reader(source, target):
+        nonlocal collisions, block_next_replace
+        if Path(target) == config and block_next_replace:
+            block_next_replace = False
+            # A normal Python reader on Windows does not share delete access.
+            with config.open("rb"):
+                try:
+                    return replace(source, target)
+                except PermissionError:
+                    collisions += 1
+                    raise
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "replace", replace_with_reader)
+    attempts = 30
+    failures = []
+    value = "rigid"
+    for _ in range(attempts):
+        block_next_replace = True
+        try:
+            status, row = _post(base, "/api/cad_motion",
+                                {"kind": "solving", "key": "", "value": value})
+            if status != 200 or row.get("effective") != value:
+                failures.append((status, row))
+            else:
+                value = "flexible" if value == "rigid" else "rigid"
+        except (http.client.RemoteDisconnected, json.JSONDecodeError) as error:
+            failures.append(type(error).__name__)
+
+    leftovers = list(pkg.glob(f"{config.name}.*.tmp"))
+    print(f"Windows sharing collisions: {collisions}/{attempts}; "
+          f"failed saves: {len(failures)}/{attempts}; temp files: {len(leftovers)}")
+    assert collisions == attempts
+    assert not failures
+    assert not leftovers
+    assert _get_json(base, "/api/cad_motion")["top_level"]["effective"] == "flexible"
+
+
+def test_cad_motion_save_reports_persistent_permission_error(server, monkeypatch):
+    base, pkg = server
+    config = next(pkg.glob("*.joints.yaml"))
+    original = config.read_bytes()
+    replace = os.replace
+    attempts = 0
+
+    def replace_denied(source, target):
+        nonlocal attempts
+        if Path(target) == config:
+            attempts += 1
+            raise PermissionError("config is busy")
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "replace", replace_denied)
+    status, body = _post(base, "/api/cad_motion",
+                         {"kind": "solving", "key": "", "value": "rigid"})
+    assert status == 500
+    assert "config is busy" in body["error"]
+    assert attempts == 5
+    assert config.read_bytes() == original
+    assert not list(pkg.glob(f"{config.name}.*.tmp"))
 
 
 def _get(base, path):
@@ -269,7 +342,8 @@ def test_cad_motion_override_api(server, ros2):
     assert _get(base, urdf) == before
 
 
-def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch):
+@pytest.mark.parametrize("block_restore", [False, True])
+def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch, block_restore):
     from sw2robot.exporter import export
 
     base, pkg = server
@@ -283,10 +357,18 @@ def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch):
     before_history = _get_json(base, "/api/history")
     row = _get_json(base, path)["lock_rotation"][0]
     attempts = []
+    replace = os.replace
+
+    def replace_denied(source, target):
+        if Path(target) == cfg_path:
+            raise PermissionError("config is busy")
+        return replace(source, target)
 
     def fail_once(*args, **kwargs):
         attempts.append(cfg_path.read_bytes())
         if len(attempts) == 1:
+            if block_restore:
+                monkeypatch.setattr(os, "replace", replace_denied)
             raise RuntimeError("test rebuild error")
         return build(*args, **kwargs)
 
@@ -294,9 +376,15 @@ def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch):
     code, result = _post(base, path, {
         "kind": "lock_rotation", "key": row["key"], "value": True,
     })
-    assert code == 400 and "test rebuild error" in result["error"]
-    assert len(attempts) == 2 and attempts[0] != attempts[1] == before_config
-    assert cfg_path.read_bytes() == before_config
+    assert "test rebuild error" in result["error"]
+    if block_restore:
+        assert code == 500 and "Could not restore the previous settings" in result["error"]
+        assert len(attempts) == 1 and cfg_path.read_bytes() == attempts[0] != before_config
+        assert not list(pkg.glob(f"{cfg_path.name}.*.tmp"))
+    else:
+        assert code == 400
+        assert len(attempts) == 2 and attempts[0] != attempts[1] == before_config
+        assert cfg_path.read_bytes() == before_config
     assert _get(base, urdf) == before_urdf
     assert _get_json(base, "/api/history") == before_history
 

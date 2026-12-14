@@ -6396,11 +6396,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         block[edit_key] = edit_value
                 section = yaml.safe_dump({kind: block}, allow_unicode=True) if block else None
                 updated = _set_top_level_block(txt, kind, section)
-                _atomic_write(yml, updated.encode("utf-8"))
+                _atomic_write(yml, updated.encode("utf-8"), retry_permission_error=True)
                 try:
                     _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                 except Exception as error:
-                    _atomic_write(yml, original)
+                    try:
+                        _atomic_write(yml, original, retry_permission_error=True)
+                    except PermissionError as restore_error:
+                        detail = restore_error.strerror or str(restore_error)
+                        return self._send_json({
+                            "error": f"CAD motion rebuild failed: {error}. "
+                                     f"Could not restore the previous settings: {detail}",
+                        }, 500)
                     try:
                         _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                     except Exception as restore_error:
@@ -6412,6 +6419,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 row["source"] = "cad" if value is None else "override"
                 row["effective"] = row["cad"] if value is None else value
                 return self._send_json(row)
+        except PermissionError as error:
+            detail = error.strerror or str(error)
+            return self._send_json({"error": f"Could not save CAD motion settings: {detail}"}, 500)
         except ValueError as error:
             return self._send_json({"error": str(error)}, 400)
 
