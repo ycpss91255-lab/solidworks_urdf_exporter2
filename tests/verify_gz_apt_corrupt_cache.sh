@@ -15,7 +15,25 @@ apt-get -o APT::Update::Error-Mode=any update
 apt-get install -y --no-install-recommends --download-only "${packages[@]}"
 cd /var/cache/apt/archives
 sha256sum -- *.deb > /tmp/gazebo-archives.sha256
-printf 'Seeded archives: %s\n' "$(wc -l < /tmp/gazebo-archives.sha256)"
+archive_count=$(wc -l < /tmp/gazebo-archives.sha256)
+printf 'Seeded archives: %s\n' "$archive_count"
+
+# Time the healthy-cache checks separately from network and installation.
+validation_limit=30
+TIMEFORMAT="Validated $archive_count archives in %3R s (limit: $validation_limit s)"
+if time timeout "${validation_limit}s" bash -ec '
+  for deb in ./*.deb; do
+    dpkg-deb --ctrl-tarfile "$deb" >/dev/null
+    dpkg-deb --fsys-tarfile "$deb" >/dev/null
+  done
+'; then
+  :
+else
+  status=$?
+  printf 'Archive validation failed (exit %d, limit: %d s)\n' "$status" "$validation_limit" >&2
+  exit "$status"
+fi
+
 set -- ros-jazzy-controller-manager_*.deb
 [[ $# == 1 && -f "$1" ]]
 python3 - "$1" "$member" <<'PY'
@@ -54,7 +72,7 @@ printf 'Installer exit %d after %d s, dpkg audit lines: %d\n' "$status" "$SECOND
 ((status == 0)) || exit "$status"
 [[ -z "$audit" ]]
 sha256sum --check --quiet /tmp/gazebo-archives.sha256
-[[ $(find . -maxdepth 1 -name '*.deb' | wc -l) == "$(wc -l < /tmp/gazebo-archives.sha256)" ]]
+[[ $(find . -maxdepth 1 -name '*.deb' | wc -l) == "$archive_count" ]]
 for package in "${packages[@]}"; do
   [[ $(dpkg-query -W -f='${Status}' "$package") == 'install ok installed' ]]
 done
