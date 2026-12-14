@@ -1038,6 +1038,26 @@ def test_reset_override_section_removes_keys(server, section, keys):
     }
 
 
+def test_reset_joint_overrides_preserves_configured_edges(server):
+    import yaml
+
+    base, pkg = server
+    path = next(pkg.glob("*.joints.yaml"))
+    original = yaml.safe_load(path.read_text(encoding="utf-8"))
+    row = next(row for row in original["joints"] if row["type"] == "revolute")
+    status, result = _post(base, "/api/reset_overrides", {
+        "section": "joints", "child": TIP_LINK,
+    })
+    assert status == 200, result
+    current = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert {"parent": row["parent"], "child": row["child"]} in current["joints"]
+    assert _joint(_served_urdf(base), REV_JOINT).get("type") == "fixed"
+    assert _post(base, "/api/reset_overrides", {"section": "joints"})[0] == 200
+    assert all("type" not in row for row in yaml.safe_load(
+        path.read_text(encoding="utf-8")
+    )["joints"])
+
+
 @pytest.mark.parametrize("kind", ["planar", "floating"])
 def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
     import time
