@@ -1095,6 +1095,42 @@ def test_reset_joint_restores_cad_mimic(tmp_path):
         httpd.server_close()
 
 
+def test_reset_joint_restores_exporter_axis(server, monkeypatch):
+    import yaml
+
+    from sw2robot.exporter import model
+    from sw2robot.exporter.jointcfg import write_template
+    from sw2robot.exporter.state import GraphState
+
+    base, pkg = server
+    auto_parent_map = model._auto_parent_map
+
+    def inferred_axis(comps, adjacency, root):
+        parents, edges = auto_parent_map(comps, adjacency, root)
+        edge = next(edge for edge in edges.values() if edge["type"] == "revolute")
+        edge["axis"] = ([0.01, 0.02, 0.03], [1.0, 0.0, 0.0])
+        return parents, edges
+
+    monkeypatch.setattr(model, "_auto_parent_map", inferred_axis)
+    graph = GraphState.load(str(pkg / "graph.json"))
+    defaults = model.build_model(graph)
+    path = pkg / "fingertip.joints.yaml"
+    write_template(defaults, str(path))
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    row = next(row for row in cfg["joints"] if row["child"] == TIP_LINK)
+    expected = {key: row[key] for key in ("axis_dir", "axis_point")}
+    row.update(axis_dir=[0, 1, 0], axis_point=[0, 0, 0])
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    code, result = _post(base, "/api/reset_overrides", {
+        "section": "joints", "child": TIP_LINK,
+    })
+    assert code == 200, result
+    current = yaml.safe_load(path.read_text(encoding="utf-8"))
+    restored = next(row for row in current["joints"] if row["child"] == TIP_LINK)
+    assert {key: restored.get(key) for key in expected} == expected
+    assert _joint(_served_urdf(base), REV_JOINT).find("axis").get("xyz") == "1 0 0"
+
+
 def test_reset_ros_destination_keeps_exported_files(server):
     from sw2robot.exporter.ros_export import save_ros_package_destination
 
