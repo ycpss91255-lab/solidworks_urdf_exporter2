@@ -12,10 +12,10 @@ on:
         required: true
         type: string
     secrets:
-      app_id:
-        required: true
-      app_private_key:
-        required: true
+      SYNC_APP_ID:
+        required: false
+      SYNC_APP_PRIVATE_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -27,14 +27,15 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    environment: upstream-sync
     steps:
       - name: Check sync credentials
         env:
-          APP_ID: ${{ secrets.app_id }}
-          APP_PRIVATE_KEY: ${{ secrets.app_private_key }}
+          APP_ID: ${{ secrets.SYNC_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
         run: |
           if [ -z "$APP_ID" ] || [ -z "$APP_PRIVATE_KEY" ]; then
-            echo "::error::Pass SYNC_APP_ID and SYNC_APP_PRIVATE_KEY from the dedicated upstream-sync GitHub App. Grant this repository access to both organization Actions secrets."
+            echo "::error::Configure SYNC_APP_ID and SYNC_APP_PRIVATE_KEY in the upstream-sync environment."
             exit 1
           fi
 
@@ -42,8 +43,8 @@ jobs:
         id: sync-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.app_id }}
-          private-key: ${{ secrets.app_private_key }}
+          app-id: ${{ secrets.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.repository }}
           permission-contents: write

@@ -15,6 +15,4 @@ jobs:
     with:
       upstream_repo: jsk-ros-pkg/solidworks_urdf_exporter2
       base_branch: main
-    secrets:
-      app_id: ${{ secrets.SYNC_APP_ID }}
-      app_private_key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+    secrets: inherit
