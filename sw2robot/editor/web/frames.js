@@ -244,6 +244,7 @@ export function undimAll() {
   dimmedMats.forEach((orig, m) => {
     m.transparent = orig.t;
     m.opacity = orig.o;
+    m.needsUpdate = true;
   });
   dimmedMats.clear();
 }
@@ -262,6 +263,8 @@ export function setTF(on) {
                                      o: c.material.opacity });
         c.material.transparent = true;
         c.material.opacity = 0.22;
+        // Recompile the opaque shader variant so it honors the fade alpha.
+        c.material.needsUpdate = true;
       }
     });
   } else {
