@@ -4530,7 +4530,8 @@ def _open_dialog_probe(path, *, include_unavailable, validate_cad=False):
                 try:
                     _cad_robot_name(path)
                 except ValueError:
-                    return False, False, entries
+                    # Do not rediscover an invalid CAD package through its urdf/ folder.
+                    return False, False, []
             return True, False, entries
         if include_unavailable and name.endswith(".xacro"):
             try:
@@ -6870,7 +6871,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         e, full = child.name, child.path
                         if e.startswith(("~$", ".")):
                             continue
-                        if child.is_dir():
+                        try:
+                            if child.is_symlink():
+                                # A dangling link can otherwise look like a normal file.
+                                child.stat()
+                            is_dir = child.is_dir()
+                        except OSError:
+                            continue
+                        if is_dir:
                             if len(dirs) >= 400:
                                 continue
                             package, xacro, children = _open_dialog_probe(
