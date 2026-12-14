@@ -96,6 +96,20 @@ def test_scikit_robot_minimum_job_tracks_packaging(wf):
     assert re.search(r"(?m)^pytest\s", commands)
 
 
+def test_gazebo_install_caches_only_debs_and_leaves_time_for_simulation(wf):
+    job = wf["jobs"]["ros2-gz-sim"]
+    steps = job["steps"]
+    install = next(step for step in steps if step.get("id") == "gz-install")
+    restore = next(step for step in steps if step.get("id") == "gz-apt-cache")
+    save = next(step for step in steps if step.get("uses", "").startswith("actions/cache/save@"))
+    assert steps.index(restore) < steps.index(install) < steps.index(save)
+    assert restore["uses"].startswith("actions/cache/restore@")
+    assert restore["with"]["path"] == save["with"]["path"] == "/var/cache/apt/archives/*.deb"
+    assert "hashFiles('.github/scripts/gz-apt-packages.txt')" in restore["with"]["key"]
+    assert save["with"]["key"] == "${{ steps.gz-apt-cache.outputs.cache-primary-key }}"
+    assert install["timeout-minutes"] <= 7 < job["timeout-minutes"]
+
+
 def _runs_on_values(job):
     """Every runner label a job can use: plain runs-on plus matrix values."""
     values = []
