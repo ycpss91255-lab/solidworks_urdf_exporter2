@@ -1075,7 +1075,6 @@ def test_reset_reversed_tree_has_no_dangling_mimics(tmp_path):
 
 def _check_loop_joint_reset(tmp_path, *, reversed_tree=False):
     import yaml
-
     from test_loop_mimic import _parallelogram
 
     from sw2robot.editor import webserver
