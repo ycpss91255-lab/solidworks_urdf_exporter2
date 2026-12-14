@@ -1066,10 +1066,21 @@ def test_reset_joint_overrides_preserves_configured_edges(server):
 
 
 def test_reset_joint_restores_cad_mimic(tmp_path):
+    _check_loop_joint_reset(tmp_path)
+
+
+def test_reset_reversed_tree_has_no_dangling_mimics(tmp_path):
+    _check_loop_joint_reset(tmp_path, reversed_tree=True)
+
+
+def _check_loop_joint_reset(tmp_path, *, reversed_tree=False):
+    import yaml
+
     from test_loop_mimic import _parallelogram
 
     from sw2robot.editor import webserver
     from sw2robot.exporter.jointcfg import write_template
+    from sw2robot.exporter.jointref import row_id
     from sw2robot.exporter.model import build_model
     from sw2robot.exporter.urdf_writer import write_urdf
 
@@ -1078,7 +1089,16 @@ def test_reset_joint_restores_cad_mimic(tmp_path):
     model = build_model(graph)
     (tmp_path / "urdf").mkdir()
     write_urdf(model, str(tmp_path / "urdf" / "t.urdf"))
-    write_template(model, str(tmp_path / "t.joints.yaml"))
+    path = tmp_path / "t.joints.yaml"
+    write_template(model, str(path))
+    if reversed_tree:
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config["joints"] = [
+            {"parent": parent, "child": child, "type": "fixed"}
+            for parent, child in [("base", "outlink"), ("outlink", "coupler"),
+                                  ("coupler", "inlink")]
+        ]
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
     follower = next(j for j in model.joints if j.mimic)
     httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -1088,8 +1108,13 @@ def test_reset_joint_restores_cad_mimic(tmp_path):
         original = _joint(_served_urdf(base), follower.name).find("mimic").attrib
         code, result = _post(base, "/api/reset_overrides", {"section": "joints"})
         assert code == 200, result
-        mimic = _joint(_served_urdf(base), follower.name).find("mimic")
-        assert mimic is not None and mimic.attrib == original
+        if not reversed_tree:
+            mimic = _joint(_served_urdf(base), follower.name).find("mimic")
+            assert mimic is not None and mimic.attrib == original
+        rows = yaml.safe_load(path.read_text(encoding="utf-8"))["joints"]
+        names = {row_id(row) for row in rows}
+        assert [(row_id(row), row["mimic"]["joint"]) for row in rows
+                if row.get("mimic") and row["mimic"]["joint"] not in names] == []
     finally:
         httpd.shutdown()
         httpd.server_close()
