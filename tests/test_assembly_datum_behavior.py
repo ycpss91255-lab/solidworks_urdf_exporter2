@@ -1,6 +1,7 @@
 """Exercise joint types produced by assembly datum constraints."""
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from test_assembly_plane_mate import _coincident_plane, _extract, _mate, _two_parts
 from test_classify_geo import CYL, LINE, PLANE, POINT, O, X, Y, Z
@@ -43,18 +44,27 @@ def test_toplevel_orientation_datum_locks_hinge(monkeypatch, kind):
     assert joint.jtype == "fixed"
 
 
-def test_assembly_limit_angle_preserves_hinge_travel(monkeypatch):
+@pytest.mark.parametrize(("normal", "bounds", "expected"), [
+    pytest.param(Y, (1.0, 2.0, np.pi / 2), (1.0 - np.pi / 2, 2.0 - np.pi / 2),
+                 id="unsigned-angle"),
+    pytest.param(X, (0.0, 1.0, 0.0), (-1.0, 1.0), id="parallel-normals"),
+    pytest.param((-0.5, np.sqrt(3) / 2, 0), (0.0, 1.6, np.pi / 3),
+                 (np.pi / 3 - 1.6, np.pi / 3), id="supplementary-normals"),
+])
+def test_assembly_limit_angle_preserves_hinge_travel(monkeypatch, normal, bounds, expected):
     a, b, comps = _two_parts()
     hinge = [_mate(1, a, b, CYL, CYL, Z), _coincident_plane(a, b, Z)]
     datum = _orient(6, b)
+    datum.MateEntity(1).EntityParams[3:6] = normal
     datum.GetDefinition = lambda: SimpleNamespace(
-        MinimumAngle=1.0, MaximumAngle=2.0, Angle=1.5,
+        MinimumAngle=bounds[0], MaximumAngle=bounds[1], Angle=bounds[2],
     )
     adj, ground = _extract(monkeypatch, comps, a, b, hinge, [datum])
     joint, = build_model(to_graph_state(comps, adj, ground, "t", "t.SLDASM"),
                          base_hint=a.Name2).joints
     assert joint.jtype == "revolute"
-    assert (joint.lower, joint.upper) == pytest.approx((-0.5, 0.5))
+    expected = expected if joint.axis[2] < 0 else (-expected[1], -expected[0])
+    assert (joint.lower, joint.upper) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("redundant", [False, True], ids=["orient-only", "orient-plus-plane"])
