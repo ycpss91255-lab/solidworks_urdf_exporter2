@@ -96,51 +96,51 @@ def _edge(a, b, geos, point, direction):
                     axis_point=point, axis_dir=direction, mates=geos)
 
 
-MODULE = r"C:\cad\stopper_module.SLDASM"
-STOPPER = r"C:\cad\stopper.SLDPRT"
-CARTS = r"C:\cad\cart_module.SLDASM"
+MODULE = r"C:\cad\stop_block_module.SLDASM"
+STOP_BLOCK = r"C:\cad\stop_block.SLDPRT"
+SLIDER_GROUP = r"C:\cad\slider_module.SLDASM"
 
 
 def _graph(config_xml):
     """A base plate with two sub-assemblies on it:
 
-    - ``module-1``: a stopper turning about X on the base, with two screws
-      fixed to the stopper (all three are parts of the module);
-    - ``carts-1``: two carts, each fixed to the base, both parts of the
-      one cart module.
+    - ``module-1``: a stop_block turning about X on the base, with two screws
+      fixed to the stop_block (all three are parts of the module);
+    - ``slider_group-1``: two sliders, each fixed to the base, both parts of the
+      one slider module.
     """
     graph = GraphState(
-        robot_name="shelf", source_assembly="shelf.SLDASM",
+        robot_name="assembly", source_assembly="assembly.SLDASM",
         components=[_comp("base-1", [0.0, 0.0, 0.0]),
                     _comp("module-1", [0.0, 0.0, 0.1], MODULE, sub=True),
-                    _comp("carts-1", [0.5, 0.0, 0.0], CARTS, sub=True)],
+                    _comp("slider_group-1", [0.5, 0.0, 0.0], SLIDER_GROUP, sub=True)],
         ground=["base-1"],
         coordinate_systems=[_coord("Origin_global", [0.0, 0.0, 0.0])],
         reference_axes=[ReferenceAxisState(
-            name="stopper_axis", document_point=[0.0, 0.0, 0.1],
+            name="stop_block_axis", document_point=[0.0, 0.0, 0.1],
             document_direction=X)],
         sw2urdf_config_xml=config_xml)
     graph.subassemblies = {
         MODULE: SubGraph(
-            components=[_comp("stopper-1", [0.0, 0.0, 0.0], STOPPER),
+            components=[_comp("stop_block-1", [0.0, 0.0, 0.0], STOP_BLOCK),
                         _comp("screw-1", [0.01, 0.0, 0.02]),
                         _comp("screw-2", [-0.01, 0.0, 0.02])],
-            ground=["stopper-1", "screw-1", "screw-2"],
-            coordinate_systems=[_coord("stopper_frame", [0.0, 0.0, 0.0])]),
-        CARTS: SubGraph(
-            components=[_comp("cart-1", [0.0, 0.1, 0.0]),
-                        _comp("cart-2", [0.0, -0.1, 0.0])],
-            ground=["cart-1", "cart-2"]),
+            ground=["stop_block-1", "screw-1", "screw-2"],
+            coordinate_systems=[_coord("stop_block_frame", [0.0, 0.0, 0.0])]),
+        SLIDER_GROUP: SubGraph(
+            components=[_comp("slider-1", [0.0, 0.1, 0.0]),
+                        _comp("slider-2", [0.0, -0.1, 0.0])],
+            ground=["slider-1", "slider-2"]),
     }
     graph.edges = [
         _edge("base-1", "module-1",
-              _geos(["base-1", "module-1/stopper-1"],
+              _geos(["base-1", "module-1/stop_block-1"],
                     conc([0.0, 0.0, 0.1], X)),
               [0.0, 0.0, 0.1], X),
-        _edge("base-1", "carts-1",
-              _geos(["base-1", "carts-1/cart-1"],
+        _edge("base-1", "slider_group-1",
+              _geos(["base-1", "slider_group-1/slider-1"],
                     conc([0.5, 0.1, 0.0], Z), conc([0.52, 0.1, 0.0], Z))
-              + _geos(["base-1", "carts-1/cart-2"],
+              + _geos(["base-1", "slider_group-1/slider-2"],
                       conc([0.5, -0.1, 0.0], Z), conc([0.52, -0.1, 0.0], Z)),
               [0.5, 0.0, 0.0], Z),
     ]
@@ -148,21 +148,21 @@ def _graph(config_xml):
 
 
 def _payload():
-    stopper = "module-1@shelf/stopper-1@stopper_module"
-    return _link("base_link", ["base-1@shelf"], children=[
-        _link("stopper", [stopper],
-              joint=("stopper_joint", "revolute", "stopper_axis",
-                     "stopper_frame <module-1>"),
+    stop_block = "module-1@assembly/stop_block-1@stop_block_module"
+    return _link("base_link", ["base-1@assembly"], children=[
+        _link("stop_block", [stop_block],
+              joint=("stop_block_joint", "revolute", "stop_block_axis",
+                     "stop_block_frame <module-1>"),
               children=[
-                  _link("screw_01", ["module-1@shelf/screw-1@stopper_module"],
+                  _link("screw_01", ["module-1@assembly/screw-1@stop_block_module"],
                         joint=("screw_01_joint", "fixed", None, None)),
-                  _link("screw_02", ["module-1@shelf/screw-2@stopper_module"],
+                  _link("screw_02", ["module-1@assembly/screw-2@stop_block_module"],
                         joint=("screw_02_joint", "fixed", None, None)),
               ]),
-        _link("cart_01", ["carts-1@shelf/cart-1@cart_module"],
-              joint=("cart_01_joint", "fixed", None, None)),
-        _link("cart_02", ["carts-1@shelf/cart-2@cart_module"],
-              joint=("cart_02_joint", "fixed", None, None)),
+        _link("slider_01", ["slider_group-1@assembly/slider-1@slider_module"],
+              joint=("slider_01_joint", "fixed", None, None)),
+        _link("slider_02", ["slider_group-1@assembly/slider-2@slider_module"],
+              joint=("slider_02_joint", "fixed", None, None)),
     ])
 
 
@@ -174,39 +174,39 @@ def _model():
 def test_links_bind_to_the_nested_components_they_name():
     model = _model()
     link_of = {c.name: c.link_name for c in model.components}
-    assert link_of["module-1/stopper-1"] == "stopper"
+    assert link_of["module-1/stop_block-1"] == "stop_block"
     assert link_of["module-1/screw-1"] == "screw_01"
     assert link_of["module-1/screw-2"] == "screw_02"
-    assert link_of["carts-1/cart-1"] == "cart_01"
-    assert link_of["carts-1/cart-2"] == "cart_02"
+    assert link_of["slider_group-1/slider-1"] == "slider_01"
+    assert link_of["slider_group-1/slider-2"] == "slider_02"
 
 
 def test_nested_links_keep_the_configured_tree():
     model = _model()
     by_name = {j.name: j for j in model.joints}
-    assert (by_name["stopper_joint"].parent, by_name["stopper_joint"].child,
-            by_name["stopper_joint"].jtype) == ("base_link", "stopper",
+    assert (by_name["stop_block_joint"].parent, by_name["stop_block_joint"].child,
+            by_name["stop_block_joint"].jtype) == ("base_link", "stop_block",
                                                 "revolute")
-    np.testing.assert_allclose(by_name["stopper_joint"].axis, X)
+    np.testing.assert_allclose(by_name["stop_block_joint"].axis, X)
     for screw in ("screw_01", "screw_02"):
         j = by_name[f"{screw}_joint"]
-        assert (j.parent, j.child, j.jtype) == ("stopper", screw, "fixed")
-    for cart in ("cart_01", "cart_02"):
-        j = by_name[f"{cart}_joint"]
-        assert (j.parent, j.child, j.jtype) == ("base_link", cart, "fixed")
+        assert (j.parent, j.child, j.jtype) == ("stop_block", screw, "fixed")
+    for slider in ("slider_01", "slider_02"):
+        j = by_name[f"{slider}_joint"]
+        assert (j.parent, j.child, j.jtype) == ("base_link", slider, "fixed")
     # none of them is left as a component-less frame (port)
-    links = {"stopper", "screw_01", "screw_02", "cart_01", "cart_02"}
+    links = {"stop_block", "screw_01", "screw_02", "slider_01", "slider_02"}
     assert not links & {p.name for p in model.ports}
 
 
 def test_a_nested_link_inside_a_link_held_whole_stays_a_frame():
     # A fixed link naming a part of a component another link holds WHOLE
     # stays as before (#68's frame), not a second owner of that part.
-    xml = _link("base_link", ["base-1@shelf"], children=[
-        _link("module", ["module-1@shelf"],
+    xml = _link("base_link", ["base-1@assembly"], children=[
+        _link("module", ["module-1@assembly"],
               joint=("module_joint", "fixed", None, None),
               children=[_link("screw_01",
-                              ["module-1@shelf/screw-1@stopper_module"],
+                              ["module-1@assembly/screw-1@stop_block_module"],
                               joint=("screw_01_joint", "fixed", None, None))]),
     ])
     model = build_model(_graph(xml), config={"sw2urdf_config": "require"})
@@ -216,13 +216,13 @@ def test_a_nested_link_inside_a_link_held_whole_stays_a_frame():
 
 def test_a_coordinate_system_inside_a_nested_part_anchors_its_link():
     # the add-in scopes a coordinate system drawn in a nested part's own
-    # document by that part's instance path: "<name> <module-1/stopper-1>"
-    xml = _payload().replace("stopper_frame &lt;module-1&gt;",
-                             "stopper_mount &lt;module-1/stopper-1&gt;")
+    # document by that part's instance path: "<name> <module-1/stop_block-1>"
+    xml = _payload().replace("stop_block_frame &lt;module-1&gt;",
+                             "stop_block_mount &lt;module-1/stop_block-1&gt;")
     graph = _graph(xml)
     graph.part_coordinate_systems = {
-        STOPPER: [_coord("stopper_mount", [0.0, 0.0, 0.03])]}
+        STOP_BLOCK: [_coord("stop_block_mount", [0.0, 0.0, 0.03])]}
     model = build_model(graph, config={"sw2urdf_config": "require",
                                        "up_axis": "y"})
-    joint = next(j for j in model.joints if j.name == "stopper_joint")
+    joint = next(j for j in model.joints if j.name == "stop_block_joint")
     np.testing.assert_allclose(joint.xyz, [0.0, 0.0, 0.13], atol=1e-9)
