@@ -1132,19 +1132,21 @@ def test_reset_joint_restores_exporter_axis(server, monkeypatch):
 
 
 def test_reset_ros_destination_keeps_exported_files(server):
-    from sw2robot.exporter.ros_export import save_ros_package_destination
+    from sw2robot.editor import webserver
 
     base, pkg = server
-    destination = pkg.parent / "ros"
-    destination.mkdir()
-    sentinel = destination / "exported-package"
-    sentinel.touch()
-    save_ros_package_destination(pkg, destination)
+    webserver._export_zip(str(pkg), "fingertip", ros_version=2, ros_pkg_dir="../ros")
+    exported = pkg.parent / "ros" / "fingertip_description" / "package.xml"
+    assert exported.is_file()
     assert _get_json(base, "/api/info")["ros_pkg_dir"]
+    assert _get_json(base, "/api/ros2_package")["enabled"]
     code, result = _post(base, "/api/reset_overrides", {"section": "ros_destination"})
     assert code == 200 and result["changed"], result
     assert _get_json(base, "/api/info")["ros_pkg_dir"] == ""
-    assert sentinel.is_file()
+    assert _post(base, "/api/reset_overrides", {"section": "joints"})[0] == 200
+    assert not _get_json(base, "/api/ros2_package")["enabled"]
+    assert not (pkg.parent / "fingertip_description").exists()
+    assert exported.is_file()
 
 
 def test_unticking_colcon_removes_only_exporter_marker(server):
@@ -1160,6 +1162,28 @@ def test_unticking_colcon_removes_only_exporter_marker(server):
     webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=True)
     webserver._export_zip(str(pkg), "fingertip", ros_version=2, colcon_ignore=False)
     assert marker.read_text(encoding="utf-8") == "user-owned"
+
+
+def test_colcon_ignore_works_without_hard_links(tmp_path, monkeypatch):
+    import errno
+
+    from sw2robot.exporter import ros_export
+
+    def unsupported(*args):
+        raise OSError(errno.ENOTSUP, "hard links are unavailable")
+
+    monkeypatch.setattr(ros_export.os, "link", unsupported)
+    ros_export.set_colcon_ignore(tmp_path, True)
+    marker = tmp_path / "COLCON_IGNORE"
+    assert marker.is_file()
+    ros_export.set_colcon_ignore(tmp_path, False)
+    assert not marker.exists()
+    ros_export.set_colcon_ignore(tmp_path, True)
+    replacement = tmp_path / "external-marker"
+    replacement.touch()
+    replacement.replace(marker)
+    ros_export.set_colcon_ignore(tmp_path, False)
+    assert marker.is_file()
 
 
 @pytest.mark.parametrize("kind", ["planar", "floating"])
