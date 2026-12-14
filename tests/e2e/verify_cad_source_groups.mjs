@@ -137,18 +137,8 @@ try {
   for (const path of separateChanges) assert.ok(separateSources.includes(path));
   assert.equal(await page.$eval('#cad-source-status > ul', list => list.childElementCount), 2);
 
-  await render(sharedChange);
-  await page.click('#cad-source-status details[data-package="leg_left_krs"] summary');
-  await page.click('#cad-source-status details[data-package="leg_right_krs"] summary');
-  assert.deepEqual((await state()).map(group => group.open), [false, true]);
   await page.setRequestInterception(true);
-  const refreshedReport = {
-    ...sharedChange,
-    mounts: {
-      ...sharedChange.mounts,
-      rear_right: { ...mounts.rear_right, status: 'no_manifest' },
-    },
-  };
+  let refreshedReport = sharedChange;
   page.on('request', request => {
     if (new URL(request.url()).pathname === '/api/cad_source') {
       return request.respond({
@@ -157,10 +147,29 @@ try {
     }
     return request.continue();
   });
-  await page.evaluate(async () => {
+  const refresh = () => page.evaluate(async () => {
     const { refreshCadSource } = await import('/cad-source.js');
     await refreshCadSource();
   });
+  await render(report);
+  assert.deepEqual((await state()).map(group => group.open), [false, false]);
+  await refresh();
+  if (screenshotPrefix) await panel.screenshot({ path: screenshotPrefix + '-refresh.png' });
+  assert.match((await state())[0].summary, /changed/);
+  assert.equal((await state())[0].open, true, 'refresh expands the untouched group that just changed');
+  assert.match(await panel.evaluate(node => node.innerText), /shin\.SLDPRT/);
+
+  await page.click('#cad-source-status details[data-package="leg_left_krs"] summary');
+  await page.click('#cad-source-status details[data-package="leg_right_krs"] summary');
+  assert.deepEqual((await state()).map(group => group.open), [false, true]);
+  refreshedReport = {
+    ...sharedChange,
+    mounts: {
+      ...sharedChange.mounts,
+      rear_right: { ...mounts.rear_right, status: 'no_manifest' },
+    },
+  };
+  await refresh();
   assert.deepEqual((await state()).map(group => group.open), [false, true]);
   assert.match(await panel.evaluate(node => node.innerText), /rear_right[^\n]*no source manifest/);
 
