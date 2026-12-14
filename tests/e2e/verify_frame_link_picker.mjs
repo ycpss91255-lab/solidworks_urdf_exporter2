@@ -81,6 +81,12 @@ try {
   assert.equal(await page.$eval('[data-frame-name="MountB"] button', button =>
     button.getAttribute('aria-pressed')), 'false', 'the replacement robot has no stale highlight');
   console.log('PASS: the CAD frame highlight clears at viewer reload and stays clear');
+  const resetC = '[data-frame-name="MountC"] .frame-link-row-reset';
+  assert.ok(await page.$(resetC), 'each CAD frame has a reset to its default');
+  await page.click(resetC);
+  assert.equal(await page.$eval('[data-frame-name="MountC"] input', box => box.checked), true);
+  await apply(['MountA', 'MountB', 'MountC']);
+  await page.click('[data-frame-name="MountC"] input');
   await page.click('[data-frame-name="MountA"] input');
   await page.click('[data-frame-name="MountB"] input');
   await apply([]);
