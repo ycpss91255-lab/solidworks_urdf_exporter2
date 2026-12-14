@@ -71,7 +71,17 @@ try {
   await page.waitForSelector(solving);
   assert.equal(await page.$eval(topLevel, e => e.value), 'rigid');
   assert.equal(await page.$eval(rotation, e => e.value), 'true');
-  await choose(topLevel, '', 'cad');
+  for (const [kind, selector] of [['lock_rotation', rotation], ['solving', topLevel]]) {
+    const reset = panel + ' button[data-action="reset_' + kind + '"]';
+    assert.ok(await page.$(reset), 'Missing section reset for ' + kind);
+    const response = page.waitForResponse(r => r.url().endsWith('/api/cad_motion')
+      && r.request().method() === 'POST');
+    await page.click(reset);
+    assert.equal((await response).status(), 200);
+    await page.waitForFunction(s => [...document.querySelectorAll(s)].every(
+      input => input.value === '' && input.dataset.source === 'cad' && input.matches(':enabled')
+    ), {}, selector);
+  }
   await choose(solving, 'rigid', 'override');
   await choose(rotation, 'false', 'override');
   await choose(rotation, '', 'cad');
