@@ -7176,9 +7176,13 @@ def _attach_assembly_limit(adjacency, part, anchor, mates, *, joint_axis,
         entities = _mate_entities(m)
         if len(entities) != 2:
             continue
-        (_, point, moving), (kind, datum, normal) = entities
+        (moving_kind, point, moving), (kind, datum, normal) = entities
         lo, hi = m["travel"]
         if joint_type == "revolute":
+            # Keep the mate classified as a limit, but leave the hinge's range
+            # alone until SolidWorks' line-to-plane Angle semantics are verified.
+            if kind == _ET_PLANE and moving_kind in {_ET_LINE, _ET_CYL, _ET_CIRCLE}:
+                continue
             if moving is None or normal is None:
                 continue
             direction = np.cross(normal, moving)  # positive rotation increases the angle
