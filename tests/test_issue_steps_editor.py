@@ -167,3 +167,28 @@ def test_issue_284_subassembly_mode_on_a_name_with_hash(tmp_path):
                     for row in json.loads(r.read())["subassemblies"]}
         assert rows["Assembly #2-1"] == ("no_expand", "saved")
         assert rows["servo-1"] == ("auto", "saved")
+
+
+def test_issue_359_delete_entire_rerooted_fingertip(tmp_path):
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path / "fingertip"
+    shutil.copytree(ROOT / "examples" / "fingertip", pkg)
+    config = pkg / "fingertip.joints.yaml"
+    build(str(pkg), config_path=str(config), check_geometry=False)
+    urdf = pkg / "urdf" / "fingertip.urdf"
+
+    with _server(pkg) as base:
+        code, resp = _post_json(base, "/api/set_base", {"link": "fingertip_front_2"})
+        assert code == 200, resp
+        config_before = config.read_bytes()
+        urdf_before = urdf.read_bytes()
+        links = [link.attrib["name"] for link in ET.fromstring(urdf_before).findall("link")]
+        assert len(links) == 3
+
+        code, resp = _post_json(base, "/api/set_exclude", {"names": links, "on": True})
+
+        assert code == 400, resp
+        assert resp["error"] == "cannot delete every link"
+        assert config.read_bytes() == config_before
+        assert urdf.read_bytes() == urdf_before
