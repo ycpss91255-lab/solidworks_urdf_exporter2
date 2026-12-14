@@ -10,7 +10,12 @@ through the merge queue.  For that to work the workflow must:
 * run no macOS job: the fork does not require (or run) macOS CI (see #40).
 """
 
+import os
 import re
+import shutil
+import subprocess
+import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -94,6 +99,190 @@ def test_scikit_robot_minimum_job_tracks_packaging(wf):
     commands = "\n".join(step.get("run", "") for step in job["steps"])
     assert '"scikit-robot==$SCIKIT_ROBOT_MINIMUM"' in commands
     assert re.search(r"(?m)^pytest\s", commands)
+
+
+def test_gazebo_install_restores_main_cache_and_leaves_time_for_simulation(wf):
+    job = wf["jobs"]["ros2-gz-sim"]
+    steps = job["steps"]
+    install = next(step for step in steps if step.get("id") == "gz-install")
+    restore = next(step for step in steps if step.get("id") == "gz-apt-cache")
+    assert steps.index(restore) < steps.index(install)
+    assert restore["uses"].startswith("actions/cache/restore@")
+    assert [step for step in steps if step.get("uses", "").startswith("actions/cache")] == [restore]
+    assert install["timeout-minutes"] <= 9 < job["timeout-minutes"]
+
+    warmer = yaml.safe_load(CI_YML.with_name("gz-apt-cache.yml").read_text("utf-8"))
+    triggers = warmer.get("on", warmer.get(True))
+    assert set(triggers) == {"push", "schedule", "workflow_dispatch"}
+    assert triggers["push"]["branches"] == ["main"]
+    assert set(triggers["push"]["paths"]) == {
+        ".github/scripts/gz-apt-packages.txt", ".github/scripts/gz-apt-install.sh",
+    }
+    assert re.fullmatch(r"\d+ \d+ \* \* [0-6]", triggers["schedule"][0]["cron"])
+    warm_job = warmer["jobs"]["warm"]
+    assert warm_job["if"] == "github.ref == 'refs/heads/main'"
+    assert warm_job["runs-on"] == job["runs-on"]
+    assert warm_job["container"] == job["container"]
+    warm_steps = warm_job["steps"]
+    warm_restore = next(step for step in warm_steps if step.get("id") == "gz-apt-cache")
+    warm_install = next(step for step in warm_steps if step.get("id") == "gz-install")
+    save = next(step for step in warm_steps if step.get("uses", "").startswith("actions/cache/save@"))
+    assert warm_steps.index(warm_restore) < warm_steps.index(warm_install) < warm_steps.index(save)
+    assert warm_restore["uses"] == restore["uses"]
+    assert warm_restore["with"] == restore["with"]
+    assert warm_install["run"] == install["run"]
+    assert warm_install["if"] == save["if"] == "steps.gz-apt-cache.outputs.cache-hit != 'true'"
+    cache = restore["with"]
+    assert cache["path"] == save["with"]["path"] == "/var/cache/apt/archives/*.deb"
+    prefix = (
+        "gz-apt-v2-jazzy-${{ runner.arch }}-"
+        "${{ hashFiles('.github/scripts/gz-apt-packages.txt', '.github/scripts/gz-apt-install.sh') }}-"
+    )
+    assert cache["restore-keys"] == prefix
+    assert cache["key"] == prefix + "${{ steps.gz-cache-week.outputs.week }}"
+    assert save["with"]["key"] == "${{ steps.gz-apt-cache.outputs.cache-primary-key }}"
+
+
+@pytest.fixture
+def fake_gazebo_apt(tmp_path):
+    if sys.platform != "linux" or not shutil.which("bash") or not shutil.which("timeout"):
+        pytest.skip("requires Linux Bash and GNU timeout")
+    scripts = CI_YML.parents[1] / "scripts"
+    script = tmp_path / "gz-apt-install.sh"
+    # Redirect system paths into the fixture before running the installer as-is.
+    contents = (scripts / script.name).read_text("utf-8")
+    for system_path in ("/etc/apt", "/var/cache/apt/archives"):
+        contents = contents.replace(system_path, str(tmp_path / system_path.lstrip("/")))
+    script.write_text(contents, encoding="utf-8")
+    shutil.copyfile(scripts / "gz-apt-packages.txt", tmp_path / "gz-apt-packages.txt")
+    sources = tmp_path / "etc/apt/sources.list"
+    sources.parent.mkdir(parents=True)
+    sources.write_text("deb http://archive.ubuntu.com/ubuntu noble main\n", encoding="utf-8")
+    archives = tmp_path / "var/cache/apt/archives"
+    archives.mkdir(parents=True)
+    log = tmp_path / "apt.log"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "APT_LOG": str(log),
+        "APT_SOURCES": str(sources),
+        "APT_ARCHIVES": str(archives),
+    }
+    # Run real GNU timeout with deadlines scaled 100x for a fast wall-clock test.
+    timeout = tmp_path / "timeout"
+    timeout.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "kill_after, limit, *command = sys.argv[1:]\n"
+        "kill_seconds = float(kill_after.split('=')[1].removesuffix('s')) / 100\n"
+        "seconds = float(limit.removesuffix('s')) / 100\n"
+        f"os.execv({shutil.which('timeout')!r}, "
+        "['timeout', f'--kill-after={kill_seconds}s', str(seconds), *command])\n",
+        encoding="utf-8",
+    )
+    timeout.chmod(0o755)
+    return tmp_path, script, env, log
+
+
+@pytest.mark.parametrize("stall_on", ["update", "--download-only"])
+def test_gazebo_apt_stall_switches_mirror_and_stops(fake_gazebo_apt, stall_on):
+    directory, script, env, log = fake_gazebo_apt
+    apt = directory / "apt-get"
+    apt.write_text(
+        '#!/bin/bash\n'
+        'printf "%s %s\\n" "$(cut -d/ -f3 "$APT_SOURCES")" "$*" >> "$APT_LOG"\n'
+        '[[ " $* " != *" $STALL_ON "* ]] || exec sleep 6\n',
+        encoding="utf-8",
+    )
+    apt.chmod(0o755)
+    started = time.monotonic()
+    result = subprocess.run(
+        ["bash", str(script)], env={**env, "STALL_ON": stall_on},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+    )
+    elapsed = time.monotonic() - started
+    print(f"{stall_on}: two-mirror failure after {elapsed:.2f} s (100x scaled deadlines)")
+    assert result.returncode == 1
+    assert elapsed < 5
+    calls = log.read_text("utf-8").splitlines()
+    expected = [
+        (mirror, operation)
+        for mirror in ("azure.archive.ubuntu.com", "archive.ubuntu.com")
+        for operation in (("update",) if stall_on == "update" else ("update", "--download-only"))
+    ]
+    assert len(calls) == len(expected)
+    for call, (mirror, operation) in zip(calls, expected, strict=True):
+        assert call.split()[0] == mirror
+        assert operation in call.split()[1:]
+
+
+@pytest.mark.parametrize("install_exit", [0, 100])
+@pytest.mark.parametrize("corrupt_member", ["control", "data"])
+def test_gazebo_apt_replaces_only_corrupt_archives_before_install(
+    fake_gazebo_apt, install_exit, corrupt_member,
+):
+    directory, script, env, log = fake_gazebo_apt
+    archives = Path(env["APT_ARCHIVES"])
+    package = archives / "gazebo.deb"
+    package.write_text(corrupt_member, encoding="utf-8")
+    retained = archives / "retained.deb"
+    retained.write_bytes(b"good")
+    (archives / "lock").touch()
+    dpkg_deb = directory / "dpkg-deb"
+    dpkg_deb.write_text(
+        '#!/bin/bash\n'
+        'case "$1" in\n'
+        '  --ctrl-tarfile) member=control ;;\n'
+        '  --fsys-tarfile) member=data ;;\n'
+        '  *) exit 99 ;;\n'
+        'esac\n'
+        'contents=$(cat "$2")\n'
+        'if [[ "$1" == --fsys-tarfile || "$contents" == "$member" ]]; then\n'
+        '  echo "check ${2##*/}" >> "$APT_LOG"\n'
+        'fi\n'
+        '[[ "$contents" != "$member" ]]\n',
+        encoding="utf-8",
+    )
+    dpkg_deb.chmod(0o755)
+    apt = directory / "apt-get"
+    apt.write_text(
+        """#!/bin/bash
+set -eu
+package="$APT_ARCHIVES/gazebo.deb"
+case " $* " in
+  *" update "*) echo update >> "$APT_LOG" ;;
+  *" --download-only "*)
+    [[ $(cat "$APT_ARCHIVES/retained.deb") == good ]] || exit 99
+    if [[ -f "$package" ]]; then
+      echo cached >> "$APT_LOG"
+    else
+      echo download >> "$APT_LOG"
+      printf good > "$package"
+    fi
+    ;;
+  *" --no-download "*)
+    echo install >> "$APT_LOG"
+    [[ $(cat "$package") == good ]] || exit 100
+    exit "$INSTALL_EXIT"
+    ;;
+  *" autoclean "*) echo autoclean >> "$APT_LOG" ;;
+  *) exit 99 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    apt.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(script)], env={**env, "INSTALL_EXIT": str(install_exit)},
+        timeout=5, check=False,
+    )
+    assert result.returncode == install_exit
+    expected = ["update", "cached", "check gazebo.deb", "check retained.deb", "download", "install"]
+    if install_exit == 0:
+        expected.append("autoclean")
+    assert log.read_text("utf-8").splitlines() == expected
+    assert package.read_bytes() == retained.read_bytes() == b"good"
+    assert (archives / "lock").is_file()
 
 
 def _runs_on_values(job):

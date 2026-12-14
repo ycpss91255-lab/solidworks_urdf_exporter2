@@ -1,0 +1,6 @@
+python3-colcon-common-extensions
+ros-jazzy-xacro
+ros-jazzy-ros-gz
+ros-jazzy-gz-ros2-control
+ros-jazzy-ros2-control
+ros-jazzy-ros2-controllers
