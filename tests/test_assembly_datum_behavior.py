@@ -44,6 +44,23 @@ def test_toplevel_orientation_datum_locks_hinge(monkeypatch, kind):
     assert joint.jtype == "fixed"
 
 
+@pytest.mark.parametrize(("kind", "moving_type", "normal"), [
+    pytest.param(2, LINE, X, id="line-perpendicular-to-plane"),
+    pytest.param(6, PLANE, X, id="zero-angle"),
+    pytest.param(6, PLANE, [-1.0, 0.0, 0.0], id="straight-angle"),
+])
+def test_aligned_assembly_orientation_datum_locks_hinge(monkeypatch, kind, moving_type, normal):
+    a, b, comps = _two_parts()
+    hinge = [_mate(1, a, b, CYL, CYL, Z), _coincident_plane(a, b, Z)]
+    datum = _orient(kind, b)
+    datum.MateEntity(0).ReferenceType = moving_type
+    datum.MateEntity(1).EntityParams[3:6] = normal
+    adj, ground = _extract(monkeypatch, comps, a, b, hinge, [datum])
+    joint, = build_model(to_graph_state(comps, adj, ground, "t", "t.SLDASM"),
+                         base_hint=a.Name2).joints
+    assert joint.jtype == "fixed"
+
+
 @pytest.mark.parametrize(("normal", "bounds", "expected"), [
     pytest.param(Y, (1.0, 2.0, np.pi / 2), (1.0 - np.pi / 2, 2.0 - np.pi / 2),
                  id="unsigned-angle"),
