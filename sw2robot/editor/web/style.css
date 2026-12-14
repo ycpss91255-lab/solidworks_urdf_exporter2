@@ -61,6 +61,7 @@
   }
   .cad-marker-label.cad-axis { background: #674007; }
   .cad-axis-source { color: #e7be81; font-size: var(--text-tick); overflow-wrap: anywhere; }
+  #cad-source-status li { overflow-wrap: anywhere; }
   /* the view toolbar WRAPS onto more rows when the viewer is narrow or the
      labels are long (Japanese/Chinese), instead of squeezing every button
      until its label breaks one character per line.  Whatever hangs below the
