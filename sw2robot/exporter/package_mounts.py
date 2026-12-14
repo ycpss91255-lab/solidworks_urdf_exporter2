@@ -19,8 +19,8 @@ from .jointcfg import ConfigError, loads
 from .model import _subassembly_instances, build_model, safe_name
 from .package_revision import (
     PACKAGE_NAME,
-    child_work_dir,
     _installed_urdf_dir,
+    child_work_dir,
     diagnose_package_revision,
     package_xacro_entry,
 )
