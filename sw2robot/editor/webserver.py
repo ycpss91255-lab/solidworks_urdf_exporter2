@@ -8189,7 +8189,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     cls.pkg_dir, yml, txt, commit_label,
                     cls.urdf_rel)
                 if isinstance(err, AllLinksExcludedError):
-                    return self._send_json({"error": str(err)}, 400)
+                    return self._send_json(
+                        {"code": "all_links_excluded", "error": str(err)}, 400)
                 if err is not None:
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "

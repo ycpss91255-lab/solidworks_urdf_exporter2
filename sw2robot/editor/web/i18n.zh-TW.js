@@ -119,6 +119,7 @@
   'excl.restoring': '正在還原所有已排除的零組件',
   'excl.now': a => `URDF 排除清單現有 ${a.n} 項 ✓（按 Ctrl+Z 還原）`,
   'excl.fail': a => `排除失敗：${a.e}`,
+  'excl.allLinks': '無法刪除所有連桿',
   'del.deleting': a => `正在刪除 ${a.l}${a.n > 1 ? ` 及 ${a.n - 1} 個子連桿` : ''}（按 Ctrl+Z 復原）`,
   'rename.resetOk': a => `已將 ${a.kind} 名稱還原為預設：${a.name}`,
   'rename.ok': a => `已重新命名 ${a.kind}：${a.old} → ${a.new}`,
