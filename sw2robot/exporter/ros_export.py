@@ -31,6 +31,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -1240,15 +1241,25 @@ def _parallel_cancellable(func, items, should_cancel=None, max_workers=None):
         ex.shutdown(wait=False, cancel_futures=True)
 
 
-def _atomic_write(path, data):
+def _atomic_write(path, data, *, retry_permission_error=False):
     """Write ``data`` (bytes) to ``path`` via a unique temp + ``os.replace`` so a
     concurrent writer (another export hitting the same cache key) can't see a
     half-written file or race on the temp name."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, path)
+    tmp = Path(f"{path}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        # A Windows reader can briefly deny replacement until it closes.
+        delays = (0.01, 0.02, 0.04, 0.08) if retry_permission_error else ()
+        for delay in delays:
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                time.sleep(delay)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # bump when the converted-bytes / measurement cache layout changes (stale caches
