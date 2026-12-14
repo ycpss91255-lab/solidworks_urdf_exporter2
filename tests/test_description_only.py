@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -118,9 +119,9 @@ def test_description_only_reports_all_problems_and_requires_override(exported):
 
 @pytest.mark.parametrize(("locale", "wording"), [
     ("en_US", "Update the model description (URDF/xacro)"),
-    ("ja_JP", "モデル記述（URDF/xacro）"),
-    ("zh_TW", "更新模型描述（URDF/xacro）"),
-    ("zh_CN", "更新模型描述（URDF/xacro）"),
+    ("ja_JP", "モデル記述 (URDF/xacro)"),
+    ("zh_TW", "沿用現有網格來更新模型描述 (URDF/xacro)"),
+    ("zh_CN", "使用现有网格更新模型描述 (URDF/xacro)"),
 ])
 def test_build_cli_model_description_help(exported, monkeypatch, capsys, locale, wording):
     from sw2robot.exporter.build import main
@@ -133,7 +134,17 @@ def test_build_cli_model_description_help(exported, monkeypatch, capsys, locale,
     assert error.value.code == 0
     help_text = capsys.readouterr().out
     assert "--description-only" in help_text
-    assert wording in help_text
+    assert wording in " ".join(help_text.split())
+
+
+def test_build_cli_help_on_legacy_stdout(exported):
+    source, _ = exported
+    result = subprocess.run(
+        [sys.executable, "-m", "sw2robot.exporter.build", str(source), "--help"],
+        env={**os.environ, "LC_ALL": "ja_JP.UTF-8", "PYTHONIOENCODING": "cp1252"},
+        capture_output=True, text=True, check=True,
+    )
+    assert "Update the model description (URDF/xacro)" in " ".join(result.stdout.split())
 
 
 def test_build_cli_preflights_description_only(exported, monkeypatch, capsys):

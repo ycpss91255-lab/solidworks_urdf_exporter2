@@ -1189,14 +1189,17 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
       ja: 'リンクごとに表示用メッシュを1つに統合します。衝突形状が「ビジュアルメッシュ」の場合は、衝突用メッシュも1つに統合します。ROS 1／ROS 2パッケージに適用されます。' },
     't.expros2': { en: 'portable ROS 2 (ament_cmake) package (<name>_description): package:// URLs, meshes in the chosen format, plus launch/display.launch.py + rviz config (run: ros2 launch <name>_description display.launch.py)',
                   ja: 'ポータブルな ROS 2 (ament_cmake) パッケージ (<name>_description): package:// URL、選択した形式のメッシュ、launch/display.launch.py + rviz 設定付き（実行: ros2 launch <name>_description display.launch.py）' },
-    'ui.expdescriptiononly': { en: 'ROS description only', ja: 'ROS 記述のみ' },
+    'ui.expdescriptiononly': {
+      en: 'Model description only (URDF/xacro, keep meshes)',
+      ja: 'モデル記述のみ更新（URDF/xacro、メッシュを保持）'
+    },
     't.expdescriptiononly': {
-      en: 'Reuse meshes in the destination ROS package and export description and configuration files.',
-      ja: '出力先の ROS パッケージにあるメッシュを再利用し、記述と設定ファイルをエクスポートします。'
+      en: 'Reuse existing meshes at the destination and update the model description (URDF/xacro) and configuration files.',
+      ja: '既存のメッシュを再利用し、出力先のモデル記述（URDF/xacro）と設定ファイルを更新します。'
     },
     'export.meshPreflight': {
-      en: 'Mesh preflight found these problems. Continue with the description-only export?',
-      ja: 'メッシュの事前確認で問題が見つかりました。記述のみのエクスポートを続行しますか？'
+      en: 'Mesh preflight found these problems. Continue updating the model description?',
+      ja: 'メッシュの事前確認で問題が見つかりました。モデル記述の更新を続行しますか？'
     },
     'export.meshLayoutUnavailable': {
       en: 'Restore the source meshes or run a full export.',
