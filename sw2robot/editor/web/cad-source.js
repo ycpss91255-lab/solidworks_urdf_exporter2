@@ -63,7 +63,10 @@ export function translateCadSource(preserveDisclosure = true) {
     summary.textContent = `${name} (${count}) — ${status}`;
     const children = document.createElement('ul');
     for (const [instance, result] of instances) {
-      const row = addRow(children, `${instance} — ${statusText(result.status)}`);
+      const searched = result.searched?.length
+        ? ' ' + t('cadSource.searched', { paths: result.searched.join(', ') })
+        : '';
+      const row = addRow(children, `${instance} — ${statusText(result.status)}${searched}`);
       if (result.changes.length) {
         const files = document.createElement('ul');
         showFiles(files, result.changes);

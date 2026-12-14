@@ -100,6 +100,38 @@ def _installed_urdf_dir(package):
     return None
 
 
+def _local_package_urdf_dir(package, parent_dir):
+    """Find a generated package at the saved destination or beside the parent."""
+    from .ros_export import read_ros_package_destination
+
+    parent = Path(parent_dir).resolve()
+    roots = [parent.parent]
+    try:
+        destination = read_ros_package_destination(parent)
+        if destination:
+            roots.insert(0, (parent / destination).resolve())
+    except (OSError, ValueError, RuntimeError):
+        pass
+    source = next((folder for folder in parent.parents if folder.name == "src"), None)
+    if source is not None:
+        roots.append(source)
+    searched = []
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    for root in dict.fromkeys(roots):
+        candidate = root / package
+        manifest = candidate / "package.xml"
+        searched.append(str(manifest))
+        if candidate == parent:
+            continue
+        try:
+            name = etree.parse(str(manifest), parser).findtext("name")
+        except (OSError, etree.XMLSyntaxError):
+            continue
+        if name == package:
+            return candidate / "urdf", []
+    return None, searched
+
+
 def package_xacro_entry(directory, package):
     """Find the reusable main macro, or the legacy module in older exports."""
     standard = directory / f"{package}.urdf.xacro"
@@ -147,12 +179,12 @@ def child_work_dir(parent_dir, spec):
 
 
 def child_metadata_path(work_dir, urdf_dir, filename):
-    """Prefer working metadata and fall back to older installed copies."""
+    """Prefer working metadata and fall back to a ROS package copy."""
     if work_dir is not None:
         working = work_dir / filename
         if working.is_file():
             return working
-    return urdf_dir / filename
+    return urdf_dir / filename if urdf_dir is not None else None
 
 
 def package_revision_diagnostic(graph, path, instance, package, *, work_dir=None):
