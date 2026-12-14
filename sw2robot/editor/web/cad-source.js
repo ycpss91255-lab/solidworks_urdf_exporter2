@@ -1,5 +1,10 @@
 import { packageState } from './state.js';
 
+// An incomplete check takes precedence over known changes.
+const statusSeverity = [
+  'unchanged', 'changed', 'no_manifest', 'invalid_manifest', 'source_unavailable', 'package_unavailable',
+];
+
 let request = 0;
 let currentReport = null;
 
@@ -49,8 +54,11 @@ export function translateCadSource(preserveDisclosure = true) {
   const panel = document.getElementById('cad-source-status');
   const mounts = Object.entries(report?.mounts ?? {});
   panel.hidden = !report || (report.status === 'no_manifest' && mounts.length === 0);
+  const worstStatus = mounts.reduce((worst, [, result]) =>
+    statusSeverity.indexOf(result.status) > statusSeverity.indexOf(worst) ? result.status : worst,
+  report?.status);
   panel.querySelector('span').textContent = panel.hidden ? '' : t('cadSource.label', {
-    status: statusText(report.status),
+    status: statusText(worstStatus),
   });
   const list = panel.querySelector('ul');
   const previousGroups = new Map(preserveDisclosure
