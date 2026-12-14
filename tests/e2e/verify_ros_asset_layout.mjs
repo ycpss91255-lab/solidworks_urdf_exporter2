@@ -8,13 +8,29 @@ const resetShots = process.argv[5];
 const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
-  defaultViewport: { width: 1600, height: 1000 },
+  defaultViewport: { width: 1500, height: 950 },
 });
 try {
   const client = await browser.target().createCDPSession();
   await client.send('Browser.setDownloadBehavior', { behavior: 'deny' });
   const page = await browser.newPage();
   page.on('dialog', dialog => dialog.accept());
+  if (!screenshot?.endsWith('/before.png')) {
+    const widths = {};
+    for (const lang of ['en', 'ja', 'zh-TW', 'zh-CN']) {
+      await page.goto(base + '/?lang=' + lang, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(lang =>
+        document.documentElement.lang === lang
+        && document.querySelector('urdf-manipulator')?.robot, {}, lang);
+      await page.waitForSelector('#exprospkgdir', { visible: true });
+      widths[lang] = await page.$eval('#exprospkgdir', input =>
+        input.getBoundingClientRect().width);
+    }
+    console.log('ROS 2 destination widths at 1500x950 (px)', widths);
+    for (const [lang, width] of Object.entries(widths)) {
+      assert.ok(width >= 180, `${lang} ROS 2 destination width ${width}px must be at least 180px`);
+    }
+  }
   await page.goto(base + '/?lang=en', { waitUntil: 'domcontentloaded' });
   const panel = await page.waitForSelector('#exportbox', { visible: true });
   if (screenshot?.endsWith('/before.png')) {
