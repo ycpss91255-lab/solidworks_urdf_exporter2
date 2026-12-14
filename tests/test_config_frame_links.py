@@ -33,29 +33,29 @@ def _coord(name, xyz):
 
 def _graph():
     return GraphState(
-        robot_name="shelf", source_assembly="shelf.SLDASM",
+        robot_name="assembly", source_assembly="assembly.SLDASM",
         components=[_comp("upright-1", [1.0, 0.0, 0.0], "upright.SLDPRT"),
                     _comp("beam-1", [1.0, 0.0, 0.5], "beam.SLDPRT")],
         edges=[],
         ground=["upright-1"],
         coordinate_systems=[_coord("Origin_global", [0.0, 0.0, 0.0]),
-                            _coord("rack_frame", [1.0, 0.0, 0.0])],
+                            _coord("frame_frame", [1.0, 0.0, 0.0])],
         part_coordinate_systems={
             "upright.SLDPRT": [_coord("mount", [0.0, 0.0, 0.2])]},
     )
 
 
-def _rack_config(**extra):
+def _frame_config(**extra):
     return {
         "frames": [
             {"name": "base_link", "frame": "Origin_global"},
-            {"name": "rack_01", "parent": "base_link", "frame": "rack_frame",
-             "joint_name": "rack_01_joint"},
+            {"name": "frame_01", "parent": "base_link", "frame": "frame_frame",
+             "joint_name": "frame_01_joint"},
         ],
         "joints": [
-            {"name": "upright_joint", "parent": "rack_01",
+            {"name": "upright_joint", "parent": "frame_01",
              "child": "upright-1", "type": "fixed"},
-            {"name": "beam_joint", "parent": "rack_01", "child": "beam-1",
+            {"name": "beam_joint", "parent": "frame_01", "child": "beam-1",
              "type": "fixed"},
         ],
         **extra,
@@ -63,21 +63,21 @@ def _rack_config(**extra):
 
 
 def test_a_frame_without_parent_is_the_root_and_frames_have_children():
-    model = build_model(_graph(), config=_rack_config())
+    model = build_model(_graph(), config=_frame_config())
     assert model.base_link == "base_link"
     tree = {j.name: (j.parent, j.child, j.jtype) for j in model.joints}
     assert tree == {
-        "rack_01_joint": ("base_link", "rack_01", "fixed"),
-        "upright_joint": ("rack_01", "upright_1", "fixed"),
-        "beam_joint": ("rack_01", "beam_1", "fixed"),
+        "frame_01_joint": ("base_link", "frame_01", "fixed"),
+        "upright_joint": ("frame_01", "upright_1", "fixed"),
+        "beam_joint": ("frame_01", "beam_1", "fixed"),
     }
-    assert not {"base_link", "rack_01"} & {p.name for p in model.ports}
+    assert not {"base_link", "frame_01"} & {p.name for p in model.ports}
 
 
 def test_frame_links_sit_at_their_coordinate_systems():
-    model = build_model(_graph(), config=_rack_config(up_axis="y"))
+    model = build_model(_graph(), config=_frame_config(up_axis="y"))
     by_name = {j.name: j for j in model.joints}
-    np.testing.assert_allclose(by_name["rack_01_joint"].xyz, [1.0, 0.0, 0.0],
+    np.testing.assert_allclose(by_name["frame_01_joint"].xyz, [1.0, 0.0, 0.0],
                                atol=1e-9)
     np.testing.assert_allclose(by_name["upright_joint"].xyz, [0.0, 0.0, 0.0],
                                atol=1e-9)
@@ -86,15 +86,15 @@ def test_frame_links_sit_at_their_coordinate_systems():
 
 
 def test_frame_links_carry_no_geometry():
-    model = build_model(_graph(), config=_rack_config())
+    model = build_model(_graph(), config=_frame_config())
     frames = [c for c in model.components
-              if c.link_name in ("base_link", "rack_01")]
+              if c.link_name in ("base_link", "frame_01")]
     assert len(frames) == 2
     assert all(c.frame_only and c.mesh_file is None for c in frames)
 
 
 def test_a_frame_can_sit_at_a_coordinate_system_inside_a_component():
-    config = _rack_config(up_axis="y")
+    config = _frame_config(up_axis="y")
     config["frames"].append({"name": "tool", "parent": "upright-1",
                              "frame": "mount <upright-1>"})
     model = build_model(_graph(), config=config)
@@ -104,7 +104,7 @@ def test_a_frame_can_sit_at_a_coordinate_system_inside_a_component():
 
 
 def test_an_unknown_coordinate_system_is_refused():
-    config = _rack_config()
+    config = _frame_config()
     config["frames"][1]["frame"] = "no_such_frame"
     with pytest.raises(ValueError, match="no_such_frame"):
         build_model(_graph(), config=config)

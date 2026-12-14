@@ -11,7 +11,7 @@
     <child link="slide"/>
     <origin xyz="1.1 0 0.15"/>
     <axis xyz="1 0 0"/>
-    <limit lower="-2.217008376" upper="0" effort="1" velocity="1"/>
+    <limit lower="-2.502500125" upper="0" effort="1" velocity="1"/>
   </joint>
   <link name="offset_slide">
     <visual><geometry><box size="0.2 0.2 0.1"/></geometry></visual>

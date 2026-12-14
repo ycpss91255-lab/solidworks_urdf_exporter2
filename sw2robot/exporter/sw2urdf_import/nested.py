@@ -6,8 +6,8 @@ in place when a parent assembly is built, so the parent needs no annotation
 of its own for it.  :func:`compose_nested_payloads` folds every such nested
 annotation into the parent's parsed payload; the result is an ordinary
 parsed payload whose component PIDs are absolute instance paths
-(``"carts-1/chassis-1"``) and whose coordinate system and axis names are
-scoped by instance (``"wheel_frame <carts-1>"``), which
+(``"slider_group-1/platform-1"``) and whose coordinate system and axis names are
+scoped by instance (``"wheel_frame <slider_group-1>"``), which
 :func:`.bridge.reconstruct_sw2urdf_config_from_payload` already resolves
 through each instance's world matrix.
 
@@ -16,7 +16,7 @@ Per annotated instance ``I``, from the shallowest to the deepest:
 - the parent wins: when the composed payload already names a component
   strictly inside ``I``, ``I``'s own annotation is not used;
 - every link and joint name of ``I``'s annotation is prefixed with ``I``'s
-  sanitised instance path (``carts_1__wheel``), so repeated instances each
+  sanitised instance path (``slider_group_1__wheel``), so repeated instances each
   get their own links and joints;
 - a parent link naming ``I`` whole as its main component becomes ``I``'s root
   link (its name and joint win); otherwise ``I``'s root link hangs from the
@@ -42,8 +42,8 @@ SYNTHETIC_ROOT = "base_link"
 
 
 def instance_prefix(instance_path):
-    """Link/joint name prefix for an instance: ``module-1/cart-2`` ->
-    ``module_1__cart_2``."""
+    """Link/joint name prefix for an instance: ``module-1/slider-2`` ->
+    ``module_1__slider_2``."""
     return "__".join(re.sub(r"[^0-9A-Za-z_]", "_", seg)
                      for seg in str(instance_path).split("/") if seg)
 

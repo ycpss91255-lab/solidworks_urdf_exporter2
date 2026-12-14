@@ -218,7 +218,7 @@ def write_template(model, path):
         "# frame other links hang from (rows below can name it as a parent):",
         "#   frames:",
         "#     - {name: base_link, frame: Origin_global}",
-        "#     - {name: rack_01, parent: base_link, frame: 'mount <rack-1>'}",
+        "#     - {name: frame_01, parent: base_link, frame: 'mount <frame-1>'}",
         "# Named SolidWorks coordinate systems become frame-only links (an",
         "# empty dummy_link on a fixed joint -- no visual/collision/inertial),",
         "# on the part/sub-assembly they were drawn in.  Turn off or pick:",

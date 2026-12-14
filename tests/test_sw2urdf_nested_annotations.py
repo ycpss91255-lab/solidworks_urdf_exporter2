@@ -26,7 +26,7 @@ from sw2robot.exporter.state import (
 _NS = ('xmlns:z="http://schemas.microsoft.com/2003/10/Serialization/" '
        'xmlns:i="http://www.w3.org/2001/XMLSchema-instance"')
 
-CART = r"C:\cad\cart_module.SLDASM"
+SLIDER = r"C:\cad\slider_module.SLDASM"
 SENSOR = r"C:\cad\range_sensor.SLDPRT"
 
 
@@ -86,43 +86,43 @@ def _link(name, pids, children=(), joint=None, root=True):
 </Link>'''
 
 
-def _cart_payload():
-    """The cart module's own annotation, in the cart document: a chassis
-    with one wheel turning about the cart's Y axis."""
-    return _link("cart_base", ["chassis-1@cart_module"], children=[
-        _link("wheel", ["wheel-1@cart_module"], root=False,
+def _slider_payload():
+    """The slider module's own annotation, in the slider document: a platform
+    with one wheel turning about the slider's Y axis."""
+    return _link("slider_base", ["platform-1@slider_module"], children=[
+        _link("wheel", ["wheel-1@slider_module"], root=False,
               joint=("wheel_joint", "continuous", "wheel_frame",
                      [0.0, 1.0, 0.0])),
     ])
 
 
-def _cart_subgraph():
+def _slider_subgraph():
     return SubGraph(
-        components=[_comp("chassis-1", [0.0, 0.0, 0.0]),
+        components=[_comp("platform-1", [0.0, 0.0, 0.0]),
                     _comp("wheel-1", [0.1, 0.0, 0.05])],
-        ground=["chassis-1"],
+        ground=["platform-1"],
         coordinate_systems=[_coord("mount_link_1", [0.0, 0.0, -0.02]),
                             _coord("wheel_frame", [0.1, 0.0, 0.05])],
-        sw2urdf_config_xml=_cart_payload())
+        sw2urdf_config_xml=_slider_payload())
 
 
-CART_1 = _pose([1.0, 0.0, 0.0])
-CART_2 = _pose([2.0, 0.0, 0.0], yaw=np.pi / 2)
+SLIDER_1 = _pose([1.0, 0.0, 0.0])
+SLIDER_2 = _pose([2.0, 0.0, 0.0], yaw=np.pi / 2)
 
 
 def _graph(parent_xml):
-    """A base plate with the same annotated cart module placed twice; the
+    """A base plate with the same annotated slider module placed twice; the
     second instance is turned 90 degrees about Z."""
     graph = GraphState(
         robot_name="line", source_assembly="line.SLDASM",
         components=[_comp("base-1", [0.0, 0.0, 0.0])],
         ground=["base-1"],
         sw2urdf_config_xml=parent_xml)
-    for name, pose in (("carts-1", CART_1), ("carts-2", CART_2)):
-        comp = _comp(name, [0.0, 0.0, 0.0], CART, sub=True)
+    for name, pose in (("slider_group-1", SLIDER_1), ("slider_group-2", SLIDER_2)):
+        comp = _comp(name, [0.0, 0.0, 0.0], SLIDER, sub=True)
         comp.world = _flat(pose)
         graph.components.append(comp)
-    graph.subassemblies = {CART: _cart_subgraph()}
+    graph.subassemblies = {SLIDER: _slider_subgraph()}
     return graph
 
 
@@ -147,8 +147,8 @@ def test_auto_reuses_nested_annotations_without_a_parent_payload():
     model = build_model(_graph(None), config={"sw2urdf_config": "auto"})
     link_of = _link_of(model)
     assert link_of["base-1"] == "base_link"
-    assert link_of["carts-1/wheel-1"] == "carts_1__wheel"
-    assert _joints(model)["carts_1__mount_joint"].parent == "base_link"
+    assert link_of["slider_group-1/wheel-1"] == "slider_group_1__wheel"
+    assert _joints(model)["slider_group_1__mount_joint"].parent == "base_link"
 
 
 def test_compat_requires_a_parent_payload_even_with_nested_annotations():
@@ -161,10 +161,10 @@ def test_compat_requires_a_parent_payload_even_with_nested_annotations():
 def test_each_instance_gets_its_own_prefixed_links(parent_xml):
     model = _build(_graph(parent_xml))
     link_of = _link_of(model)
-    assert link_of["carts-1/chassis-1"] == "carts_1__cart_base"
-    assert link_of["carts-1/wheel-1"] == "carts_1__wheel"
-    assert link_of["carts-2/chassis-1"] == "carts_2__cart_base"
-    assert link_of["carts-2/wheel-1"] == "carts_2__wheel"
+    assert link_of["slider_group-1/platform-1"] == "slider_group_1__slider_base"
+    assert link_of["slider_group-1/wheel-1"] == "slider_group_1__wheel"
+    assert link_of["slider_group-2/platform-1"] == "slider_group_2__slider_base"
+    assert link_of["slider_group-2/wheel-1"] == "slider_group_2__wheel"
     assert link_of["base-1"] == "base_link"
 
 
@@ -172,13 +172,13 @@ def test_each_instance_gets_its_own_prefixed_links(parent_xml):
                          ids=["annotated-parent", "unannotated-parent"])
 def test_child_root_hangs_from_the_parent_at_its_mount_datum(parent_xml):
     joints = _joints(_build(_graph(parent_xml)))
-    for inst, pose in (("carts_1", CART_1), ("carts_2", CART_2)):
+    for inst, pose in (("slider_group_1", SLIDER_1), ("slider_group_2", SLIDER_2)):
         mount = joints[f"{inst}__mount_joint"]
         assert (mount.parent, mount.child, mount.jtype) == (
-            "base_link", f"{inst}__cart_base", "fixed")
+            "base_link", f"{inst}__slider_base", "fixed")
         expected = pose @ _pose([0.0, 0.0, -0.02])
         np.testing.assert_allclose(mount.xyz, expected[:3, 3], atol=1e-9)
-    np.testing.assert_allclose(joints["carts_2__mount_joint"].rpy,
+    np.testing.assert_allclose(joints["slider_group_2__mount_joint"].rpy,
                                [0.0, 0.0, np.pi / 2], atol=1e-9)
 
 
@@ -186,10 +186,10 @@ def test_child_root_hangs_from_the_parent_at_its_mount_datum(parent_xml):
                          ids=["annotated-parent", "unannotated-parent"])
 def test_child_joints_keep_their_frames_and_axes_per_instance(parent_xml):
     joints = _joints(_build(_graph(parent_xml)))
-    for inst in ("carts_1", "carts_2"):
+    for inst in ("slider_group_1", "slider_group_2"):
         wheel = joints[f"{inst}__wheel_joint"]
         assert (wheel.parent, wheel.child, wheel.jtype) == (
-            f"{inst}__cart_base", f"{inst}__wheel", "continuous")
+            f"{inst}__slider_base", f"{inst}__wheel", "continuous")
         # the wheel frame relative to the mount frame is the same in every
         # instance, however the instance is turned
         np.testing.assert_allclose(wheel.xyz, [0.1, 0.0, 0.07], atol=1e-9)
@@ -198,40 +198,40 @@ def test_child_joints_keep_their_frames_and_axes_per_instance(parent_xml):
 
 
 def test_the_parent_annotation_wins_inside_an_instance_it_decomposes():
-    # the parent names a part inside carts-1 itself: carts-1's own
-    # annotation is not used, carts-2's still is
+    # the parent names a part inside slider_group-1 itself: slider_group-1's own
+    # annotation is not used, slider_group-2's still is
     parent = _parent_payload(
-        _link("my_chassis", ["carts-1@line/chassis-1@cart_module"],
-              root=False, joint=("my_chassis_joint", "fixed", None, None),
-              children=[_link("my_wheel", ["carts-1@line/wheel-1@cart_module"],
+        _link("my_platform", ["slider_group-1@line/platform-1@slider_module"],
+              root=False, joint=("my_platform_joint", "fixed", None, None),
+              children=[_link("my_wheel", ["slider_group-1@line/wheel-1@slider_module"],
                               root=False,
                               joint=("my_wheel_joint", "fixed", None, None))]))
     model = _build(_graph(parent))
     link_of = _link_of(model)
-    assert link_of["carts-1/chassis-1"] == "my_chassis"
-    assert link_of["carts-1/wheel-1"] == "my_wheel"
-    assert link_of["carts-2/wheel-1"] == "carts_2__wheel"
+    assert link_of["slider_group-1/platform-1"] == "my_platform"
+    assert link_of["slider_group-1/wheel-1"] == "my_wheel"
+    assert link_of["slider_group-2/wheel-1"] == "slider_group_2__wheel"
     names = set(_joints(model))
-    assert not {n for n in names if n.startswith("carts_1__")}
-    assert {"carts_2__mount_joint", "carts_2__wheel_joint"} <= names
+    assert not {n for n in names if n.startswith("slider_group_1__")}
+    assert {"slider_group_2__mount_joint", "slider_group_2__wheel_joint"} <= names
 
 
 def test_a_parent_link_holding_the_instance_whole_takes_its_root():
-    # the parent's link names carts-1 whole: that link IS the cart's root
-    # link -- its name and joint win, the cart's wheel hangs from it
+    # the parent's link names slider_group-1 whole: that link IS the slider's root
+    # link -- its name and joint win, the slider's wheel hangs from it
     parent = _parent_payload(
-        _link("cart_a", ["carts-1@line"], root=False,
-              joint=("cart_a_joint", "fixed", None, None)))
+        _link("slider_a", ["slider_group-1@line"], root=False,
+              joint=("slider_a_joint", "fixed", None, None)))
     model = _build(_graph(parent))
     link_of = _link_of(model)
-    assert link_of["carts-1/chassis-1"] == "cart_a"
-    assert link_of["carts-1/wheel-1"] == "carts_1__wheel"
+    assert link_of["slider_group-1/platform-1"] == "slider_a"
+    assert link_of["slider_group-1/wheel-1"] == "slider_group_1__wheel"
     joints = _joints(model)
-    assert "carts_1__mount_joint" not in joints
-    assert (joints["cart_a_joint"].parent,
-            joints["cart_a_joint"].child) == ("base_link", "cart_a")
-    assert joints["carts_1__wheel_joint"].parent == "cart_a"
-    assert "carts_1__cart_base" not in set(link_of.values())
+    assert "slider_group_1__mount_joint" not in joints
+    assert (joints["slider_a_joint"].parent,
+            joints["slider_a_joint"].child) == ("base_link", "slider_a")
+    assert joints["slider_group_1__wheel_joint"].parent == "slider_a"
+    assert "slider_group_1__slider_base" not in set(link_of.values())
 
 
 def test_a_part_annotation_with_a_sensing_frame_is_reused():
@@ -264,12 +264,12 @@ def test_a_part_annotation_with_a_sensing_frame_is_reused():
 
 def test_child_without_mount_datum_attaches_at_the_instance_origin():
     graph = _graph(None)
-    sub = graph.subassemblies[CART]
+    sub = graph.subassemblies[SLIDER]
     sub.coordinate_systems = [_coord("wheel_frame", [0.1, 0.0, 0.05])]
     # The authored root's main component does not sit on the instance origin.
     sub.components[0].world = _flat(_pose([0.1, 0.2, 0.3]))
-    mount = _joints(_build(graph))["carts_2__mount_joint"]
-    np.testing.assert_allclose(mount.xyz, CART_2[:3, 3], atol=1e-9)
+    mount = _joints(_build(graph))["slider_group_2__mount_joint"]
+    np.testing.assert_allclose(mount.xyz, SLIDER_2[:3, 3], atol=1e-9)
     np.testing.assert_allclose(mount.rpy, [0.0, 0.0, np.pi / 2], atol=1e-9)
 
 
@@ -296,14 +296,14 @@ def test_ros2_package_reuses_annotated_subassembly_macro(tmp_path):
     meshes = tmp_path / "meshes"
     meshes.mkdir()
     trimesh.creation.box(extents=[0.05, 0.05, 0.05]).export(meshes / "module.stl")
-    graph.subassemblies[CART].components[0].mesh_file = "meshes/module.stl"
+    graph.subassemblies[SLIDER].components[0].mesh_file = "meshes/module.stl"
     files = _ros2_package(tmp_path, graph)
     directory, ns = _ROS_URDF_DIR, _XACRO_NS
-    module = ET.fromstring(files[directory + "cart_module.urdf.xacro"])
+    module = ET.fromstring(files[directory + "slider_module.urdf.xacro"])
     macro = module.find("x:macro", ns)
-    assert macro.attrib == {"name": "cart_module", "params": "parent prefix *origin"}
+    assert macro.attrib == {"name": "slider_module", "params": "parent prefix *origin"}
     assert {link.get("name") for link in macro.findall("link")} == {
-        "${prefix}cart_base", "${prefix}wheel",
+        "${prefix}slider_base", "${prefix}wheel",
     }
     mesh = macro.find(".//visual/geometry/mesh").get("filename")
     assert mesh.removeprefix("package://") in files
@@ -311,28 +311,28 @@ def test_ros2_package_reuses_annotated_subassembly_macro(tmp_path):
     assert mount.find("parent").get("link") == "${parent}"
     assert mount.find("x:insert_block", ns).attrib == {"name": "origin"}
     parent = ET.fromstring(files[directory + "line_description.urdf.xacro"])
-    assert parent.find("x:include", ns).get("filename") == "cart_module.urdf.xacro"
+    assert parent.find("x:include", ns).get("filename") == "slider_module.urdf.xacro"
     robot = parent.find("x:macro", ns)
     assert {link.get("name") for link in robot.findall("link")} == {
         "${prefix}base_link",
-        "${prefix}carts_1__cart_base_mount_link_1", "${prefix}carts_1__cart_base_wheel_frame",
-        "${prefix}carts_2__cart_base_mount_link_1", "${prefix}carts_2__cart_base_wheel_frame",
+        "${prefix}slider_group_1__slider_base_mount_link_1", "${prefix}slider_group_1__slider_base_wheel_frame",
+        "${prefix}slider_group_2__slider_base_mount_link_1", "${prefix}slider_group_2__slider_base_wheel_frame",
     }
-    calls = robot.findall("x:cart_module", ns)
+    calls = robot.findall("x:slider_module", ns)
     assert [call.get("prefix") for call in calls] == [
-        "${prefix}carts_1__", "${prefix}carts_2__",
+        "${prefix}slider_group_1__", "${prefix}slider_group_2__",
     ]
     assert all(call.get("parent") == "${prefix}base_link" for call in calls)
     (tmp_path / "line_description.urdf.xacro").write_bytes(
         files[directory + "line_description.urdf.xacro"])
-    (tmp_path / "cart_module.urdf.xacro").write_bytes(files[directory + "cart_module.urdf.xacro"])
+    (tmp_path / "slider_module.urdf.xacro").write_bytes(files[directory + "slider_module.urdf.xacro"])
     expanded = _expand_xacro(tmp_path / "mounts.xacro", """
         <robot name="line" xmlns:xacro="http://ros.org/wiki/xacro">
           <xacro:include filename="line_description.urdf.xacro"/>
           <link name="world"/><xacro:line_description/>
         </robot>
     """)
-    origins = [expanded.find(f"joint[@name='carts_{i}__mount_joint']/origin") for i in (1, 2)]
+    origins = [expanded.find(f"joint[@name='slider_group_{i}__mount_joint']/origin") for i in (1, 2)]
     np.testing.assert_allclose(
         np.array([origin.get("xyz").split() for origin in origins], float),
         [[1, 0, -0.02], [2, 0, -0.02]], atol=1e-8,
@@ -343,29 +343,29 @@ def test_ros2_parent_annotation_stays_in_parent_macro(tmp_path):
     from xml.etree import ElementTree as ET
 
     parent = _parent_payload(_link(
-        "my_chassis", ["carts-1@line/chassis-1@cart_module"], root=False,
-        joint=("my_chassis_joint", "fixed", None, None),
+        "my_platform", ["slider_group-1@line/platform-1@slider_module"], root=False,
+        joint=("my_platform_joint", "fixed", None, None),
     ))
     files = _ros2_package(tmp_path, _graph(parent))
     root = ET.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
     macro = root.find("x:macro", _XACRO_NS)
-    assert macro.find("link[@name='${prefix}my_chassis']") is not None
-    assert macro.find("joint[@name='${prefix}my_chassis_joint']") is not None
-    calls = macro.findall("x:cart_module", _XACRO_NS)
-    assert [call.get("prefix") for call in calls] == ["${prefix}carts_2__"]
+    assert macro.find("link[@name='${prefix}my_platform']") is not None
+    assert macro.find("joint[@name='${prefix}my_platform_joint']") is not None
+    calls = macro.findall("x:slider_module", _XACRO_NS)
+    assert [call.get("prefix") for call in calls] == ["${prefix}slider_group_2__"]
 
 
 def test_ros2_module_can_attach_to_a_parent_link_with_the_module_prefix(tmp_path):
     from xml.etree import ElementTree as ET
 
-    payload = _link("carts_1__host", ["base-1@line"])
+    payload = _link("slider_group_1__host", ["base-1@line"])
     files = _ros2_package(tmp_path, _graph(payload), root_link_name="")
-    module = ET.fromstring(files[_ROS_URDF_DIR + "cart_module.urdf.xacro"])
+    module = ET.fromstring(files[_ROS_URDF_DIR + "slider_module.urdf.xacro"])
     mount = module.find("x:macro/joint[@name='${prefix}mount_joint']", _XACRO_NS)
     assert mount.find("parent").get("link") == "${parent}"
     parent = ET.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
-    call = parent.find("x:macro/x:cart_module[@prefix='${prefix}carts_1__']", _XACRO_NS)
-    assert call.get("parent") == "${prefix}carts_1__host"
+    call = parent.find("x:macro/x:slider_module[@prefix='${prefix}slider_group_1__']", _XACRO_NS)
+    assert call.get("parent") == "${prefix}slider_group_1__host"
 
 
 def _expand_xacro(path, text):
@@ -420,26 +420,26 @@ def test_ros2_subassembly_xacro_expands_to_packaged_urdf(tmp_path):
 
     standalone = _expand_xacro(urdf_dir / "standalone.xacro", """
         <robot name="standalone" xmlns:xacro="http://ros.org/wiki/xacro">
-          <xacro:include filename="cart_module.urdf.xacro"/>
+          <xacro:include filename="slider_module.urdf.xacro"/>
           <link name="other"/>
-          <xacro:cart_module parent="other" prefix="replacement__">
+          <xacro:slider_module parent="other" prefix="replacement__">
             <origin xyz="1 2 3" rpy="0.1 0.2 0.3"/>
-          </xacro:cart_module>
+          </xacro:slider_module>
         </robot>
     """)
     assert {link.get("name") for link in standalone.findall("link")} == {
-        "other", "replacement__cart_base", "replacement__wheel",
+        "other", "replacement__slider_base", "replacement__wheel",
     }
     assert {joint.get("name") for joint in standalone.findall("joint")} == {
         "replacement__mount_joint", "replacement__wheel_joint",
     }
     mount = standalone.find("joint[@name='replacement__mount_joint']")
     assert mount.find("parent").get("link") == "other"
-    assert mount.find("child").get("link") == "replacement__cart_base"
+    assert mount.find("child").get("link") == "replacement__slider_base"
     assert mount.find("origin").attrib == {"xyz": "1 2 3", "rpy": "0.1 0.2 0.3"}
     _assert_joint_origin(
         standalone.find("joint[@name='replacement__wheel_joint']"),
-        packaged.find("joint[@name='carts_1__wheel_joint']"),
+        packaged.find("joint[@name='slider_group_1__wheel_joint']"),
     )
 
     reused = _expand_xacro(tmp_path / "consumer.xacro", """
@@ -513,13 +513,13 @@ def test_ros2_parent_reuses_installed_packages(tmp_path, monkeypatch):
     meshes = tmp_path / "meshes"
     meshes.mkdir()
     trimesh.creation.box().export(meshes / "module.stl")
-    graph.subassemblies[CART].components[0].mesh_file = "meshes/module.stl"
+    graph.subassemblies[SLIDER].components[0].mesh_file = "meshes/module.stl"
     baseline = _ros2_package(tmp_path, graph)
     child_source = tmp_path / "child_source"
     child_urdf = child_source / "urdf" / "installed.urdf"
     child_urdf.parent.mkdir(parents=True)
     child_robot = etree.Element("robot", name="installed")
-    module = etree.fromstring(baseline[_ROS_URDF_DIR + "cart_module.urdf.xacro"])
+    module = etree.fromstring(baseline[_ROS_URDF_DIR + "slider_module.urdf.xacro"])
     for element in module.find("x:macro", _XACRO_NS):
         if element.get("name") == "${prefix}mount_joint":
             continue
@@ -549,8 +549,8 @@ def test_ros2_parent_reuses_installed_packages(tmp_path, monkeypatch):
     config = tmp_path / "line.joints.yaml"
     config.write_text("""
 packages:
-  carts-1: installed_description
-  carts-2:
+  slider_group-1: installed_description
+  slider_group-2:
     package: installed_description
     prefix: second_
 """, encoding="utf-8")
@@ -577,7 +577,7 @@ packages:
     def renamed(name):
         if name.endswith(("_mount_link_1", "_wheel_frame")):
             return name  # Parent-owned datum ports retain their published names.
-        return name.replace("carts_1__", "carts_1_").replace("carts_2__", "second_")
+        return name.replace("slider_group_1__", "slider_group_1_").replace("slider_group_2__", "second_")
 
     links = [link.get("name") for link in actual.findall("link")]
     assert sorted(links) == sorted(["world", *(renamed(link.get("name"))
@@ -826,14 +826,14 @@ def test_ros2_package_mount_exports_without_child_workspace(tmp_path, monkeypatc
         origin = '<origin xyz="${xyz}" rpy="${rpy}"/>'
     (child / filename).write_text(
         '<robot xmlns:xacro="http://ros.org/wiki/xacro">' + interface
-        + '<link name="${prefix}cart_base"/>'
+        + '<link name="${prefix}slider_base"/>'
         + '<joint name="${prefix}mount_joint" type="fixed">'
-        + f'<parent link="{parent}"/><child link="${{prefix}}cart_base"/>{origin}'
+        + f'<parent link="{parent}"/><child link="${{prefix}}slider_base"/>{origin}'
         + '</joint></xacro:macro></robot>', encoding="utf-8")
 
     monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
     files = dict(build_ros_description(
-        tmp_path, "line", ros_version=2, packages={"carts-1": spec}))
+        tmp_path, "line", ros_version=2, packages={"slider_group-1": spec}))
     for arc, data in files.items():
         path = share / arc
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -841,9 +841,9 @@ def test_ros2_package_mount_exports_without_child_workspace(tmp_path, monkeypatc
     monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(share / pkg))
     entry = share / _ROS_URDF_DIR / "line_description_control.urdf.xacro"
     expanded = _expand_xacro(entry, entry.read_text(encoding="utf-8"))
-    assert expanded.find("link[@name='imported_cart_base']") is not None
+    assert expanded.find("link[@name='imported_slider_base']") is not None
     joint = expanded.find("joint[@name='imported_mount_joint']")
-    assert joint.find("child").get("link") == "imported_cart_base"
+    assert joint.find("child").get("link") == "imported_slider_base"
     assert joint.find("origin").get("xyz") == "1 0 -0.02"
     names = {link.get("name") for link in expanded.findall("link")}
     assert all(end.get("link") in names for end in expanded.findall("joint/*[@link]"))
@@ -859,7 +859,7 @@ def test_ros2_package_mount_uses_exported_non_ascii_instance_name(tmp_path):
                   joint=("module_attachment", "fixed", None, None))
     graph = _graph(_parent_payload(child))
     graph.components[1].name = instance
-    graph.subassemblies[CART].sw2urdf_config_xml = None
+    graph.subassemblies[SLIDER].sw2urdf_config_xml = None
     baseline = _ros2_package(tmp_path, graph)
     urdf = etree.fromstring(baseline[_ROS_URDF_DIR + "line_description.urdf"])
     exported_name = urdf.find("joint[@name='module_attachment']/child").get("link")
@@ -881,17 +881,17 @@ def test_ros2_package_mount_keeps_existing_ascii_annotation_prefix(tmp_path):
     from sw2robot.exporter.ros_export import build_ros_description
 
     graph = _graph(_parent_payload())
-    graph.components[1].name = "carts--1"
-    graph.components[2].name = "carts-1"
+    graph.components[1].name = "slider_group--1"
+    graph.components[2].name = "slider_group-1"
     _ros2_package(tmp_path, graph)
     files = dict(build_ros_description(
-        tmp_path, "line", ros_version=2, packages={"carts--1": "installed_description"}))
+        tmp_path, "line", ros_version=2, packages={"slider_group--1": "installed_description"}))
     parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
     call = parent.find(
         "x:macro/x:sw2robot_import_installed_description.mount", _XACRO_NS)
-    assert call.get("prefix") == "${prefix}carts__1_"
-    assert parent.find("x:macro/link[@name='${prefix}carts__1__cart_base']", _XACRO_NS) is None
-    assert parent.find("x:include[@filename='cart_module.urdf.xacro']", _XACRO_NS) is not None
+    assert call.get("prefix") == "${prefix}slider_group__1_"
+    assert parent.find("x:macro/link[@name='${prefix}slider_group__1__slider_base']", _XACRO_NS) is None
+    assert parent.find("x:include[@filename='slider_module.urdf.xacro']", _XACRO_NS) is not None
 
 
 def test_ros2_package_mount_strips_legacy_cad_axis_and_keeps_other_comments(tmp_path):
@@ -908,14 +908,14 @@ def test_ros2_package_mount_strips_legacy_cad_axis_and_keeps_other_comments(tmp_
     urdf.write(str(path), encoding="utf-8", xml_declaration=True)
 
     files = dict(build_ros_description(
-        tmp_path, "line", ros_version=2, packages={"carts-1": "installed_description"}))
+        tmp_path, "line", ros_version=2, packages={"slider_group-1": "installed_description"}))
     parent = etree.fromstring(files[_ROS_URDF_DIR + "line_description.urdf.xacro"])
     macro = parent.find("x:macro", _XACRO_NS)
     assert [node.text.strip() for node in macro.xpath("comment()")] == ["keep this comment"]
     assert macro.find(
         "x:sw2robot_import_installed_description.mount", _XACRO_NS
     ) is not None
-    assert macro.find("link[@name='${prefix}carts_1__cart_base']") is None
+    assert macro.find("link[@name='${prefix}slider_group_1__slider_base']") is None
 
 
 def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
@@ -926,13 +926,13 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     from sw2robot.exporter.state import MateEdge
 
     graph = _graph(_parent_payload())
-    graph.subassemblies[CART].edges = [
-        MateEdge(a="chassis-1", b="wheel-1", types=["COINCIDENT", "CONCENTRIC"]),
+    graph.subassemblies[SLIDER].edges = [
+        MateEdge(a="platform-1", b="wheel-1", types=["COINCIDENT", "CONCENTRIC"]),
     ]
     _ros2_package(tmp_path, graph)
     prefix = tmp_path / "install"
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(prefix))
-    packages = {"carts-1": "child_description"}
+    packages = {"slider_group-1": "child_description"}
 
     def export_parent():
         caplog.clear()
@@ -957,13 +957,13 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     (source / "urdf").mkdir(parents=True)
     (source / "urdf/child.urdf").write_text(
         '<robot name="child"><link name="base_link"/></robot>', encoding="utf-8")
-    sub = graph.subassemblies[CART]
-    GraphState(robot_name="child", source_assembly=CART, **sub.model_dump()).save(
+    sub = graph.subassemblies[SLIDER]
+    GraphState(robot_name="child", source_assembly=SLIDER, **sub.model_dump()).save(
         source / "graph.json")
     assert write_ros_description_package(
         source, "child", prefix / "share", ros_version=2, package_revision=True,
     ) == str(child)
-    packages["carts-1"] = {"package": "child_description", "work_dir": "child"}
+    packages["slider_group-1"] = {"package": "child_description", "work_dir": "child"}
     edge = sub.edges[0]
     edge.a, edge.b = edge.b, edge.a
     edge.types.reverse()
@@ -974,7 +974,7 @@ def test_package_revision_diagnostics(tmp_path, monkeypatch, caplog):
     sub.components[0].sw_mass = 2.7
     graph.save(tmp_path / "graph.json")
     export_parent()
-    assert "carts-1" in caplog.text and "does not match" in caplog.text
+    assert "slider_group-1" in caplog.text and "does not match" in caplog.text
 
 
 def test_package_mapping_and_loop_closures(tmp_path):
@@ -984,12 +984,12 @@ def test_package_mapping_and_loop_closures(tmp_path):
 
     _ros2_package(tmp_path, _graph(_parent_payload()))
     closures = {
-        "closures": [{"link_a": "carts_2__cart_base", "link_b": "carts_2__wheel",
+        "closures": [{"link_a": "slider_group_2__slider_base", "link_b": "slider_group_2__wheel",
                       "p_a": [0, 0, 0], "p_b": [0, 0, 0]}],
-        "independent": ["carts_2__wheel_joint"],
+        "independent": ["slider_group_2__wheel_joint"],
         "dependent": [],
     }
-    packages = {"carts-1": "installed_description"}
+    packages = {"slider_group-1": "installed_description"}
     files = dict(build_ros_description(tmp_path, "line", ros_version=2,
                                        packages=packages, loop_closures=closures))
     launch = files["line_description/launch/display.launch.py"].decode()
@@ -997,9 +997,9 @@ def test_package_mapping_and_loop_closures(tmp_path):
     assert "xacro.process_file" in launch and "loop_closure_relay.py" in launch
     assert yaml.safe_load(files["line_description/config/loop_closures.yaml"]) == closures
 
-    with pytest.raises(ValueError, match=r"loop_closures.*carts_2__wheel"):
+    with pytest.raises(ValueError, match=r"loop_closures.*slider_group_2__wheel"):
         build_ros_description(tmp_path, "line", ros_version=2,
-                              packages={"carts-2": "installed_description"},
+                              packages={"slider_group-2": "installed_description"},
                               loop_closures=closures)
 
 
@@ -1027,7 +1027,7 @@ def test_ros2_revision_metadata_is_opt_in(tmp_path):
         f"{pkg}/urdf/{pkg}.urdf",
         f"{pkg}/urdf/{pkg}.urdf.xacro",
         f"{pkg}/urdf/{pkg}_control.urdf.xacro",
-        f"{pkg}/urdf/cart_module.urdf.xacro",
+        f"{pkg}/urdf/slider_module.urdf.xacro",
     }
     config = tmp_path / "line.joints.yaml"
     config.write_text("package_revision: false\n", encoding="utf-8")
