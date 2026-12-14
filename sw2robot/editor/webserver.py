@@ -4504,7 +4504,7 @@ def _open_dialog_can_descend(entry):
     return (not entry.name.startswith(".")
             and entry.name.lower() not in _OPEN_DIALOG_SKIP_DESCENT
             and not entry.is_symlink()
-            and not getattr(os.path, "isjunction", lambda _: False)(entry.path))
+            and not os.path.isjunction(entry.path))
 
 
 def _open_dialog_entries(path):
@@ -4515,7 +4515,7 @@ def _open_dialog_entries(path):
         return []
 
 
-def _open_dialog_probe(path, *, include_unavailable):
+def _open_dialog_probe(path, *, include_unavailable, validate_cad=False):
     """Read a candidate once, with a separate probe of its own urdf/ folder."""
     entries = _open_dialog_entries(path)
     urdf_dir = os.path.join(path, "urdf")
@@ -4568,7 +4568,8 @@ def _list_packages(root, *, include_unavailable=False):
                 continue
             package, xacro, children = _open_dialog_probe(
                 path, include_unavailable=include_unavailable
-                and not (parent_has_xacro and name == "urdf"),
+                and not (parent_has_xacro and os.path.normcase(name) == "urdf"),
+                validate_cad=True,
             )
             if package:
                 rows.append(row)
@@ -4588,7 +4589,9 @@ def _open_dialog_has_child_package(entries):
     for entry in entries:
         try:
             if entry.is_dir():
-                package, _, _ = _open_dialog_probe(entry.path, include_unavailable=False)
+                package, _, _ = _open_dialog_probe(
+                    entry.path, include_unavailable=False, validate_cad=True,
+                )
                 if package:
                     return True
         except OSError:
