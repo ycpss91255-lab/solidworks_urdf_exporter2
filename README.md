@@ -692,7 +692,8 @@ Imported geometry is unavailable when estimating the Gazebo spawn height.
 When a ROS 2 package will be imported by another export, enable revision
 metadata on the child export with `--ros2 --package-revision`, or set
 `package_revision: true` in the child's joints YAML. The metadata is optional
-and disabled by default. The child saves its revision and CAD source manifest
+and disabled by default. Once enabled, later exports refresh the revision.
+Set `package_revision: false` to turn it off. The child saves its revision and CAD source manifest
 beside its `graph.json`. Add `work_dir` to the parent's package mapping, relative
 to the parent's working folder:
 

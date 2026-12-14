@@ -1,6 +1,7 @@
 """CAD provenance checks using an official export and synthetic source files."""
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from test_expand import _get_json, _server, make_graph
 from sw2robot.exporter.cad_source import (
     MANIFEST_FILE,
     check_manifest,
+    check_package,
     make_manifest,
     manifest_bytes,
     operation_report,
@@ -142,6 +144,15 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch, lega
         "status": "changed",
         "changes": [{"path": "horn.SLDPRT", "status": "changed", "configurations": ["Short"]}],
     }}
+    if not legacy:
+        relocated = tmp_path / "relocated"
+        shutil.copytree(parent_cad, relocated)
+        part.write_bytes(b"horn")
+        assert check_package(server.pkg, "t", source_root=relocated)["mounts"] == report["mounts"]
+        (server.pkg / MANIFEST_FILE).unlink()
+        assert check_package(server.pkg, "t", source_root=relocated)["mounts"]["servo-1"] == {
+            "package": "servo_description", "status": "source_unavailable", "changes": [],
+        }
 
 
 @pytest.mark.parametrize("legacy", [False, True])

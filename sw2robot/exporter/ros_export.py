@@ -3176,9 +3176,9 @@ def save_package_revision(pkg_dir, robot_name, enabled=None):
     from .package_mounts import read_package_config
     from .package_revision import REVISION_FILE, revision_metadata
 
-    if enabled is None:
-        enabled = read_package_config(pkg_dir, robot_name).get("package_revision")
     target = Path(pkg_dir, REVISION_FILE)
+    if enabled is None:
+        enabled = read_package_config(pkg_dir, robot_name).get("package_revision", target.is_file())
     if enabled is True:
         revision = revision_metadata(pkg_dir)
         if revision is not None:

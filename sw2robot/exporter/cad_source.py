@@ -284,6 +284,8 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                     child_root = None
             if manifest_path.parent == urdf_dir:
                 result = _check_file(manifest_path, urdf_dir, child_root)
+            elif source_root is not None and child_root is None:
+                result = {"status": "source_unavailable", "changes": []}
             else:
                 result = _check_file(manifest_path, work_dir,
                                      child_root if source_root is not None else None)
