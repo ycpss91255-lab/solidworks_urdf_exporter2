@@ -215,10 +215,14 @@ def _check_file(path, work_dir, source_root=None, changed_paths=None, *,
             directories = {}
             for entry in manifest["files"]:
                 if not entry.get("external"):
-                    directory = _inside(source_root, entry["path"]).parent
+                    source = _inside(source_root, entry["path"])
+                    directory = source.parent
                     if directory in fallback_directories:
                         relative = directory.relative_to(source_root).as_posix()
-                        directories[relative] = fallback_directories[directory]
+                        baseline = directories.setdefault(relative, set())
+                        baseline.add(source.name)
+            for relative, baseline in directories.items():
+                baseline.update(fallback_directories[_inside(source_root, relative)])
             manifest["directories"] = directories
         report = check_manifest(manifest, work_dir, source_root=source_root,
                                 _changed_paths=paths)
@@ -296,10 +300,12 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                 _inside(parent_root, relative): names
                 for relative, names in manifest.get("directories", {}).items()
             }
-            parent_directories.update({
-                (pkg_dir / location).resolve(): names
-                for location, names in manifest.get("external_directories", {}).items()
-            })
+            external = manifest.get("external_directories")
+            if isinstance(external, dict):
+                parent_directories.update({
+                    (pkg_dir / location).resolve(): names
+                    for location, names in external.items()
+                })
         except (OSError, ValueError, KeyError, TypeError):
             pass
     mounted_changes = {}

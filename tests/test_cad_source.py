@@ -287,6 +287,15 @@ def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
         assert report["mounts"][instance.name] == {
             "package": child.name, "status": "changed", "changes": [change],
         }
+        updated = make_manifest(
+            metadata_dir, parent_leg, "Default", [(added, "Default")], "34.0", "0.1"
+        )
+        save_manifest(metadata_dir, public_manifest(updated))
+        report = check_package(parent, source_root=parent,
+                               config={"packages": {instance.name: spec}})
+        assert report["mounts"][instance.name] == {
+            "package": child.name, "status": "unchanged", "changes": [],
+        }
     if mapped:
         (metadata_dir / MANIFEST_FILE).unlink()
     else:
