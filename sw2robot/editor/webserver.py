@@ -6400,7 +6400,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 try:
                     _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                 except Exception as error:
-                    _atomic_write(yml, original, retry_permission_error=True)
+                    try:
+                        _atomic_write(yml, original, retry_permission_error=True)
+                    except PermissionError as restore_error:
+                        detail = restore_error.strerror or str(restore_error)
+                        return self._send_json({
+                            "error": f"CAD motion rebuild failed: {error}. "
+                                     f"Could not restore the previous settings: {detail}",
+                        }, 500)
                     try:
                         _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                     except Exception as restore_error:

@@ -342,7 +342,8 @@ def test_cad_motion_override_api(server, ros2):
     assert _get(base, urdf) == before
 
 
-def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch):
+@pytest.mark.parametrize("block_restore", [False, True])
+def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch, block_restore):
     from sw2robot.exporter import export
 
     base, pkg = server
@@ -356,10 +357,18 @@ def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch):
     before_history = _get_json(base, "/api/history")
     row = _get_json(base, path)["lock_rotation"][0]
     attempts = []
+    replace = os.replace
+
+    def replace_denied(source, target):
+        if Path(target) == cfg_path:
+            raise PermissionError("config is busy")
+        return replace(source, target)
 
     def fail_once(*args, **kwargs):
         attempts.append(cfg_path.read_bytes())
         if len(attempts) == 1:
+            if block_restore:
+                monkeypatch.setattr(os, "replace", replace_denied)
             raise RuntimeError("test rebuild error")
         return build(*args, **kwargs)
 
@@ -367,9 +376,15 @@ def test_cad_motion_failed_rebuild_restores_joint_config(server, monkeypatch):
     code, result = _post(base, path, {
         "kind": "lock_rotation", "key": row["key"], "value": True,
     })
-    assert code == 400 and "test rebuild error" in result["error"]
-    assert len(attempts) == 2 and attempts[0] != attempts[1] == before_config
-    assert cfg_path.read_bytes() == before_config
+    assert "test rebuild error" in result["error"]
+    if block_restore:
+        assert code == 500 and "Could not restore the previous settings" in result["error"]
+        assert len(attempts) == 1 and cfg_path.read_bytes() == attempts[0] != before_config
+        assert not list(pkg.glob(f"{cfg_path.name}.*.tmp"))
+    else:
+        assert code == 400
+        assert len(attempts) == 2 and attempts[0] != attempts[1] == before_config
+        assert cfg_path.read_bytes() == before_config
     assert _get(base, urdf) == before_urdf
     assert _get_json(base, "/api/history") == before_history
 
