@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import trimesh
 
+from sw2robot.exporter import collision_fit
 from sw2robot.exporter.collision_fit import fit_multi_box, union_signed_distance
 
 
@@ -22,8 +23,8 @@ def _tube(length, center, *, upright=False):
     pytest.param(False, 1, 0, 5, 1.01, id="separate"),
     pytest.param(True, 1, 0, 8, 1.25, id="welded"),
     pytest.param(True, 1, 32, 8, 1.25, id="ladder-with-hole"),
-    pytest.param(True, 2, 32, 32, 1.55, id="four-openings-round-hole"),
-    pytest.param(True, 2, 4, 32, 1.55, id="four-openings-square-hole"),
+    pytest.param(True, 2, 32, 16, 1.30, id="four-openings-round-hole"),
+    pytest.param(True, 2, 4, 16, 1.30, id="four-openings-square-hole"),
 ])
 def test_multi_box_tube_ladder_keeps_openings_free(
     welded, columns, hole_sides, max_boxes, max_overreach,
@@ -83,17 +84,24 @@ def test_multi_box_solid_part_limits(dimensions, bore, max_overreach):
     assert np.max(union_signed_distance(boxes, mesh.vertices)) <= 1e-6
 
 
-@pytest.mark.parametrize(("name", "count", "degenerate"), [
-    ("leg_right_krs__foot_right_krs_1", 43, 0),
-    ("body_servo_krs_1", 470, 27),
+@pytest.mark.parametrize("name", [
+    "leg_right_krs__foot_right_krs_1",
+    "body_servo_krs_1",
 ])
-def test_multi_box_preserves_jefy_box_counts(name, count, degenerate):
+def test_multi_box_preserves_jefy_box_counts(name, monkeypatch):
     mesh_dir = Path(__file__).resolve().parents[1] / "examples" / "jefy" / "meshes"
     loaded = trimesh.load(mesh_dir / f"{name}.3dxml")
     mesh = loaded.to_geometry() if isinstance(loaded, trimesh.Scene) else loaded
+    # Compare with one box per component using the same component decomposition.
+    # Vertex welding can change component counts independently of frame partitioning.
+    with monkeypatch.context() as baseline:
+        baseline.setattr(collision_fit, "_frame_box_points", lambda component, axes: [component.vertices])
+        component_boxes = fit_multi_box(mesh)
     boxes = fit_multi_box(mesh)
-    # Match the review's 1e-6 threshold in the original millimetre mesh units.
+    # Use the original 3DXML mesh units (millimetres) for both fits.
+    baseline_thin_count = sum(min(box.size) <= 1e-6 for box in component_boxes)
     thin_count = sum(min(box.size) <= 1e-6 for box in boxes)
-    print(f"{name}: {len(boxes)=}, {thin_count=}")
-    assert len(boxes) == count
-    assert thin_count <= degenerate
+    print(f"{name}: boxes {len(component_boxes)} -> {len(boxes)}, "
+          f"thin boxes {baseline_thin_count} -> {thin_count}")
+    assert len(boxes) == len(component_boxes)
+    assert thin_count <= baseline_thin_count
