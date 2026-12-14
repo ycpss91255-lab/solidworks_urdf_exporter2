@@ -64,6 +64,28 @@ try {
   console.log('PASS: mapped instance is marked Imported and shows its revision mismatch');
   if (screenshot) { await page.screenshot({ path: screenshot }); }
 
+  const skippedWarnings = {
+    en: 'The CAD-source check was skipped because the child working folder is unavailable and the installed package has no CAD-source manifest. Set work_dir to the child working folder.',
+    ja: '子アセンブリの作業フォルダーを利用できず、インストール済みのパッケージに CAD ソースマニフェストがないため、CAD ソースの確認をスキップしました。work_dir に子アセンブリの作業フォルダーを指定してください。',
+    'zh-TW': '子組合件的工作資料夾無法使用，且已安裝的套件沒有 CAD 來源資訊清單，因此已略過 CAD 來源檢查。請將 work_dir 設為子組合件的工作資料夾。',
+    'zh-CN': '子装配体的工作文件夹不可用，且已安装的软件包没有 CAD 源清单，因此已跳过 CAD 源检查。请将 work_dir 设置为子装配体的工作文件夹。',
+  };
+  const results = [];
+  for (const [lang, expected] of Object.entries(skippedWarnings)) {
+    await waitForEditor(page, `${base}?lang=${lang}`, robotReady);
+    await page.click('#subassemblybtn');
+    await page.waitForSelector('.subasm-packages h3', { visible: true });
+    const warning = await page.$eval('.subasm-packages [role="status"]', el => el.textContent);
+    if (process.env.PACKAGE_WARNING_SCREENSHOT_DIR) {
+      await page.screenshot({
+        path: `${process.env.PACKAGE_WARNING_SCREENSHOT_DIR}/package-warning-${lang}.png`,
+      });
+    }
+    console.log(`${lang}: ${warning}`);
+    if (!warning.includes(expected)) { results.push(lang); }
+  }
+  assert.deepEqual(results, [], 'languages with missing localized CAD-source skip warning');
+
   await waitForEditor(page, `${base}?lang=en`, robotReady);
   await page.click('#subassemblybtn');
   await page.waitForSelector(form);
