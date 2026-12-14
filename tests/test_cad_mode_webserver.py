@@ -1045,6 +1045,8 @@ def test_reset_joint_overrides_preserves_configured_edges(server):
     path = next(pkg.glob("*.joints.yaml"))
     original = yaml.safe_load(path.read_text(encoding="utf-8"))
     row = next(row for row in original["joints"] if row["type"] == "revolute")
+    row["safety_controller"] = {"k_position": 0.7}
+    path.write_text(yaml.safe_dump(original), encoding="utf-8")
     assert _post(base, "/api/set_types", {"changes": [{
         "name": REV_JOINT, "child": TIP_LINK, "type": "fixed",
     }]})[0] == 200
