@@ -17,6 +17,7 @@ uv.lock
 # build artifacts sw2urdf.build regenerates from graph.json
 output/
 examples/*/urdf/
+examples/*/cad_axes.*.json
 examples/*/package.xml
 examples/*/CMakeLists.txt
 # extract-time caches and the whole-assembly preview mesh; the build does

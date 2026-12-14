@@ -372,6 +372,8 @@ def sw_recent_assemblies(limit: int = 10) -> list:
 def register_module(state: RobotCompilerState, registry_dir) -> Path:
     """Copy the module (URDF + meshes) into a robot-compiler module registry dir
     so ``ModuleRegistry.scan()`` / the server picks it up."""
+    from sw2robot.exporter.urdf_writer import cad_axes_path
+
     registry_dir = Path(registry_dir)
     urdf_dir, meshes_dir = registry_dir / "urdf", registry_dir / "meshes"
     urdf_dir.mkdir(parents=True, exist_ok=True)
@@ -383,6 +385,12 @@ def register_module(state: RobotCompilerState, registry_dir) -> Path:
                 shutil.copy2(f, meshes_dir / f.name)
     dst_urdf = urdf_dir / f"{state.robot_name}.urdf"
     shutil.copy2(state.urdf_path, dst_urdf)
+    source_markers, dest_markers = cad_axes_path(state.urdf_path), cad_axes_path(dst_urdf)
+    if source_markers.is_file():
+        if source_markers.resolve() != dest_markers.resolve():
+            shutil.copy2(source_markers, dest_markers)
+    else:
+        dest_markers.unlink(missing_ok=True)
     return dst_urdf
 
 
@@ -770,7 +778,7 @@ def _apply_joint_physics(je, edit) -> None:
 
 
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
-               fold_mass_only: bool = True) -> str:
+               fold_mass_only: bool = True, *, cad_axis_markers: bool = False) -> str:
     """The CAD URDF with the interactive overlay baked in -- per-joint (rename,
     limits, mimic, axis flip, joint type) AND per-link (colour, inertial) -- so
     the exported package and configs stay consistent.
@@ -794,8 +802,12 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
     # comment nodes have a non-string tag, so findall("link")/("joint") below
     # still ignore them.
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-    root = ET.fromstring(Path(state.urdf_path).read_text(encoding="utf-8"),
-                         parser=parser)
+    text = Path(state.urdf_path).read_text(encoding="utf-8")
+    if cad_axis_markers:
+        from sw2robot.exporter.urdf_writer import with_cad_axis_markers
+
+        text = with_cad_axis_markers(text, state.urdf_path)
+    root = ET.fromstring(text, parser=parser)
     renames = {j: e.rename for j, e in state.edits.items() if e.rename}
 
     for je in root.findall("joint"):
@@ -906,7 +918,13 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
     # (export only; the editor keeps the stripped link so it stays selectable)
     if mass_only and fold_mass_only:
         from skrobot.urdf import merge_fixed_links
-        merge_fixed_links(root, only=mass_only)
+
+        if cad_axis_markers:
+            from sw2robot.exporter.urdf_writer import remap_folded_cad_axes
+
+            remap_folded_cad_axes(root, lambda: merge_fixed_links(root, only=mass_only))
+        else:
+            merge_fixed_links(root, only=mass_only)
 
     # final guarantee: no hyphens/spaces/etc. in any emitted link or joint name
     if sanitize:
@@ -948,6 +966,8 @@ def export_ros_package(state: RobotCompilerState, out_path,
     instead of writing a broken package."""
     from skrobot.urdf.ros_config import export_all_configs, parse_urdf_content
 
+    from sw2robot.exporter.urdf_writer import strip_cad_marker_comments
+
     from .imitation_generator import generate_il_config
     from .servo_mapping import generate_servo_mapping_yaml
 
@@ -965,7 +985,10 @@ def export_ros_package(state: RobotCompilerState, out_path,
         # to leave out (the camelCase spellings, e.g. includeMoveIt, are gone)
         raise ValueError(f"unknown export_options: {sorted(unknown)}")
 
-    urdf = build_urdf(state)
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    root = ET.fromstring(build_urdf(state), parser=parser)
+    strip_cad_marker_comments(root)
+    urdf = ET.tostring(root, encoding="unicode", xml_declaration=True)
     parsed = parse_urdf_content(urdf)
     name = state.robot_name
     extra = {}

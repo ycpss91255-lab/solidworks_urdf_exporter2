@@ -1,4 +1,4 @@
-"""Default fingertip exports match the fork main baseline byte for byte."""
+"""Default fingertip exports retain the fork main geometry and config."""
 
 import hashlib
 import json
@@ -40,6 +40,15 @@ def test_default_frame_link_export_matches_main(tmp_path, with_cad_frame, urdf_s
     # Feed both revisions the committed LF input and compare raw output bytes.
     config.write_bytes(config.read_bytes().replace(b"\r\n", b"\n"))
     build(pkg, config_path=config)
-    urdf = (pkg / "urdf/fingertip.urdf").read_bytes()
-    assert hashlib.sha256(without_link_key_stamps(urdf)).hexdigest() == urdf_sha
+    urdf = without_link_key_stamps((pkg / "urdf/fingertip.urdf").read_bytes())
+    if with_cad_frame:
+        markers = json.loads((pkg / "cad_axes.fingertip.json").read_bytes())
+        assert markers["frames"] == {"FixtureMount": "FixtureMount"}
+        assert b"sw2robot-cad-frame:" not in urdf
+        # Restore only the moved comment to compare all other output bytes.
+        urdf = urdf.replace(
+            b'<link name="FixtureMount"/>',
+            b'<link name="FixtureMount"><!-- sw2robot-cad-frame: "FixtureMount" --></link>',
+        )
+    assert hashlib.sha256(urdf).hexdigest() == urdf_sha
     assert hashlib.sha256(config.read_bytes()).hexdigest() == MAIN_CONFIG_SHA
