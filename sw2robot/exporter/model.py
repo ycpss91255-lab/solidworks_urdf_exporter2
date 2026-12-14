@@ -2393,6 +2393,9 @@ def build_mate_graph(doc, comps):
                                 geo["travel"] = _limit_distance_travel(*values)
                             else:
                                 lo, hi, cur = values
+                                measured = _angle_between_directions(geo["dirs"])
+                                if abs(measured - (np.pi - cur)) < abs(measured - cur):
+                                    lo, hi, cur = np.pi - hi, np.pi - lo, np.pi - cur
                                 geo["travel"] = (lo - cur, hi - cur)
                 if not named_owner or identity:
                     pending_datums.append((real[0], identity, geo))
@@ -2939,6 +2942,11 @@ def _angle_mate_rows(entities, flags):
             return [_row_rot(axis / norm)]
     flags.add("partial")
     return []
+
+
+def _angle_between_directions(directions):
+    a, b = np.asarray(directions, float)
+    return np.arctan2(np.linalg.norm(np.cross(a, b)), float(a @ b))
 
 
 def _assembly_mate_rows(m, axes, flags):
@@ -7164,14 +7172,22 @@ def _attach_assembly_limit(adjacency, part, anchor, mates, *, joint_axis,
         if len(entities) != 2:
             continue
         (_, point, moving), (kind, datum, normal) = entities
+        lo, hi = m["travel"]
         if joint_type == "revolute":
             if moving is None or normal is None:
                 continue
             direction = np.cross(normal, moving)  # positive rotation increases the angle
             norm = np.linalg.norm(direction)
             if norm < 1e-9:
-                continue
-            direction /= norm
+                if axis is None or abs(float(axis @ normal)) > 1e-6:
+                    continue
+                # At 0 or pi the unsigned angle changes the same way in either
+                # direction. Both sides of the hinge can reach the same bound.
+                extent = max(abs(lo), abs(hi))
+                lo, hi = -extent, extent
+                direction = axis
+            else:
+                direction /= norm
         else:
             if kind != _ET_PLANE or normal is None:
                 continue
@@ -7182,7 +7198,6 @@ def _attach_assembly_limit(adjacency, part, anchor, mates, *, joint_axis,
         alignment = float(axis @ direction)
         if abs(alignment) < 0.999:
             continue
-        lo, hi = m["travel"]
         bounds.append((lo, hi) if alignment > 0 else (-hi, -lo))
     if not bounds:
         return
@@ -7202,11 +7217,7 @@ def _attach_assembly_limit(adjacency, part, anchor, mates, *, joint_axis,
 def _rebase_assembly_travel(mate, posed):
     """Shift a travel bound from its saved pose to the placed occurrence."""
     if mate.type == "ANGLE":
-        def angle(dirs):
-            a, b = np.asarray(dirs, float)
-            return np.arctan2(np.linalg.norm(np.cross(a, b)), float(a @ b))
-
-        shift = angle(posed["dirs"]) - angle(mate.dirs)
+        shift = _angle_between_directions(posed["dirs"]) - _angle_between_directions(mate.dirs)
         posed["travel"] = tuple(bound - shift for bound in mate.travel)
         return
     p, q = np.asarray(mate.points, float)

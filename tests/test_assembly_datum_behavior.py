@@ -85,4 +85,3 @@ def test_subassembly_orientation_datum_stays_locked(monkeypatch, kind, redundant
                            subassemblies={"unit.SLDASM": (children, sub_edges, sub_ground)})
     joints = build_model(graph, base_hint=base.Name2).joints
     assert [j.jtype for j in joints] == ["fixed", "fixed"]
-
