@@ -5810,10 +5810,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     package, prefix = package_mount_settings(name, spec)
                     diagnostic = None
                     cad_source_check_skipped = False
+                    installed_export_differs = False
                     if name not in instances:
                         diagnostic = f"packages: unknown subassembly instance {name!r}"
                     elif isinstance(package, str) and PACKAGE_NAME.fullmatch(package):
-                        diagnostic, cad_source_check_skipped = package_revision_status(
+                        (diagnostic, cad_source_check_skipped,
+                         installed_export_differs) = package_revision_status(
                             graph, instances[name], name, package,
                             work_dir=child_work_dir(Path(yml).parent, spec))
                     mounts[name] = {
@@ -5822,6 +5824,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "automatic_prefix": not isinstance(spec, dict) or "prefix" not in spec,
                         "diagnostic": diagnostic,
                         "cad_source_check_skipped": cad_source_check_skipped,
+                        "installed_export_differs": installed_export_differs,
                     }
                 payload = {"installed": installed, "instances": [
                     {"name": name, "mount": mounts.get(name)}

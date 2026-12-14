@@ -35,9 +35,10 @@ export async function addPackageMountEditor(section) {
         name, name === instance.name)).join('');
     const packageOptions = packages.map(pkg => optionHtml(
       pkg, pkg, pkg, pkg === mount?.package)).join('');
-    const diagnostic = [mount?.diagnostic,
+    const diagnostic = [mount?.diagnostic ? `${mount.diagnostic}.` : null,
       mount?.cad_source_check_skipped ? t('subasm.packageCadSourceSkipped') : null,
-    ].filter(Boolean).join('. ');
+      mount?.installed_export_differs ? t('subasm.packageInstallDiffers') : null,
+    ].filter(Boolean).join(' ');
     section.innerHTML = `
       <h3>${t('subasm.packageTitle')}</h3>
       <p>${t('subasm.packageHelp')}</p>

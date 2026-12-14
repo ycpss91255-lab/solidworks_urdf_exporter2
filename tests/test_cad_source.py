@@ -238,6 +238,55 @@ def test_revision_follows_official_child_working_graph(tmp_path, monkeypatch, le
     assert "does not match" in package_revision_diagnostic(
         parent, path, "servo-1", "fingertip", **kwargs)
 
+def test_parent_warns_when_official_child_was_reexported_without_reinstall(tmp_path, monkeypatch):
+    official = Path(__file__).parents[1] / "examples" / "fingertip"
+    work = tmp_path / "child"
+    shutil.copytree(official, work)
+    child = GraphState.load(work / "graph.json")
+    parent = make_graph()
+    path = parent.components[1].part_path
+    parent.subassemblies[path] = SubGraph.model_validate(child.model_dump())
+    urdf = '<robot name="fingertip"><link name="base_link">{}</link></robot>'
+    options = {"ros_version": 2, "package_revision": True, "pkg_name": "fingertip"}
+    destination = tmp_path / "src"
+    save_ros_package_destination(work, destination)
+    exported = Path(write_ros_description_package(
+        work, "fingertip", destination, urdf_text=urdf.format(""), **options))
+    prefix = tmp_path / "install"
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(prefix))
+    marker = prefix / "share/ament_index/resource_index/packages/fingertip"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    installed = prefix / "share/fingertip"
+    shutil.copytree(exported, installed)
+
+    def diagnostic():
+        return package_revision_diagnostic(parent, path, "servo-1", "fingertip", work_dir=work)
+
+    server = _server(tmp_path, parent, """\
+packages: {servo-1: {package: fingertip, work_dir: ../child}}
+""")
+
+    def editor_warning(base):
+        code, data = _get_json(base, "/api/subassembly_packages")
+        assert code == 200
+        mount = next(item["mount"] for item in data["instances"] if item["name"] == "servo-1")
+        return mount["installed_export_differs"]
+
+    assert diagnostic() is None
+    visual = '<visual><geometry><sphere radius="0.02"/></geometry></visual>'
+    write_ros_description_package(
+        work, "fingertip", destination, urdf_text=urdf.format(visual), **options)
+    entry = "urdf/fingertip.urdf.xacro"
+    assert (installed / entry).read_bytes() != (exported / entry).read_bytes()
+    assert "reinstall the child" in (diagnostic() or "")
+    with server as (base, _):
+        assert editor_warning(base) is True
+        shutil.copytree(exported, installed, dirs_exist_ok=True)
+        assert diagnostic() is None
+        assert editor_warning(base) is False
+
+
 @pytest.mark.parametrize(
     "location", ["sibling", "destination", "work-dir", "nested", "external", "installed-first"]
 )

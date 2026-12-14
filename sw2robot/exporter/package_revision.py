@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import json
 import logging
@@ -188,9 +189,51 @@ def child_metadata_path(work_dir, urdf_dir, filename):
     return urdf_dir / filename if urdf_dir is not None else None
 
 
+def _installed_export_differs(work_dir, installed, package):
+    """Compare the saved export's model files with the sourced installation."""
+    if work_dir is None:
+        return False
+    try:
+        exported_urdf, _ = _local_package_urdf_dir(package, work_dir)
+        if exported_urdf is None or package_xacro_entry(exported_urdf, package) is None:
+            return False
+        exported = exported_urdf.parent
+        manifest = exported / ".sw2robot-generated.json"
+        if manifest.is_file():
+            entries = json.loads(manifest.read_text(encoding="utf-8"))
+            if not isinstance(entries, dict):
+                return False
+            paths = (Path(name) for name in entries)
+        else:
+            paths = (source.relative_to(exported) for source in (exported / "urdf").rglob("*"))
+        for relative in paths:
+            # Root files and executable scripts are not installed into share.
+            if (len(relative.parts) < 2 or relative.anchor or ".." in relative.parts
+                    or relative.parts[0] == "scripts"
+                    or relative.name in (REVISION_FILE, MANIFEST_FILE)):
+                continue
+            source = exported / relative
+            if not source.is_file():
+                continue
+            target = installed.parent / relative
+            if not target.is_file() or (
+                not source.samefile(target) and not filecmp.cmp(source, target, shallow=False)
+            ):
+                return True
+    except (OSError, ValueError, RuntimeError):
+        # The export can be unavailable or its paths unreadable.
+        return False
+    return False
+
+
 def package_revision_diagnostic(graph, path, instance, package, *, work_dir=None):
     """Return the export warning for an unresolved or stale module, if any."""
-    diagnostic, skipped = package_revision_status(graph, path, instance, package, work_dir=work_dir)
+    diagnostic, skipped, stale = package_revision_status(
+        graph, path, instance, package, work_dir=work_dir)
+    if stale:
+        label = diagnostic or f"packages: {instance!r} uses {package!r}"
+        diagnostic = (f"{label}. The installed package differs from the latest child export; "
+                      "reinstall the child and source its workspace")
     if not skipped:
         return diagnostic
     warning = ("The CAD-source check was skipped because the child working folder "
@@ -201,14 +244,14 @@ def package_revision_diagnostic(graph, path, instance, package, *, work_dir=None
 
 
 def package_revision_status(graph, path, instance, package, *, work_dir=None):
-    """Return the revision diagnostic and whether the CAD-source check was skipped."""
+    """Return the revision diagnostic, CAD-source skip flag, and install mismatch flag."""
     urdf = _installed_urdf_dir(package)
     label = f"packages: {instance!r} uses {package!r}"
     if urdf is None:
         return (f"{label}, which is not installed in the sourced ROS workspace; "
-                "source the child workspace to verify its CAD revision and link frames"), False
+                "source the child workspace to verify its CAD revision and link frames"), False, False
     if package_xacro_entry(urdf, package) is None:
-        return f"{label}, but its installed xacro entry point is missing", False
+        return f"{label}, but its installed xacro entry point is missing", False, False
     revision = child_metadata_path(work_dir, urdf, REVISION_FILE)
     work_unavailable = work_dir is None or not work_dir.is_dir()
     skipped = work_unavailable and not (urdf / MANIFEST_FILE).is_file()
@@ -220,7 +263,8 @@ def package_revision_status(graph, path, instance, package, *, work_dir=None):
                        "metadata; set work_dir to verify its CAD revision")
     else:
         problem = _revision_problem(graph, path, revision)
-    return (f"{label}, but {problem}" if problem else None), skipped
+    stale = _installed_export_differs(work_dir, urdf, package)
+    return (f"{label}, but {problem}" if problem else None), skipped, stale
 
 
 def _revision_problem(graph, path, revision):

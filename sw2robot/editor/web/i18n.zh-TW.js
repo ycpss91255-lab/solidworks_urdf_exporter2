@@ -154,6 +154,7 @@
   'subasm.thMode': '模式',
   'subasm.thPath': '檔案',
   'subasm.packageTitle': 'ROS 2 套件匯入',
+  'subasm.packageInstallDiffers': '已安裝的套件與子組合件的最新匯出不同。請重新安裝子套件，並用 source 載入其工作區。',
   'subasm.packageCadSourceSkipped': '子組合件的工作資料夾無法使用，且已安裝的套件沒有 CAD 來源資訊清單，因此已略過 CAD 來源檢查。請將 work_dir 設為子組合件的工作資料夾。',
   'subasm.packageHelp': '從已載入環境的 ROS 2 工作空間選擇模組。此設定套用於 ROS 2 匯出。',
   'subasm.packageImported': '已匯入',
