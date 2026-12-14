@@ -111,20 +111,6 @@ def manifest_bytes(manifest):
     return (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
 
 
-def description_manifest(pkg_dir):
-    working = Path(pkg_dir, MANIFEST_FILE)
-    installed = Path(pkg_dir, "urdf", MANIFEST_FILE)
-    for path in (working, installed):
-        try:
-            return manifest_bytes(public_manifest(load_manifest(path)))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError, TypeError, KeyError):
-            print_report("CAD source: invalid manifest, skipping the package copy")
-            break
-    return None
-
-
 def save_manifest(work_dir, manifest):
     target = Path(work_dir, MANIFEST_FILE)
     with NamedTemporaryFile(dir=target.parent, delete=False) as stream:
@@ -214,7 +200,12 @@ def _check_file(path, work_dir, source_root=None):
 def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
     """Check the working or installed package and its explicitly mounted children."""
     from .package_mounts import read_package_config
-    from .package_revision import PACKAGE_NAME, _installed_urdf_dir
+    from .package_revision import (
+        PACKAGE_NAME,
+        _installed_urdf_dir,
+        child_metadata_path,
+        child_work_dir,
+    )
 
     pkg_dir = Path(pkg_dir)
     working = pkg_dir / MANIFEST_FILE
@@ -273,6 +264,11 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
         if urdf_dir is None:
             result = {"status": "package_unavailable", "changes": []}
         else:
+            try:
+                work_dir = child_work_dir(pkg_dir, spec)
+            except ValueError:
+                work_dir = None
+            manifest_path = child_metadata_path(work_dir, urdf_dir, MANIFEST_FILE)
             source = instances.get(instance)
             child_root = parent_root
             if source:
@@ -286,7 +282,13 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                     child_root = matching[0].parent
                 else:
                     child_root = None
-            result = _check_file(urdf_dir / MANIFEST_FILE, urdf_dir, child_root)
+            if manifest_path.parent == urdf_dir:
+                result = _check_file(manifest_path, urdf_dir, child_root)
+            elif source_root is not None and child_root is None:
+                result = {"status": "source_unavailable", "changes": []}
+            else:
+                result = _check_file(manifest_path, work_dir,
+                                     child_root if source_root is not None else None)
         report["mounts"][instance] = {"package": package, **result}
     return report
 

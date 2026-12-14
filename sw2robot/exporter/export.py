@@ -1566,7 +1566,7 @@ def main():
     _add_ros_mesh_format_args(ap)
     _add_ros_layout_args(ap)
     ap.add_argument("--package-revision", action="store_true", default=None,
-                    help="include CAD graph revision metadata in a reusable ROS 2 package")
+                    help="save CAD graph revision metadata in the ROS 2 export's working folder")
     ap.add_argument("--glb-up", choices=("z", "y"), default="z",
                     help="up axis of the --ros-pkg package's .glb meshes: 'z' "
                          "(default, the link frame as it is, for trimesh-based "

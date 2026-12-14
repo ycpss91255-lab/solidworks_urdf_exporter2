@@ -2253,7 +2253,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           zero_origins=True, progress=None, should_cancel=None,
                           materials=None, url_style="package", glb_up="z",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
-                          packages=None, package_revision=None,
+                          packages=None,
                           combine_link_meshes=False, root_axis=None, occurrence_links=None,
                           existing_package=None, allow_incomplete_meshes=False):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
@@ -2349,9 +2349,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
     ``packages`` maps CAD subassembly instances to installed ROS 2 description
     packages. None reads the mapping from the saved joints.yaml.
-    ``package_revision=True`` writes CAD graph revision metadata for use by
-    importing packages. None reads ``package_revision`` from the saved YAML,
-    where it defaults to false.
 
     ``mass_only`` is the set of (emitted) mass-only link names to fold into
     their fixed parents; ``None`` reads the list build() left beside the
@@ -2486,11 +2483,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
         with package_joint_config_errors(pkg, f"{robot_name}.joints.yaml"):
             package_config = (read_package_config(pkg_dir, robot_name)
-                              if packages is None or package_revision is None or packages else {})
+                              if packages is None or packages else {})
         if packages is None:
             packages = package_config.get("packages")
-        if package_revision is None:
-            package_revision = package_config.get("package_revision")
         if packages and merge_fixed:
             raise ValueError("packages: imported assemblies require merge_fixed=False")
         if packages is not None:
@@ -3089,12 +3084,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     else:
         logging.getLogger(__name__).warning("%s", mapped_urdf_notice(f"{urdf_stem}_control.urdf.xacro"))
 
-    from .cad_source import MANIFEST_FILE, description_manifest
-
-    manifest = description_manifest(pkg_dir)
-    if manifest is not None:
-        files.append((f"{pkg}/urdf/{MANIFEST_FILE}", manifest))
-
     # The CLI and editor ZIP both use this file list. Mounted modules can
     # supply all geometry. Description-only exports can reference meshes that
     # will be restored after the export.
@@ -3109,12 +3098,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         mesh_install = f" {mesh_root}"
 
     if ros_version == 2:
-        if package_revision is True:
-            from .package_revision import REVISION_FILE, revision_metadata
-
-            revision = revision_metadata(pkg_dir)
-            if revision is not None:
-                files.append((f"{pkg}/urdf/{REVISION_FILE}", revision))
         # the root (first) link is the natural RViz fixed frame
         first_link = root.find("link")
         fixed_frame = (first_link.get("name") if first_link is not None
@@ -3188,6 +3171,24 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     return files
 
 
+def save_package_revision(pkg_dir, robot_name, enabled=None):
+    """Save the working revision after a successful ROS 2 export."""
+    from .package_mounts import read_package_config
+    from .package_revision import REVISION_FILE, revision_metadata
+
+    target = Path(pkg_dir, REVISION_FILE)
+    if enabled is None:
+        enabled = read_package_config(pkg_dir, robot_name).get("package_revision", target.is_file())
+    if enabled is True:
+        revision = revision_metadata(pkg_dir)
+        if revision is not None:
+            _atomic_write(target, revision)
+        else:
+            target.unlink(missing_ok=True)
+    elif enabled is False:
+        target.unlink(missing_ok=True)
+
+
 def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   email="auto@example.com", ros_version=1,
                                   pkg_name=None, urdf_name=None, robot_tag=None,
@@ -3214,10 +3215,11 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
     (per-context mesh format, default ``.dae`` visual + ``.stl`` collision)
     ``materials`` (per-link PBR overrides for ``glb`` visuals) and ``glb_up``
     (``"y"`` writes ``.glb`` in the glTF Y-up convention), ``gazebo_sensors``,
-    ``mass_only``, ``urdf_text``, ``package_revision`` and ``combine_link_meshes``
+    ``mass_only``, ``urdf_text`` and ``combine_link_meshes``
     are passed through to :func:`build_ros_description`. If supplied,
     ``generated_paths`` receives written and retained generated paths relative
-    to ``dest_dir``, including combined mesh and material files."""
+    to ``dest_dir``, including combined mesh and material files.
+    ``package_revision`` controls the optional working-folder revision for ROS 2."""
     pkg = ros_pkg_name(robot_name, pkg_name)
     validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore)
     existing_package = Path(dest_dir, pkg) if description_only else None
@@ -3234,13 +3236,15 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   materials=materials, glb_up=glb_up,
                                   gazebo_sensors=gazebo_sensors,
                                   mass_only=mass_only, urdf_text=urdf_text,
-                                  package_revision=package_revision,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes,
                                   combine_link_meshes=combine_link_meshes)
-    return write_ros_description_files(
+    result = write_ros_description_files(
         pkg_dir, dest_dir, pkg, files, ros_version, colcon_ignore=colcon_ignore,
         description_only=description_only, mesh_dir=mesh_dir, generated_paths=generated_paths)
+    if ros_version == 2:
+        save_package_revision(pkg_dir, robot_name, package_revision)
+    return result
 
 
 _ROS_DESTINATION_FILE = ".ros-package-destination"

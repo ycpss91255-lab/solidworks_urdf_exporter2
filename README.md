@@ -692,13 +692,26 @@ Imported geometry is unavailable when estimating the Gazebo spawn height.
 When a ROS 2 package will be imported by another export, enable revision
 metadata on the child export with `--ros2 --package-revision`, or set
 `package_revision: true` in the child's joints YAML. The metadata is optional
-and disabled by default. After installation in the sourced ROS workspace,
-the parent exporter compares the child's saved CAD graph revision with the
-parent's subassembly graph.
-A missing package, missing revision metadata, or a mismatch raises a warning
-without blocking export. The comparison covers saved assembly data such as
-part poses, mate constraints and CAD mass properties. Re-export and reinstall
-the child after a CAD change to refresh its revision metadata.
+and disabled by default. Once enabled, later exports refresh the revision.
+Set `package_revision: false` to turn it off. The child saves its revision and CAD source manifest
+beside its `graph.json`. Add `work_dir` to the parent's package mapping, relative
+to the parent's working folder:
+
+```yaml
+packages:
+  arm-1:
+    package: arm_description
+    work_dir: ../arm
+```
+
+With the child package installed in the sourced ROS workspace, the parent
+compares the child's saved revision with the parent's subassembly graph and
+can check the child's CAD sources. Older packages can supply either metadata
+file from their installed `urdf/` directory. An unavailable working folder
+with no legacy metadata skips the corresponding check. Revision diagnostics
+are warnings. The revision comparison covers part poses, mate constraints and
+CAD mass properties. Re-export the child after a CAD change to refresh its
+revision metadata.
 
 In the browser editor, open **CAD Sub-assemblies** and use **ROS 2 package
 imports** to select an occurrence and a module discovered through
@@ -1090,19 +1103,19 @@ sw2robot-check output/<robot> --json      # the build's log goes to stderr
 
 SolidWorks extraction writes `sw2robot_cad_source.json` beside `graph.json`.
 It records one SHA-256 fingerprint per source file and every referenced
-configuration. ROS description exports write a portable copy under `urdf/`.
+configuration in the working folder.
 Exporting again preserves the last extraction's fingerprints. Re-extract from
 SolidWorks to record a new CAD revision.
 
 ```bash
 sw2robot-check output/<robot> --cad-source --json
-sw2robot-check output/<robot>_description --cad-source --source-root /path/to/cad
 ```
 
 The editor checks the package and its mounted sub-packages on open and before
 rebuild and export. Working manifests also track new CAD files in directories
-that supplied files at extraction. Portable manifests need the corresponding
-CAD directory, and references outside that directory are reported as unavailable.
+that supplied files at extraction. For older packages with a portable manifest
+in `urdf/`, pass `--source-root /path/to/cad`. References outside that directory
+are reported as unavailable.
 
 `sw2robot-sim` loads an exported MJCF in MuJoCo and runs it for a moment,
 starting from the `home` keyframe. It reports parts that start overlapping,
