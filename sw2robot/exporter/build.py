@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import sys
 
 from .export import (
     _add_ros_layout_args,
@@ -15,6 +17,40 @@ from .export import (
 from .export_log import add_export_log_arg, export_transcript
 from .package_mounts import PackageJointConfigError
 from .ros_export import MeshPreflightError, RosPackageLayoutError
+
+_MODEL_DESCRIPTION_HELP = {
+    "en": (
+        "Update the model description (URDF/xacro) and configuration using existing meshes.",
+        "Continue updating the model description if meshes are missing or stale.",
+    ),
+    "ja": (
+        "既存のメッシュを再利用してモデル記述 (URDF/xacro) と設定を更新します。",
+        "メッシュが不足しているか古い場合もモデル記述の更新を続行します。",
+    ),
+    "zh-TW": (
+        "沿用現有網格來更新模型描述 (URDF/xacro) 與設定。",
+        "即使網格遺失或過時也繼續更新模型描述。",
+    ),
+    "zh-CN": (
+        "使用现有网格更新模型描述 (URDF/xacro) 和配置。",
+        "即使网格缺失或过时也继续更新模型描述。",
+    ),
+}
+
+
+def _model_description_help():
+    locale = (os.getenv("LC_ALL") or os.getenv("LC_MESSAGES") or os.getenv("LANG") or "")
+    language, _, region = locale.split(".")[0].lower().replace("-", "_").partition("_")
+    if language == "zh":
+        language = "zh-TW" if region.split("_")[0] in {"tw", "hk", "mo", "hant"} else "zh-CN"
+    english = _MODEL_DESCRIPTION_HELP["en"]
+    help_text = _MODEL_DESCRIPTION_HELP.get(language, english)
+    # A redirected stream may use a legacy code page unrelated to the locale.
+    try:
+        " ".join(help_text).encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+    except UnicodeEncodeError:
+        return english
+    return help_text
 
 
 def main():
@@ -40,10 +76,9 @@ def main():
                          "(default: 'meshes'); e.g. 'urdf/mesh'")
     _add_ros_mesh_format_args(ap)
     _add_ros_layout_args(ap)
-    ap.add_argument("--description-only", action="store_true",
-                    help="update the ROS package using meshes at the selected destination")
-    ap.add_argument("--allow-incomplete-meshes", action="store_true",
-                    help="continue a description-only export with missing or stale meshes")
+    description_help, incomplete_meshes_help = _model_description_help()
+    ap.add_argument("--description-only", action="store_true", help=description_help)
+    ap.add_argument("--allow-incomplete-meshes", action="store_true", help=incomplete_meshes_help)
     ap.add_argument("--package-revision", action="store_true", default=None,
                     help="save CAD graph revision metadata in the ROS 2 export's working folder")
     ap.add_argument("--collision",

@@ -457,6 +457,7 @@ jobs:
         run: |
           node verify_editor_font.mjs http://localhost:8090
           node verify_editor_locale.mjs http://localhost:8090
+          node verify_model_description.mjs http://localhost:8090
           node verify_frameonly.mjs http://localhost:8090
           node verify_logexport.mjs http://localhost:8090
           node verify_record.mjs    http://localhost:8090

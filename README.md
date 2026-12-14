@@ -571,7 +571,7 @@ For a ROS package with OBJ meshes and companion MTL colour files, use
 OBJ for consumers such as MuJoCo or Drake that read OBJ, DAE for the usual
 ROS visual workflow, or GLB when the consumer supports glTF PBR materials.
 
-**Updating a ROS description with existing meshes.** Run
+**Updating the model description with existing meshes.** Run
 `python -m sw2robot.exporter.build <source> --description-only` to update
 the ROS package beside the source directory. Add `--ros2` for ROS 2. Use the
 same package name, mesh directory, formats and collision settings as the full
@@ -581,9 +581,11 @@ settings, including baked frames and colors. Use `--allow-incomplete-meshes`
 to proceed after reviewing that list. CoACD reuse needs a known part count
 from an earlier full export or its cache. Run a full export if the part layout
 is unavailable. Restore missing source meshes needed to place retained meshes
-before continuing.
+before continuing. The build command selects the wording for these options
+from `LC_ALL`, `LC_MESSAGES`, or `LANG` in that order.
 
-In the editor, select **ROS description only** before exporting ROS 1 or ROS 2.
+In the editor, select **Model description only (URDF/xacro, keep meshes)**
+before exporting ROS 1 or ROS 2.
 The editor checks the sibling package and downloads a ZIP to extract over it.
 The HTTP endpoints `/api/export/zip` and `/api/export/zip/start` accept
 `description_only=1` and `allow_incomplete_meshes=1`. A blocked synchronous
