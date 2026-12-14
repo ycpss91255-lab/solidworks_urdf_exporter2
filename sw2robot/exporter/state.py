@@ -197,7 +197,7 @@ class MateGeo(BaseModel):
 class AssemblyMate(MateGeo):
     """Mate in its owning assembly's frame. The datum is entity 1."""
 
-    travel: tuple[float, float] | None = None  # signed distance from the saved pose
+    travel: tuple[float, float] | None = None  # bounds relative to the saved pose (m or rad)
 
 
 class MateEdge(BaseModel):

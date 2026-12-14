@@ -2368,7 +2368,8 @@ def build_mate_graph(doc, comps):
                     and not _DOF_ACTIVE
                     and len(geo["points"]) == 2
                     and _top_level(geo["owners"][1 - datum_indices[0][0]]) == real[0]
-                    and mname in {"COINCIDENT", "DISTANCE", "PARALLEL", "CONCENTRIC"}):
+                    and mname in {"COINCIDENT", "DISTANCE", "PARALLEL", "CONCENTRIC",
+                                  "PERPENDICULAR", "ANGLE"}):
                 datum_index, named_owner = datum_indices[0]
                 # Canonical order: moving entity first, assembly datum second.
                 # ReferenceType2 reports the selection type of explicit datums.
@@ -2382,13 +2383,17 @@ def build_mate_graph(doc, comps):
                         geo[field_name].reverse()
                 geo["owners"][1] = ""
                 identity = None
-                if named_owner or mname == "DISTANCE":
+                if named_owner or mname in {"DISTANCE", "ANGLE"}:
                     feature = as_iface(m, "IFeature", query=True)
                     identity = safe_prop(feature, "Name")
-                    if mname == "DISTANCE":
+                    if mname in {"DISTANCE", "ANGLE"}:
                         values = _limit_mate_values(feature, mtype)
                         if values is not None:
-                            geo["travel"] = _limit_distance_travel(*values)
+                            if mname == "DISTANCE":
+                                geo["travel"] = _limit_distance_travel(*values)
+                            else:
+                                lo, hi, cur = values
+                                geo["travel"] = (lo - cur, hi - cur)
                 if not named_owner or identity:
                     pending_datums.append((real[0], identity, geo))
             for i in range(len(real)):
@@ -2881,14 +2886,7 @@ def _mate_rows(m, axes_out, flags):
         return [_row_rot(u1), _row_rot(u2)]
 
     if t in ("PERPENDICULAR", "ANGLE"):
-        dirs = [dd for _, _, dd in ents if dd is not None]
-        if len(dirs) >= 2:
-            w = np.cross(dirs[0], dirs[1])
-            n = np.linalg.norm(w)
-            if n > 1e-9:
-                return [_row_rot(w / n)]
-        flags.add("partial")
-        return []
+        return _angle_mate_rows(ents, flags)
 
     if t in ("COINCIDENT", "DISTANCE", "WIDTH", "SYMMETRIC", "TANGENT"):
         etypes = [et for et, _, _ in ents]
@@ -2932,6 +2930,17 @@ def _mate_rows(m, axes_out, flags):
     return []
 
 
+def _angle_mate_rows(entities, flags):
+    directions = [direction for _, _, direction in entities if direction is not None]
+    if len(directions) >= 2:
+        axis = np.cross(directions[0], directions[1])
+        norm = np.linalg.norm(axis)
+        if norm > 1e-9:
+            return [_row_rot(axis / norm)]
+    flags.add("partial")
+    return []
+
+
 def _assembly_mate_rows(m, axes, flags):
     """Rows on the part twist relative to the owning assembly frame."""
     if m.get("travel") is not None:
@@ -2940,6 +2949,8 @@ def _assembly_mate_rows(m, axes, flags):
     if len(ents) != 2:
         return []
     t = m["type"]
+    if t in {"PERPENDICULAR", "ANGLE"}:
+        return _angle_mate_rows(ents, flags)
     moving, datum = ents
     planes = [(p, d) for et, p, d in ents if et == _ET_PLANE and d is not None]
     lines = [(p, d) for et, p, d in ents
@@ -3931,8 +3942,8 @@ def _auto_parent_map(comps, adjacency, base):
     for key, (kind, axis, _) in edge.items():
         rec = adjacency[key]
         pending = rec.get("assembly_limit")
-        if pending and not rec.get("limit_joint") and kind == "prismatic" and axis is not None:
-            _attach_assembly_distance_limit(adjacency, *pending, joint_axis=axis)
+        if pending and not rec.get("limit_joint") and kind in {"prismatic", "revolute"} and axis is not None:
+            _attach_assembly_limit(adjacency, *pending, joint_axis=axis, joint_type=kind)
     # A fixed edge the classifier is CONFIDENT about (a bolted/fastener mount, an
     # explicit weld, a fully-constrained pair) is rigid STRUCTURE even when the
     # global twist solve left it a spurious slide (an unmodelled face contact
@@ -4866,7 +4877,12 @@ def _config_parent_map(comps, adjacency, base, directed):
     # follow its rigid group when the config uses a different joint endpoint.
     for rec in adjacency.values():
         if rec.get("assembly_limit") and not rec.get("limit_joint"):
-            _attach_assembly_distance_limit(adjacency, *rec["assembly_limit"], joint_axis=None)
+            kind, axis, _ = classify_edge_auto(rec)
+            if kind == "revolute" and axis is not None:
+                _attach_assembly_limit(adjacency, *rec["assembly_limit"], joint_axis=axis,
+                                       joint_type=kind)
+            if not rec.get("limit_joint"):
+                _attach_assembly_limit(adjacency, *rec["assembly_limit"], joint_axis=None)
     parent_of = {}
     edge_info = {}
     for d in directed:
@@ -7083,7 +7099,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
 
 
 def _attach_assembly_tree_edges(comps, adjacency, use_limit_joints):
-    """Connect datum-only joints and locate assembly distance bounds."""
+    """Connect datum-only joints and locate assembly travel bounds."""
     if not adjacency.assembly_mates:
         return
     names = {c.name for c in comps}
@@ -7111,7 +7127,7 @@ def _attach_assembly_tree_edges(comps, adjacency, use_limit_joints):
                       candidates[0] if candidates and part not in incident else None)
         if anchor is None:
             if use_limit_joints and any(m.get("travel") is not None for m in mates):
-                print(f"      WARN: assembly distance limit on {part!r} has no frame-fixed joint endpoint")
+                print(f"      WARN: assembly travel limit on {part!r} has no frame-fixed joint endpoint")
             continue
         pair = frozenset((part, anchor))
         if pair not in adjacency:
@@ -7123,13 +7139,14 @@ def _attach_assembly_tree_edges(comps, adjacency, use_limit_joints):
             continue
         rec = adjacency.get(pair)
         if rec is None:
-            _attach_assembly_distance_limit(adjacency, part, anchor, mates, joint_axis=None)
+            _attach_assembly_limit(adjacency, part, anchor, mates, joint_axis=None)
         elif not rec.get("limit_joint"):
             rec["assembly_limit"] = (part, anchor, mates)
 
 
-def _attach_assembly_distance_limit(adjacency, part, anchor, mates, *, joint_axis):
-    """Apply authored plane travel using the datum normal in the posed frame."""
+def _attach_assembly_limit(adjacency, part, anchor, mates, *, joint_axis,
+                           joint_type="prismatic"):
+    """Apply authored travel along an assembly slider or hinge."""
     pair = frozenset((part, anchor))
     rec = adjacency.get(pair)
     bounds = []
@@ -7139,16 +7156,26 @@ def _attach_assembly_distance_limit(adjacency, part, anchor, mates, *, joint_axi
         if norm < 1e-9:
             return
         axis = axis / norm
+    mate_type = "ANGLE" if joint_type == "revolute" else "DISTANCE"
     for m in mates:
-        if m.get("travel") is None:
+        if m["type"] != mate_type or m.get("travel") is None:
             continue
         entities = _mate_entities(m)
         if len(entities) != 2:
             continue
-        (_, point, _), (kind, datum, normal) = entities
-        if kind != _ET_PLANE or normal is None:
-            continue
-        direction = -normal if float((point - datum) @ normal) < 0 else normal
+        (_, point, moving), (kind, datum, normal) = entities
+        if joint_type == "revolute":
+            if moving is None or normal is None:
+                continue
+            direction = np.cross(normal, moving)  # positive rotation increases the angle
+            norm = np.linalg.norm(direction)
+            if norm < 1e-9:
+                continue
+            direction /= norm
+        else:
+            if kind != _ET_PLANE or normal is None:
+                continue
+            direction = -normal if float((point - datum) @ normal) < 0 else normal
         if axis is None:
             axis = direction
             origin = point
@@ -7159,19 +7186,29 @@ def _attach_assembly_distance_limit(adjacency, part, anchor, mates, *, joint_axi
         bounds.append((lo, hi) if alignment > 0 else (-hi, -lo))
     if not bounds:
         return
-    if any(abs(float(row @ np.r_[np.zeros(3), axis])) > 1e-6
+    twist = (np.r_[axis, np.cross(origin, axis)] if joint_type == "revolute"
+             else np.r_[np.zeros(3), axis])
+    if any(abs(float(row @ twist)) > 1e-6
            for m in mates for row in _assembly_mate_rows(m, [], set())):
         return
     lo, hi = max(lo for lo, _ in bounds), min(hi for _, hi in bounds)
     if lo <= hi:
-        result = _attach_limit_joint(adjacency, part, anchor, "prismatic", origin, axis, lo, hi)
+        result = _attach_limit_joint(adjacency, part, anchor, joint_type, origin, axis, lo, hi)
         result["limit_joint"]["assembly_datum"] = True
         if rec is None:
             result["assembly_datum"] = True
 
 
 def _rebase_assembly_travel(mate, posed):
-    """Shift a distance bound from its saved pose to the placed occurrence."""
+    """Shift a travel bound from its saved pose to the placed occurrence."""
+    if mate.type == "ANGLE":
+        def angle(dirs):
+            a, b = np.asarray(dirs, float)
+            return np.arctan2(np.linalg.norm(np.cross(a, b)), float(a @ b))
+
+        shift = angle(posed["dirs"]) - angle(mate.dirs)
+        posed["travel"] = tuple(bound - shift for bound in mate.travel)
+        return
     p, q = np.asarray(mate.points, float)
     before = float((p - q) @ mate.dirs[1])
     p, q = np.asarray(posed["points"], float)
