@@ -4744,7 +4744,7 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
     JointsYamlRefused
         As :func:`_commit_yaml`; nothing is written.
     """
-    with open(yml, encoding="utf-8") as f:
+    with open(yml, encoding="utf-8", newline="") as f:
         old_text = f.read()
     h = _hist(pkg_dir)
     history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
@@ -8150,8 +8150,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                       f"eaters={body.get('eventEaters')}")
                 return self._send_json({"saved": out})
             if parsed.path == "/api/set_exclude":
-                from sw2robot.exporter.model import AllLinksExcludedError, build_model
-                from sw2robot.exporter.state import GraphState
+                from sw2robot.exporter.model import AllLinksExcludedError
 
                 # exclude COMPONENT(s) from the built URDF entirely (yaml
                 # `exclude:` list), or restore.  {name} or {names: [...]} (a
@@ -8186,19 +8185,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     add=names if body.get("on", True) else (),
                     remove=names, at="start")
                 txt = doc.text
-                if names and body.get("on", True):
-                    # Check with the exporter's filtering and expansion rules
-                    # before changing the file or its undo history.
-                    graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
-                    try:
-                        build_model(
-                            graph, config=_effective_joint_config(txt, cls.pkg_dir),
-                            meshes_dir=os.path.join(cls.pkg_dir, "meshes"))
-                    except AllLinksExcludedError as exc:
-                        return self._send_json({"error": str(exc)}, 400)
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, commit_label,
                     cls.urdf_rel)
+                if isinstance(err, AllLinksExcludedError):
+                    return self._send_json({"error": str(err)}, 400)
                 if err is not None:
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
