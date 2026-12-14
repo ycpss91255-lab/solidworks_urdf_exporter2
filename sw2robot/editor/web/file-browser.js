@@ -87,11 +87,12 @@ async function fsShow(path) {
                  t('fs.recentHint')), nm);
     }
     for (const pk of pkgs || []) {
+      const label = pk.relative_path ?? pk.name;
       if (pk.reason === 'xacro_only') {
-        row('📁', pk.name, () => fsShow(pk.path), t('fs.xacroOnlyHint'));
+        row('📁', label, () => fsShow(pk.path), t('fs.xacroOnlyHint'));
         continue;
       }
-      row('⭐📦', pk.name, () => { fsmodal.style.display = 'none';
+      row('⭐📦', label, () => { fsmodal.style.display = 'none';
                                   openServerPath(pk.path); },
           t('fs.pkgRecentHint'));
     }
