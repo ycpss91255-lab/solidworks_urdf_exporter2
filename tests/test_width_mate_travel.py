@@ -12,6 +12,9 @@ like the SolidWorks API objects (``IFeature`` / ``IMate2`` / ``IMateEntity2``
 / feature data).  ``as_iface`` is patched to identity.  Lengths in metres,
 as the API returns them.
 """
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -113,13 +116,15 @@ A0, A1 = -0.550, 1.705008      # slot faces on the rail
 B0, B1 = -0.550, -0.512        # tab faces on the cart
 
 
-def _width_feature(constraint=SW_MATE_WIDTH_FREE, normal=(1.0, 0.0, 0.0)):
+def _width_feature(constraint=SW_MATE_WIDTH_FREE, normal=(1.0, 0.0, 0.0),
+                   names=None):
     """Width selections (rail slot faces) first, then tab selections (cart)."""
     n = np.asarray(normal, float)
-    ents = [_Entity("rail-1", (A0, 0.2, 0.1), -n),
-            _Entity("rail-1", (A1, 0.2, 0.1), n),
-            _Entity("cart-1", (B0, 0.3, 0.1), -n),
-            _Entity("cart-1", (B1, 0.3, 0.1), n)]
+    outer, inner = names if names is not None else [c.name for c in COMPS]
+    ents = [_Entity(outer, (A0, 0.2, 0.1), -n),
+            _Entity(outer, (A1, 0.2, 0.1), n),
+            _Entity(inner, (B0, 0.3, 0.1), -n),
+            _Entity(inner, (B1, 0.3, 0.1), n)]
     return _Feature("MateWidth", _Mate(SW_MATE_WIDTH, ents),
                     _WidthData(constraint))
 
@@ -147,6 +152,20 @@ def _travel_of(spec, moving, direction):
 
 def _pair_specs(specs):
     return [s for s in specs if {s["a"], s["b"]} == {"rail-1", "cart-1"}]
+
+
+def test_round_width_travel_with_example_components():
+    """Inject synthetic mate selections into the official fingertip graph."""
+    path = Path(__file__).resolve().parents[1] / "examples/fingertip/graph.json"
+    graph = json.loads(path.read_text(encoding="utf-8"))
+    components = [ComponentState.model_validate(c) for c in graph["components"]]
+    outer, inner = [c.name for c in components[:2]]
+    specs = model.extract_limit_joints(
+        _Doc([_width_feature(names=(outer, inner))]), components)
+    assert len(specs) == 1
+    assert specs[0]["type"] == "prismatic"
+    assert _travel_of(specs[0], inner, X) == pytest.approx(
+        (0.0, 2.0), rel=0, abs=1e-9)
 
 
 def test_free_width_mate_gives_prismatic_travel():
