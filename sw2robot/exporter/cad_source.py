@@ -146,10 +146,17 @@ def _inside(root, relative):
     return path
 
 
-def check_manifest(manifest, work_dir, *, source_root=None):
+def check_manifest(manifest, work_dir, *, source_root=None, _changed_paths=None):
     work_dir = Path(work_dir).resolve()
     changes = []
     fingerprints = {}
+
+    def record(path, change):
+        if change not in changes:
+            changes.append(change)
+        if _changed_paths is not None and path is not None:
+            _changed_paths.setdefault(path.resolve(), []).append(change)
+
     if source_root is None and "source_root" not in manifest:
         return {"status": "source_unavailable", "changes": []}
     root = (Path(source_root) if source_root is not None
@@ -171,8 +178,7 @@ def check_manifest(manifest, work_dir, *, source_root=None):
         if status:
             change = {"path": relative, "status": status,
                       "configurations": entry["configurations"]}
-            if change not in changes:
-                changes.append(change)
+            record(path, change)
     for relative, baseline in manifest.get("directories", {}).items():
         try:
             directory = _inside(root, relative)
@@ -180,17 +186,22 @@ def check_manifest(manifest, work_dir, *, source_root=None):
         except OSError:
             continue
         for name in sorted(set(names) - set(baseline)):
-            changes.append({"path": (Path(relative) / name).as_posix(),
-                            "status": "new", "configurations": []})
+            record(directory / name, {"path": (Path(relative) / name).as_posix(),
+                                      "status": "new", "configurations": []})
     statuses = {item["status"] for item in changes}
     status = ("changed" if statuses & {"changed", "missing", "new"} else
               "source_unavailable" if statuses else "unchanged")
     return {"status": status, "changes": changes}
 
 
-def _check_file(path, work_dir, source_root=None):
+def _check_file(path, work_dir, source_root=None, changed_paths=None):
     try:
-        return check_manifest(load_manifest(path), work_dir, source_root=source_root)
+        paths = {} if changed_paths is not None else None
+        report = check_manifest(load_manifest(path), work_dir, source_root=source_root,
+                                _changed_paths=paths)
+        if changed_paths is not None:
+            changed_paths.update(paths)
+        return report
     except FileNotFoundError:
         return {"status": "no_manifest", "changes": []}
     except (OSError, TypeError, KeyError, ValueError, RuntimeError):
@@ -223,7 +234,8 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                 source_root = pkg_dir
         except (OSError, ValueError, KeyError, TypeError, StopIteration):
             pass
-    report = _check_file(path, pkg_dir, source_root)
+    parent_changes = {}
+    report = _check_file(path, pkg_dir, source_root, parent_changes)
     graph_path = pkg_dir / "graph.json"
     if config is None:
         try:
@@ -278,6 +290,7 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                             for share in _ament_shares())
             result = {"status": "package_unavailable", "changes": [], "searched": searched}
         else:
+            child_changes = {}
             source = instances.get(instance)
             child_root = parent_root
             if source:
@@ -292,12 +305,18 @@ def check_package(pkg_dir, robot_name=None, *, source_root=None, config=None):
                 else:
                     child_root = None
             if manifest_path.parent == urdf_dir:
-                result = _check_file(manifest_path, urdf_dir, child_root)
+                result = _check_file(manifest_path, urdf_dir, child_root, child_changes)
             elif source_root is not None and child_root is None:
                 result = {"status": "source_unavailable", "changes": []}
             else:
                 result = _check_file(manifest_path, work_dir,
-                                     child_root if source_root is not None else None)
+                                     child_root if source_root is not None else None, child_changes)
+            # Parent and child reports express paths relative to different CAD roots.
+            for path, changes in child_changes.items():
+                parent_paths = sorted({change["path"] for change in parent_changes.get(path, [])})
+                if parent_paths:
+                    for change in changes:
+                        change["parent_paths"] = parent_paths
         report["mounts"][instance] = {"package": package, **result}
     return report
 

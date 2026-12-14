@@ -108,6 +108,8 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch, lega
     child.write_bytes(b"child")
     part = child_cad / "horn.SLDPRT"
     part.write_bytes(b"horn")
+    other_part = parent_cad / "horn.SLDPRT"
+    other_part.write_bytes(b"other horn")
 
     official = Path(__file__).parents[1] / "examples" / "fingertip"
     child_graph = GraphState.load(official / "graph.json")
@@ -147,6 +149,24 @@ def test_installed_mount_reports_its_own_changed_cad(tmp_path, monkeypatch, lega
         "status": "changed",
         "changes": [{"path": "horn.SLDPRT", "status": "changed", "configurations": ["Short"]}],
     }}
+    save_manifest(server.pkg, make_manifest(
+        server.pkg, assembly, "Default", [(part, "Short"), (other_part, "Default")],
+        "34.0", "0.1"
+    ))
+    part.write_bytes(b"changed child horn")
+    other_part.write_bytes(b"changed parent horn")
+    overlapping = check_package(server.pkg, "t")
+    assert [change["path"] for change in overlapping["changes"]] == [
+        "child/horn.SLDPRT", "horn.SLDPRT",
+    ]
+    assert overlapping["mounts"]["servo-1"]["changes"] == [{
+        "path": "horn.SLDPRT", "status": "changed", "configurations": ["Short"],
+        "parent_paths": ["child/horn.SLDPRT"],
+    }]
+    save_manifest(server.pkg, make_manifest(
+        server.pkg, assembly, "Default", [(child, "Closed")], "34.0", "0.1"
+    ))
+    part.write_bytes(b"Horn")
     if not legacy:
         relocated = tmp_path / "relocated"
         shutil.copytree(parent_cad, relocated)

@@ -21,10 +21,20 @@ function statusText(status) {
 }
 
 function showFiles(list, changes) {
+  const files = new Map();
   for (const file of changes) {
-    const configurations = file.configurations?.filter(Boolean).join(', ');
-    const name = configurations ? `${file.path} (${configurations})` : file.path;
-    addRow(list, `${name} — ${statusText(file.status)}`);
+    if (!files.has(file.path)) {
+      files.set(file.path, { configurations: new Set(), statuses: new Set() });
+    }
+    const { configurations, statuses } = files.get(file.path);
+    for (const config of file.configurations ?? []) {
+      if (config) configurations.add(config);
+    }
+    statuses.add(file.status);
+  }
+  for (const [path, { configurations, statuses }] of files) {
+    const name = configurations.size ? `${path} (${[...configurations].join(', ')})` : path;
+    addRow(list, `${name} — ${[...statuses].map(statusText).join(' / ')}`);
   }
 }
 
@@ -44,7 +54,10 @@ export function translateCadSource(preserveDisclosure = true) {
     }
   }
   list.replaceChildren();
-  if (report) showFiles(list, report.changes);
+  const parentChanges = report?.changes ?? [];
+  const mountedPaths = new Set(mounts.flatMap(([, result]) =>
+    result.changes.flatMap(file => file.parent_paths ?? [])));
+  showFiles(list, parentChanges.filter(file => !mountedPaths.has(file.path)));
 
   const packages = new Map();
   for (const [instance, result] of mounts) {
@@ -66,14 +79,17 @@ export function translateCadSource(preserveDisclosure = true) {
       const searched = result.searched?.length
         ? ' ' + t('cadSource.searched', { paths: result.searched.join(', ') })
         : '';
-      const row = addRow(children, `${instance} — ${statusText(result.status)}${searched}`);
-      if (result.changes.length) {
-        const files = document.createElement('ul');
-        showFiles(files, result.changes);
-        row.append(files);
-      }
+      addRow(children, `${instance} — ${statusText(result.status)}${searched}`);
     }
+    const changes = instances.flatMap(([, result]) => result.changes.flatMap(file => [
+      file,
+      ...parentChanges.filter(parent => file.parent_paths?.includes(parent.path))
+        .map(parent => ({ ...parent, path: file.path })),
+    ]));
+    const files = document.createElement('ul');
+    showFiles(files, changes);
     details.append(summary, children);
+    if (files.childElementCount) details.append(files);
     const row = addRow(list, '');
     row.className = 'cad-source-package';
     row.append(details);
@@ -89,7 +105,8 @@ export async function refreshCadSource() {
     const report = await response.json();
     if (id === request && packageState.currentInfo) {
       packageState.currentInfo.cad_source = report;
-      showCadSource(report);
+      currentReport = report;
+      translateCadSource();
     }
   } catch {
     // A status refresh should leave the current display usable.

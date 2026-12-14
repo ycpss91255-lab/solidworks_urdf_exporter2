@@ -89,8 +89,12 @@ try {
     changes: [{ ...changedFile, path: 'child/shin.SLDPRT' }],
     mounts: {
       ...mounts,
-      front_left: { ...mounts.front_left, status: 'changed', changes: [changedFile] },
-      rear_left: { ...mounts.rear_left, status: 'changed', changes: [changedFile] },
+      front_left: { ...mounts.front_left, status: 'changed', changes: [
+        { ...changedFile, parent_paths: ['child/shin.SLDPRT'] },
+      ] },
+      rear_left: { ...mounts.rear_left, status: 'changed', changes: [
+        { ...changedFile, parent_paths: ['child/shin.SLDPRT'] },
+      ] },
     },
   };
   await render(sharedChange);
@@ -107,13 +111,30 @@ try {
   assert.match(visible, /front_left[^\n]*changed/);
   assert.match(visible, /rear_left[^\n]*changed/);
 
+  await render({
+    ...sharedChange,
+    changes: [...sharedChange.changes, { ...changedFile, path: 'other/shin.SLDPRT' }],
+  });
+  const distinctFiles = await panel.evaluate(node => node.innerText);
+  assert.equal(distinctFiles.match(/shin\.SLDPRT/g)?.length, 2);
+  assert.match(distinctFiles, /other\/shin\.SLDPRT/);
+
   await page.click('#cad-source-status details[data-package="leg_left_krs"] summary');
   await page.click('#cad-source-status details[data-package="leg_right_krs"] summary');
   assert.deepEqual((await state()).map(group => group.open), [false, true]);
   await page.setRequestInterception(true);
+  const refreshedReport = {
+    ...sharedChange,
+    mounts: {
+      ...sharedChange.mounts,
+      rear_right: { ...mounts.rear_right, status: 'no_manifest' },
+    },
+  };
   page.on('request', request => {
     if (new URL(request.url()).pathname === '/api/cad_source') {
-      return request.respond({ json: sharedChange });
+      return request.respond({
+        contentType: 'application/json', body: JSON.stringify(refreshedReport),
+      });
     }
     return request.continue();
   });
@@ -122,6 +143,7 @@ try {
     await refreshCadSource();
   });
   assert.deepEqual((await state()).map(group => group.open), [false, true]);
+  assert.match(await panel.evaluate(node => node.innerText), /rear_right[^\n]*no source manifest/);
 
   await render({
     ...report,
