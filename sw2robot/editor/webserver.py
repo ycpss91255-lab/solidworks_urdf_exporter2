@@ -4534,7 +4534,7 @@ def _list_packages(root, *, include_unavailable=False):
     if not root:
         return out
 
-    def scan(directory, depth):
+    def scan(directory, depth, *, parent_has_xacro=False):
         try:
             names = sorted(os.listdir(directory), key=lambda name: (name.lower(), name))
         except OSError:
@@ -4546,10 +4546,14 @@ def _list_packages(root, *, include_unavailable=False):
             except (ValueError, OSError):
                 if not os.path.isdir(path):
                     continue
-                if include_unavailable and _xacro_only(path):
+                # A package's own urdf/ directory adds no second Xacro hint.
+                has_xacro = (include_unavailable
+                             and not (parent_has_xacro and name == "urdf")
+                             and _xacro_only(path))
+                if has_xacro:
                     out.append({"name": name, "path": path, "reason": "xacro_only"})
                 if depth == 1 and not os.path.islink(path) and not name.startswith("."):
-                    scan(path, depth + 1)
+                    scan(path, depth + 1, parent_has_xacro=has_xacro)
             else:
                 out.append({"name": name, "path": pkg})
 
