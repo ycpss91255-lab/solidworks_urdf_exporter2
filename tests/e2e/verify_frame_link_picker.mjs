@@ -44,7 +44,8 @@ try {
 
   async function apply(expected) {
     const response = page.waitForResponse(res =>
-      new URL(res.url()).pathname === '/api/frame_links' && res.request().method() === 'POST');
+      ['/api/frame_links', '/api/reset_overrides'].includes(new URL(res.url()).pathname)
+      && res.request().method() === 'POST');
     await page.click('#frame-link-apply');
     const result = await response;
     assert.ok(result.ok(), await result.text());
