@@ -2394,7 +2394,7 @@ def build_mate_graph(doc, comps):
                             else:
                                 lo, hi, cur = values
                                 measured = _angle_between_directions(geo["dirs"])
-                                if abs(measured - (np.pi - cur)) < abs(measured - cur):
+                                if abs(measured - (np.pi - cur)) + 1e-9 < abs(measured - cur):
                                     lo, hi, cur = np.pi - hi, np.pi - lo, np.pi - cur
                                 geo["travel"] = (lo - cur, hi - cur)
                 if not named_owner or identity:
@@ -2933,13 +2933,16 @@ def _mate_rows(m, axes_out, flags):
     return []
 
 
-def _angle_mate_rows(entities, flags):
+def _angle_mate_rows(entities, flags, *, constrain_aligned=False):
     directions = [direction for _, _, direction in entities if direction is not None]
     if len(directions) >= 2:
         axis = np.cross(directions[0], directions[1])
         norm = np.linalg.norm(axis)
         if norm > 1e-9:
             return [_row_rot(axis / norm)]
+        if constrain_aligned:
+            # At 0 or pi, preserving alignment constrains both tilts.
+            return [_row_rot(direction) for direction in _perp_basis(directions[0])]
     flags.add("partial")
     return []
 
@@ -2958,7 +2961,9 @@ def _assembly_mate_rows(m, axes, flags):
         return []
     t = m["type"]
     if t in {"PERPENDICULAR", "ANGLE"}:
-        return _angle_mate_rows(ents, flags)
+        types = {entity_type for entity_type, _, _ in ents}
+        line_to_plane = _ET_PLANE in types and bool(types & {_ET_LINE, _ET_CYL, _ET_CIRCLE})
+        return _angle_mate_rows(ents, flags, constrain_aligned=t == "ANGLE" or line_to_plane)
     moving, datum = ents
     planes = [(p, d) for et, p, d in ents if et == _ET_PLANE and d is not None]
     lines = [(p, d) for et, p, d in ents
