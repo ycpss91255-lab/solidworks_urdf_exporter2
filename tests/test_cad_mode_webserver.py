@@ -998,6 +998,26 @@ def test_cad_motion_bulk_lock_rebuilds_once(server, monkeypatch):
     assert len(rebuilt) == 1
 
 
+@pytest.mark.parametrize("kind", ["solving", "lock_rotation"])
+def test_cad_motion_section_reset_removes_yaml_key(server, kind):
+    import yaml
+
+    base, pkg = server
+    path = "/api/cad_motion"
+    _add_free_concentric_hinge(pkg)
+    assert _post(base, path, {"kind": "solving", "key": "", "value": "rigid"})[0] == 200
+    assert _post(base, path, {"action": "lock_all_concentric"})[0] == 200
+    before = yaml.safe_load(_joints_yaml(pkg))
+    status, result = _post(base, path, {"action": f"reset_{kind}"})
+    assert status == 200, result
+    assert yaml.safe_load(_joints_yaml(pkg)) == {
+        key: value for key, value in before.items() if key != kind
+    }
+    assert all(row["source"] == "cad" for row in result[kind])
+    if kind == "solving":
+        assert result["top_level"]["source"] == "cad"
+
+
 @pytest.mark.parametrize("kind", ["planar", "floating"])
 def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
     import time
