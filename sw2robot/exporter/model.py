@@ -7181,7 +7181,8 @@ def _attach_assembly_limit(adjacency, part, anchor, mates, *, joint_axis,
         if joint_type == "revolute":
             # Keep the mate classified as a limit, but leave the hinge's range
             # alone until SolidWorks' line-to-plane Angle semantics are verified.
-            if kind == _ET_PLANE and moving_kind in {_ET_LINE, _ET_CYL, _ET_CIRCLE}:
+            if (_ET_PLANE in (kind, moving_kind)
+                    and {kind, moving_kind} & {_ET_LINE, _ET_CYL, _ET_CIRCLE}):
                 continue
             if moving is None or normal is None:
                 continue
