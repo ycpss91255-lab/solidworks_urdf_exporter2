@@ -957,4 +957,5 @@ ${a.n} 個連桿：按名稱可全選，按箭頭可收合`,
   'cadSource.invalid_manifest': '來源清單無效',
   'cadSource.source_unavailable': '無法存取來源',
   'cadSource.package_unavailable': '無法存取套件',
+  'cadSource.searched': a => `已搜尋 ${a.paths}。請將子套件匯出至父套件旁、將 work_dir 設為子套件的 CAD 工作資料夾，或載入其 ROS 工作區環境。`,
 };

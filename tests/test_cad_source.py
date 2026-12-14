@@ -23,7 +23,10 @@ from sw2robot.exporter.package_revision import (
     package_revision_diagnostic,
     revision_metadata,
 )
-from sw2robot.exporter.ros_export import write_ros_description_package
+from sw2robot.exporter.ros_export import (
+    save_ros_package_destination,
+    write_ros_description_package,
+)
 from sw2robot.exporter.state import GraphState, SubGraph
 
 
@@ -188,6 +191,63 @@ def test_revision_follows_official_child_working_graph(tmp_path, monkeypatch, le
     revision.write_bytes(revision_metadata(work))
     assert "does not match" in package_revision_diagnostic(
         parent, path, "servo-1", "fingertip", **kwargs)
+
+@pytest.mark.parametrize("location", ["sibling", "destination", "work-dir"])
+def test_unsourced_jefy_child_cad_check(tmp_path, monkeypatch, location):
+    monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
+    example = Path(__file__).parents[1] / "examples" / "jefy"
+    graph = GraphState.load(example / "graph.json")
+    instance = next(c for c in graph.components if c.name == "leg_right_krs-1")
+    workspace = tmp_path / "workspace" / "src"
+    child_work = tmp_path / "leg-working"
+    parent_work = tmp_path / "parent-working"
+    child_work.mkdir()
+    parent_work.mkdir()
+    graph.save(parent_work / "graph.json")
+    urdf = '<robot name="example"><link name="base_link"/></robot>'
+    child = Path(write_ros_description_package(
+        child_work, "leg_right_krs", workspace, ros_version=2, urdf_text=urdf))
+    parent = Path(write_ros_description_package(
+        parent_work, "jefy", workspace, ros_version=2, urdf_text=urdf))
+    if location == "destination":
+        save_ros_package_destination(parent_work, workspace)
+        parent = parent_work
+    mapped = location == "work-dir"
+    source = tmp_path / "cad"
+    source.mkdir()
+    assembly = source / "leg_right_krs.SLDASM"
+    shutil.copyfile(example / "cad" / assembly.name, assembly)
+    metadata_dir = child_work if mapped else child / "urdf"
+    manifest = make_manifest(metadata_dir, assembly, "Default", [], "34.0", "0.1")
+    save_manifest(metadata_dir, manifest if mapped else public_manifest(manifest))
+    parent_leg = parent / assembly.name
+    shutil.copyfile(assembly, parent_leg)
+    if location == "destination":
+        parent_assembly = parent / "jefy.SLDASM"
+        shutil.copyfile(example / "cad" / parent_assembly.name, parent_assembly)
+        save_manifest(parent, make_manifest(
+            parent, parent_assembly, "Default", [(parent_leg, "Default")], "34.0", "0.1"))
+    spec = {"package": child.name, "work_dir": "../../../leg-working"} if mapped else child.name
+    if mapped:
+        shutil.rmtree(child)
+    report = check_package(parent, source_root=parent, config={"packages": {instance.name: spec}})
+    assert report["mounts"][instance.name] == {
+        "package": child.name, "status": "unchanged", "changes": [],
+    }
+    if mapped:
+        (metadata_dir / MANIFEST_FILE).unlink()
+    else:
+        shutil.rmtree(child)
+    overlay = tmp_path / "overlay"
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(overlay))
+    report = check_package(parent, config={"packages": {instance.name: spec}})
+    row = report["mounts"][instance.name]
+    assert row["status"] == "package_unavailable"
+    assert str(child / "package.xml") in row["searched"]
+    assert str(overlay / "share/ament_index/resource_index/packages" / child.name) in row["searched"]
+    if mapped:
+        assert str(metadata_dir / MANIFEST_FILE) in row["searched"]
+
 
 def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
     from contextlib import nullcontext

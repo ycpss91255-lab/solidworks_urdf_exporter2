@@ -14,6 +14,10 @@
     'cadSource.invalid_manifest': { en: 'invalid source manifest', ja: '無効なソースマニフェスト' },
     'cadSource.source_unavailable': { en: 'source unavailable', ja: 'ソースを参照できません' },
     'cadSource.package_unavailable': { en: 'package unavailable', ja: 'パッケージを参照できません' },
+    'cadSource.searched': {
+      en: a => `Searched ${a.paths}. Export the child beside the parent, set work_dir to its CAD working folder, or source its ROS workspace.`,
+      ja: a => `検索先: ${a.paths}。子を親と同じ場所にエクスポートするか、work_dir に CAD 作業フォルダーを設定するか、ROS ワークスペースを source してください。`,
+    },
     'jointConfig.title': { en: 'Joint configuration', ja: '関節コンフィギュレーション' },
     'jointConfig.inheritance': { en: 'Mapping keys inherit shared values. Lists and scalar values replace shared settings.',
       ja: 'マッピングはキーごとに共有設定を継承します。リストとスカラー値は共有設定を置き換えます。' },

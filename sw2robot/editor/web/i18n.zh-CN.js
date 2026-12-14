@@ -957,4 +957,5 @@ ${a.n} 个连杆：点击名称全选，点击箭头折叠`,
   'cadSource.invalid_manifest': '来源清单无效',
   'cadSource.source_unavailable': '无法访问来源',
   'cadSource.package_unavailable': '无法访问软件包',
+  'cadSource.searched': a => `已搜索 ${a.paths}。请将子软件包导出至父软件包旁、将 work_dir 设为子软件包的 CAD 工作目录，或加载其 ROS 工作区环境。`,
 };
