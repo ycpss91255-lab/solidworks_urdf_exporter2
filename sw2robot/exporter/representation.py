@@ -154,6 +154,14 @@ class RepresentationPolicy:
     solving: dict = field(default_factory=dict)
     locked_graphs: dict = field(default_factory=dict)
 
+    def require_payload_parents(self, members, *, auto_only=False):
+        """Expand ancestors needed to expose embedded links, by occurrence."""
+        for member in members or ():
+            while "/" in member:
+                member = member.rsplit("/", 1)[0]
+                if not auto_only or self.mode(member) == MODE_AUTO:
+                    self.required.add(member)
+
     def configure_motion(self, config):
         from .cad_motion import apply_locks, locks_by_instance, read_overrides
 

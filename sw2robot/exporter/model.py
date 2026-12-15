@@ -9579,8 +9579,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     else:
         policy = RepresentationPolicy.for_variant_source(
             graph, config, *variant_modes, hold=sw2_force_no_expand)
-    policy.required = set(force_expand) | {name.rsplit("/", i)[0] for name in sw2_force_no_expand or ()
-                       for i in range(1, name.count("/") + 1)}
+    policy.required.update(force_expand)
+    policy.require_payload_parents(sw2_force_no_expand)
     overridden = sorted(name for name in sw2_force_no_expand or ()
                         if policy.names_expand(name))
     if overridden:

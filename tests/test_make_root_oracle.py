@@ -165,7 +165,10 @@ def _collisions(urdf):
     from sw2robot.exporter.linkref import link_key
 
     out = {}
+    from configgen import resolve_mesh_copies
+
     for link in _parse(urdf).findall("link"):
+        resolve_mesh_copies(link, urdf)
         shapes = []
         for col in link.findall("collision"):
             geom = col.find("geometry")[0]

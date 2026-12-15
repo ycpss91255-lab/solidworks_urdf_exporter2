@@ -207,6 +207,25 @@ class Urdf:
         return next(j for j in self.joints.values() if j.name == name)
 
 
+def resolve_mesh_copies(link, urdf):
+    """A fork link rename copies the mesh. Check its bytes before comparing
+    visual and collision geometry by the original extracted filename."""
+    from pathlib import Path
+
+    for visual in link.findall("visual"):
+        prefix = "source_mesh:"
+        name = visual.get("name", "")
+        if not name.startswith(prefix):
+            continue
+        filename = visual.find("geometry/mesh").get("filename")
+        original = Path(filename).with_name(name[len(prefix):])
+        folder = Path(urdf).parent
+        assert (folder / filename).read_bytes() == (folder / original).read_bytes()
+        for mesh in link.findall("./*/geometry/mesh"):
+            if mesh.get("filename") == filename:
+                mesh.set("filename", original.as_posix())
+
+
 def canonical(urdf):
     """Read the URDF at ``urdf`` into :class:`Urdf`.
 
@@ -238,6 +257,7 @@ def canonical(urdf):
     out = Urdf()
     key_of = {}
     for link in robot.findall("link"):
+        resolve_mesh_copies(link, urdf)
         key = None
         for node in link:
             if node.tag is ET.Comment:

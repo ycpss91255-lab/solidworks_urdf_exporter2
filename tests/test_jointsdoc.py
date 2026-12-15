@@ -319,7 +319,7 @@ def test_set_mimic_updates_flow_mimic_in_place():
     assert doc.text == COL0.replace("multiplier: 1,", "multiplier: 2,")
     doc.set_mimic(0, "x__y", 2, 0, poly=[1, 0])
     assert "  mimic: {joint: x__y, multiplier: 2, offset: 0, " \
-        "poly: [1.0, 0.0]}\n" in doc.text
+        "poly: [1, 0]}\n" in doc.text
     doc.set_mimic(0, "x__y", 2, 0)
     assert doc.text == COL0.replace("multiplier: 1,", "multiplier: 2,")
 

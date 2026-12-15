@@ -866,7 +866,7 @@ variants:
     default: no_expand            # mode of sub-assemblies not listed below
     subassemblies:                # CAD instance -> auto | expand | no_expand
       arm-1: expand               #   expand keeps its parts as links;
-      gripper-1: auto             #   auto: one link unless the export tree has an internal movable joint
+      gripper-1: auto             #   auto: follow internal motion and embedded SW2URDF links
     links:                        # per variant link (a collapsed
       leg_left_1:                 #   sub-assembly's link name)
         parent: body_1            # pick the parent when several fit

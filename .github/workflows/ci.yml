@@ -104,6 +104,34 @@ jobs:
           --ignore=tests/test_export_consumers.py
           --ignore=tests/test_export_consistency.py
 
+  test-skrobot-minimum:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: pytest (scikit-robot minimum)
+    runs-on: ubuntu-latest
+    env:
+      SCIKIT_ROBOT_MINIMUM: '0.5.2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+      - name: Install at the compatibility floor
+        run: uv pip install --system ".[ui,test,coacd,sim]" "scikit-robot==$SCIKIT_ROBOT_MINIMUM"
+      - name: Test scikit-robot-dependent paths
+        env:
+          SW2ROBOT_REQUIRE_EXTRAS: mujoco,fcl
+        run: |
+          # The collision fitting tests also run in environments where this API is optional.
+          python -c 'from skrobot.utils import fit_primitive_to_mesh, primitive_params_to_origin'
+          pytest -q tests/test_urdf_parser_contract.py tests/test_golden_cad_pipeline.py \
+            tests/test_inertia_mesh_units.py \
+            tests/test_collision_fit_batch.py tests/test_primitive_collision.py tests/test_autoinit.py \
+            tests/test_merge_fixed.py tests/test_mjcf_export.py tests/test_sim_check.py \
+            tests/test_ros_export.py tests/test_variant_build.py
+
   # The export x consumer checks with the ROS 2 consumers too (xacro, the
   # launch loader), which the Ubuntu 24.04 runner above cannot install: the
   # fast cases, then the `slow` matrix (every example x variant x option row).

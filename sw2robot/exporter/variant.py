@@ -24,7 +24,7 @@ Variants are configured in joints.yaml and never change the normal build::
         subassemblies:                  # CAD instance name -> mode
           body_servo-1: no_expand       #   no_expand: one link
           arm-1: expand                 #   expand: keep its parts as links
-          gripper-1: auto               #   auto: one link unless the export tree has an internal movable joint
+          gripper-1: auto               #   auto: follow internal motion and embedded SW2URDF links
         links:                          # variant link name -> settings
           leg_left_1:
             parent: base_link_group     # pick the parent among several
@@ -664,6 +664,7 @@ def subassembly_rows(graph, spec, config=None, hold=None):
                                               spec.subassemblies, spec.default,
                                               hold=hold)
     policy.configure_motion(config)
+    policy.require_payload_parents(hold, auto_only=True)
     names = {node.name for node in policy.tree.roots if node.instanced_file}
     out = []
     for c in getattr(graph, "components", None) or []:
@@ -681,7 +682,9 @@ def subassembly_rows(graph, spec, config=None, hold=None):
             "internal_edges": len(sub.edges) if sub else 0,
             "movable": policy.moves_inside(node), "mode": mode,
             "mode_source": source, "collapsed": rep.whole,
-            "reason": _ROW_REASONS[rep.reason],
+            "reason": ("expanded (auto: nested SW2URDF links)"
+                       if mode == "auto" and rep.reason == representation.EXPAND
+                       else _ROW_REASONS[rep.reason]),
         })
     out.sort(key=lambda r: r["name"])
     return out
