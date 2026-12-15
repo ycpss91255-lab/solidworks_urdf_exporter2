@@ -115,9 +115,16 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None,
     """Add mount options to the main robot macro without changing its defaults."""
     macro = robot_xacro.find(_XACRO + "macro")
     etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_MARKER, value="true")
+    # The caller may already own world, even when mounting below another link.
+    mount_root = root_link
+    if world_joint is not None:
+        mount_root = "mount_world"
+        names = {link.get("name") for link in macro.findall("link")}
+        while _PREFIX + mount_root in names:
+            mount_root += "_"
     # Unsourced parents learn the assembly connector only at expansion time.
     etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_ROOT,
-                     value="world" if world_joint is not None else root_link)
+                     value=mount_root)
     macro.set("params", macro.get("params") + " up_axis:=native mount_joint:=0")
     joints = macro.findall("joint")
     connector = next((joint for joint in joints
@@ -153,30 +160,20 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None,
         joint_name, xyz, rpy = world_joint
         mounted = etree.SubElement(macro, _XACRO + "if", value=ASSEMBLY_MOUNT)
         attachment = copy.deepcopy(connector)
-        attachment.find("child").set("link", _PREFIX + "world")
+        attachment.find("child").set("link", _PREFIX + mount_root)
         for attr, value in (("xyz", xyz), ("rpy", rpy)):
             connector.find("origin").set(attr, "${" + f"{attr} or {value!r}" + "}")
             attachment.find("origin").set(attr, "${" + attr + " or '0 0 0'}")
         mounted.append(attachment)
-        etree.SubElement(mounted, "link", name=_PREFIX + "world")
+        etree.SubElement(mounted, "link", name=_PREFIX + mount_root)
         hang = etree.SubElement(mounted, "joint", name=_PREFIX + joint_name, type="fixed")
-        etree.SubElement(hang, "parent", link=_PREFIX + "world")
+        etree.SubElement(hang, "parent", link=_PREFIX + mount_root)
         etree.SubElement(hang, "child", link=_PREFIX + root_link)
         etree.SubElement(hang, "origin", xyz=xyz, rpy=rpy)
         etree.SubElement(macro, _XACRO + "unless", value=ASSEMBLY_MOUNT).append(connector)
         if up_axis is not None:
-            _reframe_package_root(mounted, package_name, _PREFIX + "world", up_axis)
+            _reframe_package_root(mounted, package_name, _PREFIX + mount_root, up_axis)
             macro.insert(0, mounted[0])  # expose the native axis to package readers
-        # A hand-written call may already supply the unprefixed world.
-        # Choose an unused local name for the intermediate assembly frame.
-        alias = "mount_world"
-        names = {link.get("name") for link in macro.findall("link")}
-        while _PREFIX + alias in names:
-            alias += "_"
-        frame = "${prefix + ('" + alias + "' if parent_link == prefix + 'world' else 'world')}"
-        attachment.find("child").set("link", frame)
-        mounted.find("link").set("name", frame)
-        hang.find("parent").set("link", frame)
 
 
 def annotated_instances(pkg_dir):

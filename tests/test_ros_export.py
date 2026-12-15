@@ -817,8 +817,8 @@ def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path, mo
     entry.write_bytes(etree.tostring(top))
     mounted = ET.fromstring(process_file(str(entry)).toxml())
     origins = {j.find("child").get("link"): j.find("origin") for j in mounted.findall("joint")}
-    assert origins["arm_world"].get("xyz") == "0 0 0"
-    assert origins["arm_world"].get("rpy") == "0 0 0"
+    assert origins["arm_mount_world"].get("xyz") == "0 0 0"
+    assert origins["arm_mount_world"].get("rpy") == "0 0 0"
     assert origins["arm_base_link"].get("xyz") == xyz
     assert origins["arm_base_link"].get("rpy") == rpy
 

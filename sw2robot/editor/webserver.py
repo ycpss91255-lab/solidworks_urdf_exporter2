@@ -1350,7 +1350,7 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
         out["root_axis"] = preview["root_axis"]
-        if preview["model"].root_frame_name and preview["root_axis"]:
+        if preview["model"].has_mount_datum and preview["root_axis"]:
             out["authored_root"] = preview["root_axis"][1]
         out["cad_from_root"] = preview["model"].cad_from_root
         out["occurrence_links"] = preview.get("occurrence_links")

@@ -234,7 +234,7 @@ def _installed_link_frames(package, mapped_entry, *, need_links):
         child = _joint_link(connector, "child")
         if child is None:
             return None
-        base = "world" if mounted is not None else child.removeprefix(_PREFIX)
+        base = child.removeprefix(_PREFIX)
         prop = macro.find(f"{_XACRO}property[@name='{PACKAGE_ROOT_POSE}']")
         root_pose = None
         if prop is not None:
@@ -259,6 +259,9 @@ def _installed_link_frames(package, mapped_entry, *, need_links):
         else:
             return root_only
         poses = urdf_link_world_poses(robot)
+        if mounted is not None and "world" in poses:
+            # The standalone URDF calls the assembly frame world.
+            poses[base] = poses.pop("world")
         if base not in poses:
             return root_only
     except (OSError, StopIteration, ET.ParseError, etree.XMLSyntaxError):
