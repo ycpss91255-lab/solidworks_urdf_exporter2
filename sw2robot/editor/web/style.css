@@ -465,15 +465,42 @@
   #log .t   { color: #5a6472; margin-right: 6px; }
   #log .ok  { color: #79c98b; }
   #log .err { color: #ff8484; }
-  #hidden-export-diagnostics, #default-actuator-diagnostics {
-    padding: 6px 8px;
-    color: #e7c060;
-    overflow-wrap: anywhere;
+  #notice-pill:not([hidden]), #notice-pill span:not([hidden]) {
+    display: inline-flex; align-items: center; gap: 5px;
   }
-  #hidden-export-diagnostics ul, #default-actuator-diagnostics ul {
-    margin: 4px 0;
-    padding-inline-start: 20px;
+  #notice-pill {
+    position: absolute; right: 14px; bottom: 14px; z-index: 7;
+    height: 28px; margin: 0; padding: 0 11px; background: #172131dc; color: white;
+    border: 1px solid #ffffff45; border-radius: 18px; backdrop-filter: blur(8px);
+    box-shadow: 0 2px 8px #17213138; font-size: var(--text-label);
   }
+  #notice-pill:hover, #notice-pill[aria-expanded=true] { background: #344965; }
+  #notice-pill svg { width: 16px; height: 16px; fill: none; stroke: currentColor;
+    stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  #notice-pill span:first-child svg, #notice-error strong { color: #ff9292; }
+  #notice-pill span:nth-child(2) svg, #notice-warning strong { color: #ffca6d; }
+  #notice-pill span:last-child svg, #notice-info strong { color: #91caff; }
+  #viewwrap:has(#notice-pill:not([hidden])) #navcorner { bottom: 50px; }
+  #notices {
+    position: absolute; z-index: 90; right: 14px; bottom: 49px;
+    box-sizing: border-box; width: min(332px, 100% - 22px); max-height: calc(100% - 60px);
+    overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+    background: #202733; color: #f3f6fa; border: 1px solid #465264;
+    border-radius: 11px; box-shadow: 0 8px 25px #12203640; font-size: var(--text-label);
+  }
+  #notices > div { padding: 9px 13px; }
+  #notices > div:not([hidden]) ~ div { border-top: 1px solid #ffffff20; }
+  #notices strong { display: block; font-size: var(--text-compact); margin-bottom: 5px; }
+  #notices .notice-row:not([hidden]) { display: flex; align-items: center;
+    justify-content: space-between; gap: 8px; }
+  #notices button { background: transparent; border: 0; color: #9fceff;
+    white-space: nowrap; padding: 4px 0 4px 5px; margin: 0; }
+  #notices button:hover { text-decoration: underline; }
+  #notices small, #cad-source-status, #notices li span {
+    color: #b5c2d4; font-size: var(--text-compact);
+  }
+  #notices div:not(#cad-source-status) > ul { list-style: none; margin: 0; padding: 0; }
+  #notice-cad:has(button[aria-expanded=false]) #cad-source-status { display: none; }
   #log .warn { color: #e7c060; }
   #log .wrn { color: #e8c468; }
   #hovertip { position: absolute; display: none; pointer-events: none;

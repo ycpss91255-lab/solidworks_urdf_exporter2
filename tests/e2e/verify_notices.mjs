@@ -13,12 +13,13 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setViewport({width: 1440, height: 960});
-  await waitForEditor(page, base + '/?lang=zh-TW', () =>
+  await waitForEditor(page, base + '/?lang=en', () =>
     window.sw2robot?.dump().links && !window.sw2robot.dump().coverPresent
     && document.querySelector('#default-actuator-diagnostics li')
     && document.querySelector('#masschip').offsetWidth > 0);
   const size = () => page.$eval('#viewer', el => [el.offsetWidth, el.offsetHeight]);
   const original = await size();
+  assert.deepEqual(original, [1069, 960]);
   console.log('fingertip viewer (px)', original);
   const shot = async name => {
     if (prefix) await page.screenshot({path: prefix + '-' + name + '.png'});
@@ -39,6 +40,10 @@ try {
     assert.deepEqual(await size(), original);
   };
   await closed();
+  const joint = '#joints .joint:has(.jtypesel.t-revolute)';
+  await page.hover(joint);
+  assert.equal(await page.$eval(joint, row => getComputedStyle(row).outline),
+    'rgb(255, 233, 61) solid 1px');
   await page.hover(pill);
   assert.deepEqual(await page.$eval(pill, el => {
     const box = el.getBoundingClientRect();
@@ -55,11 +60,12 @@ try {
   await closed();
   await page.waitForSelector('#masslist', {visible: true});
   await page.reload({waitUntil: 'domcontentloaded'});
-  await page.waitForSelector('#default-actuator-diagnostics li');
-  await page.waitForFunction(() => document.querySelector('#masschip').offsetWidth > 0);
+  await page.waitForFunction(() => window.sw2robot?.dump().links
+    && !window.sw2robot.dump().coverPresent && document.querySelector('#default-actuator-diagnostics li')
+    && document.querySelector('#masschip').offsetWidth > 0);
   await page.evaluate(async () => {
     const { showCadSource } = await import('/cad-source.js');
-    const { showExportDiagnostics, showExportChecks } = await import('/notices.js');
+    const { showExportDiagnostics, resetExportChecks } = await import('/notices.js');
     showCadSource({status: 'package_unavailable', mounts: {
       arm: {status: 'no_manifest', package: '腕', changes: [], searched: ['/example']},
     }});
@@ -69,7 +75,8 @@ try {
     };
     showExportDiagnostics(diagnostics);
     showExportDiagnostics(diagnostics);
-    showExportChecks(['Dropped-geometry check skipped on export: test']);
+    const finish = resetExportChecks();
+    finish([{kind: 'skipped', message: 'Dropped-geometry check skipped on export: test'}]);
   });
   await open();
   for (const [lang, title, go] of [
@@ -90,6 +97,15 @@ try {
   assert.equal(await page.$eval('#hidden-export-diagnostics small', el => el.innerText), '腕/<cover>');
   await page.click('#notice-checks button');
   await page.waitForSelector('#notice-checks small', {visible: true});
+  await page.evaluate(async () => {
+    const { showMountChecks } = await import('/notices.js');
+    showMountChecks([{name: '腕', mount: {cad_source_check_skipped: true}},
+      {name: 'ok', mount: {cad_source_check_skipped: false}}, {name: 'unset'}]);
+  });
+  assert.equal(await page.$$eval('#notice-mounts li', items => items.length), 1);
+  await page.click('#notice-mounts button');
+  await page.waitForSelector('#notice-mounts small', {visible: true});
+  assert.match(await page.$eval('#notice-mounts small', el => el.innerText), /work_dir/);
   await page.keyboard.press('Escape');
   await closed();
   await open();
@@ -97,15 +113,36 @@ try {
   await closed();
   await open();
   await page.evaluate(async () => {
+    const { showExportDiagnostics } = await import('/notices.js');
+    showExportDiagnostics({default_actuator_limits: [{joint: '不存在', limits: {velocity: 1}}]});
+  });
+  await page.click('#default-actuator-diagnostics button');
+  await page.waitForSelector('#default-actuator-diagnostics small', {visible: true});
+  assert.equal(await page.$eval('#default-actuator-diagnostics small', el => el.innerText), '此視圖無此關節');
+  await page.evaluate(async () => {
     const { showCadSource } = await import('/cad-source.js');
-    const { showExportDiagnostics, showExportChecks } = await import('/notices.js');
+    const { showExportDiagnostics, resetExportChecks } = await import('/notices.js');
     const { updateMassChip } = await import('/mass-editor.js');
     showCadSource({status: 'unchanged', changes: []});
-    showExportChecks([]);
+    const late = resetExportChecks();
+    const next = resetExportChecks();
+    next([{kind: 'missing', message: 'Geometry missing from export: sample'}]);
+    late([{kind: 'skipped', message: 'stale'}]);
+    if (document.querySelector('#notice-checks small').textContent !== 'Geometry missing from export: sample') {
+      throw new Error('Late export replaced the current diagnostic');
+    }
+    resetExportChecks();
     showExportDiagnostics(null);
     updateMassChip({urdf_masses: {base: 1}, default_mass_links: []});
   });
   await closed();
+  assert.equal(await page.$eval(pill, el => el.hidden), true);
+  await page.evaluate(async () => {
+    const { resetExportChecks } = await import('/notices.js');
+    const late = resetExportChecks();
+    document.getElementById('clearview').click();
+    late([{kind: 'skipped', message: 'stale'}]);
+  });
   assert.equal(await page.$eval(pill, el => el.hidden), true);
   assert.deepEqual(errors, []);
   console.log('PASS notices, four languages, actions, malformed data, dismissal, empty state, 0 px resize');

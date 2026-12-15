@@ -1,3 +1,5 @@
+import { refreshMountChecks } from './subassembly-packages.js';
+import { showCadNotice } from './notices.js';
 import { packageState } from './state.js';
 
 // An incomplete check takes precedence over known changes.
@@ -11,6 +13,7 @@ let currentReport = null;
 export function showCadSource(report) {
   request++;
   currentReport = report;
+  refreshMountChecks(report, true);
   translateCadSource(false);
 }
 
@@ -60,6 +63,7 @@ export function translateCadSource(preserveDisclosure = true) {
   panel.querySelector('span').textContent = panel.hidden ? '' : t('cadSource.label', {
     status: statusText(worstStatus),
   });
+  showCadNotice(worstStatus, panel.querySelector('span').textContent);
   const list = panel.querySelector('ul');
   const previousGroups = new Map(preserveDisclosure
     ? [...list.querySelectorAll('details')].map(details => [details.dataset.package, details.dataset])
@@ -67,7 +71,7 @@ export function translateCadSource(preserveDisclosure = true) {
   list.replaceChildren();
   const parentChanges = report?.changes ?? [];
   const mountedPaths = new Set(mounts.flatMap(([, result]) =>
-    result.changes.flatMap(file => file.parent_paths ?? [])));
+    (result.changes ?? []).flatMap(file => file.parent_paths ?? [])));
   showFiles(list, parentChanges.filter(file => !mountedPaths.has(file.path)));
 
   const packages = new Map();
@@ -102,7 +106,7 @@ export function translateCadSource(preserveDisclosure = true) {
         : '';
       addRow(children, `${instance} — ${statusText(result.status)}${searched}`);
     }
-    const changes = instances.flatMap(([instance, result]) => result.changes.flatMap(file => {
+    const changes = instances.flatMap(([instance, result]) => (result.changes ?? []).flatMap(file => {
       const parentPath = file.parent_paths?.[0];
       const ambiguous = file.source_index !== undefined;
       const row = {
@@ -136,6 +140,7 @@ export async function refreshCadSource() {
     if (id === request && packageState.currentInfo) {
       packageState.currentInfo.cad_source = report;
       currentReport = report;
+      refreshMountChecks(report);
       translateCadSource();
     }
   } catch {

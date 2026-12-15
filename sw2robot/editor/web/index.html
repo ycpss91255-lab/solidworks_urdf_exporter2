@@ -66,6 +66,46 @@
       <title id="navgizmo-title" data-i18n="t.gizmo">Click an axis to set the view or drag to orbit</title>
     </svg>
     <div id="navcorner"></div>
+    <button id="notice-pill" aria-controls="notices" aria-expanded="false" hidden>
+      <span data-count="0" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg><b></b></span>
+      <span data-count="0" hidden><svg viewBox="0 0 24 24"><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z M12 9v4m0 4h.01"/></svg><b></b></span>
+      <span data-count="0" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9h.01"/></svg><b></b></span>
+    </button>
+    <section id="notices" hidden>
+      <div id="notice-error" hidden><strong data-i18n="notice.error">Error</strong></div>
+      <div id="notice-warning" hidden>
+        <strong data-i18n="notice.warning">Warning</strong>
+        <div id="notice-cad" hidden>
+          <div class="notice-row"><span></span><button data-i18n="notice.go">Go to</button></div>
+          <div id="cad-source-status" role="status" hidden>
+            <span></span>
+            <ul></ul>
+          </div>
+        </div>
+        <div id="default-actuator-diagnostics" hidden>
+          <div data-i18n="diagnostics.defaultActuator">Placeholder actuator limits</div>
+          <ul></ul>
+        </div>
+        <div id="notice-mass" class="notice-row" hidden>
+          <span></span><button data-i18n="notice.go">Go to</button>
+        </div>
+        <div id="notice-mounts" hidden>
+          <div data-i18n="subasm.packageTitle">Sub-assembly packages</div>
+          <ul></ul>
+        </div>
+        <div id="notice-checks" hidden>
+          <div data-i18n="notice.checks">Export checks</div>
+          <ul></ul>
+        </div>
+      </div>
+      <div id="notice-info" hidden>
+        <strong data-i18n="notice.info">Info</strong>
+        <div id="hidden-export-diagnostics" hidden>
+          <div data-i18n="diagnostics.hiddenExport">Hidden components omitted from export</div>
+          <ul></ul>
+        </div>
+      </div>
+    </section>
     <div id="views">
       <button id="axes" class="toggle active" data-i18n-title="t.axes"
               title="joint axes">axes
@@ -278,10 +318,7 @@
          their initial localized value is set in JS instead. -->
     <h1 id="title">sw2robot viewer</h1>
     <div id="status">starting…</div>
-    <div id="cad-source-status" role="status" hidden>
-      <span></span>
-      <ul></ul>
-    </div>
+
     <button id="joint-config-button" type="button" hidden><span data-i18n="jointConfig.title">Joint configuration</span><span id="joint-config-button-name"></span></button>
     <dialog id="joint-config-dialog" class="joint-config-dialog" aria-labelledby="joint-config-title">
       <form method="dialog">
@@ -379,14 +416,6 @@
       <input id="replayfile" type="file" accept=".json,application/json"
              style="display:none">
     </div>
-    <details id="hidden-export-diagnostics" open hidden>
-      <summary data-i18n="diagnostics.hiddenExport">Hidden components omitted from export</summary>
-      <ul></ul>
-    </details>
-    <details id="default-actuator-diagnostics" open hidden>
-      <summary data-i18n="diagnostics.defaultActuator">Placeholder actuator limits</summary>
-      <ul></ul>
-    </details>
     <div id="autorow">
       <button id="autolimits" style="width:100%" data-i18n="ui.autolimits"
               data-i18n-title="t.autolimits"

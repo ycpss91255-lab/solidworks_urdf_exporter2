@@ -883,7 +883,7 @@ def _warn_dropped_geometry_on_export(pkg_dir, diagnostic=None):
                 model, raw, config_exclude(config)))
         if dropped:
             if diagnostic:
-                diagnostic("Geometry missing from export: " + ", ".join(dropped))
+                diagnostic("missing", "Geometry missing from export: " + ", ".join(dropped))
             print("      -> add the parent sub-assembly to the joint config's "
                   "`expand:` list to bring these parts into the exported "
                   "package.")
@@ -891,7 +891,7 @@ def _warn_dropped_geometry_on_export(pkg_dir, diagnostic=None):
         message = f"Dropped-geometry check skipped on export: {e!r}"
         print(f"      ({message})")
         if diagnostic:
-            diagnostic(message)
+            diagnostic("skipped", message)
 
 
 def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
@@ -1401,15 +1401,24 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
         # materialize them so the exporter picks them up (no-op in CAD mode)
         colors = (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
                   else _um_colors(_um["state"]))
+        geometry_diagnostics = []
+
+        def report_geometry(kind, message):
+            geometry_diagnostics.append({"kind": kind, "message": message})
+            if capture_log:
+                lines.append(message)
+
         with _um_materialized(pkg_dir, urdf_rel):
             pkg, data = _export_target(pkg_dir, robot_name, colors, params,
                                        progress=_bp,
                                        should_cancel=_export_cancel.is_set,
-                                       diagnostic=lines.append if capture_log else None)
+                                       diagnostic=report_geometry)
         fname = _export_fname(robot_name, pkg, params)
         result = {"ready": True, "fname": fname,
                   "download": "/api/export/zip/download",
                   "dropped_hidden_components": params.get("dropped_hidden_components", [])}
+        if geometry_diagnostics:
+            result["geometry_diagnostics"] = geometry_diagnostics
         with _export_lock:
             _export_out.update(data=data, fname=fname)
         finish(f"Export complete: {fname} ({len(data)} bytes)", result=result)

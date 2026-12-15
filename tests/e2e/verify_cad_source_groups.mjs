@@ -29,8 +29,10 @@ try {
     const { showCadSource } = await import('/cad-source.js');
     showCadSource(report);
   }, report);
-  const report = { status: 'unchanged', changes: [], mounts };
+  const report = { status: 'changed', changes: [], mounts };
   await render(report);
+  await page.click('#notice-pill');
+  await page.click('#notice-cad button');
 
   const panel = await page.$('#cad-source-status');
   const headingCases = [
@@ -50,6 +52,9 @@ try {
     ]));
     await render({ ...report, status, mounts: instances });
     const actual = await panel.$eval(':scope > span', node => node.textContent);
+    if (expected !== 'unchanged' && await page.$eval('#notices', el => el.hidden)) {
+      await page.click('#notice-pill');
+    }
     if (screenshotPrefix && overrides.rear_right === 'package_unavailable') {
       await panel.screenshot({ path: screenshotPrefix + '-heading.png' });
     }
