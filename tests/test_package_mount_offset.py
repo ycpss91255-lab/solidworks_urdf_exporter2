@@ -52,7 +52,7 @@ def test_mounted_arm_matches_flat_geometry(tmp_path, monkeypatch, config):
         monkeypatch.setattr("sys.argv", ["build", str(directory), "--config", str(cfg),
                                         "--ros2", "--visual-format", "obj"])
         build.main()
-        return next(directory.parent.rglob(f"{name}_description"))
+        return next(directory.parent.glob("*_description"))
 
     graph = GraphState.load(ARM / "graph.json")
     arm = next(c for c in graph.components if c.name == "Arm_link-2")
