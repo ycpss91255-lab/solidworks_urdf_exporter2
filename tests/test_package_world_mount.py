@@ -55,6 +55,10 @@ def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch):
     monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(share / pkg))
     package = export("child", "arm_link", child, {"world_link": True})
     shutil.copytree(package, share / package.name)
+    index = share / "ament_index/resource_index/packages"
+    index.mkdir(parents=True)
+    (index / package.name).touch()
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
 
     for edge in graph.edges:
         edge.force_fixed = True
@@ -69,6 +73,6 @@ def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch):
     entry = next((installed / "urdf").glob("*_control.urdf.xacro"))
     mounted = ET.fromstring(process_file(str(entry)).toxml())
     actual = _bounds_mm(mounted, share, lambda name: name.startswith("imp_"))
-    error_mm = np.max(np.abs(actual - expected))
+    error_mm = np.linalg.norm(actual - expected, axis=1).max()
     print(f"Maximum world bounds error: {error_mm:.9f} mm")
     assert error_mm <= 0.001
