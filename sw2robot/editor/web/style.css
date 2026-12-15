@@ -35,9 +35,12 @@
     box-shadow: 0 4px 14px #0006; }
   #viewmenu strong { display: block; padding: 3px 8px; }
   #viewmenu button:not([hidden]) { display: block; width: 100%; text-align: left; }
-  #navcorner { position: absolute; right: 8px; bottom: 10px; z-index: 5;
+  #navcorner { --corner-bottom: 10px;
+    position: absolute; right: 8px; bottom: var(--corner-bottom); z-index: 5;
     display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
-    max-height: calc(100% - var(--navgizmo-size) - 26px); pointer-events: none; }
+    max-height: calc(100% - var(--navgizmo-size) - 16px - var(--corner-bottom));
+    pointer-events: none; }
+  #viewwrap:has(#notice-pill:not([hidden])) #navcorner { --corner-bottom: 50px; }
   #navgizmo { position: absolute; top: 8px; right: 8px; z-index: 5;
     pointer-events: auto;
     width: var(--navgizmo-size); height: var(--navgizmo-size);
@@ -480,7 +483,6 @@
   #notice-pill span:first-child svg, #notice-error strong { color: #ff9292; }
   #notice-pill span:nth-child(2) svg, #notice-warning strong { color: #ffca6d; }
   #notice-pill span:last-child svg, #notice-info strong { color: #91caff; }
-  #viewwrap:has(#notice-pill:not([hidden])) #navcorner { bottom: 50px; }
   #notices {
     position: absolute; z-index: 90; right: 14px; bottom: 49px;
     box-sizing: border-box; width: min(332px, 100% - 22px); max-height: calc(100% - 60px);
