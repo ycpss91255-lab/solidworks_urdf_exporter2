@@ -80,6 +80,7 @@ class PackageMount:
     outgoing: dict[str, tuple[str, np.ndarray]] = field(default_factory=dict)
     native_axis: str | None = None
     entry: tuple[str, str] | None = None
+    moving_origin: dict[str, str] | None = None
     root_pose: np.ndarray | None = None
     stub_from_cad: np.ndarray | None = None
     at_base: bool = False
@@ -433,8 +434,9 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
             members.add(stem)
         boundary = [joint for joint in joints if _joint_link(joint, "child") in members
                     and _joint_link(joint, "parent") not in members]
-        if len(boundary) != 1 or boundary[0].get("type") != "fixed":
-            raise ValueError(f"packages: {instance!r} needs one fixed attachment in the parent")
+        if len(boundary) != 1 or boundary[0].get("type") not in ("fixed", "prismatic", "revolute"):
+            raise ValueError(
+                f"packages: {instance!r} needs one fixed, prismatic or revolute attachment in the parent")
         attachment = boundary[0]
         child = _joint_link(attachment, "child")
         references = {name: prefix + name.removeprefix(namespace) for name in members}
@@ -444,7 +446,8 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         at_base = child != stem or len(members) > 1
         root_pose = None
         stub_from_cad = None
-        if attachment.get("name") != namespace + "mount_joint":
+        authored_mount = attachment.get("name") == namespace + "mount_joint"
+        if not authored_mount:
             base = None
             if child == stem and len(members) == 1:
                 external = [joint for joint in joints if _joint_link(joint, "parent") == child]
@@ -459,12 +462,30 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
                         stub_from_cad = urdf_origin_matrix(visual.find("origin"))
             references[child] = prefix + (base or "base_link")
         installed_targets = set(references.values()) | {prefix + link for link, _ in outgoing.values()}
-        if installed_targets & (links.keys() - members):
+        moving = attachment.get("type") != "fixed"
+        retained = links.keys() - members
+        if moving:
+            retained.add(child)
+        if installed_targets & retained:
             raise ValueError(f"packages: prefix {prefix!r} collides with a parent link")
         internal_joints = {
             joint.get("name"): joint for joint in joints
             if _joint_link(joint, "child") in members and joint is not attachment
         }
+        moving_origin = None
+        if moving:
+            # Keep the same frame a fixed attachment would use. Dedicated
+            # mount joints already use the authored datum. Otherwise the
+            # visual locates the occurrence or expanded root part at the pivot.
+            moving_origin = {}
+            if not authored_mount:
+                visual = links[child].find("visual")
+                if visual is None:
+                    _LOG.warning("packages: no occurrence visual for %r; mounting at the joint frame",
+                                 instance)
+                elif (origin := visual.find("origin")) is not None:
+                    moving_origin = dict(origin.attrib)
+            references.pop(child)
         references.update({name: prefix + name.removeprefix(namespace)
                            for name in internal_joints})
         for name in members:
@@ -476,7 +497,8 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         )
         mounts.append(PackageMount(package, prefix, attachment.get("name"),
                                    members, set(internal_joints), references, outgoing, native_axis,
-                                   entries.get(package), root_pose, stub_from_cad, at_base=at_base))
+                                   entries.get(package), moving_origin=moving_origin,
+                                   root_pose=root_pose, stub_from_cad=stub_from_cad, at_base=at_base))
     return mounts
 
 
@@ -487,7 +509,11 @@ def check_package_loop_closures(closures, mounts):
     referenced = set(closures.get("independent", ())) | set(closures.get("dependent", ()))
     for closure in closures["closures"]:
         referenced.update((closure.get("link_a"), closure.get("link_b")))
-    imported = set().union(*(mount.links | mount.joints | {mount.boundary} for mount in mounts))
+    imported = set()
+    for mount in mounts:
+        imported.update(mount.references)
+        if mount.moving_origin is None:
+            imported.add(mount.boundary)
     conflicts = sorted(referenced & imported)
     if conflicts:
         names = ", ".join(conflicts)
@@ -518,6 +544,8 @@ def retarget_package_mates(xacro_root, mounts, up_axis=None, cad_root=None):
         mount_axis = _mount_up_axis(boundary, up_axis, cad_root)
         correction = (package_axis_correction(mount.native_axis, mount_axis)
                       if mount.native_axis and mount_axis != "native" else np.eye(4))
+        package_from_parent = correction.T
+        offset = None
         if mount.root_pose is not None:
             # Move the connector from the CAD instance to the child root.
             # Parent-owned descendants must stay in their original CAD poses.
@@ -526,17 +554,27 @@ def retarget_package_mates(xacro_root, mounts, up_axis=None, cad_root=None):
                 axis = mount.native_axis if mount_axis == "native" else mount_axis
                 stub_from_cad = _up_axis_matrix(axis).T
             offset = stub_from_cad @ mount.root_pose @ correction.T
-            if not np.allclose(offset, np.eye(4), atol=1e-12, rtol=0):
-                _move_joint(boundary, urdf_origin_matrix(boundary.find("origin")) @ offset)
-                inverse = np.linalg.inv(offset)
-                stub = _joint_link(boundary, "child")
-                for joint in joints.values():
-                    if _joint_link(joint, "parent") == stub:
-                        _move_joint(joint, inverse @ urdf_origin_matrix(joint.find("origin")))
+        if mount.moving_origin is not None:
+            # The pivot stays in the parent. Only the fixed connector to the
+            # imported root moves, so other descendants keep their frames.
+            if offset is None:
+                offset = urdf_origin_matrix(ET.Element("origin", mount.moving_origin))
+            else:
+                connector = ET.Element("joint")
+                set_urdf_origin(connector, offset)
+                mount.moving_origin = dict(connector.find("origin").attrib)
+            package_from_parent = correction.T @ np.linalg.inv(offset)
+        elif offset is not None and not np.allclose(offset, np.eye(4), atol=1e-12, rtol=0):
+            _move_joint(boundary, urdf_origin_matrix(boundary.find("origin")) @ offset)
+            inverse = np.linalg.inv(offset)
+            stub = _joint_link(boundary, "child")
+            for joint in joints.values():
+                if _joint_link(joint, "parent") == stub:
+                    _move_joint(joint, inverse @ urdf_origin_matrix(joint.find("origin")))
         for name, (target, transform) in mount.outgoing.items():
             joint = joints[_PREFIX + name]
             joint.find("parent").set("link", _PREFIX + mount.prefix + target)
-            _move_joint(joint, transform @ correction.T @ urdf_origin_matrix(joint.find("origin")))
+            _move_joint(joint, transform @ package_from_parent @ urdf_origin_matrix(joint.find("origin")))
 
 
 def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
@@ -570,8 +608,11 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
         parent = _joint_link(joint, "parent")
         prefix = _PREFIX + mount.prefix
         origin = joint.find("origin")
-        pose = origin.attrib if origin is not None else {}
         axis = _mount_up_axis(joint, up_axis, cad_root)
+        if mount.moving_origin is not None:
+            parent = _joint_link(joint, "child")
+            origin = etree.Element("origin", mount.moving_origin)
+        pose = origin.attrib if origin is not None else {}
         macro_name, modern = entries[mount.package]
         if modern:
             call = etree.Element(
@@ -585,13 +626,16 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
             call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
             robot.insert(robot.index(joint), etree.Element(
                 _XACRO + "property", name="sw2robot_mount_up_axis", value=axis))
-        robot.replace(joint, call)
+        if mount.moving_origin is None:
+            robot.replace(joint, call)
+        else:
+            joint.addnext(call)
         for element in list(robot):
             if not isinstance(element.tag, str):
                 continue
             name = element.get("name", "").removeprefix(_PREFIX)
             reference = element.get("reference", "").removeprefix(_PREFIX)
-            if ((element.tag == "link" and name in mount.links)
+            if ((element.tag == "link" and name in mount.links and element.get("name") != parent)
                     or (element.tag == "joint" and name in mount.joints)
                     or (element.tag == "gazebo" and reference in mount.links)):
                 robot.remove(element)

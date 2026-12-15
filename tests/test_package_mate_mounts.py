@@ -209,6 +209,7 @@ def test_absent_annotated_ancestor_uses_installed_containing_link():
     ("z", False, False),
     ("y", True, False),
     ("z", "editor", False),
+    ("z", "moving", False),
     ("y", "missing-metadata", False),
     ("y", False, True),
 ])
@@ -313,6 +314,27 @@ def test_installed_mate_matches_flat_export(
         )
         if rename == "missing-metadata":
             root_axis_path(parent_path).unlink()
+        if rename == "moving":
+            # Move the pivot away from the occurrence without changing the
+            # zero pose. This offset must be undone before the Z-up reframe.
+            tree = etree.parse(str(parent_path))
+            pivot = next(j for j in tree.findall("joint")
+                         if j.find("child").get("link") == instance.link_name)
+            pivot.set("type", "prismatic")
+            etree.SubElement(pivot, "axis", xyz="1 0 0")
+            etree.SubElement(pivot, "limit", lower="-0.1", upper="0.3", effort="5", velocity="1")
+            delta = np.eye(4)
+            delta[:3, 3] = [0.01, -0.04, 0.08]
+            set_urdf_origin(pivot, urdf_origin_matrix(pivot.find("origin")) @ np.linalg.inv(delta))
+            link = tree.find(f"link[@name='{instance.link_name}']")
+            visual = etree.SubElement(link, "visual")
+            etree.SubElement(visual, "origin")
+            set_urdf_origin(visual, delta)
+            etree.SubElement(etree.SubElement(visual, "geometry"), "box", size="0.1 0.1 0.1")
+            for joint in tree.findall("joint"):
+                if joint.find("parent").get("link") == instance.link_name:
+                    set_urdf_origin(joint, delta @ urdf_origin_matrix(joint.find("origin")))
+            tree.write(str(parent_path))
         unpack(tmp_path, build_ros_description(
             parent_dir, "parent", ros_version=2, zero_origins=False,
             packages={instance.name: {"package": "module_description", "prefix": prefix}},
