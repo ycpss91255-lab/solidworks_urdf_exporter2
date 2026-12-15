@@ -94,7 +94,8 @@ def test_reexport_removes_owned_legacy_xacros(tmp_path):
 
 @pytest.mark.parametrize("legacy_leaf", [False, True])
 @pytest.mark.parametrize("sourced", [False, True], ids=["unsourced", "sourced"])
-def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch, legacy_leaf, sourced):
+@pytest.mark.parametrize("rgba", [None, "0.2 0.4 0.6 0.5"])
+def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch, legacy_leaf, sourced, capsys, rgba):
     from xacro import process_file, substitution_args
 
     def generate(package, body, mounts=(), axis=None, cad_root="base_link"):
@@ -142,8 +143,10 @@ def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch, legacy_le
             '<link name="stale"/></xacro:macro></robot>', encoding="utf-8")
     generate("child", '<link name="base_link"/><link name="placeholder"/>'
              + joint("placeholder", "0 1 2"), [mount("leaf")], "y")
+    outer = mount("child")
+    outer.rgba = rgba
     files = generate("host", '<link name="base_link"/><link name="placeholder"/>'
-                     + joint("placeholder", "1 2 3"), [mount("child")], "z", "placeholder")
+                     + joint("placeholder", "1 2 3"), [outer], "z", "placeholder")
     directory = tmp_path / "share/host/urdf"
     robot = etree.fromstring(process_file(str(directory / "host_control.urdf.xacro")).toxml())
     poses = urdf_link_world_poses(robot)
@@ -160,6 +163,11 @@ def test_nested_package_mount_keeps_root_frames(tmp_path, monkeypatch, legacy_le
     leaf_pose[:3, :3] = Rotation.from_euler("x", 90, degrees=True).as_matrix()
     leaf_pose[:3, 3] = [1, 0, 4]
     visual = robot.find("link[@name='child_leaf_base_link']/visual")
+    if legacy_leaf or not rgba:
+        assert visual.find("material") is None
+        assert ("keeping child materials" in capsys.readouterr().err) == bool(rgba)
+    else:
+        assert visual.find("material/color").get("rgba") == outer.rgba
     visual_pose = poses["child_leaf_base_link"] @ urdf_origin_matrix(visual.find("origin"))
     for actual, expected in ((poses["child_base_link"], child_pose),
                              (poses["child_leaf_base_link"], leaf_pose),

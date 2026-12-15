@@ -8702,6 +8702,11 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
               "parts they are mated to")
 
 
+def occurrence_color(outer, deep_colors, path, component):
+    """Outer paint wins, then the captured occurrence (including explicit null)."""
+    return outer if outer is not None else deep_colors.get(path, getattr(component, "color", None))
+
+
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
                 fasteners=None, weld_fasteners=True, mass=None, policy=None,
@@ -8775,8 +8780,8 @@ weld_fasteners
         if rigid or fixed_to_instance:
             adjacency.fixed_to_frame[gname] = inst.name
         if policy:
-            children[-1].color = inst.color or getattr(policy.graph, "deep_colors", {}).get(
-                gname, cs.color)
+            children[-1].color = occurrence_color(
+                inst.color, getattr(policy.graph, "deep_colors", {}), gname, cs)
             children[-1].solving = policy.solving.get(gname, cs.solving)
         children[-1].instance_links = {**inst.instance_links,
                                        inst.name: inst.link_name}
