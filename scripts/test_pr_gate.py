@@ -50,6 +50,8 @@ def pr(tmp_path, monkeypatch):
     save({"app.py": OLD + "\nvalue = 1\n", "tests/test_old.py": "def test_old(): assert False\n"})
 
     def run(files, error="", body=BODY, bug=False):
+        if "renamed.py" in files:
+            Path("app.py").rename("renamed.py")
         save(files)
         Path("body.md").write_text(body, encoding="utf-8")
         result = subprocess.run(
@@ -72,6 +74,7 @@ def pr(tmp_path, monkeypatch):
     ("a.mjs", "try {} catch { /* optional storage */ }", ""),
     ("a.js", "// catch {}\nconst a = 'catch {}'", ""),
     ("a.js", "try {} catch { /* */ }", "empty catch"),
+    ("a.js", 'const re = /[&<>"]/g; try {} catch {} // "end"', "empty catch"),
 ])
 def test_exceptions(pr, name, source, error):
     pr({name: source}, error)
@@ -83,6 +86,10 @@ def test_exceptions(pr, name, source, error):
     ("p.write_text('測試', encoding=None)", "encoding="),
     ("p.open('rb')", ""),
     ("open('x', mode='wb')", ""),
+    ("Image.open('x.bmp')", ""),
+    ("tarfile.open('x', mode='r:gz')", ""),
+    ("p.read_text('utf-8')", ""),
+    ("open('x', 'r', -1, 'utf-8')", ""),
     ("p.write_text('x', encoding='utf-8')", ""),
     ("PY_TEMPLATE = '''import os\nwith open('{name}') as f: pass\n'''", "encoding="),
     ("LAUNCH = '''def generate_launch_description():\n    return p.read_text(encoding='utf8')'''", ""),
@@ -95,6 +102,14 @@ def test_encoding(pr, source, error):
 
 def test_untouched_debt(pr):
     pr({"app.py": OLD + "\nvalue = 2\n"})
+
+
+def test_rename(pr):
+    pr({"renamed.py": OLD + "\nvalue = 1\n"})
+
+
+def test_deleted_decision(pr):
+    pr({"app.py": "\nvalue = 1\n"}, "positive")
 
 
 @pytest.mark.parametrize(("source", "tests", "error"), [
@@ -129,6 +144,8 @@ def test_body(pr, old, new, error):
     ("pass", "no failing"),
     ("assert (", "never closed"),
     ("import pytest; pytest.skip()", "no failing"),
+    ("from pathlib import Path; Path('missing').read_bytes()", "no failing"),
+    ("import missing_dependency_391", "no failing"),
     ("assert value == 2\nimport missing_dependency_391", "pytest"),
 ])
 def test_red(pr, test, error):
@@ -148,3 +165,9 @@ def test_bug_body(pr, body):
 
 def test_missing_tests(pr):
     pr({"note.md": "sample"}, "no changed tests", bug=True)
+
+
+def test_bug_support(pr):
+    pr({"tests/conftest.py": "import pytest\n@pytest.fixture\ndef expected(): return 2",
+        "tests/test_value.py": "from app import value\ndef test_value(expected): assert value == expected"},
+       bug=True)
