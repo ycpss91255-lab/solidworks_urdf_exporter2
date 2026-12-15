@@ -338,6 +338,49 @@ def test_fork_frame_edits_invalidate_only_committed_previews(server, monkeypatch
     assert web._coll["key"] == (None if changed else "previous")
 
 
+@pytest.mark.parametrize(("endpoint", "body"), [
+    ("cad_motion", {"kind": "solving", "key": "", "value": "rigid"}),
+    ("root_cad_frame", {"world_link": "top_servo_frame"}),
+    ("frame_links", {"names": ["top_servo_frame"]}),
+    ("subassembly_packages", {"name": "removed-1", "package": ""}),
+])
+def test_fork_rebuild_drops_preview_parts(tmp_path, monkeypatch, endpoint, body):
+    from test_expand import _post_json, _server, make_coordinate_frame_graph
+
+    from sw2robot.editor import webserver as web
+
+    config = "base: plate-1\ncoordinate_system_links: off\n"
+    if endpoint == "subassembly_packages":
+        config += "packages: {removed-1: missing_description}\n"
+    with _server(tmp_path, make_coordinate_frame_graph(), config) as (base, path):
+        job = dict(web._coll_preview_job, running=False, parts={"base_link": "/pkg/old.glb"})
+        monkeypatch.setattr(web, "_coll_preview_job", job)
+        status, result = _post_json(base, "/api/" + endpoint, body)
+        assert status == 200, result
+        assert path.read_text(encoding="utf-8") != config
+        assert job["parts"] == {}
+
+
+def test_failed_pose_reset_preserves_preview(server, monkeypatch):
+    from sw2robot.editor import webserver as web
+
+    base, pkg = server
+    assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
+    config = pkg / "fingertip.joints.yaml"
+    original = config.read_bytes()
+    job = dict(web._coll_preview_job, running=False, parts={"base_link": "/pkg/old.glb"})
+    monkeypatch.setattr(web, "_coll_preview_job", job)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("injected pose rebuild failure")
+
+    monkeypatch.setattr(web, "_rebuild_cad", fail)
+    status, result = _post(base, "/api/reset_overrides", {"section": "root_pose"})
+    assert status == 500 and "injected pose rebuild failure" in result["error"]
+    assert config.read_bytes() == original
+    assert job["parts"] == {"base_link": "/pkg/old.glb"}
+
+
 def test_enabling_embedded_frames_discards_previous_preview(tmp_path, monkeypatch):
     from test_expand import _server
     from test_sw2urdf_config import _payload_graph, _payload_xml_full
