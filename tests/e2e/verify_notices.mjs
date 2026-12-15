@@ -42,8 +42,11 @@ try {
   await closed();
   const joint = '#joints .joint:has(.jtypesel.t-revolute)';
   await page.hover(joint);
-  assert.equal(await page.$eval(joint, row => getComputedStyle(row).outline),
-    'rgb(255, 233, 61) solid 1px');
+  // Chromium versions serialize the outline shorthand in different orders.
+  assert.deepEqual(await page.$eval(joint, row => {
+    const style = getComputedStyle(row);
+    return [style.outlineWidth, style.outlineStyle, style.outlineColor];
+  }), ['1px', 'solid', 'rgb(255, 233, 61)']);
   await page.hover(pill);
   assert.deepEqual(await page.$eval(pill, el => {
     const box = el.getBoundingClientRect();
