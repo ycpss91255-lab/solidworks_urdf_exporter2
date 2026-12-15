@@ -221,7 +221,9 @@ def _installed_link_frames(package, mapped_entry):
         if macro is None:
             return None
         native_axis = package_native_axis(macro, package)
-        connector = next(joint for joint in macro.findall("joint")
+        mounted = macro.find(f"{_XACRO}if[@value='${{mount_joint}}']")
+        scope = mounted if mounted is not None else macro
+        connector = next(joint for joint in scope.findall("joint")
                          if _joint_link(joint, "parent") in ("${parent}", "${parent_link}"))
         child = _joint_link(connector, "child")
         if child is None:
@@ -345,9 +347,9 @@ def _outgoing_package_mates(graph, path, instance, package, joints, names, confi
         elif targets and not joint.get("name", "").startswith("dummy_joint"):
             _LOG.warning("packages: cannot match outgoing child %r to a CAD mate for %r; "
                          "using the package root", child, instance)
-    if not mates:
-        return None, {}, None
     frames = _installed_link_frames(package, entry)
+    if not mates:
+        return (frames[0] if frames else None), {}, None
     if frames is None or not frames[1]:
         _LOG.warning("packages: cannot read link frames for %r; using its root for mates to %r",
                      package, instance)

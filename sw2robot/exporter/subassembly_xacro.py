@@ -49,11 +49,13 @@ def package_native_axis(macro, package_name):
     return None
 
 
-def _reframe_package_root(macro, package_name, root_link, up_axis):
+def _reframe_package_root(macro, package_name, root_link, up_axis, *, standalone=False):
     """Express root-owned origins in the frame selected by the importing parent."""
     other_axis = "y" if up_axis == "z" else "z"
     # An origin block can expand inside another package's macro scope.
     reframe = f"sw2robot_reframe_{package_name}_root"
+    if standalone:
+        reframe += "_standalone"
     correction = package_axis_correction(up_axis, other_axis)
     root = next(link for link in macro.findall("link") if link.get("name") == root_link)
     blocks = [block for block in root if block.tag in ("visual", "collision", "inertial")]
@@ -95,12 +97,15 @@ def _reframe_package_root(macro, package_name, root_link, up_axis):
         for attr, value in (("xyz", xyz), ("rpy", rpy)):
             native = call.get(attr)
             call.set(attr, "${" + f"{fmt_urdf_vec(value)!r} if {reframe} else {native!r}" + "}")
+    condition = f"up_axis == '{other_axis}'"
+    if standalone:
+        condition += " and not mount_joint"
     macro.insert(0, etree.Element(
         _XACRO + "property", name=reframe,
-        value="${up_axis == '" + other_axis + "'}", lazy_eval="false"))
+        value="${" + condition + "}", lazy_eval="false"))
 
 
-def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None):
+def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None, *, world_joint=None):
     """Add mount options to the main robot macro without changing its defaults."""
     macro = robot_xacro.find(_XACRO + "macro")
     etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_MARKER, value="true")
@@ -112,8 +117,11 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None):
     if connector is None or connector.find("origin") is None:
         raise ValueError("ROS 2 robot xacro is missing its root connector")
     if up_axis is not None:
-        _reframe_package_root(macro, package_name, _PREFIX + root_link, up_axis)
+        _reframe_package_root(macro, package_name, _PREFIX + root_link, up_axis,
+                              standalone=world_joint is not None)
     joint_names = {joint.get("name") for joint in joints}
+    if world_joint is not None:
+        joint_names.add(_PREFIX + world_joint[0])
     name = "mount_joint"
     suffix = 2
     while _PREFIX + name in joint_names:
@@ -124,6 +132,26 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None):
         "${'%s' % prefix + " + repr(name) + " if mount_joint else '%s_to_%s%s' % "
         + "(parent_link, prefix, " + repr(root_link + "_joint") + ")}",
     )
+    if world_joint is not None:
+        # The wrapper supplies world for standalone use. A parent's explicit
+        # pose places the assembly frame, so restore the joint below it.
+        joint_name, xyz, rpy = world_joint
+        mounted = etree.SubElement(macro, _XACRO + "if", value="${mount_joint}")
+        attachment = copy.deepcopy(connector)
+        attachment.find("child").set("link", _PREFIX + "world")
+        for attr, value in (("xyz", xyz), ("rpy", rpy)):
+            connector.find("origin").set(attr, "${" + f"{attr} or {value!r}" + "}")
+            attachment.find("origin").set(attr, "${" + attr + " or '0 0 0'}")
+        mounted.append(attachment)
+        etree.SubElement(mounted, "link", name=_PREFIX + "world")
+        hang = etree.SubElement(mounted, "joint", name=_PREFIX + joint_name, type="fixed")
+        etree.SubElement(hang, "parent", link=_PREFIX + "world")
+        etree.SubElement(hang, "child", link=_PREFIX + root_link)
+        etree.SubElement(hang, "origin", xyz=xyz, rpy=rpy)
+        etree.SubElement(macro, _XACRO + "unless", value="${mount_joint}").append(connector)
+        if up_axis is not None:
+            _reframe_package_root(mounted, package_name, _PREFIX + "world", up_axis)
+            macro.insert(0, mounted[0])  # expose the native axis to package readers
 
 
 def annotated_instances(pkg_dir):

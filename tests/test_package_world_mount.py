@@ -78,6 +78,10 @@ def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch):
                     if j.find("child").get("link").startswith("imp_")
                     and not j.find("parent").get("link").startswith("imp_"))
     frame = urdf_link_world_poses(mounted)[boundary.find("child").get("link")]
+    # This parent exports CAD Y up as URDF Z up.
+    cad_to_urdf = np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
+    np.testing.assert_allclose(urdf_origin_matrix(boundary.find("origin")),
+                               cad_to_urdf @ instance.world_matrix(), atol=1e-7, rtol=0)
     actual = _bounds_mm(mounted, share, "imp_", frame)
     error_mm = np.linalg.norm(actual - expected, axis=1).max()
     print(f"Maximum assembly bounds error: {error_mm:.9f} mm")

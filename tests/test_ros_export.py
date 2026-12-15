@@ -768,7 +768,7 @@ def _hang_from_world(pkg_dir, robot, world_extra=""):
         f.write(text)
 
 
-def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path):
+def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path, monkeypatch):
     """A URDF rooted at ``world`` (``world_link``) must not put a second
     ``world`` under the control xacro's own: the robot macro starts at the
     base, and its default xyz/rpy are the world-to-base origin, so the
@@ -789,21 +789,20 @@ def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path):
     xyz, rpy = origin.get("xyz"), origin.get("rpy")
 
     xacro_ns = "{http://ros.org/wiki/xacro}"
-    robot = ET.fromstring(files[urdf_dir + "jk_description.urdf.xacro"].decode())
-    macro = robot.find(xacro_ns + "macro")
-    assert f"xyz:='{xyz}'" in macro.get("params")
-    assert f"rpy:='{rpy}'" in macro.get("params")
+    from lxml import etree
+    from xacro import process_file, substitution_args
 
-    # what xacro makes of the control xacro: its world, then the macro with
-    # the wrapper's parent_link and the macro's own xyz/rpy defaults
-    top = ET.fromstring(files[urdf_dir + "jk_description_control.urdf.xacro"].decode())
+    top = etree.fromstring(files[urdf_dir + "jk_description_control.urdf.xacro"])
     call = top.find(xacro_ns + "jk_description")
     assert call.get("xyz") is None and call.get("rpy") is None
-    text = "".join(ET.tostring(el, encoding="unicode") for el in macro)
-    text = (text.replace("${parent_link}", call.get("parent_link"))
-            .replace("${prefix}", "").replace("${xyz}", xyz)
-            .replace("${rpy}", rpy))
-    expanded = list(top.findall("link")) + list(ET.fromstring(f"<r>{text}</r>"))
+    for name, data in files.items():
+        if name.endswith(".xacro"):
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(tmp_path / pkg))
+    entry = tmp_path / urdf_dir / "jk_description_control.urdf.xacro"
+    expanded = ET.fromstring(process_file(str(entry)).toxml())
     links = [el.get("name") for el in expanded if el.tag == "link"]
     assert links.count("world") == 1
     hangs = [el for el in expanded if el.tag == "joint"
@@ -811,6 +810,17 @@ def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path):
     assert [j.find("child").get("link") for j in hangs] == ["base_link"]
     assert hangs[0].find("origin").get("xyz") == xyz
     assert hangs[0].find("origin").get("rpy") == rpy
+
+    # An omitted mount pose must not apply the standalone offset twice.
+    call.set("prefix", "arm_")
+    call.set("mount_joint", "1")
+    entry.write_bytes(etree.tostring(top))
+    mounted = ET.fromstring(process_file(str(entry)).toxml())
+    origins = {j.find("child").get("link"): j.find("origin") for j in mounted.findall("joint")}
+    assert origins["arm_world"].get("xyz") == "0 0 0"
+    assert origins["arm_world"].get("rpy") == "0 0 0"
+    assert origins["arm_base_link"].get("xyz") == xyz
+    assert origins["arm_base_link"].get("rpy") == rpy
 
 
 def test_world_root_with_more_than_a_hang_is_refused(tmp_path):

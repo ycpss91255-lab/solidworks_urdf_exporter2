@@ -497,9 +497,8 @@ def _detach_world_root(urdf_text):
     text : str
         ``urdf_text`` itself when its root is not the world link, else the
         URDF without that link and its joint, rooted at the base.
-    origin : tuple of str or None
-        ``(xyz, rpy)`` of the removed joint's ``<origin>`` as URDF writes
-        them, or ``None`` when nothing was removed.
+    joint : tuple of str or None
+        Name, xyz and rpy of the removed fixed joint, or None.
 
     Raises
     ------
@@ -532,7 +531,7 @@ def _detach_world_root(urdf_text):
     rpy = "0 0 0" if origin is None else origin.get("rpy", "0 0 0")
     robot.remove(world)
     robot.remove(hang)
-    return ET.tostring(robot, encoding="unicode"), (xyz, rpy)
+    return ET.tostring(robot, encoding="unicode"), (hang.get("name"), xyz, rpy)
 
 
 def _set_macro_origin_defaults(xacro_root, xyz, rpy):
@@ -611,9 +610,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     # Preserve the root of a composed package: mounts may refer to it, and
     # its wrappers choose an unused parent link below. Standalone packages
     # fold the world-to-base transform into the robot macro's pose defaults.
-    root_origin = None
+    world_joint = None
     if not package_mounts:
-        urdf_text, root_origin = _detach_world_root(urdf_text)
+        urdf_text, world_joint = _detach_world_root(urdf_text)
     fd, tmp = tempfile.mkstemp(suffix=".urdf")
     try:
         with open_lf(fd) as f:
@@ -623,8 +622,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             tmp, root_link, no_prefix=False, macro_name=macro)
     finally:
         os.remove(tmp)
-    if root_origin is not None:
-        _set_macro_origin_defaults(xacro_root, *root_origin)
+    if world_joint is not None:
+        # An omitted pose means the assembly pose for standalone use and
+        # identity for a mount. Resolve it inside the selected connector.
+        _set_macro_origin_defaults(xacro_root, "", "")
     if package_mounts:
         from .package_mounts import compose_package_mounts, retarget_package_mates
 
@@ -637,7 +638,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             package_root=root_link if up_axis is not None else None)
     if package_mounts:
         module_files.extend(compose_package_mounts(xacro_root, package_mounts, up_axis, cad_root))
-    enable_package_mounts(xacro_root, pkg, root_link, up_axis)
+    enable_package_mounts(xacro_root, pkg, root_link, up_axis, world_joint=world_joint)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
