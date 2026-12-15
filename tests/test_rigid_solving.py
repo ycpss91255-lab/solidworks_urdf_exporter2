@@ -146,6 +146,22 @@ def test_auto_uses_each_nested_occurrences_solving_mode():
     ]
 
 
+@pytest.mark.parametrize(("outer", "expected"), [("rigid", "fixed"), ("flexible", "revolute")])
+def test_expanded_wrapper_constrains_its_flexible_servo(outer, expected):
+    graph = make_graph()
+    plate, servo = graph.components
+    path = "wrapper.SLDASM"
+    graph.subassemblies[path] = SubGraph(components=[servo], edges=[], ground=[servo.name])
+    wrapper = _comp("wrapper-1", "wrapper_1", sub=True, path=path)
+    wrapper.solving = outer
+    graph.components = [plate, wrapper]
+    graph.edges = []
+    graph.deep_solving = {"wrapper-1/servo-1": "flexible"}
+    model = build_model(graph, config={"base": "plate-1", "expand": ["wrapper-1", "servo-1"]})
+    horn, = [j for j in model.joints if j.child == "wrapper_1__servo_1__horn_1"]
+    assert horn.jtype == expected
+
+
 def test_expanded_rigid_unit_can_rotate_at_its_external_mate():
     graph = _graph(solving="rigid")
     graph.edges = [_edge("plate-1", "servo-1", dup(conc(O, Z), coinc_planes(O, Z)),
