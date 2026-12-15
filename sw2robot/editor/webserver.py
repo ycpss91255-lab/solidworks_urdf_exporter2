@@ -5946,6 +5946,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     _atomic_write(yml, original)
                 return self._send_json({"error": f"rebuild failed: {e}"}, 500)
             if changed:
+                _invalidate_preview_parts()
                 _remember_snapshot(cls.pkg_dir, "subassembly package", txt)
             return self._send_json({**payload, "ok": True, "changed": changed, "rebuilt": True})
 
@@ -6104,6 +6105,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if error:
                     status, message = error
                     return self._send_json({"error": message}, status)
+                if updated != txt and section != "inertial":
+                    _invalidate_preview_parts()
                 return self._send_json({"changed": updated != txt})
             except (OSError, ValueError) as error:
                 return self._send_json({"error": str(error)}, 400)
@@ -6156,6 +6159,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 except Exception as restore_error:
                     message += f"; could not regenerate the previous export: {restore_error}"
                 return self._send_json({"error": message}, 500)
+            _invalidate_preview_parts()
             payload["names"] = sorted(names)
             return self._send_json(payload)
 
@@ -6507,6 +6511,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     except Exception as restore_error:
                         print(f"[sw2robot.web] restoring CAD motion build failed: {restore_error!r}")
                     raise ValueError(f"CAD motion rebuild failed: {error}") from error
+                _invalidate_preview_parts()
                 _remember_snapshot(pkg_dir, label, txt)
                 if action:
                     return self._send_json(inventory(graph, overrides))
@@ -6615,6 +6620,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         except Exception as restore_error:
                             print(f"[sw2robot.web] restoring joint settings failed: {restore_error!r}")
                         raise ValueError(f"joint settings rebuild failed: {error}") from error
+                    if updated != txt:
+                        _invalidate_preview_parts()
                     _remember_snapshot(pkg, "joint configuration settings", txt)
                     revision = hashlib.sha256(os.fsencode(path) + b"\0"
                                               + updated.encode("utf-8")).hexdigest()
@@ -8246,6 +8253,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                 return self._send_json({"error": f"rebuild failed: {e}; "
                                                         f"restoring export failed: {rollback_error}"}, 500)
                             return self._send_json({"error": f"rebuild failed: {e}"}, 500)
+                        _invalidate_preview_parts()
                         _remember_snapshot(pkg_dir, "CAD root frame change", original)
                     return self._send_json(
                         _root_cad_frame_payload(graph, _yaml_config(updated, graph)))

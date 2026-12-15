@@ -109,10 +109,10 @@ def test_overlay_reattached_on_robot_reload():
     flat_raf = _squash(raf)
     guard = flat_raf.find("viewer.robot!==loaded")
     assert guard >= 0, "geometry-loaded frame lost its stale-robot guard"
-    call = flat_raf.find("collPreviewReattach(")
-    assert call > guard, (
-        "the geometry-loaded frame does not call collPreviewReattach() after "
-        "the viewer.robot !== loaded guard")
+    assert flat_raf.find("setUpLoadedRobot(restore)") > guard
+    setup = _squash(_function_body(load, "setUpLoadedRobot"))
+    assert "collPreviewReattach()" in setup
+    assert _squash(load).count("collPreviewReattach()") == 1
 
 
 def test_overlay_cleared_with_viewer():

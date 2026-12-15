@@ -50,22 +50,16 @@ pytestmark = pytest.mark.skipif(
 _INERTIAL = re.compile(r"<inertial>.*?</inertial>", re.DOTALL)
 
 
-_MESH_INERTIA_METHOD = re.compile(r'<!-- sw2robot inertia="(?:mesh|hull)" -->')
-
-
 def _normalize(urdf_text):
-    urdf_text = _INERTIAL.sub("<inertial/>", urdf_text)
-    return _MESH_INERTIA_METHOD.sub('<!-- sw2robot inertia="mesh-or-hull" -->',
-                                   urdf_text)
+    return _INERTIAL.sub("<inertial/>", urdf_text)
 
 
-def test_normalize_inertia_method_for_cad_edit_comparison():
-    hull = '    <!-- sw2robot inertia="hull" -->\n'
-    mesh = '    <!-- sw2robot inertia="mesh" -->\n'
-    joint_comment = '    <!-- sw2robot-drive: free; no motor on its axis -->\n'
-    assert _normalize(hull + joint_comment) == _normalize(mesh + joint_comment)
-    assert _normalize(hull + joint_comment).endswith(joint_comment)
-
+def test_golden_keeps_link_identity_and_inertia_method():
+    # Pin provenance even when platform-specific inertia values are normalized.
+    stamp = '<!-- sw2robot key="link" material="ABS" density="1020" inertia="hull" -->'
+    assert _normalize(stamp + "<inertial>123</inertial>") == stamp + "<inertial/>"
+    assert _normalize(stamp) != _normalize(stamp.replace("hull", "mesh"))
+    assert _normalize(stamp) != _normalize(stamp.replace("link", "other"))
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

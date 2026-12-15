@@ -111,7 +111,6 @@ viewer.addEventListener('geometry-loaded', () => {
     }
     try {
       setUpLoadedRobot(restore);
-      collPreviewReattach();
     } finally {
       // even if a step above threw (the error still surfaces), never leave the
       // new robot hidden behind a stale cover
