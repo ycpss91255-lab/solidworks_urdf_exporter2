@@ -108,6 +108,10 @@ class ChangedTests:
             else:
                 self.error = True
 
+    def pytest_exception_interact(self, call):
+        if isinstance(call.excinfo.value, (FileNotFoundError, ImportError)):
+            self.error = True
+
 
 def red_on_base(base, tests):
     if not tests:
@@ -117,7 +121,10 @@ def red_on_base(base, tests):
         root = Path(tmp) / "base"
         git("worktree", "add", "--quiet", "--detach", str(root), base)
         try:
-            for name in tests:
+            support = git("diff", "--name-only", "-z", "--diff-filter=AMR", base, "HEAD", "--", "tests/")
+            for name in sorted(set(tests).union(filter(None, support.split("\0")))):
+                if Path(name).is_symlink():
+                    raise ValueError(f"unsupported test symlink: {name}")
                 dest = root / name
                 if not dest.resolve().is_relative_to(root.resolve()):
                     raise ValueError(f"unsafe test path: {name}")
