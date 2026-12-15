@@ -1,3 +1,4 @@
+import { resetExportChecks } from './notices.js';
 import { refreshCadSource } from './cad-source.js';
 import {
   hideLoadbar, pollProgress, renderProgress, setProgressStop, showLoadbar,
@@ -426,6 +427,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
   const variant = expvariant?.value || '';
   const rosPkgDir = (exprospkgdir?.value || '').trim();
   const packageInfo = packageState.currentInfo;
+  const showExportChecks = resetExportChecks();
   const colconIgnore = !!expcolconignore?.checked;
   const layoutParams = new URLSearchParams();
   if (!mujoco && ros === 2) {
@@ -486,6 +488,7 @@ expLinks.forEach(a => a.addEventListener('click', async ev => {
       status = await pollProgress({ onTick: showExportLog });
     }
     if (status.cancelled) { log(t('export.cancelled'), 'wrn'); return; }
+    showExportChecks(status.result?.geometry_diagnostics);
     void refreshCadSource();
     const resp = await fetch('/api/export/zip/download');
     if (!resp.ok) {

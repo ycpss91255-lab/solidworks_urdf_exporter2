@@ -1,3 +1,4 @@
+import { resetExportChecks, showExportDiagnostics, showMassNotice } from './notices.js';
 import { refreshCadSource, showCadSource } from './cad-source.js';
 import {
   addAxisMarkers, applyPoseDrag, axisGlyphs, axisMarkers,
@@ -270,6 +271,8 @@ function clearViewer() {
   document.getElementById('emptyprompt').style.display = '';
   packageState.currentInfo = null;
   showCadSource(null);
+  showMassNotice(0);
+  resetExportChecks();
   renderExportDiagnostics(null);
   refreshCadRoot();
   syncSubassemblyAccessButton();
@@ -290,31 +293,13 @@ let exportDiagnosticsRequest = 0;
 function renderExportDiagnostics(info) {
   const request = ++exportDiagnosticsRequest;
 
-  function renderRows(id, entries, rowText) {
-    const panel = document.getElementById(id);
-    panel.querySelector('ul').replaceChildren(...entries.map(entry => {
-      const row = document.createElement('li');
-      row.textContent = rowText(entry);
-      return row;
-    }));
-    panel.hidden = entries.length === 0;
-  }
-
-  function render(data) {
-    renderRows('hidden-export-diagnostics', data?.dropped_hidden_components ?? [],
-      ({name, subassembly_path}) => subassembly_path ? subassembly_path + '/' + name : name);
-    renderRows('default-actuator-diagnostics', data?.default_actuator_limits ?? [],
-      ({joint, limits}) => joint + ': ' +
-        Object.entries(limits).map(([field, value]) => field + '=' + value).join(', '));
-  }
-
-  render(info);
+  showExportDiagnostics(info);
   if (info?.mode === 'cad') {
     fetch('/api/diagnostics').then(r => r.json()).then(diagnostics => {
       if (request !== exportDiagnosticsRequest) return;
       Object.assign(info, diagnostics);
-      render(info);
-    }).catch(() => {});
+      showExportDiagnostics(info);
+    }).catch(error => console.warn('Keeping package diagnostics', error));
   }
 }
 
@@ -351,6 +336,8 @@ export function loadRobot(info, { drop = false, keepPose = false,
     loadState.pendingRestore = { angles, byChild, linkWorlds };
   }
   if (!previewOnly) {
+    if (resetExportLayout || drop) showMassNotice(0);
+    if (keepPose || resetExportLayout || drop) resetExportChecks();
     if (keepPose && !drop) refreshCadSource();
     else showCadSource(drop ? null : info?.cad_source);
   }
@@ -406,6 +393,33 @@ export function loadRobot(info, { drop = false, keepPose = false,
   document.getElementById('selbar').style.display = 'none';
   document.getElementById('linkinfo').style.display = 'none';
   document.getElementById('title').textContent = info.name;
+  const picker = document.getElementById('offline-config');
+  const names = info.offline_configurations || [];
+  picker.hidden = names.length < 2;
+  const warning = document.getElementById('configuration-warning');
+  warning.textContent = info.configuration_warning || '';
+  warning.hidden = !info.configuration_warning;
+  picker.title = t('cfg.title');
+  picker.setAttribute('aria-label', picker.title);
+  picker.replaceChildren(...names.map(name => new Option(name, name)));
+  picker.value = info.configuration || '';
+  picker.onchange = async () => {
+    picker.disabled = true;
+    try {
+      const response = await fetch('/api/configuration', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ configuration: picker.value }),
+      });
+      const updated = await response.json();
+      if (!response.ok || updated.error) { throw new Error(updated.error || response.status); }
+      loadRobot(updated);
+    } catch (err) {
+      picker.value = info.configuration;
+      log(String(err), 'err');
+    } finally {
+      picker.disabled = false;
+    }
+  };
   document.title = `${info.name} — sw2robot`;
   if (!drop) {
     refreshRootBox({ resetBaseline: true });

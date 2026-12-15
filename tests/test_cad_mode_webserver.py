@@ -176,6 +176,54 @@ def _served_urdf(base):
     return ET.fromstring(_get(base, _get_json(base, "/api/info")["urdf"]))
 
 
+@pytest.mark.parametrize("bad", ["snapshots: [", "active: A\nsnapshots: {A: a, a: b}"])
+def test_offline_abnormal_index_keeps_model_available(server, bad):
+    base, pkg = server
+    assert not _get_json(base, "/api/info").get("configuration_warning")
+    (pkg / "configurations.yaml").write_text(bad, encoding="utf-8")
+    info = _get_json(base, "/api/info")
+    assert info["offline_configurations"] == []
+    assert "configurations.yaml" in info["configuration_warning"]
+    assert _served_urdf(base).tag == "robot"
+    status, result = _post(base, "/api/configuration", {"configuration": "A"})
+    assert status >= 400 and result["error"] in info["configuration_warning"]
+
+
+@pytest.mark.parametrize("broken, cause", [(None, "graph.json"), (b"{", "Expecting"),
+                                            (b"{}", "mismatched"),
+                                            ('{"configuration":"三輪"}'.encode(), "robot_name")])
+def test_offline_switch_error_and_recovery(server, broken, cause):
+    from sw2robot.exporter import snapshots
+
+    base, pkg = server
+    graph = json.loads((pkg / "graph.json").read_bytes())
+    for component in graph["components"]:
+        if component.get("mesh_file"):
+            component["mesh_file"] = component["mesh_file"].replace("\\", "/")
+    paths = {"Default": f"{snapshots.STORE}/0", "三輪": f"{snapshots.STORE}/1"}
+    for name, rel in paths.items():
+        shutil.copytree(pkg / "meshes", pkg / rel / "meshes")
+        (pkg / rel / "graph.json").write_text(json.dumps(dict(
+            graph, configuration=name, configurations=list(paths))), encoding="utf-8")
+    index = {"active": "Default", "snapshots": paths}
+    snapshots.write(pkg, index)
+    snapshots.activate(pkg, index)
+    target = pkg / paths["三輪"] / "graph.json"
+    original = target.read_bytes()
+    target.unlink()
+    if broken is not None:
+        target.write_bytes(broken)
+    assert _post(base, "/api/configuration", {"configuration": "default"})[0] == 400
+    status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
+    assert status == 500 and cause in result["error"]
+    assert "三輪" in result["error"] and "graph.json" in result["error"]
+    assert snapshots.read(pkg) == index
+    assert _get_json(base, "/api/info")["configuration"] == "Default"
+    target.write_bytes(original)
+    status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
+    assert status == 200 and result["configuration"] == "三輪"
+
+
 def _joint(root, name):
     return next(j for j in root.findall("joint") if j.get("name") == name)
 
@@ -1076,6 +1124,30 @@ def test_joint_rename_updates_actuator_diagnostics_after_rebuild(server, monkeyp
     assert finding["subjects"] == ["tip_hinge"]
     assert finding["message"].startswith("tip_hinge:")
     assert rebuilds
+
+
+def test_skipped_export_check_without_log(server, monkeypatch):
+    from sw2robot.exporter import validate
+
+    def unavailable(*args, **kwargs):
+        raise OSError("example geometry unavailable")
+
+    monkeypatch.setattr(validate, "warn_dropped_geometry", unavailable)
+    base, _ = server
+    start = _get_json(base, "/api/export/zip/start?ack=1&ros=2&meshes=stl")
+    assert start.get("started") is True
+    deadline = time.monotonic() + 30
+    progress = _get_json(base, "/api/progress")
+    while not progress.get("done") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        progress = _get_json(base, "/api/progress")
+    assert progress.get("done") and not progress.get("error"), progress
+    result = progress["result"]
+    assert result["ready"] and "log_download" not in result
+    assert result["geometry_diagnostics"] == [{
+        "kind": "skipped",
+        "message": "Dropped-geometry check skipped on export: OSError('example geometry unavailable')",
+    }]
 
 
 def test_hidden_component_export_diagnostics(server, capsys):

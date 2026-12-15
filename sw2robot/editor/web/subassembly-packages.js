@@ -1,3 +1,6 @@
+import { refreshCadSource } from './cad-source.js';
+import { packageState } from './state.js';
+import { showMountChecks } from './notices.js';
 import { refreshHistory } from './root-frame.js';
 import { htmlEsc, optionHtml } from './subassembly-choices.js';
 
@@ -7,6 +10,21 @@ async function readResponse(response) {
   const data = await response.json();
   if (!response.ok) { throw new Error(data.error ?? response.status); }
   return data;
+}
+
+let mountRequest = 0;
+
+export async function refreshMountChecks(report, reset = false) {
+  const request = ++mountRequest;
+  const hasMounts = Object.keys(report?.mounts ?? {}).length > 0;
+  if (reset || !hasMounts) showMountChecks([]);
+  if (!hasMounts) return;
+  try {
+    const data = await readResponse(await fetch(endpoint));
+    if (request === mountRequest) showMountChecks(data.instances);
+  } catch (error) {
+    console.warn(t('subasm.packageError'), error.message);
+  }
 }
 
 export async function addPackageMountEditor(section) {
@@ -66,6 +84,7 @@ export async function addPackageMountEditor(section) {
     automatic.addEventListener('change', syncControls);
     form.addEventListener('submit', async event => {
       event.preventDefault();
+      const owner = packageState.currentInfo;
       const body = { name: instance.name, package: packageSelect.value };
       if (body.package && !automatic.checked) { body.prefix = prefix.value; }
       for (const control of form.elements) { control.disabled = true; }
@@ -74,8 +93,15 @@ export async function addPackageMountEditor(section) {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }));
+        if (owner && owner === packageState.currentInfo) {
+          mountRequest++;
+          showMountChecks(updated.instances);
+          if (updated.changed) {
+            refreshHistory();
+            refreshCadSource();
+          }
+        }
         renderEditor(updated, name);
-        if (updated.changed) { refreshHistory(); }
       } catch (error) {
         for (const control of form.elements) { control.disabled = false; }
         syncControls();
