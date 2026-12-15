@@ -14,7 +14,7 @@ from sw2robot.exporter import export
 def test_extract_indexes_each_configuration(tmp_path, monkeypatch, names):
     sw = SimpleNamespace(api_batch=contextlib.nullcontext,
                          app=SimpleNamespace(GetConfigurationNames=lambda path: names))
-    monkeypatch.setattr(export, "solidworks_job_lock", 
+    monkeypatch.setattr(export, "solidworks_job_lock",
                         lambda **kw: contextlib.nullcontext())
     calls = []
 
@@ -75,7 +75,7 @@ def test_failed_rebuild_closes_copy_without_publishing(tmp_path, monkeypatch):
     closed = []
     sw = SimpleNamespace(open_copy=lambda _: doc, close_doc=closed.append)
     monkeypatch.setattr(export, "as_iface", lambda d, _: d)
-    with pytest.raises(ValueError, match="rebuild.*三輪"):
+    with pytest.raises(ValueError, match=r"rebuild.*三輪"):
         export._extract_into(sw, "demo.SLDASM", tmp_path, tmp_path / "meshes",
                              "demo", print, configuration="三輪")
     assert closed == [doc]

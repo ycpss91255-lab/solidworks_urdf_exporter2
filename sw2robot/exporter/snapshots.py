@@ -1,9 +1,9 @@
 """Offline assembly selection. CAD identifiers are data, never path components."""
 import json
-from contextlib import contextmanager
 import shutil
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
