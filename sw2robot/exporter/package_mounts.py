@@ -423,7 +423,8 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         references = {name: prefix + name.removeprefix(namespace) for name in members}
         outgoing = {}
         native_axis = None
-        if attachment.get("name") != namespace + "mount_joint":
+        authored_mount = attachment.get("name") == namespace + "mount_joint"
+        if not authored_mount:
             base = None
             if child == stem and len(members) == 1:
                 external = [joint for joint in joints if _joint_link(joint, "parent") == child]
@@ -444,11 +445,11 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         }
         moving_origin = None
         if moving:
-            # A collapsed occurrence's mesh is in the assembly frame. An
-            # expanded root's mesh belongs to an inner part instead, so keep
-            # its authored mount frame just as for a fixed attachment.
+            # Keep the same frame a fixed attachment would use. Dedicated
+            # mount joints already use the authored datum. Otherwise the
+            # visual locates the occurrence or expanded root part at the pivot.
             moving_origin = {}
-            if child == stem and attachment.get("name") != namespace + "mount_joint":
+            if not authored_mount:
                 visual = links[child].find("visual")
                 if visual is None:
                     _LOG.warning("packages: no occurrence visual for %r; mounting at the joint frame",
