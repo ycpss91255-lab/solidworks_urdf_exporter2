@@ -534,7 +534,7 @@ jobs:
           E2E_PORT=8095 E2E_ROOT_WITHOUT_FRAMES=1 sh tests/e2e/verify_root_cad_frame.sh
 
       - name: Verify materials, collision fitting, optimistic joint types and CAD frames
-        timeout-minutes: 5
+        timeout-minutes: 7
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
@@ -546,6 +546,8 @@ jobs:
           sh tests/e2e/verify_fixture.sh examples/fingertip 8103 verify_type_optimistic.mjs
           E2E_PORT=8104 sh tests/e2e/verify_cad_frames.sh
           sh tests/e2e/verify_fixture.sh examples/fingertip 8105 verify_shiftclick.mjs
+          sh tests/e2e/verify_fixture.sh examples/quadruped 8107 verify_type_change_pose.mjs
+          sh tests/e2e/verify_fixture.sh examples/quadruped 8108 verify_mimic_type_pose.mjs
 
       - name: Verify translucent overlays from the underside
         env:
@@ -706,6 +708,7 @@ jobs:
           node repros/quadruped-root-rotate-then-rename.mjs
           node repros/boxbot-joint-rename-keeps-angle.mjs
           node repros/jefy-undo-undo-bytes-api-set-material-s34806.mjs
+          node repros/quadruped-kinematics-moved-api-set-frame-only-s34701.mjs
 
       - name: Upload the fuzzer's failure artifacts (on failure)
         if: failure()

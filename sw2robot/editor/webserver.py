@@ -4744,7 +4744,7 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
     JointsYamlRefused
         As :func:`_commit_yaml`; nothing is written.
     """
-    with open(yml, encoding="utf-8") as f:
+    with open(yml, encoding="utf-8", newline="") as f:
         old_text = f.read()
     h = _hist(pkg_dir)
     history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
@@ -8155,6 +8155,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                       f"eaters={body.get('eventEaters')}")
                 return self._send_json({"saved": out})
             if parsed.path == "/api/set_exclude":
+                from sw2robot.exporter.model import AllLinksExcludedError
+
                 # exclude COMPONENT(s) from the built URDF entirely (yaml
                 # `exclude:` list), or restore.  {name} or {names: [...]} (a
                 # whole subtree, deleted in one rebuild); {clear: true} restores.
@@ -8191,6 +8193,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, commit_label,
                     cls.urdf_rel)
+                if isinstance(err, AllLinksExcludedError):
+                    return self._send_json(
+                        {"code": "all_links_excluded", "error": str(err)}, 400)
                 if err is not None:
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "

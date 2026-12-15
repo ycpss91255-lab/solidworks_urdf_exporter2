@@ -22,6 +22,7 @@ export async function setExclude(body, what) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body) });
     const r = await resp.json();
+    if (r.code === 'all_links_excluded') { throw new Error(t('excl.allLinks')); }
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
     log(t('excl.now', { n: r.excluded.length }), 'ok');
     loadRobot(packageState.currentInfo, { keepPose: true });
