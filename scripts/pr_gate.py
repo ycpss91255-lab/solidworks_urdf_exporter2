@@ -156,13 +156,20 @@ def text_io(call):
     if name not in {"open", "read_text", "write_text"}:
         return False
     keywords = {arg.arg: arg.value for arg in call.keywords}
+    position = int(name == "write_text")
     if name == "open":
         # Path.open(mode) vs open(file, mode) and io.open(file, mode).
-        index = int(isinstance(func, ast.Name) or ast.unparse(func.value) in {"io", "builtins"})
-        mode = keywords.get("mode", call.args[index] if len(call.args) > index else None)
-        if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value:
+        receiver = ast.unparse(func.value) if isinstance(func, ast.Attribute) else ""
+        if receiver in {"Image", "PIL.Image", "tarfile", "os", "webbrowser", "zipfile"}:
             return False
-    encoding = keywords.get("encoding")
+        index = int(receiver in {"", "io", "builtins", "gzip", "lzma", "bz2"})
+        position = index + 2
+        mode = keywords.get("mode", call.args[index] if len(call.args) > index else None)
+        if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and re.fullmatch(r"[rwax+]*b[rwax+]*", mode.value):
+            return False
+        if receiver in {"gzip", "lzma", "bz2"} and "t" not in getattr(mode, "value", "rb"):
+            return False
+    encoding = keywords.get("encoding", call.args[position] if len(call.args) > position else None)
     return encoding is None or (isinstance(encoding, ast.Constant) and not encoding.value)
 
 
