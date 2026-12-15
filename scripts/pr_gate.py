@@ -4,7 +4,6 @@ import ast
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -99,7 +98,7 @@ class ChangedTests:
 
     def pytest_collection_modifyitems(self, items):
         items[:] = [item for item in items if
-                    (item.path.relative_to(Path.cwd()).as_posix(), item.originalname)
+                    (item.path.relative_to(Path.cwd()).as_posix(), item.location[1] + 1)
                     in self.selected]
 
     def pytest_runtest_logreport(self, report):
@@ -164,7 +163,7 @@ def text_io(call):
         if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value:
             return False
     encoding = keywords.get("encoding")
-    return encoding is None or isinstance(encoding, ast.Constant) and not encoding.value
+    return encoding is None or (isinstance(encoding, ast.Constant) and not encoding.value)
 
 
 def encoding_errors(path, tree, lines):
@@ -238,7 +237,9 @@ def check(base, body, bug):
         if is_test(path):
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test") and touched(node, lines):
-                    tests.setdefault(path.as_posix(), []).append(node.name)
+                    tests.setdefault(path.as_posix(), []).append(
+                        min([node.lineno, *(d.lineno for d in node.decorator_list)])
+                    )
                     for label in test_ids(node):
                         kinds.update(re.split("[^a-z]+", label.lower()))
         elif "tests" not in path.parts and decision_changed(path, tree, lines):

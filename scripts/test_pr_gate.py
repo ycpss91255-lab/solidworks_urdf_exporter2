@@ -127,7 +127,9 @@ def test_body(pr, old, new, error):
     ("assert value == 2", ""),
     ("assert value == 1", "no failing"),
     ("pass", "no failing"),
-    ("assert (", "pytest"),
+    ("assert (", "never closed"),
+    ("import pytest; pytest.skip()", "no failing"),
+    ("assert value == 2\nimport missing_dependency_391", "pytest"),
 ])
 def test_red(pr, test, error):
     pr({"app.py": OLD + "\nvalue = 2\n",
