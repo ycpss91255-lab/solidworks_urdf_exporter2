@@ -82,9 +82,12 @@ def test_open_dialog_lists_official_packages_two_levels_down(tmp_path, monkeypat
         assert graph_reads == []
         with urllib.request.urlopen(base + "/api/fs?" + urlencode({"path": root}),
                                     timeout=5) as response:
-            assert {"name": group.name, "path": str(group), "package": False} in (
-                json.load(response)["dirs"]
-            )
+            folder = json.load(response)
+            assert {"name": group.name, "path": str(group), "package": False} in folder["dirs"]
+            assert folder["packages"] == [
+                {"relative_path": row["relative_path"], "path": row["path"]} for row in expected
+            ]
+        assert graph_reads == []
 
 
 def _package(path):

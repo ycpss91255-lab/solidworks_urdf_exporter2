@@ -97,12 +97,19 @@ async function fsShow(path) {
           t('fs.pkgRecentHint'));
     }
   }
+  if (r.packages?.length) {
+    const heading = document.createElement('strong');
+    heading.textContent = t('fs.packagesHere');
+    list.append(heading);
+    for (const pk of r.packages) {
+      row('📦', pk.relative_path, () => {
+        fsmodal.style.display = 'none';
+        openServerPath(pk.path);
+      }, t('fs.packageHint')).dataset.package = '';
+    }
+  }
   for (const dir of r.dirs) {
-    if (dir.package) {
-      row('📦', dir.name, () => { fsmodal.style.display = 'none';
-                                  openServerPath(dir.path); },
-          t('fs.packageHint'));
-    } else {
+    if (!dir.package) {
       row('📁', dir.name, () => fsShow(dir.path),
           dir.reason === 'xacro_only' ? t('fs.xacroOnlyHint') : '');
     }
@@ -138,6 +145,11 @@ function fsFilter() {
     const textOk = !q || (d.dataset.fsname || '').includes(q);
     d.style.display = (typeOk && textOk) ? '' : 'none';
   }
+  const heading = document.querySelector('#fslist > strong');
+  if (heading) {
+    heading.hidden = ![...document.querySelectorAll('#fslist [data-package]')]
+      .some(d => d.style.display !== 'none');
+  }
 }
 
 // the path bar IS the old 📋: paste/edit a full path + Enter -> a
@@ -146,7 +158,6 @@ function fsFilter() {
 // Windows "Copy as path" wraps the path in quotes -- strip them.
 function fsGo() {
   const p = document.getElementById('fspath').value.trim().replace(/^"+|"+$/g, '');
-  if (!p) { return; }
   if (/\.(sldasm|sldprt|urdf)$/i.test(p)) { fsmodal.style.display = 'none'; openAny(p); }
   else { fsShow(p); }
 }
@@ -184,6 +195,7 @@ document.addEventListener('keydown', e => {
     e.stopPropagation();
   }
 }, true);
+document.getElementById('fshome').addEventListener('click', () => fsShow(''));
 document.getElementById('fsgo').addEventListener('click', fsGo);
 document.getElementById('fspath').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); fsGo(); }

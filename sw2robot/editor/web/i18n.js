@@ -980,6 +980,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'clearmesh.noSource': { en: 'the source CAD file is gone — nothing to re-extract from', ja: '元の CAD ファイルが見つかりません — 再抽出できません' },
     // file browser
     'fs.error': { en: a => `📁 ${a.e}`, ja: a => `📁 ${a.e}` },
+    'fs.home': { en: 'Home', ja: 'ホーム' },
+    'fs.packagesHere': { en: 'Packages here', ja: 'このフォルダー内のパッケージ' },
     'fs.packageHint': { en: '(package — click to open)', ja: '(パッケージ — クリックで開く)' },
     'fs.recentHint': { en: '(recent — click to extract)', ja: '(最近のファイル — クリックで抽出)' },
     'fs.pkgRecentHint': { en: '(built package — click to open)', ja: '(抽出済みパッケージ — クリックで開く)' },
