@@ -7,7 +7,7 @@ from lxml import etree
 from scipy.spatial.transform import Rotation
 from xacro import process_file, substitution_args
 
-from sw2robot.exporter.geometry import urdf_link_world_poses, urdf_origin_matrix
+from sw2robot.exporter.geometry import urdf_origin_matrix
 from sw2robot.exporter.model import build_model
 from sw2robot.exporter.ros_export import build_ros_description
 from sw2robot.exporter.state import GraphState
@@ -21,14 +21,22 @@ def _install(folder, name, **options):
         path.write_bytes(data)
 
 
-def _motion(joint, q):
-    axis = np.fromstring(joint.find("axis").get("xyz"), sep=" ")
-    motion = np.eye(4)
-    if joint.get("type") == "revolute":
-        motion[:3, :3] = Rotation.from_rotvec(axis * q).as_matrix()
-    else:
-        motion[:3, 3] = axis * q
-    return motion
+def _pose(robot, link, name, q):
+    incoming = {j.find("child").get("link"): j for j in robot.findall("joint")}
+    pose = np.eye(4)
+    while link in incoming:
+        joint = incoming.pop(link)
+        if joint.get("name") == name:
+            axis = np.fromstring(joint.find("axis").get("xyz"), sep=" ")
+            motion = np.eye(4)
+            if joint.get("type") == "revolute":
+                motion[:3, :3] = Rotation.from_rotvec(axis * q).as_matrix()
+            else:
+                motion[:3, 3] = axis * q
+            pose = motion @ pose
+        pose = urdf_origin_matrix(joint.find("origin")) @ pose
+        link = joint.find("parent").get("link")
+    return pose
 
 
 @pytest.mark.parametrize("kind", ["revolute", "prismatic"])
@@ -75,16 +83,14 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind):
     assert actual.find("axis").attrib == source.find("axis").attrib
     assert actual.find("limit").attrib == source.find("limit").attrib
     assert robot.find(f"ros2_control/joint[@name='{name}']") is not None
-    before = urdf_link_world_poses(flat)
-    after = urdf_link_world_poses(robot)
-    anchor = after[actual.find("child").get("link")]
+    assert robot.find("link[@name='end_probe']") is not None
     probe = np.eye(4)
     probe[:3, 3] = [0.13, 0.02, -0.04]
     lo, hi = (float(source.find("limit").get(key)) for key in ("lower", "upper"))
     assert hi - lo == pytest.approx(mate.upper - mate.lower)
     for q in (lo, lo / 2, 0, hi / 2, hi):
-        expected = before[tip.link_name] @ _motion(source, q) @ offset @ probe
-        measured = anchor @ _motion(actual, q) @ np.linalg.solve(anchor, after["end_probe"])
+        expected = _pose(flat, tip.link_name, name, q) @ offset @ probe
+        measured = _pose(robot, "end_probe", name, q)
         delta = np.linalg.solve(expected, measured)
         distance = np.linalg.norm(delta[:3, 3])
         angle = Rotation.from_matrix(delta[:3, :3]).magnitude()

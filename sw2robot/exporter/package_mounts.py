@@ -77,6 +77,7 @@ class PackageMount:
     outgoing: dict[str, tuple[str, np.ndarray]] = field(default_factory=dict)
     native_axis: str | None = None
     entry: tuple[str, str] | None = None
+    moving_origin: dict[str, str] | None = None
 
 
 def read_package_config(pkg_dir, robot_name):
@@ -414,8 +415,9 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
             members.add(stem)
         boundary = [joint for joint in joints if _joint_link(joint, "child") in members
                     and _joint_link(joint, "parent") not in members]
-        if len(boundary) != 1 or boundary[0].get("type") != "fixed":
-            raise ValueError(f"packages: {instance!r} needs one fixed attachment in the parent")
+        if len(boundary) != 1 or boundary[0].get("type") not in ("fixed", "prismatic", "revolute"):
+            raise ValueError(
+                f"packages: {instance!r} needs one fixed, prismatic or revolute attachment in the parent")
         attachment = boundary[0]
         child = _joint_link(attachment, "child")
         references = {name: prefix + name.removeprefix(namespace) for name in members}
@@ -436,6 +438,17 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
             joint.get("name"): joint for joint in joints
             if _joint_link(joint, "child") in members and joint is not attachment
         }
+        moving_origin = None
+        if attachment.get("type") != "fixed":
+            # Keep the parent joint and its pivot frame. The occurrence mesh
+            # origin locates the package in that frame, after joint motion.
+            origin = links[child].find("visual/origin")
+            moving_origin = dict(origin.attrib) if origin is not None else {}
+            references.pop(child)
+            # Outgoing origins were measured from the pivot, not the package.
+            package_from_pivot = np.linalg.inv(urdf_origin_matrix(origin))
+            outgoing = {name: (target, transform @ package_from_pivot)
+                        for name, (target, transform) in outgoing.items()}
         references.update({name: prefix + name.removeprefix(namespace)
                            for name in internal_joints})
         for name in members:
@@ -447,7 +460,7 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         )
         mounts.append(PackageMount(package, prefix, attachment.get("name"),
                                    members, set(internal_joints), references, outgoing, native_axis,
-                                   entries.get(package)))
+                                   entries.get(package), moving_origin))
     return mounts
 
 
@@ -520,8 +533,11 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
         parent = _joint_link(joint, "parent")
         prefix = _PREFIX + mount.prefix
         origin = joint.find("origin")
-        pose = origin.attrib if origin is not None else {}
         axis = _mount_up_axis(joint, up_axis, cad_root)
+        if mount.moving_origin is not None:
+            parent = _joint_link(joint, "child")
+            origin = etree.Element("origin", mount.moving_origin)
+        pose = origin.attrib if origin is not None else {}
         macro_name, modern = entries[mount.package]
         if modern:
             call = etree.Element(
@@ -534,13 +550,16 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
             call.append(copy.deepcopy(origin) if origin is not None else etree.Element("origin"))
             robot.insert(robot.index(joint), etree.Element(
                 _XACRO + "property", name="sw2robot_mount_up_axis", value=axis))
-        robot.replace(joint, call)
+        if mount.moving_origin is None:
+            robot.replace(joint, call)
+        else:
+            joint.addnext(call)
         for element in list(robot):
             if not isinstance(element.tag, str):
                 continue
             name = element.get("name", "").removeprefix(_PREFIX)
             reference = element.get("reference", "").removeprefix(_PREFIX)
-            if ((element.tag == "link" and name in mount.links)
+            if ((element.tag == "link" and name in mount.links and element.get("name") != parent)
                     or (element.tag == "joint" and name in mount.joints)
                     or (element.tag == "gazebo" and reference in mount.links)):
                 robot.remove(element)
