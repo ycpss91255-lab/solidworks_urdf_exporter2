@@ -815,6 +815,8 @@ def write_urdf(model, urdf_path, **kwargs):
     text, mass_only_links = render_urdf(
         model, urdf_path, copy_renamed_meshes=True, cad_axes=markers["axes"],
         cad_joint_axes=markers["joint_axes"], cad_frames=markers["frames"], **kwargs)
+    if getattr(model, "root_frame_name", None):
+        markers["authored_root"] = emitted["links"][model.base_link]
     data = (json.dumps(markers, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     with open_lf(urdf_path) as f:
         f.write(text)

@@ -81,6 +81,7 @@ from .urdf_writer import (
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
     SOURCE_MESH_VISUAL_PREFIX,
+    read_cad_markers,
     root_axis_path,
     strip_cad_marker_comments,
 )
@@ -2269,7 +2270,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
                           packages=None,
                           combine_link_meshes=False, root_axis=None, occurrence_links=None,
-                          existing_package=None, allow_incomplete_meshes=False):
+                          existing_package=None, allow_incomplete_meshes=False,
+                          authored_root=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2565,8 +2567,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         # A nested annotation can attach directly at the base below world.
         # Baking may move its mesh, but must preserve that attachment frame.
         if ros_version == 2:
-            keep_frames.update(j.find("child").get("link") for j in root.findall("joint")
-                               if j.find("parent").get("link") == ROS2_CONTROL_WORLD_LINK)
+            if urdf_text is None:
+                authored_root = read_cad_markers(urdf_path).get("authored_root")
+            if authored_root and any(j.find("parent").get("link") == ROS2_CONTROL_WORLD_LINK
+                                     and j.find("child").get("link") == authored_root
+                                     for j in root.findall("joint")):
+                keep_frames.add(authored_root)
         bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache,
                                        shifts=shifts, keep_frames=keep_frames,
                                        part_frames=_part_frame_blocks(root, _resolve_source))

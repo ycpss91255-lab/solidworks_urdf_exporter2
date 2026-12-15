@@ -20,6 +20,7 @@ from .sw2urdf_import.payload import parse_sw2urdf_payload
 _XACRO = "{http://ros.org/wiki/xacro}"
 _PREFIX = "${prefix}"
 PACKAGE_MOUNT_MARKER = "sw2robot_package_mount_interface"
+PACKAGE_MOUNT_ROOT = "sw2robot_package_mount_root"
 # mount_joint is false for standalone, 1 for an assembly pose, and 2 when
 # the parent already located the annotated base. Both mounts name the joint.
 ASSEMBLY_MOUNT = "${mount_joint == 1}"
@@ -112,6 +113,9 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None, *,
     """Add mount options to the main robot macro without changing its defaults."""
     macro = robot_xacro.find(_XACRO + "macro")
     etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_MARKER, value="true")
+    # Unsourced parents learn the assembly connector only at expansion time.
+    etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_ROOT,
+                     value="world" if world_joint is not None else root_link)
     macro.set("params", macro.get("params") + " up_axis:=native mount_joint:=0")
     joints = macro.findall("joint")
     connector = next((joint for joint in joints
@@ -155,6 +159,16 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None, *,
         if up_axis is not None:
             _reframe_package_root(mounted, package_name, _PREFIX + "world", up_axis)
             macro.insert(0, mounted[0])  # expose the native axis to package readers
+        # A hand-written call may already supply the unprefixed world.
+        # Choose an unused local name for the intermediate assembly frame.
+        alias = "mount_world"
+        names = {link.get("name") for link in macro.findall("link")}
+        while _PREFIX + alias in names:
+            alias += "_"
+        frame = "${prefix + ('" + alias + "' if parent_link == prefix + 'world' else 'world')}"
+        attachment.find("child").set("link", frame)
+        mounted.find("link").set("name", frame)
+        hang.find("parent").set("link", frame)
 
 
 def annotated_instances(pkg_dir):

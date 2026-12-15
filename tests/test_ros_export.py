@@ -831,6 +831,11 @@ def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path, mo
     assert links.count("world") == 1
     assert all(j.find("parent").get("link") != j.find("child").get("link")
                for j in mounted.findall("joint"))
+    from sw2robot.exporter.geometry import urdf_link_world_poses
+
+    expected = urdf_link_world_poses(plain)["base_link"].copy()
+    expected[2, 3] += 1
+    assert urdf_link_world_poses(mounted)["base_link"] == pytest.approx(expected)
 
 
 def test_world_root_with_more_than_a_hang_is_refused(tmp_path):

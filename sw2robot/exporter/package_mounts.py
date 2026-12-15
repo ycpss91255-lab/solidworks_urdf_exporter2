@@ -31,6 +31,7 @@ from .subassembly_xacro import (
     _XACRO,
     ASSEMBLY_MOUNT,
     PACKAGE_MOUNT_MARKER,
+    PACKAGE_MOUNT_ROOT,
     _joint_link,
     package_axis_correction,
     package_native_axis,
@@ -230,7 +231,7 @@ def _installed_link_frames(package, mapped_entry):
         child = _joint_link(connector, "child")
         if child is None:
             return None
-        base = child.removeprefix(_PREFIX)
+        base = "world" if mounted is not None else child.removeprefix(_PREFIX)
         candidates = sorted(directory.glob("*.urdf"))
         stem = package if path.name.endswith(".module.xacro") else path.name.removesuffix(".urdf.xacro")
         standard = directory / f"{stem}.urdf"
@@ -503,6 +504,7 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
     mapped_entries = {mount.package: mount.entry for mount in mounts if mount.entry is not None}
     entries = {}
     adapters = []
+    unsourced = set()
     for package, namespace in reversed(namespaces.items()):
         entry = mapped_entries.get(package)
         if entry is None and (directory := _installed_urdf_dir(package)) is not None:
@@ -512,6 +514,7 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
                 entry = path.name, macro.get("name") if macro is not None else None
         if entry is None:
             filename = f"{namespace}.xacro"
+            unsourced.add(package)
             adapters.append((filename, _unsourced_mount_adapter(xacro_root, package)))
             macro_name = "mount"
         else:
@@ -551,7 +554,12 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
                     or (element.tag == "joint" and name in mount.joints)
                     or (element.tag == "gazebo" and reference in mount.links)):
                 robot.remove(element)
-        references.update({_PREFIX + old: _PREFIX + new for old, new in mount.references.items()})
+        for old, new in mount.references.items():
+            if mount.package in unsourced and not mount.at_base and old in mount.links:
+                # Resolve the assembly frame from the included package, retaining
+                # the historical base_link fallback for older macros.
+                new = mount.prefix + "${" + namespaces[mount.package] + "." + PACKAGE_MOUNT_ROOT + "}"
+            references[_PREFIX + old] = _PREFIX + new
     for element in robot.iter():
         for attribute in ("link", "joint", "reference", "parent", "parent_link"):
             value = element.get(attribute)
@@ -568,6 +576,8 @@ def _unsourced_mount_adapter(xacro_root, package):
     directory = f"$(find {package})/urdf"
     etree.SubElement(adapter, _XACRO + "include",
                      filename=f"{directory}/{package}.urdf.xacro", ns="main", optional="true")
+    etree.SubElement(adapter, _XACRO + "property", name=PACKAGE_MOUNT_ROOT,
+                     value="${main.get('" + PACKAGE_MOUNT_ROOT + "', 'base_link')}")
     default = etree.SubElement(adapter,
         _XACRO + "macro", name=f"{package}_module",
         params="parent prefix *origin")
