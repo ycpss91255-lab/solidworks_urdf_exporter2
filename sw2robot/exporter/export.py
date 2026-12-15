@@ -145,7 +145,7 @@ def _stamp_headers(pkg_dir, _say):
 
 
 # ---------------------------------------------------------------- extract
-def _save_cad_manifest(sw, pkg_dir, source_path, doc, configuration, loaded=()):
+def _save_cad_manifest(sw, pkg_dir, source_path, doc, configuration, loaded=(), *, manifest_root=None):
     from pathlib import Path
 
     from sw2robot import __version__
@@ -165,7 +165,7 @@ def _save_cad_manifest(sw, pkg_dir, source_path, doc, configuration, loaded=()):
         references.append((original, config))
         snapshots[Path(original).resolve()] = actual
     save_manifest(pkg_dir, make_manifest(
-        pkg_dir, source_path, configuration, references,
+        manifest_root or pkg_dir, source_path, configuration, references,
         safe_call(sw.app, "RevisionNumber"), __version__, snapshots=snapshots))
 
 
@@ -286,42 +286,43 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None,
 
 
 def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
-                  _part=None, configuration=None, scan_part_frames=False):
+                  _part=None, configuration=None, scan_part_frames=False, manifest_root=None):
     """Extraction body against an already-running SolidWorks session.  ``_part``
     (optional) reports the part currently being read, for the load indicator.
     ``configuration`` -- extract THIS assembly configuration instead of the
     file's saved-active one (configs can suppress whole components, e.g. a
     bench-mount frame present in one variant only)."""
+    from .snapshots import validate
+
     if doc_type_for(assembly_path) == SW_DOC_PART:
         return _extract_part_into(sw, assembly_path, pkg_dir, meshes_dir,
                                   robot_name, _say)
     _say(f"opening copy of {os.path.basename(assembly_path)} "
          f"(loading the assembly) ...")
     doc = sw.open_copy(assembly_path)
-    # surface the choice: extracts silently follow the file's SAVED-ACTIVE
-    # configuration, which is not necessarily the one on the user's screen
-    cfgs, used_cfg = [], None
     try:
         md = as_iface(doc, "IModelDoc2")
-        cfgs = [str(c) for c in (safe_call(md, "GetConfigurationNames") or [])]
-        active = md.ConfigurationManager.ActiveConfiguration.Name
+        cfgs = list(md.GetConfigurationNames() or [])
+        validate(cfgs)
+        active = str(md.ConfigurationManager.ActiveConfiguration.Name)
+        used_cfg = configuration or active
         if len(cfgs) > 1:
-            _say(f"assembly configurations: {cfgs} (saved-active: {active!r})")
-        if configuration and configuration != active:
-            if md.ShowConfiguration2(configuration):
-                _say(f"switched to configuration {configuration!r}")
-            else:
-                print(f"      WARN: configuration {configuration!r} not found; "
-                      f"staying on {active!r}")
-        # what is ACTUALLY in effect -- a rejected switch must not be recorded
-        # as if it had happened
-        used_cfg = str(md.ConfigurationManager.ActiveConfiguration.Name)
-        if len(cfgs) > 1:
-            _say(f"extracting configuration {used_cfg!r}")
-    except Exception as e:
-        if configuration:
-            print(f"      WARN: could not switch configuration ({e!r})")
+            if str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
+                raise ValueError("Close the open assembly to extract configurations from a copy")
+            if used_cfg not in cfgs or (active != used_cfg and not md.ShowConfiguration2(used_cfg)):
+                raise ValueError(f"cannot activate configuration {used_cfg!r}")
+            if not md.EditRebuild3():
+                raise ValueError(f"cannot rebuild configuration {used_cfg!r}")
+        if str(md.ConfigurationManager.ActiveConfiguration.Name) != used_cfg:
+            raise ValueError(f"SolidWorks did not activate configuration {used_cfg!r}")
+        return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
+                                 _say, _part, scan_part_frames, doc, cfgs, used_cfg, manifest_root)
+    finally:
+        sw.close_doc(doc)
 
+
+def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
+                      _say, _part, scan_part_frames, doc, cfgs, used_cfg, manifest_root):
     _say("reading components + mates ...")
     # frames authored INSIDE part files, collected during the per-part
     # mass-property read (no extra document loads).  Seeded from the disk cache
@@ -482,11 +483,11 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                            configuration=used_cfg, configurations=cfgs)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
-    _save_cad_manifest(sw, pkg_dir, assembly_path, doc, used_cfg, cad_sources)
+    _save_cad_manifest(sw, pkg_dir, assembly_path, doc, used_cfg, cad_sources,
+                       manifest_root=manifest_root)
     _part_frames_cache_save(pkg_dir, part_coordinate_systems,
                             part_frames_scanned, part_reference_axes,
                             part_sw2urdf_config_xml)
-    sw.close_doc(doc)
     return pkg_dir
 
 
@@ -544,28 +545,39 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
 
     assembly_path = os.path.abspath(assembly_path)
     robot_name, pkg_dir = _pkg_paths(assembly_path, out_dir, robot_name)
-    meshes_dir = os.path.join(pkg_dir, "meshes")
-    os.makedirs(meshes_dir, exist_ok=True)
+    os.makedirs(os.path.join(pkg_dir, "meshes"), exist_ok=True)
 
     # CommandInProgress for the whole extraction: 19x on every COM call, see
     # SolidWorks._begin_api_batch.  Scoped so the user's session never keeps it.
     # The job lock is taken BEFORE the session starts, so the spawned-or-shared
     # decision SolidWorks() makes cannot race another job (see
     # swcom.SW_JOB_MUTEX_NAME).
-    if sw is not None:
-        with solidworks_job_lock(progress=_say), sw.api_batch():
-            _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
-                          _say, _part, configuration=configuration,
-                          scan_part_frames=scan_part_frames)
-    else:
-        with solidworks_job_lock(progress=_say):
-            sw_ctx = (SolidWorks(attach=True) if attach
-                      else SolidWorks(visible=visible))
+    def run(session):
+        from . import snapshots
+
+        def one(dest, name):
+            _extract_into(session, assembly_path, str(dest), str(dest / "meshes"),
+                          robot_name, _say, _part, configuration=name,
+                          scan_part_frames=scan_part_frames, manifest_root=pkg_dir)
+
+        names = []
+        if doc_type_for(assembly_path) != SW_DOC_PART:
+            names = list(session.app.GetConfigurationNames(assembly_path) or [])
+            snapshots.validate(names)
+        if len(names) > 1:
+            snapshots.capture(pkg_dir, names, configuration, one, _say)
+        else:
+            one(Path(pkg_dir), configuration)
+            Path(pkg_dir, snapshots.INDEX).unlink(missing_ok=True)
+
+    with solidworks_job_lock(progress=_say):
+        if sw is not None:
+            with sw.api_batch():
+                run(sw)
+        else:
+            sw_ctx = SolidWorks(attach=True) if attach else SolidWorks(visible=visible)
             with sw_ctx as sw_own, sw_own.api_batch():
-                _extract_into(sw_own, assembly_path, pkg_dir, meshes_dir,
-                              robot_name, _say, _part,
-                              configuration=configuration,
-                              scan_part_frames=scan_part_frames)
+                run(sw_own)
 
     print(f"  graph: {os.path.join(pkg_dir, GRAPH_FILE)}")
     return pkg_dir
@@ -749,6 +761,11 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 _refresh_into(sw_own)
 
     graph.save(graph_path)
+    from . import snapshots
+
+    index = snapshots.read(pkg_dir)
+    if index and graph.configuration in index["snapshots"]:
+        graph.save(Path(pkg_dir, index["snapshots"][graph.configuration], GRAPH_FILE))
     n_sub = sum(len(s.coordinate_systems)
                 for s in graph.subassemblies.values())
     n_part = sum(len(v) for v in graph.part_coordinate_systems.values())
@@ -1010,7 +1027,13 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     the package untouched.
     """
     _tolerant_console()
+    from . import snapshots
+
+    index = snapshots.read(pkg_dir)
     graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
+    if index and index["active"] != graph.configuration:
+        snapshots.activate(pkg_dir, index)
+        graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 
@@ -1031,7 +1054,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                 config = jointcfg.load(settings_path)
         else:
             config = jointcfg.load(settings_path)
-        if config_path is None and isinstance(config, dict) and "configurations" in config:
+        if config_path is None and (index or (isinstance(config, dict) and "configurations" in config)):
             config_path = settings_path
     if config_path:
         shared, sections = jointcfg.configuration_layers(config)
@@ -1165,7 +1188,15 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         except Exception as _e:
             print(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
-    if not config_path:
+    if not config_path and index:
+        # A generated tree for one assembly can reference absent components in
+        # another. Leave inference enabled until the user authors a layer.
+        import yaml
+
+        layers = {name: {} for name in index["snapshots"]}
+        _atomic_write(tmpl, yaml.safe_dump(
+            {"configurations": layers}, allow_unicode=True, sort_keys=False).encode("utf-8"))
+    elif not config_path:
         jointcfg.write_template(model, tmpl)
     elif not os.path.exists(tmpl) or not os.path.samefile(config_path, tmpl):
         # The editor reads and edits the package copy when rebuilding the URDF.
@@ -1526,9 +1557,7 @@ def main():
                          "is still used (SolidWorks hands it out instead of "
                          "a new one), but left open and never quit")
     ap.add_argument("--configuration", default=None, metavar="NAME",
-                    help="extract this ASSEMBLY configuration instead of the "
-                         "file's saved-active one (configs can suppress whole "
-                         "components, e.g. a bench-mount frame)")
+                    help="select the initial assembly configuration after capturing all configurations")
     ap.add_argument("--part-frames", action="store_true",
                     help="also scan every PART file for coordinate-system "
                          "features.  OFF by default: that scan walks every "
