@@ -17,19 +17,19 @@ from sw2robot.exporter.state import GraphState
 ARM = Path(__file__).parent / "fixtures/ros_examples/ORIGINAL_3_DOF_ARM"
 
 
-def _bounds_mm(robot, select, share):
+def _bounds_mm(robot, share, frame, prefix=""):
     poses = urdf_link_world_poses(robot)
     points = []
     for link in robot.findall("link"):
         name = link.get("name")
-        if not select(name):
+        if not name.startswith(prefix):
             continue
         for visual in link.findall("visual"):
             mesh = visual.find("geometry/mesh")
             path = share / mesh.get("filename").removeprefix("package://")
             model = trimesh.load(path, force="mesh")
             model.apply_scale(np.fromstring(mesh.get("scale", "1 1 1"), sep=" "))
-            model.apply_transform(poses[name] @ urdf_origin_matrix(visual.find("origin")))
+            model.apply_transform(frame @ poses[name] @ urdf_origin_matrix(visual.find("origin")))
             points.append(model.vertices)
     vertices = np.vstack(points) * 1000
     return np.array([vertices.min(axis=0), vertices.max(axis=0)])
@@ -67,16 +67,24 @@ def test_mounted_arm_matches_flat_geometry(tmp_path, monkeypatch, config):
     for edge in graph.edges:
         edge.force_fixed = True
     settings = {"sw2urdf_config": "off", "no_expand": [arm.name]}
-    flat = export("flat", "arm", graph, settings)
-    robot = ET.parse(next((flat / "urdf").glob("*.urdf"))).getroot()
-    expected = _bounds_mm(robot, lambda name: name == arm.link_name, flat.parent)
+    export("flat", "arm", graph, settings)
+    # The collapsed assembly mesh differs from the individual part meshes.
+    # Use its pre-bake instance frame and place the same parts there in CAD.
+    flat = ET.parse(next((tmp_path / "flat/arm/urdf").glob("*.urdf"))).getroot()
+    instance = urdf_link_world_poses(flat)[arm.link_name]
+    base = config.get("base", "Arm_link_tube_1")
+    part = next(c for c in sub.components if c.link_name == base)
+    offset = np.eye(4)
+    offset[:3, 3] = part.world_matrix()[:3, 3]
+    standalone = ET.parse(next((package / "urdf").glob("*.urdf"))).getroot()
+    expected = _bounds_mm(standalone, share, instance @ offset)
 
     settings["packages"] = {arm.name: {"package": package.name, "prefix": "imp_"}}
     parent = export("mounted", "arm", graph, settings)
     shutil.copytree(parent, share / parent.name)
     entry = next((share / parent.name / "urdf").glob("*_control.urdf.xacro"))
     mounted = ET.fromstring(process_file(str(entry)).toxml())
-    actual = _bounds_mm(mounted, lambda name: name.startswith("imp_"), share)
+    actual = _bounds_mm(mounted, share, np.eye(4), "imp_")
     offset_mm = np.linalg.norm(actual - expected, axis=1).max()
     print(f"{config}: maximum corner offset = {offset_mm:.9f} mm")
     assert offset_mm <= 0.001
