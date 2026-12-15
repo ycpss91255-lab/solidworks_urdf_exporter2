@@ -135,6 +135,7 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.package_revision",
     "sw2robot.exporter.ros2_package_state",
     "sw2robot.exporter.ros_export",
+    "sw2robot.exporter.snapshots",
     "sw2robot.exporter.state",
     "sw2robot.exporter.swcom",
     "sw2robot.exporter.urdf_writer",
@@ -2474,6 +2475,7 @@ def _edit_package_mount(body, instances, installed, packages):
 _cad_config_lock = threading.RLock()
 _ros2_package_lock = threading.RLock()
 _LIVE_CAD_EDIT_PATHS = {
+    "/api/configuration",
     "/api/set_limits", "/api/set_physics", "/api/set_axis",
     "/api/set_mimic", "/api/rename", "/api/set_color",
 }
@@ -6179,12 +6181,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return {"name": None, "urdf": None, "mode": None}
         # 'cad' = joints.yaml + build() path; 'urdf' = direct overlay editing
         # (the frontend gates URDF-only controls such as inertial editing on this)
+        from sw2robot.exporter import snapshots
         from sw2robot.exporter.ros_export import (
             owns_colcon_ignore,
             read_ros_package_destination,
         )
 
-        src, cfg = _graph_origin(cls.pkg_dir)   # one graph.json read, not two
+        src, cfg = _graph_origin(cls.pkg_dir)
+        warning = None
+        try:
+            saved = snapshots.read(cls.pkg_dir) if _cad_mode(cls.pkg_dir) else {}
+        except (ValueError, OSError) as exc:
+            saved = {}
+            warning = f"Offline switching disabled. Cannot read {snapshots.INDEX}: {exc}"
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
                 "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
                 **self._diagnostics(),
@@ -6193,6 +6202,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # would be nothing to rebuild the meshes from.
                 "source_assembly": src,
                 "configuration": cfg,
+                "offline_configurations": list(saved.get("snapshots", {})),
+                "configuration_warning": warning,
                 "sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
                 "ros2_package": self._ros2_package_status(),
                 "variant": cls.default_variant,
@@ -6500,7 +6511,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/diagnostics":
                 return self._send_json(self._diagnostics())
             if path == "/api/info":
-                return self._send_json(self._info())
+                try:
+                    info = self._info()
+                except (ValueError, OSError) as exc:
+                    return self._send_json({"error": str(exc)}, 500)
+                return self._send_json(info)
             if path == "/api/ros2_package":
                 return self._send_json(self._ros2_package_status())
             if path == "/api/cad_source":
@@ -7370,6 +7385,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _switch_configuration(self, body):
+        from sw2robot.exporter import snapshots
+        from sw2robot.exporter.ros_export import _atomic_write
+
+        cls = type(self)
+        pkg = cls.pkg_dir
+        index = snapshots.read(pkg) if pkg and _cad_mode(pkg) else {}
+        name = body.get("configuration") if isinstance(body, dict) else None
+        if (not isinstance(name, str) or name not in index.get("snapshots", {})
+                or set(body) != {"configuration"}):
+            return self._send_json({"error": "unknown offline configuration"}, 400)
+        path = Path(pkg, snapshots.INDEX)
+        previous = path.read_bytes()
+        yml = Path(pkg, cls.robot_name + ".joints.yaml")
+        snapshots.write(pkg, {**index, "active": name})
+        done = False
+        try:
+            _rebuild(pkg, str(yml))
+            done = True
+        finally:
+            if not done:
+                _atomic_write(path, previous)
+                snapshots.activate(pkg, index)
+                _rebuild(pkg, str(yml))
+        return self._send_json(self._info())
+
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         live = parsed.path in _LIVE_CAD_EDIT_PATHS
@@ -7413,6 +7454,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             return self._send_json({"error": f"invalid joints.yaml: {e}"}, 400)
                         override = layers.get(active, {})
                         masked = shared_keys & override.keys()
+                        # A new multi-configuration package inherits the CAD tree.
+                        # Without joint rows a live URDF patch would not persist.
+                        if ("joints" in shared_keys and not shared.get("joints")
+                                and Path(cls.pkg_dir, "configurations.yaml").is_file()
+                                and parsed.path in ("/api/set_limits", "/api/set_types",
+                                                    "/api/set_physics", "/api/set_axis")):
+                            masked.add("joints")
                         if masked and parsed.path in _LINK_MAP_EDITS:
                             edit = read_json()
                             link = edit.get("link")
@@ -7447,6 +7495,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                 "error": f"{active} overrides {', '.join(sorted(masked))}. "
                                          "Edit those settings in Joint configuration."
                             }, 409)
+            if parsed.path == "/api/configuration":
+                try:
+                    body = read_json()
+                except ValueError as exc:
+                    return self._send_json({"error": f"Invalid JSON: {exc}"}, 400)
+                try:
+                    return self._switch_configuration(body)
+                except (ValueError, OSError) as exc:
+                    return self._send_json({"error": str(exc)}, 500)
             if parsed.path == "/api/joint_config":
                 return self._joint_config(write=True)
             if parsed.path == "/api/reset_overrides":

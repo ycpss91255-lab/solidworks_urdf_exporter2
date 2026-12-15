@@ -1037,6 +1037,40 @@ py -3 -m sw2robot.exporter.extract path/to/assembly.sldasm --attach
 py -3 -m sw2robot.exporter.extract output/<robot> --refresh frames --attach
 ```
 
+### Switching assembly configurations offline
+
+Extract a closed assembly once. For a multi-configuration assembly the exporter
+opens disposable copies, rebuilds each top-level configuration and reports its
+elapsed time. It keeps the saved-active selection unless you pass
+`--configuration NAME`. A failed switch or rebuild stops publication and names
+the configuration. Close an already-open assembly before extraction so the
+exporter can work on copies.
+
+For faster extraction, use `--single-configuration` on either extraction CLI,
+set `SW2ROBOT_SINGLE_CONFIGURATION=1` in the environment, or pass
+`single_configuration=True` to Python's `extract` or `export`. This captures
+only the active configuration or the one named by `--configuration NAME`
+and removes any previous offline index. `--attach` always uses this mode.
+An explicit selection can change the active configuration in the open document.
+On a single-configuration assembly an unknown name warns and keeps the active
+configuration. On a multi-configuration assembly an unknown name fails.
+
+Keep `configurations.yaml` and `.sw2robot-configurations/` with the package.
+The YAML maps exact CAD names to snapshot folders. Edit only `active` and
+rebuild, or use the dropdown beside the package name in the editor. Both
+paths load the saved graph and meshes without SolidWorks. The editor exposes
+the names as `offline_configurations` in `GET /api/info` and accepts
+`POST /api/configuration` with JSON `{"configuration":"Default"}`.
+A failed switch returns JSON with an `error` message. If the index is unreadable,
+`/api/info` returns an empty list and a `configuration_warning` displayed
+beside the model. Repair the index and reload to restore switching.
+
+The shared settings and named overrides in `<robot>.joints.yaml` still apply.
+New multi-configuration packages start with empty named layers so a wheel
+missing in one configuration cannot inherit an invented joint from another.
+Use **Joint configuration** to author configuration-specific joint rows.
+Single-configuration assemblies keep the original package layout.
+
 ## `graph.json` — the intermediate representation
 
 Everything after `extract` reads only `graph.json` and the meshes beside it, so

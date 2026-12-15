@@ -40,8 +40,9 @@ def main():
                          "untouched) -- seconds instead of minutes when "
                          "iterating on frame selection")
     ap.add_argument("--configuration", default=None, metavar="NAME",
-                    help="extract this ASSEMBLY configuration instead of the "
-                         "file's saved-active one")
+                    help="select the initial assembly configuration")
+    ap.add_argument("--single-configuration", action="store_true",
+                    help="capture only the selected or active configuration (implied by --attach)")
     args = ap.parse_args()
     import os
     if args.refresh is None and os.path.isdir(args.assembly):
@@ -55,7 +56,8 @@ def main():
                        attach=args.attach)
     else:
         extract(args.assembly, args.out, args.name, args.visible,
-                configuration=args.configuration, attach=args.attach)
+                configuration=args.configuration, attach=args.attach,
+                single_configuration=args.single_configuration)
 
 
 if __name__ == "__main__":
