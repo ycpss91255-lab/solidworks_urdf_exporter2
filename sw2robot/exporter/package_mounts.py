@@ -29,6 +29,7 @@ from .state import GraphState
 from .subassembly_xacro import (
     _PREFIX,
     _XACRO,
+    ASSEMBLY_MOUNT,
     PACKAGE_MOUNT_MARKER,
     _joint_link,
     package_axis_correction,
@@ -77,6 +78,7 @@ class PackageMount:
     outgoing: dict[str, tuple[str, np.ndarray]] = field(default_factory=dict)
     native_axis: str | None = None
     entry: tuple[str, str] | None = None
+    at_base: bool = False
 
 
 def read_package_config(pkg_dir, robot_name):
@@ -221,7 +223,7 @@ def _installed_link_frames(package, mapped_entry):
         if macro is None:
             return None
         native_axis = package_native_axis(macro, package)
-        mounted = macro.find(f"{_XACRO}if[@value='${{mount_joint}}']")
+        mounted = macro.find(f"{_XACRO}if[@value='{ASSEMBLY_MOUNT}']")
         scope = mounted if mounted is not None else macro
         connector = next(joint for joint in scope.findall("joint")
                          if _joint_link(joint, "parent") in ("${parent}", "${parent_link}"))
@@ -423,6 +425,8 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         references = {name: prefix + name.removeprefix(namespace) for name in members}
         outgoing = {}
         native_axis = None
+        # Expanded SW2URDF links already attach at their authored base datum.
+        at_base = child != stem or len(members) > 1
         if attachment.get("name") != namespace + "mount_joint":
             base = None
             if child == stem and len(members) == 1:
@@ -449,7 +453,7 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         )
         mounts.append(PackageMount(package, prefix, attachment.get("name"),
                                    members, set(internal_joints), references, outgoing, native_axis,
-                                   entries.get(package)))
+                                   entries.get(package), at_base=at_base))
     return mounts
 
 
@@ -528,7 +532,8 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
         if modern:
             call = etree.Element(
                 _XACRO + macro_name,
-                parent_link=parent, prefix=prefix, mount_joint="1", up_axis=axis,
+                parent_link=parent, prefix=prefix, mount_joint="2" if mount.at_base else "1",
+                up_axis=axis,
                 xyz=pose.get("xyz", "0 0 0"), rpy=pose.get("rpy", "0 0 0"))
         else:
             call = etree.Element(
@@ -567,7 +572,7 @@ def _unsourced_mount_adapter(xacro_root, package):
         _XACRO + "macro", name=f"{package}_module",
         params="parent prefix *origin")
     etree.SubElement(default, _XACRO + f"main.{package}",
-                     parent_link="${parent}", prefix="${prefix}", mount_joint="1",
+                     parent_link="${parent}", prefix="${prefix}", mount_joint="${mount_joint}",
                      up_axis="${sw2robot_mount_up_axis}", xyz="${xyz}", rpy="${rpy}")
     legacy = etree.SubElement(adapter, _XACRO + "unless",
                               value="${main.get('" + PACKAGE_MOUNT_MARKER + "', False)}")

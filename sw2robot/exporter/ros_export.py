@@ -715,6 +715,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         link_names = {link.get("name") for link in root.findall("link")}
         for mount in package_mounts:
             link_names.update(mount.references.values())
+            # An unsourced child can introduce this link at expansion time.
+            link_names.add(mount.prefix + ROS2_CONTROL_WORLD_LINK)
         display_root = "world"
         while display_root in link_names:
             display_root += "_parent"
@@ -2560,6 +2562,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         mounts = {prefix + "mount_joint" for _, prefix, _ in subassembly_instances}
         keep_frames = {joint.find("child").get("link") for joint in root.findall("joint")
                        if joint.get("name") in mounts and joint.find("child") is not None}
+        # A nested annotation can attach directly at the base below world.
+        # Baking may move its mesh, but must preserve that attachment frame.
+        if ros_version == 2:
+            keep_frames.update(j.find("child").get("link") for j in root.findall("joint")
+                               if j.find("parent").get("link") == ROS2_CONTROL_WORLD_LINK)
         bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache,
                                        shifts=shifts, keep_frames=keep_frames,
                                        part_frames=_part_frame_blocks(root, _resolve_source))

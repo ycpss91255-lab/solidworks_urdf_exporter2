@@ -20,6 +20,9 @@ from .sw2urdf_import.payload import parse_sw2urdf_payload
 _XACRO = "{http://ros.org/wiki/xacro}"
 _PREFIX = "${prefix}"
 PACKAGE_MOUNT_MARKER = "sw2robot_package_mount_interface"
+# mount_joint is false for standalone, 1 for an assembly pose, and 2 when
+# the parent already located the annotated base. Both mounts name the joint.
+ASSEMBLY_MOUNT = "${mount_joint == 1}"
 _LOG = logging.getLogger(__name__)
 _RESERVED = {"arg", "attribute", "call", "element", "if", "include",
              "insert_block", "macro", "property", "unless"}
@@ -99,7 +102,7 @@ def _reframe_package_root(macro, package_name, root_link, up_axis, *, standalone
             call.set(attr, "${" + f"{fmt_urdf_vec(value)!r} if {reframe} else {native!r}" + "}")
     condition = f"up_axis == '{other_axis}'"
     if standalone:
-        condition += " and not mount_joint"
+        condition += " and mount_joint != 1"
     macro.insert(0, etree.Element(
         _XACRO + "property", name=reframe,
         value="${" + condition + "}", lazy_eval="false"))
@@ -136,7 +139,7 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None, *,
         # The wrapper supplies world for standalone use. A parent's explicit
         # pose places the assembly frame, so restore the joint below it.
         joint_name, xyz, rpy = world_joint
-        mounted = etree.SubElement(macro, _XACRO + "if", value="${mount_joint}")
+        mounted = etree.SubElement(macro, _XACRO + "if", value=ASSEMBLY_MOUNT)
         attachment = copy.deepcopy(connector)
         attachment.find("child").set("link", _PREFIX + "world")
         for attr, value in (("xyz", xyz), ("rpy", rpy)):
@@ -148,7 +151,7 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None, *,
         etree.SubElement(hang, "parent", link=_PREFIX + "world")
         etree.SubElement(hang, "child", link=_PREFIX + root_link)
         etree.SubElement(hang, "origin", xyz=xyz, rpy=rpy)
-        etree.SubElement(macro, _XACRO + "unless", value="${mount_joint}").append(connector)
+        etree.SubElement(macro, _XACRO + "unless", value=ASSEMBLY_MOUNT).append(connector)
         if up_axis is not None:
             _reframe_package_root(mounted, package_name, _PREFIX + "world", up_axis)
             macro.insert(0, mounted[0])  # expose the native axis to package readers

@@ -6,6 +6,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import numpy as np
+import pytest
 import trimesh
 import yaml
 from xacro import process_file, substitution_args
@@ -34,7 +35,8 @@ def _bounds_mm(robot, share, prefix="", frame=None):
     return np.array([points.min(axis=0), points.max(axis=0)]) * 1000
 
 
-def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch):
+@pytest.mark.parametrize("base", [None, "Arm_brace_1"])
+def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch, base):
     def export(case, name, graph, config):
         directory = tmp_path / case / name
         shutil.copytree(ARM / "meshes", directory / "meshes")
@@ -54,7 +56,10 @@ def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch):
     child = GraphState(robot_name="arm_link", source_assembly="Arm_link.SLDASM", **sub.model_dump())
     share = tmp_path / "share"
     monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(share / pkg))
-    package = export("child", "arm_link", child, {"world_link": True})
+    settings = {"world_link": True}
+    if base:
+        settings["base"] = base
+    package = export("child", "arm_link", child, settings)
     shutil.copytree(package, share / package.name)
     index = share / "ament_index/resource_index/packages"
     index.mkdir(parents=True)
