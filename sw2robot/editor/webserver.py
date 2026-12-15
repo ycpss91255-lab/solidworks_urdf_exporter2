@@ -8183,8 +8183,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                           "for the new base link: " + ", ".join(planes))
                 return self._send_json({"base": new_root, "flipped": flips,
                                         "ranges_reversed": ranges_reversed,
-                                        "variant_root_settings_dropped":
-                                        dropped})
+                                        "variant_root_settings_dropped": dropped,
+                                        "frame_settings_moved": frame_moved,
+                                        "mirror_planes_renamed": planes})
             if parsed.path == "/api/root_cad_frame":
                 cls = type(self)
                 pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
