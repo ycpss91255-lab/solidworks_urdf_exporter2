@@ -190,7 +190,8 @@ def test_offline_abnormal_index_keeps_model_available(server, bad):
 
 
 @pytest.mark.parametrize("broken, cause", [(None, "graph.json"), (b"{", "Expecting"),
-                                            (b"{}", "mismatched")])
+                                            (b"{}", "mismatched"),
+                                            ('{"configuration":"三輪"}'.encode(), "robot_name")])
 def test_offline_switch_error_and_recovery(server, broken, cause):
     from sw2robot.exporter import snapshots
 
@@ -214,7 +215,8 @@ def test_offline_switch_error_and_recovery(server, broken, cause):
         target.write_bytes(broken)
     assert _post(base, "/api/configuration", {"configuration": "default"})[0] == 400
     status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
-    assert 400 <= status < 600 and cause in result["error"]
+    assert status == 500 and cause in result["error"]
+    assert "三輪" in result["error"] and "graph.json" in result["error"]
     assert snapshots.read(pkg) == index
     assert _get_json(base, "/api/info")["configuration"] == "Default"
     target.write_bytes(original)
