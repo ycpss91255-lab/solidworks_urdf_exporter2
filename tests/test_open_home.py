@@ -8,3 +8,19 @@ def test_open_home_lists_only_direct_packages(tmp_path):
         (urdf / "robot.urdf").write_text('<robot name="robot"><link name="base"/></robot>')
 
     assert _list_packages(str(tmp_path)) == [{"name": "direct", "path": str(tmp_path / "direct")}]
+
+
+def test_open_home_missing_or_empty_root(tmp_path):
+    assert _list_packages(str(tmp_path / "missing")) == []
+    assert _list_packages(str(tmp_path)) == []
+
+
+def test_open_home_keeps_unicode_package_beside_incomplete_folders(tmp_path):
+    (tmp_path / "empty" / "urdf").mkdir(parents=True)
+    (tmp_path / "unbuilt").mkdir()
+    (tmp_path / "unbuilt" / "graph.json").write_text("{}")
+    package = tmp_path / "機器人"
+    package.mkdir()
+    (package / "robot.urdf").write_text('<robot name="robot"><link name="base"/></robot>')
+
+    assert _list_packages(str(tmp_path)) == [{"name": package.name, "path": str(package)}]
