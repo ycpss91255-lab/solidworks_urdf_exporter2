@@ -7492,13 +7492,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         if masked and parsed.path in _LINK_MAP_EDITS:
                             edit = read_json()
                             link = edit.get("link")
-                            key = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                            inverse = _link_names_inverse(txt, cls.pkg_dir)
+                            keys = {inverse.get(link, link)} if isinstance(link, str) else set()
+                            if parsed.path == "/api/set_material" and "links" in edit:
+                                links = edit["links"]
+                                keys = {inverse.get(n, n) for n in links if isinstance(n, str)} \
+                                    if isinstance(links, list) else set()
                             if parsed.path == "/api/set_collision" and edit.get("key") in (
                                 shared.get("collision") or {}
                             ):
-                                key = edit["key"]
+                                keys = {edit["key"]}
                             masked = {name for name in masked if not isinstance(override[name], dict)
-                                      or key in override[name]}
+                                      or keys.intersection(override[name])}
                         elif masked and parsed.path == "/api/rename":
                             edit = read_json()
                             kind = edit.get("kind")
@@ -8247,10 +8252,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if parsed.path == "/api/set_material":
                 cls = type(self)
                 body = read_json()
-                link = body.get("link")
+                bulk = "links" in body
+                links = body["links"] if bulk else [body.get("link")]
                 density = body.get("density")     # None = remove override
-                if not cls.pkg_dir or not link:
+                if not cls.pkg_dir:
                     return self._send_json({"error": "no package/link"}, 400)
+                if (not isinstance(links, list) or not links
+                        or any(not isinstance(link, str) or not link for link in links)):
+                    return self._send_json({"error": "expected at least one link name"}, 400)
                 name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
                 yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
                 if not os.path.exists(yml):
@@ -8258,25 +8267,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = _link_names_inverse(txt, cls.pkg_dir).get(link, link)
+                inverse = _link_names_inverse(txt, cls.pkg_dir)
+                links = list(dict.fromkeys(inverse.get(link, link) for link in links))
                 if density:
-                    txt = _release_cad_inertial_mass(txt, cls.pkg_dir, link)
+                    for link in links:
+                        txt = _release_cad_inertial_mass(txt, cls.pkg_dir, link)
                 doc = _parse_doc(txt)
-                _set_number_override(doc, "densities", link, density)
-                if density:
-                    # a density and a target mass are two ways to define the
-                    # same weight -- keep them mutually exclusive per link
-                    _set_number_override(doc, "masses", link, None)
-                txt = doc.text
+                for link in links:
+                    _set_number_override(doc, "densities", link, density)
+                    if density:
+                        # A density override replaces the target mass.
+                        _set_number_override(doc, "masses", link, None)
+                label = f"material of {len(links)} links" if bulk else f"material of {links[0][:30]}"
                 err = _commit_and_build(
-                    cls.pkg_dir, yml, txt, f"material of {link[:30]}",
+                    cls.pkg_dir, yml, doc.text, label,
                     cls.urdf_rel)
                 if err is not None:
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
-                print(f"[sw2robot.web] set_material: {link} -> {density}")
-                return self._send_json({"link": link, "density": density})
+                print(f"[sw2robot.web] set_material: {label} -> {density}")
+                target = {"links": links} if bulk else {"link": links[0]}
+                return self._send_json({**target, "density": density})
             if parsed.path == "/api/set_masses":
                 # per-link TARGET mass (kg): rescales the inertial to an exact
                 # weight (issue #29).  Mirrors set_material but writes a `masses:`
