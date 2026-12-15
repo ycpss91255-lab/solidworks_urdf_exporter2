@@ -302,7 +302,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     doc = sw.open_copy(assembly_path)
     try:
         md = as_iface(doc, "IModelDoc2")
-        cfgs = list(md.GetConfigurationNames() or [])
+        cfgs = list(safe_call(md, "GetConfigurationNames") or [])
         validate(cfgs)
         active = str(md.ConfigurationManager.ActiveConfiguration.Name)
         used_cfg = configuration or active
@@ -562,13 +562,22 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
 
         names = []
         if doc_type_for(assembly_path) != SW_DOC_PART:
-            names = list(session.app.GetConfigurationNames(assembly_path) or [])
+            names = list(safe_call(session.app, "GetConfigurationNames", assembly_path) or [])
+            if not names:
+                # Some sessions only expose the list on the opened document.
+                doc = session.open_copy(assembly_path)
+                try:
+                    md = as_iface(doc, "IModelDoc2")
+                    names = list(safe_call(md, "GetConfigurationNames") or [])
+                finally:
+                    session.close_doc(doc)
             snapshots.validate(names)
         if len(names) > 1:
             snapshots.capture(pkg_dir, names, configuration, one, _say)
         else:
             one(Path(pkg_dir), configuration)
-            Path(pkg_dir, snapshots.INDEX).unlink(missing_ok=True)
+            if Path(pkg_dir, snapshots.STORE).is_dir():
+                Path(pkg_dir, snapshots.INDEX).unlink(missing_ok=True)
 
     with solidworks_job_lock(progress=_say):
         if sw is not None:
@@ -1032,7 +1041,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     index = snapshots.read(pkg_dir)
     graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
     if index and index["active"] != graph.configuration:
-        snapshots.activate(pkg_dir, index)
+        source = Path(pkg_dir, index["snapshots"][index["active"]])
+        with snapshots.publication(Path(pkg_dir), source):
+            snapshots.activate(pkg_dir, index)
         graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")

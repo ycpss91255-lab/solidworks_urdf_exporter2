@@ -79,8 +79,13 @@ def activate(pkg, index):
     name = index["active"]
     source = pkg / index["snapshots"][name]
     graph = json.loads((source / "graph.json").read_bytes())
-    if graph.get("configuration") != name or not (source / "meshes").is_dir():
+    if (not isinstance(graph, dict) or graph.get("configuration") != name
+            or not (source / "meshes").is_dir()):
         raise ValueError(f"incomplete or mismatched snapshot for {name!r}")
+    for component in graph.get("components", []):
+        mesh = component.get("mesh_file")
+        if mesh and not (source / mesh).is_file():
+            raise ValueError(f"missing mesh {mesh!r} for configuration {name!r}")
     # Only publish extraction products. Never copy settings or generated URDFs.
     for path in source.iterdir():
         if path.name == "meshes":
@@ -115,6 +120,8 @@ def capture(pkg, names, selected, extract_one, say):
             extract_one(work, requested)
             graph = json.loads((work / "graph.json").read_bytes())
             actual = graph["configuration"]
+            if set(graph.get("configurations", [])) != set(names):
+                raise ValueError("SolidWorks configuration list changed during extraction")
             if actual not in remaining or (requested is not None and requested != actual):
                 raise ValueError(f"requested {requested!r}, extracted {actual!r}")
             remaining.remove(actual)

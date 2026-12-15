@@ -135,6 +135,7 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.package_revision",
     "sw2robot.exporter.ros2_package_state",
     "sw2robot.exporter.ros_export",
+    "sw2robot.exporter.snapshots",
     "sw2robot.exporter.state",
     "sw2robot.exporter.swcom",
     "sw2robot.exporter.urdf_writer",
