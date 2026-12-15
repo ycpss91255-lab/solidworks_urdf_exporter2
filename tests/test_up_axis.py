@@ -66,7 +66,7 @@ def _lid_mesh_in_root(model):
 
 # --------------------------------------------------------------- opt-in Z-up
 
-def test_opt_in_puts_solidworks_y_up_on_urdf_z():
+def test_up_axis_z_puts_solidworks_y_up_on_urdf_z():
     from sw2robot.exporter.model import build_model
     model = build_model(_graph(), config=_config(up_axis="z"))
     # SW (x, y, z) -> URDF (x, -z, y): up (SW +Y) is URDF +Z
@@ -74,7 +74,7 @@ def test_opt_in_puts_solidworks_y_up_on_urdf_z():
                                atol=1e-9)
 
 
-def test_opt_in_turns_the_base_mesh_with_the_root_frame():
+def test_up_axis_z_turns_the_base_mesh_with_the_root_frame():
     from sw2robot.exporter.model import build_model
     model = build_model(_graph(), config=_config(up_axis="z"))
     base = next(c for c in model.components if c.link_name == "base")
@@ -84,7 +84,7 @@ def test_opt_in_turns_the_base_mesh_with_the_root_frame():
     np.testing.assert_allclose(mesh[:3, 3], [0, 0, 0], atol=1e-9)
 
 
-def test_opt_in_puts_a_hinge_about_cad_up_on_urdf_z():
+def test_up_axis_z_puts_a_hinge_about_cad_up_on_urdf_z():
     from sw2robot.exporter.model import build_model
     model = build_model(_graph(), config=_config("revolute", up_axis="z"))
     j = _lid_joint(model)
@@ -140,7 +140,7 @@ def test_root_xyz_shifts_along_the_z_up_axes():
                                atol=1e-9)
 
 
-def test_hand_written_z_up_root_rpy_matches_opt_in():
+def test_up_axis_z_matches_a_hand_written_root_rpy():
     """Manual and opt-in Z-up rotations give the same pose."""
     from sw2robot.exporter.model import build_model
     by_hand = build_model(_graph(), config=_config(
@@ -161,7 +161,7 @@ def _urdf_lid_xyz(urdf_path):
     return [float(v) for v in joint.find("origin").get("xyz").split()]
 
 
-def test_build_without_a_config_keeps_y_up(tmp_path):
+def test_build_without_a_config_keeps_the_cad_frame(tmp_path):
     from sw2robot.exporter.export import build
     pkg = tmp_path / "pkg"
     pkg.mkdir()

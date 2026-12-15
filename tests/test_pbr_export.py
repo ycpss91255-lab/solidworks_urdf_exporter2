@@ -119,6 +119,7 @@ def test_urdf_writer_records_the_appearance():
 
 # ------------------------------------------------------------------ GLB write
 def test_glb_with_materials_keeps_colours_and_finish():
+    # Fork GLBs include a neutral default material even without a finish override.
     import numpy as np
     import trimesh
 

@@ -37,6 +37,7 @@ def _robot(path):
 
 
 def test_cli_variant_writes_its_own_urdf(pkg, monkeypatch, capsys):
+    # The fork writes per-variant CAD axes while preserving every normal sidecar.
     build(str(pkg), config_path=str(pkg / "t.joints.yaml"))
     normal = (pkg / "urdf" / "t.urdf").read_text()
     sidecars = {p.name: p.read_bytes() for p in pkg.iterdir() if p.is_file()}

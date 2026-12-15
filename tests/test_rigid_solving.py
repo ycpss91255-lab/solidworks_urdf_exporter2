@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from test_classify_geo import O, Z, coinc_planes, conc, dup
 from test_expand import _comp, _edge, make_graph
-from test_golden_cad_pipeline import without_link_key_stamps
+from urdf_provenance import without_link_key_stamps
 
 from sw2robot.exporter.cad_motion import inventory, read_overrides
 from sw2robot.exporter.model import (

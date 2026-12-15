@@ -9,6 +9,7 @@ Configuration``.  The attribute still carries the add-in's parameters:
 from types import SimpleNamespace
 
 import pytest
+from sw2urdf_folder import _ConfigurationFolder
 
 from sw2robot.exporter import model
 from sw2robot.exporter.model import (
@@ -136,14 +137,6 @@ def test_attribute_matched_by_name_wins_over_parameters():
         _add_in_attribute(V14),
         named,
     ]) == ("URDF Export Configuration (v1.3)", V13)
-
-
-class _ConfigurationFolder:
-    def __init__(self, children):
-        self._children = children
-
-    def GetFeatures(self):
-        return self._children
 
 
 @pytest.mark.parametrize(("versions", "expected_version"), [

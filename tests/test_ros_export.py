@@ -773,6 +773,7 @@ def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path, mo
     ``world`` under the control xacro's own: the robot macro starts at the
     base, and its default xyz/rpy are the world-to-base origin, so the
     expanded model has one ``world`` and the robot at its assembly pose."""
+    # Expand the fork mount macro with xacro to evaluate its conditional pose defaults.
     import xml.etree.ElementTree as ET
 
     from sw2robot.exporter.ros_export import build_ros_description
@@ -1422,6 +1423,7 @@ def test_colour_override_repaints_visual_mesh(tmp_path):
     """A per-link colour override repaints the <visual> mesh one solid colour
     (keyed by the mesh basename), overriding the CAD colours, in both the direct
     GLB converter and the full .dae export."""
+    # Fork GLBs store the override on each primitive material, not per vertex.
     if not os.path.exists(_SAMPLE_MESH):
         pytest.skip("sample .3dxml mesh not present")
     import numpy as np

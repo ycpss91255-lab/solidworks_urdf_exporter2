@@ -82,6 +82,7 @@ def _hinge_origin(tmp_path, extra=""):
 def test_a_configured_axis_point_is_used_as_written(tmp_path):
     # the screwlock hinge has a contact plane 3.5 mm along its axis from the
     # concentric point; an axis_point in the config must not be slid onto it
+    # Fork root axes follow the assembly. The base part is rotated pi about X.
     slid = _hinge_origin(tmp_path / "a")
     pinned = _hinge_origin(
         tmp_path / "b",

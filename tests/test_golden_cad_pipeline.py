@@ -53,12 +53,6 @@ _INERTIAL = re.compile(r"<inertial>.*?</inertial>", re.DOTALL)
 _MESH_INERTIA_METHOD = re.compile(r'<!-- sw2robot inertia="(?:mesh|hull)" -->')
 
 
-def without_link_key_stamps(urdf):
-    """Compare pre-v0.5.15 bytes independently of the new link provenance key."""
-    urdf = re.sub(rb'(?m)^ *<!-- sw2robot key="[^"\r\n]*" -->\r?\n', b"", urdf)
-    return re.sub(rb'(<!-- sw2robot) key="[^"\r\n]*" ', rb'\1 ', urdf)
-
-
 def _normalize(urdf_text):
     urdf_text = _INERTIAL.sub("<inertial/>", urdf_text)
     return _MESH_INERTIA_METHOD.sub('<!-- sw2robot inertia="mesh-or-hull" -->',
@@ -121,6 +115,7 @@ def _assert_golden(name, actual):
 
 def test_golden_base_build(tmp_path):
     """build() with no config -> the baseline URDF."""
+    # Fork snapshots use assembly axes, so the rotated base retains its CAD pose.
     _require_fixture()
     from sw2robot.exporter.export import build
 
@@ -132,6 +127,7 @@ def test_golden_base_build(tmp_path):
 def test_golden_edited_build(tmp_path):
     """build() with the edit config -> rename + type override + limits + mimic
     all baked into the URDF (the edits that migrate to the overlay)."""
+    # Fork snapshots use assembly axes, so the rotated base retains its CAD pose.
     _require_fixture()
     from sw2robot.exporter.export import build
 
@@ -159,6 +155,7 @@ def _edit_yaml_and_rebuild(work, edit):
 def test_golden_flip_axis(tmp_path):
     """A flip recorded in joints.yaml (the editor's /api/set_axis) reverses
     the revolute joint in the rebuilt URDF."""
+    # Fork snapshots use assembly axes, so the rotated base retains its CAD pose.
     _require_fixture()
     from sw2robot.editor.webserver import _flip_in_package_yaml
 
@@ -172,6 +169,7 @@ def test_golden_flip_axis(tmp_path):
 def test_golden_rename(tmp_path):
     """A link and a joint renamed in joints.yaml (the editor's /api/rename)
     carry the new names, and every reference to them, in the rebuilt URDF."""
+    # Fork snapshots use assembly axes, so the rotated base retains its CAD pose.
     _require_fixture()
 
     def rename(doc, _utxt):
@@ -200,7 +198,7 @@ def test_golden_rename_direct(tmp_path):
     from sw2robot.exporter.export import build
 
     work = _fresh_pkg(tmp_path)
-    build(str(work), config_path=str(GOLDEN / "fingertip_base.joints.yaml"))
+    build(str(work), config_path=str(REPO_ROOT / "tests/fixtures/fingertip_base.joints.yaml"))
     n_link = _rename_in_urdf(str(work), URDF_REL, "link", TIP_LINK, "tip")
     n_joint = _rename_in_urdf(str(work), URDF_REL, "joint", REV_JOINT, "bend")
     assert (n_link, n_joint) == (2, 1), "rename touched an unexpected ref count"

@@ -29,7 +29,17 @@ DEAD = (RPC_S_CALL_FAILED, RPC_S_SERVER_UNAVAILABLE,
 E_FAIL = -2147467259                      # an ordinary failed call
 
 
-class FakeComError(RuntimeError):
+# The fork catches COM_ERRORS explicitly. Register this stand-in with the
+# consumers just as swcom registers pythoncom.com_error on Windows.
+@pytest.fixture(autouse=True)
+def register_com_error(monkeypatch):
+    from sw2robot.exporter import mesh, swcom
+
+    for module in (swcom, mesh, mirror):
+        monkeypatch.setattr(module, "COM_ERRORS", (*module.COM_ERRORS, FakeComError))
+
+
+class FakeComError(Exception):
     """``pywintypes.com_error`` as pywin32 builds it."""
 
     def __init__(self, hresult, text="COM error"):

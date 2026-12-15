@@ -5,8 +5,8 @@ from hashlib import sha256
 import pytest
 import yaml
 from test_expand import _get_json, _post_json, _server, make_graph
-from test_golden_cad_pipeline import without_link_key_stamps
 from test_variant_editor_export import _zip
+from urdf_provenance import without_link_key_stamps
 
 from sw2robot.exporter.export import build
 

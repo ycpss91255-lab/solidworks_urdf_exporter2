@@ -23,6 +23,7 @@ def package(tmp_path_factory):
 
 
 def test_hook_collision_is_the_capsule_chain(package):
+    # Fork capsule pieces are uniquely addressable by contact sensors.
     root = ET.parse(package / "urdf" / "hook_robot.urdf").getroot()
     hook = next(el for el in root.findall("link") if el.get("name") == HOOK)
     collisions = hook.findall("collision")

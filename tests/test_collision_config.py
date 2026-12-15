@@ -177,6 +177,7 @@ def test_modes_change_the_collision_and_never_the_inertia(pkg):
 
 
 def test_primitives_replace_or_add(pkg):
+    # Fork collision names identify each capsule piece for contact sensors.
     root = _build(pkg, {BACK: {"primitives": [ARC, GRIP]}})
     cols = _link(root, BACK).findall("collision")
     # replace: no mesh, the cylinder + the capsule as cylinder + 2 spheres

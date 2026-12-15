@@ -39,7 +39,8 @@ def _component(name, link_name, *, fixed=False, mesh_file=None):
     )
 
 
-def test_build_mesh_filename_follows_link_override(tmp_path):
+def test_build_keeps_extracted_mesh_after_link_override(tmp_path):
+    # Fork renames also copy the mesh and record its extracted identity.
     import trimesh
 
     from sw2robot.exporter.export import build
@@ -68,7 +69,8 @@ def test_build_mesh_filename_follows_link_override(tmp_path):
     assert source_mesh.is_file()
     assert mesh is not None
     output_mesh = urdf.parent / mesh.attrib["filename"]
-    assert output_mesh.stem == "distal"
+    assert sorted(p.name for p in source_mesh.parent.iterdir()) == ["arm_link.stl", "distal.stl"]
+    assert mesh.attrib["filename"] == "../meshes/distal.stl"
     assert output_mesh.read_bytes() == source_mesh.read_bytes()
     # A newer, same-size file from a different rename must never be served
     # as this part, or overwritten as though it belonged to this build.

@@ -179,6 +179,7 @@ def _features(seed, pool, p=0.5):
 
 # ----------------------------------------------------------------- oracles
 def test_renames_only_rename(example, seed):
+    # Fork link names also name mesh copies. canonical() verifies their bytes.
     pkg, cfg = example.pkg, example.cfg
     features, rng = _features(seed, ("mimic", "mirror", "settings",
                                      "frame", "ports", "sensors", "vlinks"))
@@ -237,6 +238,7 @@ def test_aliases_resolve_alike(example, seed):
 
 
 def test_variant_collapsing_nothing_is_the_normal_build(example, seed):
+    # Verify identical geometry even when a fork variant uses a copied mesh path.
     pkg, subs = example.pkg, example.subassemblies
     if subs:
         pytest.skip("the model has CAD sub-assemblies for a variant to "

@@ -294,6 +294,7 @@ def _check_primitives_in_mjcf(mujoco, mjcf_path, urdf_root, root_link,
 
 @pytest.mark.parametrize("name", sorted(CONFIGS))
 def test_mujoco_compiles_and_runs_every_mode(tmp_path, name):
+    # Fork URDF capsule pieces have unique names. MJCF must recombine each triplet.
     mujoco = _extra("mujoco")
     collision = CONFIGS[name]
     if any(e.get("mode") == "coacd" for e in collision.values()):
@@ -316,6 +317,7 @@ def test_mujoco_compiles_and_runs_every_mode(tmp_path, name):
 def test_mujoco_runs_a_build_variant(tmp_path):
     """A variant folding parts with primitives (a capsule among them) into
     one link compiles, keeps the capsule native and runs."""
+    # The variant uses the same uniquely named capsule pieces as a normal build.
     mujoco = _extra("mujoco")
     from test_expand import make_coordinate_frame_graph
 

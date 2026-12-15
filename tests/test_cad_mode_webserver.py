@@ -700,6 +700,7 @@ def test_live_cad_edit_during_extract_is_rejected(server, monkeypatch):
 
 
 def test_set_limits_reflected_without_rebuild(server):
+    # Round-trip YAML numbers replace fixed-width decimals in fork edits.
     import yaml
 
     base, pkg = server
@@ -1401,11 +1402,11 @@ def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
         assert code == 200
         assert result == {"ready": False, "unsupported_joints": [REV_JOINT]}
 def test_set_limits_of_a_small_range_is_reported_applied(server):
-    """joints.yaml keeps a range to five decimals, so a rebuilt URDF has
-    0.17453 for an asked 0.1745329 (10 degrees).  The edit is reported as
-    applied: the answer compares what the file can hold, not the unrounded
-    value."""
+    """Fork edits preserve the full binary64 value in YAML and the served URDF."""
     import math
+
+    import yaml
+
     base, pkg = server
     ten = math.radians(10)
     code, r = _post(base, "/api/set_limits",
@@ -1415,6 +1416,9 @@ def test_set_limits_of_a_small_range_is_reported_applied(server):
     lim = _joint(_served_urdf(base), REV_JOINT).find("limit")
     assert float(lim.get("lower")) == -ten
     assert float(lim.get("upper")) == ten
+    rows = yaml.safe_load(_joints_yaml(pkg))["joints"]
+    row = next(row for row in rows if row["child"] == TIP_LINK)
+    assert (row["lower"], row["upper"]) == (-ten, ten)
 
 
 def test_components_carry_the_build_report(server):

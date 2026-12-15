@@ -258,7 +258,8 @@ def test_zh_tw_covers_every_english_key(seen):
     assert seen["catalog"]["empty"] == [], "zh-TW entries that render empty"
 
 
-def test_menu_offers_traditional_chinese(seen):
+def test_language_bar_offers_traditional_chinese(seen):
+    # The fork uses one language select with localized options instead of buttons.
     options = dict(seen["zh-TW"]["options"])
     assert options.get("zh-TW") == "繁體中文"
     # Simplified Chinese stays on offer next to it

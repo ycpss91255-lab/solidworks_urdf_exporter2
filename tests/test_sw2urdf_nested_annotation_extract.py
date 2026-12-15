@@ -9,9 +9,9 @@ from copy import copy
 from types import SimpleNamespace
 
 import pytest
+from sw2urdf_folder import _ConfigurationFolder
 from test_sw2urdf_attribute_by_parameters import (
     _add_in_attribute,
-    _ConfigurationFolder,
     _Feature,
 )
 from test_sw2urdf_attribute_lookup import _attribute, _Document, _folder

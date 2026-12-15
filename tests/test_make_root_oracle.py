@@ -165,6 +165,7 @@ def _collisions(urdf):
     from sw2robot.exporter.linkref import link_key
 
     out = {}
+    # The fork may rename mesh copies on re-root. Verify bytes before comparing poses.
     from configgen import resolve_mesh_copies
 
     for link in _parse(urdf).findall("link"):

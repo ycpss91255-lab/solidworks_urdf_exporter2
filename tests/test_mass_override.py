@@ -217,6 +217,7 @@ def _write_pkg(tmp_path, comp_states, cfg, *, subassemblies=None):
 
 
 def test_default_mass_links_flags_unset_and_default_density(tmp_path):
+    # Fork review applies only to emitted inertial links. Supply the served URDF.
     from sw2robot.editor.webserver import _default_mass_links
     from sw2robot.exporter.state import ComponentState
     comps = [
@@ -261,6 +262,7 @@ def test_legacy_auto_root_uses_recorded_component_for_mass_review(tmp_path):
 def test_default_mass_links_respects_resolutions(tmp_path):
     """SW mass override, an editor density/mass override, and an explicit
     acknowledgement each clear the flag."""
+    # Fork review applies only to emitted inertial links. Supply the served URDF.
     from sw2robot.editor.webserver import _default_mass_links
     from sw2robot.exporter.state import ComponentState
     comps = [
@@ -285,6 +287,7 @@ def test_default_mass_links_respects_resolutions(tmp_path):
 def test_default_mass_links_judges_subassembly_links_by_their_parts(tmp_path):
     """A collapsed sub-assembly link has no material of its own; its SolidWorks
     mass is the sum of its parts', so only a material-less part inside flags it."""
+    # Fork review applies only to emitted inertial links. Supply the served URDF.
     from sw2robot.editor.webserver import _default_mass_links
     from sw2robot.exporter.state import ComponentState, SubGraph
 
