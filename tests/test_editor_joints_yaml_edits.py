@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from sw2robot.exporter.names import package_names, rename_inverse
+
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = sorted(p.parent for p in ROOT.glob("examples/*/*.joints.yaml")
                   if (p.parent / "graph.json").is_file())
@@ -110,7 +112,7 @@ class _Ctx:
         self.urdf_joints = {j.find("child").get("link"): j.get("name")
                             for j in urdf.findall("joint")}
         self.root_link = w._urdf_root_link(str(pkg), f"urdf/{pkg.name}.urdf")
-        self.inv = w._link_names_inverse(text, str(pkg), joint_entries=True)
+        self.inv = package_names(text, str(pkg)).link_row_refs
 
     def text(self):
         return self.yml.read_text(encoding="utf-8")
@@ -265,13 +267,12 @@ def test_set_physics(editor):
 
 
 def test_set_axis(editor):
-    from sw2robot.editor import webserver as w
 
     ctx = editor
     _need(ctx.mov, ctx.urdf_joint(ctx.mov.child))
     i = ctx.mov.index
     jn = ctx.urdf_joint(ctx.mov.child)
-    names = {jn, w._names_inverse(ctx.text(), "joint_names").get(jn, jn)}
+    names = {jn, package_names(ctx.text()).joint_key(jn)}
     followers = [r.index for r in ctx.rows if r.index != i
                  and isinstance(r.data.get("mimic"), dict)
                  and r.data["mimic"].get("joint") in names]
@@ -496,14 +497,14 @@ def test_rename_link_and_joint(editor):
     _need(ctx.leaf, ctx.urdf_link(ctx.leaf.child), ctx.mov,
           ctx.urdf_joint(ctx.mov.child))
     old = ctx.urdf_link(ctx.leaf.child)
-    key = w._names_inverse(ctx.text(), "link_names").get(old, old)
+    key = rename_inverse(w._read_cfg(ctx.text()), "link_names").get(old, old)
     _run(ctx, "/api/rename", {"kind": "link", "old": old,
                               "new": "renamed_link"},
          lambda cfg, _r: cfg.setdefault("link_names", {}).update(
              {key: "renamed_link"}), [("link_names",)])
     ctx.cfg.setdefault("link_names", {})[key] = "renamed_link"
     old = ctx.urdf_joint(ctx.mov.child)
-    key = w._names_inverse(ctx.text(), "joint_names").get(old, old)
+    key = package_names(ctx.text()).joint_key(old)
     _run(ctx, "/api/rename", {"kind": "joint", "old": old,
                               "new": "renamed_joint"},
          lambda cfg, _r: cfg.setdefault("joint_names", {}).update(
@@ -526,7 +527,7 @@ def test_reset_one_name_and_all_names(editor):
     comp = next(iter(names), None)
     _need(comp, ctx.urdf_link(comp))
     old = ctx.urdf_link(comp)
-    key = w._names_inverse(ctx.text(), "link_names").get(old, old)
+    key = rename_inverse(w._read_cfg(ctx.text()), "link_names").get(old, old)
 
     def change(cfg, _r):
         del cfg["link_names"][key]
@@ -567,3 +568,46 @@ def test_variant_subassembly_mode(editor):
     expect["variants"] = cfg["variants"]       # checked just above
     _check(ctx, before, expect, [("variants",)]
            + [(k,) for k in LEGACY_KEYS])
+
+
+def _served_types(ctx):
+    urdf = ET.parse(ctx.pkg / "urdf" / f"{ctx.pkg.name}.urdf").getroot()
+    return {j.find("child").get("link"): (j.get("name"), j.get("type"))
+            for j in urdf.findall("joint")}
+
+
+def _refused_unchanged(ctx, path, body, joint, jtype):
+    urdf = ctx.pkg / "urdf" / f"{ctx.pkg.name}.urdf"
+    text, served = ctx.yml.read_bytes(), urdf.read_bytes()
+    code, reply = _post(ctx.base, path, body)
+    assert code == 409, reply
+    assert f"'{joint}' is {jtype}" in reply["error"], reply
+    assert ctx.yml.read_bytes() == text
+    assert urdf.read_bytes() == served
+
+
+def test_set_physics_on_a_fixed_joint_is_refused(editor):
+    """A fixed joint has no actuator: the fields would sit in its row and
+    nowhere in the URDF."""
+    ctx = editor
+    fixed = [(c, n) for c, (n, t) in _served_types(ctx).items()
+             if t == "fixed"]
+    _need(fixed[0] if fixed else None)
+    child, joint = fixed[0]
+    _refused_unchanged(ctx, "/api/set_physics", {"physics": [
+        {"child": child, "effort": 3, "damping": 0.2}]}, joint, "fixed")
+
+
+def test_set_limits_on_a_continuous_joint_is_refused(editor):
+    """A continuous joint has no range: the values would sit in its row and
+    nowhere in the URDF.  Making it continuous (the flag) still works."""
+    ctx = editor
+    _need(ctx.mov)
+    child = ctx.urdf_link(str(ctx.mov.child))
+    joint = _served_types(ctx)[child][0]
+    code, reply = _post(ctx.base, "/api/set_limits", {"limits": [
+        {"child": child, "continuous": True}]})
+    assert code == 200 and reply["applied"] == [child], reply
+    _refused_unchanged(ctx, "/api/set_limits", {"limits": [
+        {"child": child, "lower": -0.5, "upper": 0.5}]}, joint,
+        "continuous")

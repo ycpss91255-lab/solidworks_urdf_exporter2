@@ -10,11 +10,11 @@ verified by "the bytes are identical".
 
 Coverage (all on the committed ``examples/fingertip`` package, headless -- no
 SolidWorks):
-  * base config build (up_axis: y)  -> fingertip_base.urdf
+  * base build                      -> fingertip_base.urdf
   * config build (rename/type/      -> fingertip_edited.urdf
     limits/mimic)
-  * _flip_axis_in_urdf (axis flip)  -> fingertip_flip.urdf
-  * _rename_in_urdf (direct rename) -> fingertip_rename_direct.urdf
+  * axis flip saved in joints.yaml  -> fingertip_flip.urdf
+  * rename saved in joints.yaml     -> fingertip_rename_direct.urdf
   * colors: round-trip through joints.yaml -> _read_colors
 
 To intentionally re-baseline after a deliberate output change, run with
@@ -41,36 +41,20 @@ pytestmark = pytest.mark.skipif(
     reason="golden URDF snapshots are baselined on Linux "
            "(mesh-coordinate float formatting differs across platforms)")
 
-# build() recomputes inertials from the mesh. Their values vary with the platform
-# and dependencies, and scikit-robot's vertex welding can change the reported
-# method from hull to mesh. Normalize both for the edit-structure comparison.
+# mass / CoM / inertia are recomputed by build() from the mesh (trimesh) -- they
+# are NOT what the edit-overlay refactor touches, and their exact values vary
+# with platform / optional-dep availability (scipy, the 3dxml loader).  Collapse
+# the <inertial> block so the golden stays stable and focuses on the edit-driven
+# structure (names / types / limits / axis / mimic).  The inertia maths has its
+# own tests (test_autoinit, test_sw_inertia).
 _INERTIAL = re.compile(r"<inertial>.*?</inertial>", re.DOTALL)
-_MESH_INERTIA_METHOD = re.compile(r'<!-- sw2robot inertia="(?:mesh|hull)" -->')
-
-
-def without_link_key_stamps(urdf):
-    """Compare pre-v0.5.15 bytes independently of the new link provenance key."""
-    urdf = re.sub(rb'(?m)^ *<!-- sw2robot key="[^"\r\n]*" -->\r?\n', b"", urdf)
-    return re.sub(rb'(<!-- sw2robot) key="[^"\r\n]*" ', rb'\1 ', urdf)
 
 
 def _normalize(urdf_text):
-    urdf_text = _INERTIAL.sub("<inertial/>", urdf_text)
-    return _MESH_INERTIA_METHOD.sub('<!-- sw2robot inertia="mesh-or-hull" -->',
-                                   urdf_text)
-
-
-def test_normalize_inertia_method_for_cad_edit_comparison():
-    hull = '    <!-- sw2robot inertia="hull" -->\n'
-    mesh = '    <!-- sw2robot inertia="mesh" -->\n'
-    joint_comment = '    <!-- sw2robot-drive: free; no motor on its axis -->\n'
-    assert _normalize(hull + joint_comment) == _normalize(mesh + joint_comment)
-    assert _normalize(hull + joint_comment).endswith(joint_comment)
-
+    return _INERTIAL.sub("<inertial/>", urdf_text)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = REPO_ROOT / "tests" / "golden"
-BASE_CONFIG = GOLDEN / "fingertip_base.joints.yaml"
 FINGERTIP = REPO_ROOT / "examples" / "fingertip"
 URDF_REL = "urdf/fingertip.urdf"
 
@@ -97,7 +81,8 @@ def _fresh_pkg(tmp_path):
 
 
 def _assert_golden(name, actual):
-    """Compare normalized URDF line for line, or re-baseline under
+    """Compare ``actual`` (with its <inertial> blocks normalized away) to
+    ``tests/golden/<name>`` line for line, or re-baseline under
     SW2ROBOT_UPDATE_GOLDEN."""
     actual = _normalize(actual)
     golden = GOLDEN / name
@@ -105,7 +90,7 @@ def _assert_golden(name, actual):
         golden.write_text(actual, encoding="utf-8")
         pytest.skip(f"re-baselined {name}")
     assert golden.is_file(), f"missing golden {golden} (run SW2ROBOT_UPDATE_GOLDEN=1)"
-    expected = _normalize(golden.read_text(encoding="utf-8"))
+    expected = golden.read_text(encoding="utf-8")
     assert actual.splitlines() == expected.splitlines(), (
         f"{name} drifted from the committed golden -- the edit pipeline changed "
         f"its URDF output.  If intentional, re-baseline with "
@@ -114,12 +99,12 @@ def _assert_golden(name, actual):
 
 
 def test_golden_base_build(tmp_path):
-    """build() with the base config (up_axis: y) produces the baseline URDF."""
+    """build() with no config -> the baseline URDF."""
     _require_fixture()
     from sw2robot.exporter.export import build
 
     work = _fresh_pkg(tmp_path)
-    urdf = build(str(work), config_path=str(BASE_CONFIG))
+    urdf = build(str(work))
     _assert_golden("fingertip_base.urdf", Path(urdf).read_text(encoding="utf-8"))
 
 
@@ -135,35 +120,46 @@ def test_golden_edited_build(tmp_path):
     _assert_golden("fingertip_edited.urdf", Path(urdf).read_text(encoding="utf-8"))
 
 
-def test_golden_flip_axis_direct(tmp_path):
-    """After build() with the base config (up_axis: y), negate the revolute
-    joint's axis directly in the served URDF."""
-    _require_fixture()
-    from sw2robot.editor.webserver import _flip_axis_in_urdf
+def _edit_yaml_and_rebuild(work, edit):
+    """Build ``work``, change its joints.yaml with ``edit(doc, urdf_text)``
+    as the editor does, and rebuild; return the rebuilt URDF text."""
+    from sw2robot.editor.webserver import _parse_doc
     from sw2robot.exporter.export import build
 
-    work = _fresh_pkg(tmp_path)
-    build(str(work), config_path=str(BASE_CONFIG))
-    flipped = _flip_axis_in_urdf(str(work), URDF_REL, REV_JOINT)
-    assert flipped == 1, "expected exactly one axis flipped"
-    _assert_golden("fingertip_flip.urdf",
-                   (work / "urdf" / "fingertip.urdf").read_text(encoding="utf-8"))
+    build(str(work))
+    yml = work / "fingertip.joints.yaml"
+    doc = _parse_doc(yml.read_text(encoding="utf-8"))
+    edit(doc, (work / URDF_REL).read_text(encoding="utf-8"))
+    yml.write_text(doc.text, encoding="utf-8")
+    build(str(work), config_path=str(yml))
+    return (work / URDF_REL).read_text(encoding="utf-8")
 
 
-def test_golden_rename_direct(tmp_path):
-    """After build() with the base config (up_axis: y), rename a link and a
-    joint and their references directly in the served URDF."""
+def test_golden_flip_axis(tmp_path):
+    """A flip recorded in joints.yaml (the editor's /api/set_axis) reverses
+    the revolute joint in the rebuilt URDF."""
     _require_fixture()
-    from sw2robot.editor.webserver import _rename_in_urdf
-    from sw2robot.exporter.export import build
+    from sw2robot.editor.webserver import _flip_in_package_yaml
 
     work = _fresh_pkg(tmp_path)
-    build(str(work), config_path=str(BASE_CONFIG))
-    n_link = _rename_in_urdf(str(work), URDF_REL, "link", TIP_LINK, "tip")
-    n_joint = _rename_in_urdf(str(work), URDF_REL, "joint", REV_JOINT, "bend")
-    assert (n_link, n_joint) == (2, 1), "rename touched an unexpected ref count"
+    urdf = _edit_yaml_and_rebuild(
+        work, lambda doc, utxt: _flip_in_package_yaml(doc, utxt, REV_JOINT,
+                                                      str(work)))
+    _assert_golden("fingertip_flip.urdf", urdf)
+
+
+def test_golden_rename(tmp_path):
+    """A link and a joint renamed in joints.yaml (the editor's /api/rename)
+    carry the new names, and every reference to them, in the rebuilt URDF."""
+    _require_fixture()
+
+    def rename(doc, _utxt):
+        doc.set_map_entry("link_names", TIP_LINK, "tip", at="start")
+        doc.set_map_entry("joint_names", REV_JOINT, "bend", at="start")
+
+    work = _fresh_pkg(tmp_path)
     _assert_golden("fingertip_rename_direct.urdf",
-                   (work / "urdf" / "fingertip.urdf").read_text(encoding="utf-8"))
+                   _edit_yaml_and_rebuild(work, rename))
 
 
 def test_color_config_round_trips(tmp_path):

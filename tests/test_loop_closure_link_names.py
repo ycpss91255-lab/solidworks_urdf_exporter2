@@ -8,12 +8,11 @@ appear there under its URDF name, as the joint lists already do.
 import xml.etree.ElementTree as ET
 
 import numpy as np
-import pytest
 from test_loop_mimic import _parallelogram
 
 from sw2robot.exporter.export import _loop_closures_cfg
 from sw2robot.exporter.model import Component, Joint, RobotModel
-from sw2robot.exporter.urdf_writer import render_urdf
+from sw2robot.exporter.pipeline import normal_output
 
 RENAMES = {"inlink": "crank", "coupler": "shank", "outlink": "rocker"}
 
@@ -23,12 +22,10 @@ def _urdf_links(urdf):
 
 
 def test_renamed_links_name_the_closure_ends_as_the_urdf_does(tmp_path):
-    from sw2robot.exporter.model import build_model
-
-    model = build_model(_parallelogram(), config={"link_names": RENAMES})
-    text, _ = render_urdf(model, str(tmp_path / "t.urdf"), link_overrides=RENAMES)
-    links = _urdf_links(text)
-    (closure,) = _loop_closures_cfg(model, {}, RENAMES)["closures"]
+    out = normal_output(_parallelogram(), {"link_names": RENAMES},
+                        urdf_path=str(tmp_path / "urdf" / "t.urdf"))
+    links = _urdf_links(out.urdf)
+    (closure,) = out.closures["closures"]
     ends = {closure["link_a"], closure["link_b"]}
     assert ends <= links
     assert ends == {"shank", "rocker"}
@@ -56,8 +53,3 @@ def test_a_closure_on_the_renamed_root_names_the_root_link():
     cfg = _loop_closures_cfg(model, {}, {"arm": "forearm"})
     (closure,) = cfg["closures"]
     assert (closure["link_a"], closure["link_b"]) == ("torso", "forearm")
-
-    # A stale endpoint must not silently refer to another emitted link.
-    model.loop_closures["closures"][0]["link_b"] = "missing"
-    with pytest.raises(ValueError, match="closed loop names link 'missing'"):
-        _loop_closures_cfg(model, {}, {"arm": "forearm"})

@@ -8,7 +8,7 @@ from sw2robot.exporter.instance_tree import (
     instances_subassembly,
     level_anchors,
 )
-from sw2robot.exporter.model import from_graph
+from sw2robot.exporter.model import from_graph, make_component
 from sw2robot.exporter.state import ComponentState, GraphState, SubGraph
 
 
@@ -233,18 +233,19 @@ def test_expanded_children_are_held_by_the_view_anchors():
     assert ground == {"base-1"}
 
 
-def test_component_keeps_top_level_fields_only_at_the_top():
-    graph = _held_unit()
-    graph.components[0].dof = 0
-    graph.components[0].sw_mass = 0.5
-    graph.subassemblies["unit.SLDASM"].components[1].sw_mass = 0.5
-    comps, _, _ = from_graph(graph, expand=["unit"])
-    top = next(c for c in comps if c.name == "base-1")
-    child = next(c for c in comps if c.name == "unit-1/plate-1")
+def test_make_component_keeps_top_level_fields_only_at_the_top():
+    record = _comp("plate-1", "plate", _at(), "plate.SLDPRT", fixed=True,
+                   dof=0, sw_mass=0.5)
+    top = make_component(record, name="plate-1", link_name="plate",
+                         world=_at())
     assert top.fixed and top.dof == 0 and top.sw_mass == 0.5
     assert not top.frame_only and not top.sub_anchor
+    child = make_component(record, name="unit-1/plate-1",
+                           link_name="unit__plate", world=_at(), nested=True,
+                           sub_anchor=True, hidden_support=True)
     assert not child.fixed and child.dof is None
-    assert child.sub_anchor and child.sw_mass == 0.5
+    assert child.sub_anchor and child.frame_only and child.hidden_support
+    assert child.sw_mass == 0.5
 
 
 def test_expanded_child_keeps_mass_only_and_configuration():

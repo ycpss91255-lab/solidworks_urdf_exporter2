@@ -351,84 +351,226 @@ def test_four_bar_driver_carries_no_mimic_and_loop_is_open():
 
 
 # --- flipping a joint's axis must keep the mimic coupling consistent ---------
-_MIMIC_URDF = '''<?xml version="1.0"?>
-<robot name="fb">
-  <link name="base_link"/>
-  <link name="L1"/><link name="L2"/><link name="L3"/>
-  <joint name="drv" type="revolute">
-    <parent link="base_link"/><child link="L1"/>
-    <axis xyz="0 0 1"/>
-    <limit lower="-0.3" upper="0.45" effort="0" velocity="0"/>
-  </joint>
-  <joint name="f1" type="revolute">
-    <parent link="L1"/><child link="L2"/>
-    <axis xyz="0 0 1"/>
-    <limit lower="-0.85" upper="0.88" effort="0" velocity="0"/>
-    <mimic joint="drv" multiplier="1.35269" offset="0.1"/>
-  </joint>
-  <joint name="f2" type="revolute">
-    <parent link="L1"/><child link="L3"/>
-    <axis xyz="0 0 1"/>
-    <limit lower="-0.3" upper="0.45" effort="0" velocity="0"/>
-    <mimic joint="drv" multiplier="0.581031" offset="0"/>
-  </joint>
-</robot>
-'''
+# The editor records a flip in joints.yaml (``flip_axis`` + the row's values
+# converted to the new + sense) and rebuilds, so the coupling is checked on
+# the rows the build reads.
+_MIMIC_YAML = """\
+base: base
+joints:
+  - parent: base
+    child: L1
+    type: revolute
+    lower: -0.3
+    upper: 0.45
+  - parent: L1
+    child: L2
+    type: revolute
+    lower: -0.85
+    upper: 0.88
+    mimic:
+      joint: base__L1
+      multiplier: 1.35269
+      offset: 0.1
+  - parent: L1
+    child: L3
+    type: revolute
+    lower: -0.3
+    upper: 0.45
+    mimic:
+      joint: base__L1
+      multiplier: 0.581031
+      offset: 0
+"""
+_FOLLOWERS = {"L2": "f1", "L3": "f2"}
 
 
-def _mults(txt):
-    import re
-    return {m.group(1): float(m.group(2)) for m in re.finditer(
-        r'<joint name="(f\d)".*?multiplier="([^"]*)".*?offset="([^"]*)"',
-        txt, re.DOTALL)}
+def _flip(doc, child):
+    from sw2robot.editor.webserver import _flip_joint_in_yaml
+
+    names = {"base__L1"} if child == "L1" else {f"L1__{child}"}
+    assert _flip_joint_in_yaml(doc, child, names)
 
 
-def _offsets(txt):
-    import re
-    return {m.group(1): float(m.group(2)) for m in re.finditer(
-        r'<joint name="(f\d)".*?offset="([^"]*)"', txt, re.DOTALL)}
+def _mimics(doc):
+    import yaml
+    rows = yaml.safe_load(doc.text)["joints"]
+    return {_FOLLOWERS[r["child"]]: (float(r["mimic"]["multiplier"]),
+                                     float(r["mimic"]["offset"]))
+            for r in rows if r.get("mimic")}
 
 
-def _write(tmp_path):
-    (tmp_path / "urdf").mkdir(exist_ok=True)
-    (tmp_path / "urdf" / "fb.urdf").write_text(_MIMIC_URDF, encoding="utf-8")
-    return str(tmp_path)
-
-
-def test_flip_driver_negates_follower_multipliers(tmp_path):
+def test_flip_driver_negates_follower_multipliers():
     """Flipping the DRIVER (master) joint must negate every follower's mimic
     multiplier (offset unchanged), or the coupled links move the wrong way."""
-    from sw2robot.editor.webserver import _flip_axis_in_urdf
-    pkg = _write(tmp_path)
-    n = _flip_axis_in_urdf(pkg, "urdf/fb.urdf", "drv")
-    assert n == 1
-    txt = (tmp_path / "urdf" / "fb.urdf").read_text(encoding="utf-8")
-    # driver axis negated, limits swapped+negated
-    import re
-    drv = re.search(r'<joint name="drv".*?</joint>', txt, re.DOTALL).group(0)
-    assert 'xyz="0 0 -1"' in drv
-    assert 'lower="-0.45"' in drv and 'upper="0.3"' in drv
+    import yaml
+
+    from sw2robot.editor.webserver import _parse_doc
+    doc = _parse_doc(_MIMIC_YAML)
+    _flip(doc, "L1")
+    drv = yaml.safe_load(doc.text)["joints"][0]
+    # driver flagged, its range swapped+negated
+    assert drv["flip_axis"] is True
+    assert (drv["lower"], drv["upper"]) == (-0.45, 0.3)
     # followers: multiplier negated, offset kept
-    assert _mults(txt) == {"f1": -1.35269, "f2": -0.581031}
-    assert _offsets(txt) == {"f1": 0.1, "f2": 0.0}
+    assert _mimics(doc) == {"f1": (-1.35269, 0.1), "f2": (-0.581031, 0.0)}
 
 
-def test_flip_driver_is_self_inverse(tmp_path):
-    from sw2robot.editor.webserver import _flip_axis_in_urdf
-    pkg = _write(tmp_path)
-    _flip_axis_in_urdf(pkg, "urdf/fb.urdf", "drv")
-    _flip_axis_in_urdf(pkg, "urdf/fb.urdf", "drv")
-    after = (tmp_path / "urdf" / "fb.urdf").read_text(encoding="utf-8")
-    assert _mults(after) == {"f1": 1.35269, "f2": 0.581031}
-    assert _offsets(after) == {"f1": 0.1, "f2": 0.0}
+def test_flip_driver_is_self_inverse():
+    from sw2robot.editor.webserver import _parse_doc
+    doc = _parse_doc(_MIMIC_YAML)
+    _flip(doc, "L1")
+    _flip(doc, "L1")
+    assert _mimics(doc) == {"f1": (1.35269, 0.1), "f2": (0.581031, 0.0)}
 
 
-def test_flip_follower_negates_its_own_mimic(tmp_path):
+def test_flip_follower_negates_its_own_mimic():
     """Flipping a FOLLOWER negates its OWN multiplier AND offset (its axis
     reversed); the driver and the other follower are untouched."""
-    from sw2robot.editor.webserver import _flip_axis_in_urdf
-    pkg = _write(tmp_path)
-    _flip_axis_in_urdf(pkg, "urdf/fb.urdf", "f1")
-    txt = (tmp_path / "urdf" / "fb.urdf").read_text(encoding="utf-8")
-    assert _mults(txt) == {"f1": -1.35269, "f2": 0.581031}   # f2 untouched
-    assert _offsets(txt) == {"f1": -0.1, "f2": 0.0}          # f1 offset negated
+    from sw2robot.editor.webserver import _parse_doc
+    doc = _parse_doc(_MIMIC_YAML)
+    _flip(doc, "L2")
+    assert _mimics(doc) == {"f1": (-1.35269, -0.1), "f2": (0.581031, 0.0)}
+
+
+def _four_bar(a, b, c, d, flip=()):
+    """Ground pivots ``a`` (driver side) and ``d``; ``b``, ``c`` the moving
+    pins.  ``flip`` lists the hinges (0..3) whose cylinder axis is reported
+    as -Z (an extractor reports it either way)."""
+    base = _comp("base", fixed=True)
+    edges = [_hinge_z("base", "inlink", a), _hinge_z("inlink", "coupler", b),
+             _hinge_z("coupler", "outlink", c), _hinge_z("outlink", "base", d)]
+    for k in flip:
+        conc = edges[k].mates[0]
+        conc.dirs = [[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]]
+        edges[k].axis_dir = [0.0, 0.0, -1.0]
+    return _graph([base, _comp("inlink", a), _comp("coupler", b),
+                   _comp("outlink", c)], edges, ground=["base"])
+
+
+def test_parallelogram_swept_past_its_change_point_couples_exactly():
+    # the bars stand 30 deg off the ground line, so the +-57 deg sweep passes
+    # the collinear pose, where the two closures of the loop meet; the
+    # coupling must stay the parallelogram's own (+-1), not continue into the
+    # crossed assembly
+    c, s = np.cos(np.radians(30)), np.sin(np.radians(30))
+    model = build_model(_four_bar((0, 0, 0), (c, s, 0), (2 + c, s, 0),
+                                  (2, 0, 0)))
+    mimics = [j for j in model.joints if j.jtype == "revolute" and j.mimic]
+    assert len(mimics) == 2
+    for j in mimics:
+        m = j.mimic["multiplier"]
+        assert abs(abs(m) - 1.0) < 1e-6, (j.name, m)
+        np.testing.assert_allclose(j.mimic["poly"], [0.0, 0.0, m, 0.0],
+                                   atol=1e-6)
+
+
+def test_four_bar_coupling_ignores_the_reported_axis_signs():
+    pins = ((0, 0, 0), (0.3, 0.6, 0), (-1.2, 0.55, 0), (0.8, -0.4, 0))
+
+    def coupling(flip):
+        model = build_model(_four_bar(*pins, flip=flip))
+        revs = [j for j in model.joints if j.jtype == "revolute"]
+        # each joint's value about +Z is its value times this sign
+        sign = {j.name: 1.0 if j.axis[2] > 0 else -1.0 for j in revs}
+        out = {}
+        for j in revs:
+            lo, hi = sorted((sign[j.name] * j.lower, sign[j.name] * j.upper))
+            mult = None
+            if j.mimic:
+                # q_f = m q_m  ->  (s_f q_f) = (s_f m s_m) (s_m q_m)
+                mult = round(sign[j.name] * j.mimic["multiplier"]
+                             * sign[j.mimic["joint"]], 4)
+            out[j.name] = (round(lo, 4), round(hi, 4), mult)
+        return out
+
+    want = coupling(())
+    assert sum(v[2] is not None for v in want.values()) == 2, want
+    for flip in ((0,), (1,), (0, 2), (3,)):
+        got = coupling(flip)
+        assert set(got) == set(want)
+        for name in want:
+            assert got[name] == want[name], (flip, name, got, want)
+
+
+def test_four_bar_saved_next_to_a_toggle_is_still_coupled():
+    # the coupler and output stand 0.1 off collinear, so the driver binds a
+    # degree or so one way but swings freely the other; the loop must still
+    # get its driver and two mimic followers, over the side that is free
+    a, d = np.array([0.0, 0.0]), np.array([2.0, 0.0])
+    b = np.array([np.cos(np.radians(60)), np.sin(np.radians(60))])
+    u = (b - d) / np.linalg.norm(b - d)
+    c = d + 1.2 * u + 0.1 * np.array([-u[1], u[0]])
+    model = build_model(_four_bar((*a, 0), (*b, 0), (*c, 0), (*d, 0)))
+    revs = [j for j in model.joints if j.jtype == "revolute"]
+    mimics = [j for j in revs if j.mimic]
+    assert len(mimics) == 2, [(j.name, j.mimic) for j in revs]
+    driver = next(j for j in revs if not j.mimic)
+    sign = 1.0 if driver.axis[2] > 0 else -1.0          # value about +Z
+    lo, hi = sorted((sign * driver.lower, sign * driver.upper))
+    assert lo < np.radians(-30) and 0.0 <= hi < np.radians(5), (lo, hi)
+
+
+def test_four_bar_poly_passes_through_the_saved_pose_and_closes_the_loop():
+    # a general four-bar: driving the followers by their joints.yaml poly
+    # must give the saved pose at driver 0 and keep the cut hinge shut
+    a, b, c, d = ((0.0, 0.0), (0.3, 0.6), (-1.2, 0.55), (0.8, -0.4))
+    model = build_model(_four_bar(*((*p, 0.0) for p in (a, b, c, d))))
+    by_name = {j.name: j for j in model.joints}
+    drv = by_name["base__inlink"]
+    assert drv.mimic is None
+    polys = {n: by_name[n].mimic["poly"]
+             for n in ("inlink__coupler", "base__outlink")}
+    for name, poly in polys.items():
+        assert np.polyval(poly, 0.0) == 0.0, (name, poly)
+
+    def turn(p, pivot, ang):
+        r = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
+        return np.asarray(pivot) + r @ (np.asarray(p) - np.asarray(pivot))
+
+    for q in np.linspace(drv.lower, drv.upper, 41):
+        q_ic = np.polyval(polys["inlink__coupler"], q)
+        q_out = np.polyval(polys["base__outlink"], q)
+        # every axis is +Z: the coupler turns by q + q_ic about b carried by
+        # the input bar; the output bar by q_out about d
+        c_coupler = turn(turn(c, b, q_ic), a, q)
+        c_output = turn(c, d, q_out)
+        gap = float(np.linalg.norm(c_coupler - c_output))
+        assert gap < 1e-4, (q, gap)
+
+
+def test_loop_closures_do_not_depend_on_the_hash_seed():
+    # the cut hinge's two links come from a frozenset; the written
+    # loop_closures must be the same in every process
+    import json
+    import os
+    import subprocess
+    import sys
+
+    script = ("import json, sys; sys.path.insert(0, sys.argv[1]); "
+              "import test_loop_mimic as t; "
+              "print(json.dumps(t.build_model(t._parallelogram())"
+              ".loop_closures, sort_keys=True))")
+    here = os.path.dirname(os.path.abspath(__file__))
+    outs = set()
+    for seed in ("0", "1", "2", "3"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        r = subprocess.run([sys.executable, "-c", script, here], env=env,
+                           capture_output=True, text=True, check=True)
+        outs.add(r.stdout.strip().splitlines()[-1])
+    assert len(outs) == 1, [json.loads(o)["closures"] for o in outs]
+
+
+def test_loop_closures_name_the_joints_by_their_ids():
+    """The runtime-IK relay lists a loop's joints by the ids the model gives
+    them: a row with a ``name:`` keeps it there too."""
+    # the loop closes at the coupler's hinge on the input link
+    cfg = {"base": "base", "joints": [
+        {"parent": "base", "child": "inlink", "type": "revolute",
+         "name": "crank"},
+        {"parent": "base", "child": "outlink", "type": "revolute"},
+        {"parent": "outlink", "child": "coupler", "type": "revolute"}]}
+    model = build_model(_parallelogram(), config=cfg)
+    ids = {j.name for j in model.joints if j.jtype == "revolute"}
+    assert ids == {"crank", "base__outlink", "outlink__coupler"}
+    lc = model.loop_closures
+    assert set(lc["dependent"]) | set(lc["independent"]) == ids

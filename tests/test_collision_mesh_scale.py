@@ -49,3 +49,4 @@ def test_link_mesh_applies_stl_scale_before_visual_origin(tmp_path, scale, expec
     scaled_mesh = link_mesh(root, str(tmp_path), "base")
     assert scaled_mesh.bounds == pytest.approx(np.asarray(expected_bounds))
     assert scaled_mesh.volume == pytest.approx(0.036)
+

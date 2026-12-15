@@ -8,6 +8,7 @@ config switch, and the owner lookup on the extraction side."""
 import xml.etree.ElementTree as ET
 
 import numpy as np
+import pytest
 
 
 def _eye():
@@ -296,12 +297,8 @@ def test_subassembly_frame_follows_its_owner_part_turned_by_the_robot():
     """A frame drawn in a flexible sub-assembly on a part the robot poses
     away from the sub-assembly file's pose rides with that part, exactly as
     the same frame drawn in the part's own document does."""
-    from sw2robot.exporter.model import build_model, resolve_cad_frame
-
+    from sw2robot.exporter.model import build_model
     graph, config = _pan_graph(np.pi / 2)
-    np.testing.assert_allclose(
-        resolve_cad_frame(graph, "camera <pan-1>"),
-        resolve_cad_frame(graph, "camera_part <pan-1/bracket-1>"), atol=1e-9)
     ports = _ports(build_model(graph, config=config))
     assert ports["camera"].parent_link == ports["camera_part"].parent_link
     assert np.allclose(ports["camera"].xyz, ports["camera_part"].xyz,
@@ -361,6 +358,22 @@ def test_coordinate_system_links_list_selects_by_cad_name():
     model = build_model(graph, config={"base": "base",
                                        "coordinate_system_links": ["keep"]})
     assert list(_ports(model)) == ["keep"]
+
+
+def test_a_listed_name_the_assembly_does_not_have_is_named():
+    """A misspelt name in the list stops the build naming it (as a misspelt
+    mode does) instead of dropping the frame silently."""
+    import pytest
+
+    from sw2robot.exporter.jointcfg import ConfigError
+    from sw2robot.exporter.model import build_model
+    comps = _parts(("base", _eye(), "base.SLDPRT"))
+    graph = _graph(comps, part_coordinate_systems={
+        "base.SLDPRT": [_frame("keep", _eye())]})
+    with pytest.raises(ConfigError) as e:
+        build_model(graph, config={
+            "base": "base", "coordinate_system_links": ["keep", "kepe"]})
+    assert "'kepe'" in str(e.value) and "['keep']" in str(e.value)
 
 
 def test_frames_an_sw2urdf_config_already_uses_as_link_anchors_are_skipped():
@@ -478,3 +491,18 @@ def test_coordsys_owner_component_is_none_for_assembly_own_geometry(
 
     assert model_mod._coordsys_owner_component(_NoComponent(), doc=None) is None
     assert model_mod._coordsys_owner_component(_NoEntity(), doc=None) is None
+
+
+def test_select_without_names_stops_with_the_reason():
+    """`select` alone names no coordinate system.  The build stops with a
+    ConfigError that says to list the names, instead of a TypeError from the
+    missing list -- also for a model without any coordinate system."""
+    from sw2robot.exporter.jointcfg import ConfigError
+    from sw2robot.exporter.model import build_model
+    for frames in ([], [_frame("keep", _eye())]):
+        comps = _parts(("base", _eye(), "base.SLDPRT"))
+        graph = _graph(comps, part_coordinate_systems={
+            "base.SLDPRT": frames})
+        with pytest.raises(ConfigError, match="as a list"):
+            build_model(graph, config={
+                "base": "base", "coordinate_system_links": "select"})

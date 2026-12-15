@@ -69,12 +69,13 @@ def test_physics_from_cfg_reads_and_drops_none():
     got = physics_from_cfg({
         "effort": 5, "velocity": 2,
         "dynamics": {"damping": 0.1},
-        "safety_controller": {"k_position": 100},   # URDF spelling
+        "safety_controller": {"k_position": 100,     # URDF spelling
+                              "k_velocity": 10},
         "calibration": {"rising": 0.0, "falling": None},
     })
     assert got["effort"] == 5.0 and got["velocity"] == 2.0
     assert got["dynamics"] == {"damping": 0.1}
-    assert got["safety"] == {"k_position": 100.0}
+    assert got["safety"] == {"k_position": 100.0, "k_velocity": 10.0}
     assert got["calibration"] == {"rising": 0.0}   # falling=None dropped
 
 
@@ -92,7 +93,8 @@ def test_write_template_roundtrips_physics(tmp_path):
     from sw2robot.exporter.model import physics_from_cfg
     j = _rev_joint(effort=5.0, velocity=2.0,
                    dynamics={"damping": 0.1, "friction": 0.0},
-                   safety={"soft_lower_limit": -0.9, "k_position": 100},
+                   safety={"soft_lower_limit": -0.9, "k_position": 100,
+                           "k_velocity": 10},
                    calibration={"rising": 0.0, "falling": 0.0},
                    mate_types=[], geo_note=None)
     model = types.SimpleNamespace(base_link="a", joints=[j], detected_edges=[])
@@ -102,7 +104,8 @@ def test_write_template_roundtrips_physics(tmp_path):
     back = physics_from_cfg(entry)
     assert back["effort"] == 5.0 and back["velocity"] == 2.0
     assert back["dynamics"] == {"damping": 0.1, "friction": 0.0}
-    assert back["safety"] == {"soft_lower_limit": -0.9, "k_position": 100.0}
+    assert back["safety"] == {"soft_lower_limit": -0.9, "k_position": 100.0,
+                              "k_velocity": 10.0}
     assert back["calibration"] == {"rising": 0.0, "falling": 0.0}
 
 
@@ -210,19 +213,31 @@ def test_yaml_patch_insert_idempotent_clear():
     assert "calibration:" not in cleared
 
 
-def test_urdf_patch_rebuilds_elements(tmp_path):
+def test_physics_judged_from_the_built_joint():
+    """The editor reports a physics edit as applied when the built joint
+    has every value set and none of the cleared ones."""
     from sw2robot.editor import webserver as ws
-    (tmp_path / "urdf").mkdir()
-    rel = "urdf/t.urdf"
-    (tmp_path / rel).write_text(_URDF, encoding="utf-8")
-    assert ws._set_physics_in_urdf(str(tmp_path), rel, "arm", _FULL)
-    j = ET.fromstring((tmp_path / rel).read_text()).find("joint")
-    assert j.find("limit").get("effort") == "5"
-    assert j.find("dynamics").get("damping") == "0.1"
-    assert j.find("dynamics").get("friction") is None    # cleared field absent
-    assert j.find("safety_controller").get("soft_upper_limit") == "0.9"
-    assert j.find("calibration").get("rising") == "0"
-    # re-applying with all cleared removes the optional elements
-    ws._set_physics_in_urdf(str(tmp_path), rel, "arm", {"child": "arm"})
-    j2 = ET.fromstring((tmp_path / rel).read_text()).find("joint")
-    assert j2.find("dynamics") is None and j2.find("calibration") is None
+
+    def joint(inner):
+        return ET.fromstring(
+            '<joint name="j" type="revolute"><child link="arm"/>'
+            f'{inner}</joint>')
+
+    full = joint('<limit lower="-1" upper="1" effort="5" velocity="2"/>'
+                 '<dynamics damping="0.1"/>'
+                 '<safety_controller soft_lower_limit="-0.9" '
+                 'soft_upper_limit="0.9" k_position="100" k_velocity="10"/>'
+                 '<calibration rising="0"/>')
+    assert ws._physics_in_joint(full, _FULL)
+    # a value the build rounded to six significant digits still matches
+    assert ws._physics_in_joint(full, dict(_FULL, damping=0.1000001))
+    # a cleared field the joint still has, or a value it lacks, does not
+    assert not ws._physics_in_joint(full, {"child": "arm"})
+    assert not ws._physics_in_joint(full, dict(_FULL, effort=6.0))
+    assert not ws._physics_in_joint(
+        joint('<limit lower="-1" upper="1" effort="5" velocity="2"/>'),
+        _FULL)
+    assert ws._physics_in_joint(
+        joint('<limit lower="-1" upper="1" effort="5" velocity="2"/>'),
+        {"child": "arm"})
+    assert not ws._physics_in_joint(None, _FULL)

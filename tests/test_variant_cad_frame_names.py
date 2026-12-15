@@ -54,18 +54,15 @@ def _world(model, name):
 
 def test_a_variant_names_a_repeated_frame_as_the_normal_build(tmp_path):
     pytest.importorskip("skrobot")
-    from sw2robot.exporter.model import build_model
-    from sw2robot.exporter.ros_export import place_sensor_frames
-    from sw2robot.exporter.variant import build_variant
+    from sw2robot.exporter.pipeline import normal_output, variant_output
 
     graph, cfg = _graph_and_config(tmp_path)
-    normal = build_model(graph, config=cfg)
-    variant, _ = build_variant(graph, cfg, "modules")
-    for model in (normal, variant):
-        names = {p.name for p in model.ports}
+    normal = normal_output(graph, cfg)
+    variant = variant_output(graph, cfg, "modules")
+    for out in (normal, variant):
+        names = {p.name for p in out.model.ports}
         assert set(FRAMES) <= names
-        sensors = place_sensor_frames(model, cfg["gazebo_sensors"])
-        assert [s["link"] for s in sensors] == [FRAMES[0]]
+        assert [s["link"] for s in out.sensors] == [FRAMES[0]]
     for name in FRAMES:
-        np.testing.assert_allclose(_world(variant, name),
-                                   _world(normal, name), atol=1e-6)
+        np.testing.assert_allclose(_world(variant.model, name),
+                                   _world(normal.model, name), atol=1e-6)

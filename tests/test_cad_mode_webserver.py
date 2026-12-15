@@ -1379,3 +1379,26 @@ def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
         code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
         assert code == 200
         assert result == {"ready": False, "unsupported_joints": [REV_JOINT]}
+def test_set_limits_of_a_small_range_is_reported_applied(server):
+    """joints.yaml keeps a range to five decimals, so a rebuilt URDF has
+    0.17453 for an asked 0.1745329 (10 degrees).  The edit is reported as
+    applied: the answer compares what the file can hold, not the unrounded
+    value."""
+    import math
+    base, pkg = server
+    ten = math.radians(10)
+    code, r = _post(base, "/api/set_limits",
+                    {"limits": [{"child": TIP_LINK, "lower": -ten,
+                                 "upper": ten, "continuous": False}]})
+    assert code == 200 and r["applied"] == [TIP_LINK], r
+    lim = _joint(_served_urdf(base), REV_JOINT).find("limit")
+    assert float(lim.get("lower")) == -0.17453
+    assert float(lim.get("upper")) == 0.17453
+
+
+def test_components_carry_the_build_report(server):
+    """The editor shows what the last rebuild inferred on its own."""
+    base, _pkg = server
+    notes = _get_json(base, "/api/components")["build_report"]
+    assert any(n["subject"] == SCREW_LINK and n["kind"] == "inferred"
+               for n in notes), notes
