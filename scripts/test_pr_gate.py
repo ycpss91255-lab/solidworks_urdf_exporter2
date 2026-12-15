@@ -47,7 +47,10 @@ def pr(tmp_path, monkeypatch):
         git("-c", "user.name=sample", "-c", "user.email=test@example.org", "commit", "-qm", "sample")
 
     git("init", "-q")
-    save({"app.py": OLD + "\nvalue = 1\n", "tests/test_old.py": "def test_old(): assert False\n"})
+    save({"app.py": OLD + "\nvalue = 1\n", "tests/test_old.py": "def test_old(): assert False\n",
+          "handler.py": "try: f()\nexcept Exception:\n    log()\n    raise\n",
+          "handler.js": "try {} catch {\n  // optional\n}\n",
+          "reader.py": "p.read_text(\n    encoding='utf8',\n)\n"})
 
     def run(files, error="", body=BODY, bug=False):
         if "renamed.py" in files:
@@ -110,6 +113,15 @@ def test_rename(pr):
 
 def test_deleted_decision(pr):
     pr({"app.py": "\nvalue = 1\n"}, "positive")
+
+
+@pytest.mark.parametrize(("path", "remaining", "error"), [
+    ("handler.py", "try: f()\nexcept Exception:\n    log()\n", "BLE001"),
+    ("handler.js", "try {} catch {\n}\n", "empty catch"),
+    ("reader.py", "p.read_text(\n)\n", "encoding="),
+])
+def test_deleted_safeguard(pr, path, remaining, error):
+    pr({path: remaining}, error)
 
 
 @pytest.mark.parametrize(("source", "tests", "error"), [

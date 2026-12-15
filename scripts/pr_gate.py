@@ -26,18 +26,20 @@ def changes(base):
         diff = git("--literal-pathspecs", "diff", "-M", "-U0", base, "HEAD", "--", old, name)
         lines = set()
         removed = set()
+        gaps = set()
         for prev, size, start, count in re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", diff, re.M):
             lines.update(range(int(start), int(start) + int(count or 1)))
             if count == "0":
+                gaps.add(int(start))
                 removed.update(range(int(prev), int(prev) + int(size or 1)))
         if not lines and not removed:
             continue
         source = "" if status == "D" else git("show", f"HEAD:{name}")
         prior = ast.parse(git("show", f"{base}:{old}")) if removed and old.endswith(".py") else None
-        yield path, lines, source, prior, removed
+        yield path, lines, source, prior, removed, gaps
 
 
-def exceptions(path, lines, source):
+def exceptions(path, lines, source, gaps):
     if path.suffix == ".py":
         result = subprocess.run(
             ["ruff", "check", "--isolated", "--select", "BLE001,E722",
@@ -60,7 +62,8 @@ def exceptions(path, lines, source):
         if body is None or body.strip(" \t\r\n/*"):
             continue
         row = source.count("\n", 0, match.start()) + 1
-        if not lines.isdisjoint(range(row, row + match[0].count("\n") + 1)):
+        last = row + match[0].count("\n")
+        if not lines.isdisjoint(range(row, last + 1)) or not gaps.isdisjoint(range(row, last)):
             yield f"{path}:{row}: empty catch needs a reason comment"
 
 
@@ -182,7 +185,9 @@ def text_io(call):
         mode = keywords.get("mode", call.args[index] if len(call.args) > index else None)
         if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and re.fullmatch(r"[rwax+]*b[rwax+]*", mode.value):
             return False
-        if receiver in {"gzip", "lzma", "bz2"} and "t" not in getattr(mode, "value", "rb"):
+        if receiver in {"gzip", "lzma", "bz2"} and (mode is None or (
+            isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "t" not in mode.value
+        )):
             return False
     encoding = keywords.get("encoding", call.args[position] if len(call.args) > position else None)
     return encoding is None or (isinstance(encoding, ast.Constant) and not encoding.value)
@@ -198,14 +203,16 @@ def encoding_errors(path, tree, lines):
         if not isinstance(value, (ast.Constant, ast.JoinedStr)):
             continue
         name = ast.unparse(node.targets[0])
-        if not re.search(r"(?i)(?:^|_)(?:py|python|launch)(?:_|$)", name):
-            continue
         if isinstance(value, ast.JoinedStr):
             source = "".join(v.value if isinstance(v, ast.Constant) else "placeholder"
                              for v in value.values)
         else:
             source = value.value
         if not isinstance(source, str) or not re.search(r"\b(open|read_text|write_text)\s*\(", source):
+            continue
+        if not (re.search(r"(?i)(?:^|_)(?:py|python|launch|template)(?:_|$)", name)
+                or (source.startswith("#!/") and "python" in source.splitlines()[0])
+                or "def generate_launch_description(" in source):
             continue
         try:
             template = ast.parse(textwrap.dedent(source))
@@ -215,7 +222,7 @@ def encoding_errors(path, tree, lines):
         for call in ast.walk(template):
             if isinstance(call, ast.Call) and text_io(call):
                 row = value.lineno + call.lineno - 1
-                if not lines.isdisjoint(range(row, value.lineno + call.end_lineno)):
+                if value.lineno == value.end_lineno or not lines.isdisjoint(range(row, value.lineno + call.end_lineno)):
                     yield f"{path}:{row}: {name} needs encoding="
 
 
@@ -250,11 +257,22 @@ def check(base, body, bug):
     tests = {}
     kinds = set()
     decisions = []
-    for path, lines, source, prior, removed in changes(base):
-        errors.extend(exceptions(path, lines, source))
+    for path, lines, source, prior, removed, gaps in changes(base):
         if path.suffix != ".py":
+            errors.extend(exceptions(path, lines, source, gaps))
             continue
         tree = ast.parse(source, filename=str(path))
+        # A pure deletion has no added row. Attribute removed encoding keywords
+        # and re-raises only to their enclosing call or handler.
+        if prior and gaps:
+            for node in ast.walk(prior):
+                if isinstance(node, ast.keyword) and node.arg == "encoding" and touched(node, removed):
+                    lines.update(n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call)
+                                 and not gaps.isdisjoint(range(n.lineno, n.end_lineno)))
+                if isinstance(node, ast.Raise) and touched(node, removed):
+                    lines.update(n.lineno for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)
+                                 and not gaps.isdisjoint(range(n.lineno, n.end_lineno + 1)))
+        errors.extend(exceptions(path, lines, source, gaps))
         errors.extend(encoding_errors(path, tree, lines))
         if is_test(path):
             for node in ast.walk(tree):
