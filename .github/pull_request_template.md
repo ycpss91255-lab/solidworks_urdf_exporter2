@@ -17,6 +17,31 @@ Closes #
 
 
 
+## Failing case
+<!-- Required for bug PRs. Use a public or synthetic fixture. -->
+Base SHA:
+Public fixture:
+Command:
+Expected:
+Actual:
+
+## Test record
+<!-- Give observations and test names or parameter ids. Include red on base for bugs. -->
+Positive:
+Negative:
+Abnormal:
+
+## Review
+<!-- Fill each line. Explain why any inapplicable item does not apply. -->
+1. Scope: <!-- consumer and broken contract, or feature rationale -->
+2. Defaults: <!-- promises, existing data, same-fixture output comparison and opt-ins -->
+3. Tests: <!-- three case kinds and an additional edge case -->
+4. Reuse: <!-- existing decision helper and callers -->
+5. Float: <!-- frames, units, limits, ordering and ties -->
+6. Platform: <!-- Windows/Linux, explicit text encoding, newlines and case -->
+7. Exceptions: <!-- narrow handlers, reason for empty JS catch, accurate diagnostics -->
+8. Entry points: <!-- CLI/API/UI/docs, dependencies and artifact read-back -->
+
 ## Demo (required for UI / user-visible changes)
 <!--
 Drag a short screen recording of the new behavior into this box.
