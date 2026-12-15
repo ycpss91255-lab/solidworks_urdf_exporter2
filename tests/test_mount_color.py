@@ -78,6 +78,8 @@ def test_mount_color(tmp_path, monkeypatch, alpha, installed, reverse):
                 for leg, prefix in ((painted, "blue_"), (plain, "plain_"))}
     if reverse:
         packages = dict(reversed(packages.items()))
+        for spec in packages.values():
+            spec.update(urdf_stem="hook_robot_description", macro="hook_robot_description")
     entry = _export(folder, name, share, packages) / "jefy_description_control.urdf.xacro"
     robot = ET.fromstring(process_file(str(entry)).toxml())
     assert child.find("link[@name='arm_2']") is not None

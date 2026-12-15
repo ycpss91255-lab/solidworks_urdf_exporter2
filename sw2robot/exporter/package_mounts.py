@@ -637,12 +637,11 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
                 entry = path.name, macro.get("name") if macro is not None else None
                 if macro is not None and "sw2robot_rgba:=" in macro.get("params", ""):
                     color_packages.add(package)
-        if entry is None or package in mapped_entries:
+        if entry is None:
             filename = f"{namespace}.xacro"
-            if entry is None:
-                unsourced.add(package)
+            unsourced.add(package)
             color_packages.add(package)
-            adapters.append((filename, _unsourced_mount_adapter(xacro_root, package, entry)))
+            adapters.append((filename, _unsourced_mount_adapter(xacro_root, package)))
             macro_name = "mount"
         else:
             filename, macro_name = entry
@@ -650,6 +649,16 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
         name = macro_name or f"{package}_module"
         entries[package] = f"{namespace}.{name}", macro_name is not None
         xacro_root.insert(0, etree.Element(_XACRO + "include", filename=filename, ns=namespace))
+        if package in mapped_entries:
+            # Keep the explicitly configured include in the main file, even
+            # when the package is unavailable until expansion.
+            color_packages.add(package)
+            wrapper = namespace + "_mount"
+            dispatch = etree.SubElement(xacro_root, _XACRO + "macro", name=wrapper,
+                                        params="parent_link prefix mount_joint up_axis xyz rpy sw2robot_rgba")
+            _dispatch_color(dispatch, dispatch, package, namespace, name,
+                            parent_link="${parent_link}", up_axis="${up_axis}")
+            entries[package] = wrapper, True
     references = {}
     for mount in mounts:
         joint = robot.find(f"joint[@name='{_PREFIX}{mount.boundary}']")
@@ -709,39 +718,41 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
     return adapters
 
 
-def _unsourced_mount_adapter(xacro_root, package, entry=None):
+def _dispatch_color(body, warning_scope, package, namespace, name, **args):
+    # A wrapper can include a generated robot without accepting its optional
+    # parameter. Only forward colour to the advertised macro.
+    supports_color = f"{namespace}.get('sw2robot_mount_color', '') == {name!r}"
+    _color_warning(warning_scope, package, "${bool(sw2robot_rgba) and not (" + supports_color + ")}")
+    for tag in ("if", "unless"):
+        branch = etree.SubElement(body, _XACRO + tag, value="${" + supports_color + "}")
+        child = etree.SubElement(branch, _XACRO + f"{namespace}.{name}", **args,
+                                 prefix="${prefix}", mount_joint="${mount_joint}", xyz="${xyz}", rpy="${rpy}")
+        if tag == "if":
+            child.set("sw2robot_rgba", "${sw2robot_rgba}")
+
+
+def _unsourced_mount_adapter(xacro_root, package):
     # The parent always uses the modern call shape, including when reframing
     # a mount at its own root. A legacy module can replace the shim inside
     # this adapter's namespace while keeping its original block interface.
     adapter = etree.Element("robot", nsmap=xacro_root.nsmap)
     directory = f"$(find {package})/urdf"
-    filename, name = entry or (f"{package}.urdf.xacro", package)
     etree.SubElement(adapter, _XACRO + "include",
-                     filename=f"{directory}/{filename}", ns="main", optional=str(entry is None).lower())
+                     filename=f"{directory}/{package}.urdf.xacro", ns="main", optional="true")
     etree.SubElement(adapter, _XACRO + "property", name=PACKAGE_MOUNT_ROOT,
                      value="${main.get('" + PACKAGE_MOUNT_ROOT + "', 'base_link')}")
     default = etree.SubElement(adapter,
         _XACRO + "macro", name=f"{package}_module",
         params="parent prefix *origin")
-    # A custom wrapper may include a generated robot without accepting its
-    # optional parameter. Only forward colour to the advertised macro.
-    supports_color = f"main.get('sw2robot_mount_color', '') == {name!r}"
-    for tag in ("if", "unless"):
-        branch = etree.SubElement(default, _XACRO + tag, value="${" + supports_color + "}")
-        child = etree.SubElement(branch, _XACRO + f"main.{name}",
-                                 parent_link="${parent}", prefix="${prefix}", mount_joint="${mount_joint}",
-                                 up_axis="${sw2robot_mount_up_axis}", xyz="${xyz}", rpy="${rpy}")
-        if tag == "if":
-            child.set("sw2robot_rgba", "${sw2robot_rgba}")
-    if entry is None:
-        legacy = etree.SubElement(adapter, _XACRO + "unless",
-                                  value="${main.get('" + PACKAGE_MOUNT_MARKER + "', False)}")
-        etree.SubElement(legacy, _XACRO + "include",
-                         filename=f"{directory}/{package}.module.xacro", optional="true")
+    legacy = etree.SubElement(adapter, _XACRO + "unless",
+                              value="${main.get('" + PACKAGE_MOUNT_MARKER + "', False)}")
+    etree.SubElement(legacy, _XACRO + "include",
+                     filename=f"{directory}/{package}.module.xacro", optional="true")
     mount = etree.SubElement(adapter, _XACRO + "macro", name="mount",
                              params="parent_link prefix mount_joint up_axis xyz rpy sw2robot_rgba:=''")
     etree.SubElement(mount, _XACRO + "property", name="sw2robot_mount_up_axis", value="${up_axis}")
-    _color_warning(mount, package, "${bool(sw2robot_rgba) and not (" + supports_color + ")}")
+    _dispatch_color(default, mount, package, "main", package,
+                    parent_link="${parent}", up_axis="${sw2robot_mount_up_axis}")
     call = etree.SubElement(mount, _XACRO + f"{package}_module",
                             parent="${parent_link}", prefix="${prefix}")
     etree.SubElement(call, "origin", xyz="${xyz}", rpy="${rpy}")
