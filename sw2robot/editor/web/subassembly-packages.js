@@ -1,3 +1,4 @@
+import { refreshCadSource } from './cad-source.js';
 import { packageState } from './state.js';
 import { showMountChecks } from './notices.js';
 import { refreshHistory } from './root-frame.js';
@@ -95,9 +96,12 @@ export async function addPackageMountEditor(section) {
         if (owner && owner === packageState.currentInfo) {
           mountRequest++;
           showMountChecks(updated.instances);
+          if (updated.changed) {
+            refreshHistory();
+            refreshCadSource();
+          }
         }
         renderEditor(updated, name);
-        if (updated.changed) { refreshHistory(); }
       } catch (error) {
         for (const control of form.elements) { control.disabled = false; }
         syncControls();

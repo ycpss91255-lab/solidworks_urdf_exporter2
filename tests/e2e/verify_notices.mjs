@@ -139,6 +139,14 @@ try {
   assert.equal(await page.$eval(pill, el => el.hidden), true);
   await page.evaluate(async () => {
     const { resetExportChecks } = await import('/notices.js');
+    const { refreshHistory } = await import('/root-frame.js');
+    const late = resetExportChecks();
+    await refreshHistory();
+    late([{kind: 'missing', message: 'before edit'}]);
+  });
+  assert.equal(await page.$eval('#notice-checks', el => el.hidden), true);
+  await page.evaluate(async () => {
+    const { resetExportChecks } = await import('/notices.js');
     const late = resetExportChecks();
     document.getElementById('clearview').click();
     late([{kind: 'skipped', message: 'stale'}]);

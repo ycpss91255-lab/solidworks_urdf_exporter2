@@ -139,7 +139,7 @@ window.onLangChange = () => {
   translateCadSource();
   renderCadRoot();
   renderRootMapping();
-  refreshHistory();              // undo/redo titles
+  refreshHistory({ edited: false });  // undo/redo titles
   renderSwStatus();             // SolidWorks status line
   refreshCompMeta();            // 🗑 excluded chip text
   syncSw2urdfButton();          // its title is built in JS, not data-i18n-title
