@@ -7488,9 +7488,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             }, 409)
             if parsed.path == "/api/configuration":
                 try:
-                    return self._switch_configuration(read_json())
-                except json.JSONDecodeError as exc:
+                    body = read_json()
+                except ValueError as exc:
                     return self._send_json({"error": f"Invalid JSON: {exc}"}, 400)
+                try:
+                    return self._switch_configuration(body)
                 except (ValueError, OSError) as exc:
                     return self._send_json({"error": str(exc)}, 500)
             if parsed.path == "/api/joint_config":

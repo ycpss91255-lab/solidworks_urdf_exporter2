@@ -78,12 +78,22 @@ def activate(pkg, index):
     pkg = Path(pkg)
     name = index["active"]
     source = pkg / index["snapshots"][name]
-    graph = json.loads((source / "graph.json").read_bytes())
+    try:
+        graph = json.loads((source / "graph.json").read_bytes())
+    except (ValueError, OSError) as exc:
+        raise ValueError(f"Cannot read graph.json for {name!r}: {exc}") from exc
     if (not isinstance(graph, dict) or graph.get("configuration") != name
             or not (source / "meshes").is_dir()):
-        raise ValueError(f"incomplete or mismatched snapshot for {name!r}")
-    for component in graph.get("components", []):
+        raise ValueError(f"incomplete or mismatched snapshot for {name!r} (graph.json or meshes)")
+    if not isinstance(graph.get("robot_name"), str) or not graph["robot_name"]:
+        raise ValueError(f"invalid robot_name in graph.json for {name!r}")
+    components = graph.get("components", [])
+    if not isinstance(components, list) or not all(isinstance(c, dict) for c in components):
+        raise ValueError(f"invalid components in graph.json for {name!r}")
+    for component in components:
         mesh = component.get("mesh_file")
+        if mesh is not None and not isinstance(mesh, str):
+            raise ValueError(f"invalid mesh_file in graph.json for {name!r}")
         if mesh and not (source / mesh).is_file():
             raise ValueError(f"missing mesh {mesh!r} for configuration {name!r}")
     # Only publish extraction products. Never copy settings or generated URDFs.
