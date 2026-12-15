@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
+import { waitForEditor } from './wait-for-editor.mjs';
 
 const base = process.argv[2] ?? 'http://localhost:8090';
 const screenshot = process.argv[3];
@@ -31,7 +32,13 @@ try {
       assert.ok(width >= 180, `${lang} ROS 2 destination width ${width}px must be at least 180px`);
     }
   }
-  await page.goto(base + '/?lang=en', { waitUntil: 'domcontentloaded' });
+  // The placeholder is set before geometry and the sidebar finish loading.
+  // Wait for the live editor before clicking controls that can still move.
+  await waitForEditor(page, base + '/?lang=en', () =>
+    window.sw2robot?.dump().links && !window.sw2robot.dump().coverPresent
+    && document.querySelector('#masschip')?.offsetWidth > 0
+    && [...document.querySelectorAll('#log .ok')]
+      .some(line => line.textContent.includes('all meshes loaded')));
   const panel = await page.waitForSelector('#exportbox', { visible: true });
   if (screenshot?.endsWith('/before.png')) {
     await panel.screenshot({ path: screenshot });
@@ -39,10 +46,6 @@ try {
     await page.waitForSelector('#exprospkgdir', { visible: true });
     await page.waitForFunction(() =>
       document.querySelector('#exppkg').placeholder === 'fingertip_description');
-    if (warningScreenshot) {
-      await page.waitForFunction(() => [...document.querySelectorAll('#log .ok')]
-        .some(line => line.textContent.includes('all meshes loaded')));
-    }
     assert.equal(await page.$eval('#expcolconignore', input => input.checked), false);
     await page.type('#exprospkgdir', '.');
     await page.click('#expcolconignore');
@@ -50,7 +53,11 @@ try {
       page.waitForResponse(r => r.url().includes('/api/export/zip/start?')),
       page.click('#expros2 button'),
     ]);
+    const invalidLayout = new URL(rejected.url()).searchParams;
+    assert.equal(invalidLayout.get('ros_pkg_dir'), '.');
+    assert.equal(invalidLayout.get('colcon_ignore'), '1');
     assert.equal(rejected.status(), 400);
+    assert.equal((await rejected.json()).code, 'ros_package_layout');
     await page.waitForFunction(() => [...document.querySelectorAll('#log .wrn')]
       .some(line => line.textContent.includes('COLCON_IGNORE')));
     if (warningScreenshot) {
