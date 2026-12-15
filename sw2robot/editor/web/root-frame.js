@@ -2,6 +2,7 @@ import { originBtn, viewer } from './dom.js';
 import { originTriad } from './frames.js';
 import { typePersistChain } from './joint-type.js';
 import { loadRobot } from './load.js';
+import { resetExportChecks } from './notices.js';
 import { resetOverrides } from './reset-overrides.js';
 import { op } from './session-log.js';
 import { packageState, treeState } from './state.js';
@@ -235,7 +236,10 @@ resetPose.addEventListener('click', async () => {
 const undoBtn = document.getElementById('undo');
 const redoBtn = document.getElementById('redo');
 
-export async function refreshHistory() {
+export async function refreshHistory({ edited = true } = {}) {
+  // Successful edits refresh undo/redo even when they update the model in
+  // place (pose, collision, mounts). A language change only relabels it.
+  if (edited) resetExportChecks();
   try {
     const h = await (await fetch('/api/history')).json();
     undoBtn.disabled = !h.undo?.length;

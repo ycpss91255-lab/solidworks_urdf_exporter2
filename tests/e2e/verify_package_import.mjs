@@ -75,6 +75,11 @@ try {
   const results = [];
   for (const [lang, expected] of Object.entries(skippedWarnings)) {
     await waitForEditor(page, `${base}?lang=${lang}`, robotReady);
+    await page.waitForSelector('#notice-mounts li');
+    await page.click('#notice-pill');
+    await page.click('#notice-mounts button');
+    assert.equal(await page.$eval('#notice-mounts small', el => el.innerText), expected);
+    await page.keyboard.press('Escape');
     await page.click('#subassemblybtn');
     await page.waitForSelector('.subasm-packages h3', { visible: true });
     const warning = await page.$eval('.subasm-packages [role="status"]', el => el.textContent);
@@ -98,6 +103,7 @@ try {
   console.log('PASS: installed module and explicit prefix persist after reopening');
   await page.select(field('package'), '');
   assert.equal(await save(), null);
+  await page.waitForFunction(() => document.querySelector('#notice-mounts').hidden);
   assert.deepEqual(errors, []);
   console.log('PASS: clearing the package removes the mapping and rebuilds');
 } finally {

@@ -1056,6 +1056,30 @@ def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monke
     assert finding["message"].startswith("tip_hinge:")
 
 
+def test_skipped_export_check_without_log(server, monkeypatch):
+    from sw2robot.exporter import validate
+
+    def unavailable(*args, **kwargs):
+        raise OSError("example geometry unavailable")
+
+    monkeypatch.setattr(validate, "warn_dropped_geometry", unavailable)
+    base, _ = server
+    start = _get_json(base, "/api/export/zip/start?ack=1&ros=2&meshes=stl")
+    assert start.get("started") is True
+    deadline = time.monotonic() + 30
+    progress = _get_json(base, "/api/progress")
+    while not progress.get("done") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        progress = _get_json(base, "/api/progress")
+    assert progress.get("done") and not progress.get("error"), progress
+    result = progress["result"]
+    assert result["ready"] and "log_download" not in result
+    assert result["geometry_diagnostics"] == [{
+        "kind": "skipped",
+        "message": "Dropped-geometry check skipped on export: OSError('example geometry unavailable')",
+    }]
+
+
 def test_hidden_component_export_diagnostics(server, capsys):
     from sw2robot.exporter.export import build
 

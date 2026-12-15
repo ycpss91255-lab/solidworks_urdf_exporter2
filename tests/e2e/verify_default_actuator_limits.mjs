@@ -17,11 +17,14 @@ try {
     const { rows } = await import('./joint-rows.js');
     return rows.has(name);
   }, {args: [joint], stage: 'fingertip joint'});
+  await page.waitForSelector(panel + ' li');
+  await page.click('#notice-pill');
   await page.waitForSelector(panel, { visible: true });
-  assert.equal(await page.$eval(panel + ' li', row => row.textContent),
+  assert.equal(await page.$eval(panel + ' li span', row => row.textContent),
     joint + ': effort=10, velocity=3.14');
   console.log('PASS  editor shows the joint and both placeholder values');
 
+  await page.click('#notice-pill');
   await page.evaluate(async name => {
     const { rows } = await import('./joint-rows.js');
     const { selectLink } = await import('./link-info.js');
@@ -53,8 +56,10 @@ try {
   });
   assert.match(urdf, /<dynamics damping="0\.5"\/>/);
   await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(panel + ' li');
+  await page.click('#notice-pill');
   await page.waitForSelector(panel, { visible: true });
-  assert.equal(await page.$eval(panel + ' li', row => row.textContent),
+  assert.equal(await page.$eval(panel + ' li span', row => row.textContent),
     joint + ': effort=10, velocity=3.14');
   console.log('PASS  applying only damping preserves both placeholder warnings');
 
@@ -72,8 +77,10 @@ try {
   }
 
   await edit('/api/rename', { kind: 'joint', old: joint, new: 'tip_hinge' });
+  await page.waitForSelector(panel + ' li');
+  await page.click('#notice-pill');
   await page.waitForSelector(panel, { visible: true });
-  assert.equal(await page.$eval(panel + ' li', row => row.textContent),
+  assert.equal(await page.$eval(panel + ' li span', row => row.textContent),
     'tip_hinge: effort=10, velocity=3.14');
   console.log('PASS  editor shows the new joint name');
 

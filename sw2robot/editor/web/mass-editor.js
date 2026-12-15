@@ -1,3 +1,4 @@
+import { showMassNotice } from './notices.js';
 import { refreshCompMeta } from './capture-progress.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
@@ -69,6 +70,7 @@ export function updateMassChip(data) {
   const el = document.getElementById('masschip');
   if (!el) { return; }
   const { total, n, flagged } = massTotals(data);
+  showMassNotice(packageState.currentInfo && total != null ? flagged : 0);
   if (total == null) { el.style.display = 'none'; return; }
   el.style.display = '';
   el.classList.toggle('warn', flagged > 0);
