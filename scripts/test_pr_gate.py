@@ -119,6 +119,7 @@ def test_deleted_decision(pr):
 @pytest.mark.parametrize(("path", "remaining", "error"), [
     ("handler.py", "try: f()\nexcept Exception:\n    log()\n", "BLE001"),
     ("handler.py", "try: f()\nexcept Exception:\n    log()\n    return_value = None\n", "BLE001"),
+    ("handler.py", "try: f()\nexcept Exception:\n    log()\nresult = None\n", "BLE001"),
     ("rule.py", "def pick(x):\n    if x: return 1\n", "positive"),
     ("handler.js", "try {} catch {\n}\n", "empty catch"),
     ("reader.py", "p.read_text(\n)\n", "encoding="),
