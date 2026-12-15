@@ -55,3 +55,31 @@ def exceptions(path, lines, source):
         row = source.count("\n", 0, match.start()) + 1
         if not lines.isdisjoint(range(row, row + match[0].count("\n") + 1)):
             yield f"{path}:{row}: empty catch needs a reason comment"
+
+
+REVIEW = ("Scope", "Defaults", "Tests", "Reuse", "Float", "Platform", "Exceptions", "Entry points")
+KINDS = ("Positive", "Negative", "Abnormal")
+
+
+def record(body, bug):
+    clean = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S)
+    sections = re.split(r"(?m)^##[ \t]+(.+?)\s*$", clean)
+
+    def fields(title, names, numbered=False):
+        blocks = [content for heading, content in zip(sections[1::2], sections[2::2])
+                  if heading.strip().casefold() == title.casefold()]
+        if len(blocks) != 1:
+            yield f"expected one ## {title}"
+            return
+        for index, name in enumerate(names, 1):
+            prefix = rf"{index}\. " if numbered else ""
+            values = re.findall(rf"^{prefix}{name}:[ \t]*(.*)$", blocks[0], re.I | re.M)
+            if len(values) != 1 or values[0].strip().lower() in {"", "-", "tbd", "todo", "n/a"}:
+                yield f"{title}: fill in {name} once"
+            elif name == "Base SHA" and not re.fullmatch(r"[0-9a-fA-F]{7,40}", values[0].strip()):
+                yield "Failing case: invalid Base SHA"
+
+    if bug:
+        yield from fields("Failing case", ("Base SHA", "Public fixture", "Command", "Expected", "Actual"))
+    yield from fields("Test record", KINDS)
+    yield from fields("Review", REVIEW, numbered=True)
