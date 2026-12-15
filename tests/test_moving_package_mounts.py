@@ -103,7 +103,8 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind):
         assert distance < 2e-6 and angle < 2e-6
 
 
-def test_moving_pivot_stays_parent_owned(tmp_path):
+@pytest.mark.parametrize("authored", [True, False])
+def test_moving_pivot_stays_parent_owned(tmp_path, authored):
     graph = GraphState.load(Path(__file__).parent / "fixtures/ros_examples/ORIGINAL_3_DOF_ARM/graph.json")
     graph.save(tmp_path / "graph.json")
     root = etree.fromstring(
@@ -111,13 +112,16 @@ def test_moving_pivot_stays_parent_owned(tmp_path):
         '<visual><origin xyz="0.1 0.2 0.3"/></visual></link>'
         '<joint name="Arm_link_3__mount_joint" type="revolute">'
         '<parent link="support"/><child link="Arm_link_3__base_link"/></joint></robot>')
+    if not authored:
+        root.find("joint").set("name", "hinge")
     mapping = {"Arm_link-3": {"package": "module_description", "prefix": "Arm_link_3__"}}
     with pytest.raises(ValueError, match="collides with a parent link"):
         extract_package_mounts(root, tmp_path, "parent", mapping)
     mapping["Arm_link-3"]["prefix"] = "end_"
     mounts = extract_package_mounts(root, tmp_path, "parent", mapping)
-    assert mounts[0].moving_origin == {}  # The inner part is offset from the authored datum.
+    # Only a dedicated mount joint already uses the authored datum.
+    assert mounts[0].moving_origin == ({} if authored else {"xyz": "0.1 0.2 0.3"})
     check_package_loop_closures({
-        "independent": ["Arm_link_3__mount_joint"],
+        "independent": [root.find("joint").get("name")],
         "closures": [{"link_a": "support", "link_b": "Arm_link_3__base_link"}],
     }, mounts)
