@@ -25,13 +25,14 @@ def changes(base):
             continue
         diff = git("--literal-pathspecs", "diff", "-M", "-U0", base, "HEAD", "--", old, name)
         lines = set()
-        removed = set()
+        removed = {}
         gaps = set()
         for prev, size, start, count in re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", diff, re.M):
             lines.update(range(int(start), int(start) + int(count or 1)))
+            for row in range(int(prev), int(prev) + int(size or 1)):
+                removed[row] = int(start)
             if count == "0":
                 gaps.add(int(start))
-                removed.update(range(int(prev), int(prev) + int(size or 1)))
         if not lines and not removed:
             continue
         source = "" if status == "D" else git("show", f"HEAD:{name}")
@@ -262,16 +263,19 @@ def check(base, body, bug):
             errors.extend(exceptions(path, lines, source, gaps))
             continue
         tree = ast.parse(source, filename=str(path))
-        # A pure deletion has no added row. Attribute removed encoding keywords
-        # and re-raises only to their enclosing call or handler.
-        if prior and gaps:
+        # Map removed safeguards to their own hunk, including replacements
+        # where Ruff reports the newly blind handler on an unchanged row.
+        if prior:
             for node in ast.walk(prior):
-                if isinstance(node, ast.keyword) and node.arg == "encoding" and touched(node, removed):
+                start = removed.get(getattr(node, "lineno", None))
+                if start is None:
+                    continue
+                if isinstance(node, ast.keyword) and node.arg == "encoding" and start in gaps:
                     lines.update(n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call)
-                                 and not gaps.isdisjoint(range(n.lineno, n.end_lineno)))
-                if isinstance(node, ast.Raise) and touched(node, removed):
+                                 and n.lineno <= start < n.end_lineno)
+                if isinstance(node, ast.Raise):
                     lines.update(n.lineno for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)
-                                 and not gaps.isdisjoint(range(n.lineno, n.end_lineno + 1)))
+                                 and n.lineno <= start <= n.end_lineno)
         errors.extend(exceptions(path, lines, source, gaps))
         errors.extend(encoding_errors(path, tree, lines))
         if is_test(path):
@@ -283,7 +287,7 @@ def check(base, body, bug):
                     for label in test_ids(node):
                         kinds.update(re.split("[^a-z]+", label.lower()))
         elif "tests" not in path.parts and (
-            decision_changed(path, tree, lines) or (prior and decision_changed(path, prior, removed))
+            decision_changed(path, tree, lines) or (prior and decision_changed(path, prior, removed.keys()))
         ):
             decisions.append(str(path))
     missing = [kind.lower() for kind in KINDS if kind.lower() not in kinds]
