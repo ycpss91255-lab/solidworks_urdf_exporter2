@@ -130,3 +130,45 @@ def test_offline_selection_rebuilds_geometry_and_keeps_layers(tmp_path):
         assert (tree.find("link[@name='tripod']") is not None) == (name == "三輪")
         assert cfg.read_bytes() == original
         assert not any(cache.exists() for cache in caches)
+
+
+@pytest.mark.parametrize("mode", ["attach", "setting", "environment", "single"])
+def test_selected_only_reads_one_document(monkeypatch, tmp_path, mode):
+    names = ["Default"] if mode == "single" else ["Default", "三輪"]
+    active = SimpleNamespace(Name=names[-1])
+    doc = SimpleNamespace(GetTitle="demo", GetConfigurationNames=lambda: names,
+                          ConfigurationManager=SimpleNamespace(ActiveConfiguration=active))
+    opened, captured, messages = [], [], []
+    sw = SimpleNamespace(api_batch=contextlib.nullcontext,
+                         app=SimpleNamespace(GetConfigurationNames=lambda path: names),
+                         open_copy=lambda path: opened.append(path) or doc,
+                         close_doc=lambda doc: None,
+                         _reused_titles={"demo"} if mode == "attach" else set())
+    monkeypatch.setattr(export, "solidworks_job_lock", lambda **kw: contextlib.nullcontext())
+    monkeypatch.setattr(export, "as_iface", lambda d, _: d)
+    monkeypatch.setattr(export, "_capture_assembly", lambda *args: captured.append(args[-2]))
+    monkeypatch.setenv("SW2ROBOT_SINGLE_CONFIGURATION", "1" if mode == "environment" else "0")
+    options = {"single_configuration": True} if mode == "setting" else {}
+    selected = {"single": "missing", "setting": "三輪"}.get(mode)
+    pkg = Path(export.extract("demo.SLDASM", tmp_path, sw=sw, configuration=selected,
+                              attach=mode == "attach", progress=messages.append, **options))
+    assert len(opened) == 1 and captured == [names[-1]]
+    assert not (pkg / "configurations.yaml").exists()
+    warnings = [msg for msg in messages if "WARN" in msg]
+    if mode == "single":
+        assert len(warnings) == 1 and "missing" in warnings[0] and "Default" in warnings[0]
+    else:
+        assert not warnings
+
+
+@pytest.mark.parametrize("module", ["extract", "export"])
+def test_single_configuration_cli(monkeypatch, module):
+    import importlib
+
+    cli = importlib.import_module("sw2robot.exporter." + module)
+    seen = {}
+    monkeypatch.setattr(cli, module, lambda *args, **kw: seen.update(kw))
+    monkeypatch.setattr("sys.argv", [module, "demo.SLDASM", "--single-configuration",
+                                     "--configuration", "三輪"])
+    cli.main()
+    assert seen["configuration"] == "三輪" and seen["single_configuration"] is True
