@@ -177,7 +177,7 @@ def _served_urdf(base):
 
 
 @pytest.mark.parametrize("bad", ["snapshots: [", "active: A\nsnapshots: {A: a, a: b}"])
-def test_offline_bad_index_keeps_model_available(server, bad):
+def test_offline_abnormal_index_keeps_model_available(server, bad):
     base, pkg = server
     assert not _get_json(base, "/api/info").get("configuration_warning")
     (pkg / "configurations.yaml").write_text(bad, encoding="utf-8")
@@ -196,6 +196,9 @@ def test_offline_switch_error_and_recovery(server, broken, cause):
 
     base, pkg = server
     graph = json.loads((pkg / "graph.json").read_bytes())
+    for component in graph["components"]:
+        if component.get("mesh_file"):
+            component["mesh_file"] = component["mesh_file"].replace("\\", "/")
     paths = {"Default": f"{snapshots.STORE}/0", "三輪": f"{snapshots.STORE}/1"}
     for name, rel in paths.items():
         shutil.copytree(pkg / "meshes", pkg / rel / "meshes")
