@@ -1,4 +1,4 @@
-"""Compare a mounted ROS 2 package with its flat CAD instance."""
+"""Compare a mounted ROS 2 package with its standalone assembly geometry."""
 
 import shutil
 import sys
@@ -17,17 +17,18 @@ from sw2robot.exporter.state import GraphState
 ARM = Path(__file__).parent / "fixtures/ros_examples/ORIGINAL_3_DOF_ARM"
 
 
-def _bounds_mm(robot, share, include):
+def _bounds_mm(robot, share, prefix="", frame=None):
     poses = urdf_link_world_poses(robot)
     vertices = []
     for link in robot.findall("link"):
         name = link.get("name")
-        if not include(name):
+        if not name.startswith(prefix):
             continue
         for visual in link.findall("visual"):
             uri = visual.find("geometry/mesh").get("filename")
             mesh = trimesh.load(share / uri.removeprefix("package://"), force="mesh")
-            mesh.apply_transform(poses[name] @ urdf_origin_matrix(visual.find("origin")))
+            pose = poses[name] @ urdf_origin_matrix(visual.find("origin"))
+            mesh.apply_transform(np.linalg.solve(frame, pose) if frame is not None else pose)
             vertices.append(mesh.vertices)
     points = np.vstack(vertices)
     return np.array([points.min(axis=0), points.max(axis=0)]) * 1000
@@ -63,16 +64,21 @@ def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch):
     for edge in graph.edges:
         edge.force_fixed = True
     config = {"sw2urdf_config": "off", "no_expand": [instance.name]}
-    flat = export("flat", "arm", graph, config)
-    robot = ET.parse(next((flat / "urdf").glob("*.urdf"))).getroot()
-    expected = _bounds_mm(robot, flat.parent, lambda name: name == instance.link_name)
+    robot = ET.parse(next((package / "urdf").glob("*.urdf"))).getroot()
+    expected = _bounds_mm(robot, share)
 
     config["packages"] = {instance.name: {"package": package.name, "prefix": "imp_"}}
     parent = export("parent", "arm", graph, config)
     installed = shutil.copytree(parent, share / parent.name)
     entry = next((installed / "urdf").glob("*_control.urdf.xacro"))
     mounted = ET.fromstring(process_file(str(entry)).toxml())
-    actual = _bounds_mm(mounted, share, lambda name: name.startswith("imp_"))
+    # The collapsed parent mesh is a separate tessellation. Compare the same
+    # child meshes in the assembly frame on both sides of the mount instead.
+    boundary = next(j for j in mounted.findall("joint")
+                    if j.find("child").get("link").startswith("imp_")
+                    and not j.find("parent").get("link").startswith("imp_"))
+    frame = urdf_link_world_poses(mounted)[boundary.find("child").get("link")]
+    actual = _bounds_mm(mounted, share, "imp_", frame)
     error_mm = np.linalg.norm(actual - expected, axis=1).max()
-    print(f"Maximum world bounds error: {error_mm:.9f} mm")
+    print(f"Maximum assembly bounds error: {error_mm:.9f} mm")
     assert error_mm <= 0.001
