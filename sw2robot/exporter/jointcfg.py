@@ -413,6 +413,9 @@ LEGACY_VARIANT_KEYS = (
 # knows -- a typo, a key in the wrong place -- would otherwise be ignored
 # without a word.
 TOP_LEVEL_KEYS = {
+    "package_revision": "record the exported package revision",
+    "packages": "mounted description packages",
+    "world_link_name": "world link name",
     "inertial": "CAD inertial overrides",
     "solving": "per-instance solving mode",
     "lock_rotation": "concentric mate locks",

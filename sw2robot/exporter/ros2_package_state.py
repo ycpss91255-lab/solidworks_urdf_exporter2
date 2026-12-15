@@ -178,7 +178,7 @@ def write_tracked_package(pkg_dir, stem, options, config, *, variant_base=None,
     result = write_ros_description_package(
         pkg_dir, stem, destination, ros_version=2,
         colors=config.get("colors"), materials=config.get("materials"),
-        generated_paths=paths, colcon_ignore=colcon_ignore, **writer_options, **current)
+        package_config=config, generated_paths=paths, colcon_ignore=colcon_ignore, **writer_options, **current)
     if _source_fingerprint(pkg_dir, stem, config_stem) == source:
         state.update(source=source, paths=paths,
                      generated=_generated_fingerprint(destination, paths))

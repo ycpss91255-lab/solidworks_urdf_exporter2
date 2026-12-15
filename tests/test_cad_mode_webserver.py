@@ -979,12 +979,18 @@ def test_default_actuator_export_diagnostics(server, capsys):
     assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
     assert "effort=10, velocity=3.14" in capsys.readouterr().out
 
-def test_physics_edits_update_actuator_diagnostics_without_rebuild(server, monkeypatch):
+def test_physics_edits_update_actuator_diagnostics_after_rebuild(server, monkeypatch):
     from sw2robot.editor import webserver
 
     base, _ = server
-    monkeypatch.setattr(webserver, "_rebuild_cad",
-                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    rebuilds = []
+    rebuild = webserver._rebuild_cad
+
+    def track(*args, **kwargs):
+        rebuilds.append(args[0])
+        return rebuild(*args, **kwargs)
+
+    monkeypatch.setattr(webserver, "_rebuild_cad", track)
     for physics, remaining, values in [
         ({"effort": 10, "velocity": None}, {"velocity": 3.14}, (10, 3.14)),
         ({"effort": 42, "velocity": 7}, {}, (42, 7)),
@@ -999,15 +1005,22 @@ def test_physics_edits_update_actuator_diagnostics_without_rebuild(server, monke
         expected = [{"joint": REV_JOINT, "limits": remaining}] if remaining else []
         assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
         assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
+    assert rebuilds
 
 
-def test_continuous_limit_edit_clears_actuator_diagnostics_without_rebuild(
+def test_continuous_limit_edit_clears_actuator_diagnostics_after_rebuild(
         server, monkeypatch):
     from sw2robot.editor import webserver
 
     base, _ = server
-    monkeypatch.setattr(webserver, "_rebuild_cad",
-                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    rebuilds = []
+    rebuild = webserver._rebuild_cad
+
+    def track(*args, **kwargs):
+        rebuilds.append(args[0])
+        return rebuild(*args, **kwargs)
+
+    monkeypatch.setattr(webserver, "_rebuild_cad", track)
     assert _get_json(base, "/api/diagnostics")["default_actuator_limits"]
     status, result = _post(base, "/api/set_limits", {
         "limits": [{"child": TIP_LINK, "lower": 0, "upper": 0, "continuous": True}],
@@ -1016,6 +1029,7 @@ def test_continuous_limit_edit_clears_actuator_diagnostics_without_rebuild(
     assert _joint(_served_urdf(base), REV_JOINT).get("type") == "continuous"
     assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == []
     assert _get_json(base, "/api/info")["default_actuator_limits"] == []
+    assert rebuilds
 
 
 def test_continuous_limit_edit_omits_placeholder_only_limit(server):
@@ -1034,13 +1048,19 @@ def test_continuous_limit_edit_omits_placeholder_only_limit(server):
     }
 
 
-def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monkeypatch):
+def test_joint_rename_updates_actuator_diagnostics_after_rebuild(server, monkeypatch):
     from sw2robot.editor import webserver
     from sw2robot.exporter import check
 
     base, pkg = server
-    monkeypatch.setattr(webserver, "_rebuild_cad",
-                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    rebuilds = []
+    rebuild = webserver._rebuild_cad
+
+    def track(*args, **kwargs):
+        rebuilds.append(args[0])
+        return rebuild(*args, **kwargs)
+
+    monkeypatch.setattr(webserver, "_rebuild_cad", track)
     status, result = _post(base, "/api/rename", {
         "kind": "joint", "old": REV_JOINT, "new": "tip_hinge",
     })
@@ -1054,6 +1074,7 @@ def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monke
                 if item["code"] == "joint-default-actuator-limits"]
     assert finding["subjects"] == ["tip_hinge"]
     assert finding["message"].startswith("tip_hinge:")
+    assert rebuilds
 
 
 def test_hidden_component_export_diagnostics(server, capsys):
@@ -1186,7 +1207,7 @@ def test_reset_joint_overrides_preserves_configured_edges(server):
     path = next(pkg.glob("*.joints.yaml"))
     original = yaml.safe_load(path.read_text(encoding="utf-8"))
     row = next(row for row in original["joints"] if row["type"] == "revolute")
-    row["safety_controller"] = {"k_position": 0.7}
+    row["safety_controller"] = {"k_position": 0.7, "k_velocity": 1.0}
     path.write_text(yaml.safe_dump(original), encoding="utf-8")
     assert _post(base, "/api/set_types", {"changes": [{
         "name": REV_JOINT, "child": TIP_LINK, "type": "fixed",
@@ -1392,8 +1413,8 @@ def test_set_limits_of_a_small_range_is_reported_applied(server):
                                  "upper": ten, "continuous": False}]})
     assert code == 200 and r["applied"] == [TIP_LINK], r
     lim = _joint(_served_urdf(base), REV_JOINT).find("limit")
-    assert float(lim.get("lower")) == -0.17453
-    assert float(lim.get("upper")) == 0.17453
+    assert float(lim.get("lower")) == -ten
+    assert float(lim.get("upper")) == ten
 
 
 def test_components_carry_the_build_report(server):

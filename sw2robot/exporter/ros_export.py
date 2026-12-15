@@ -3071,7 +3071,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         for sensor in gz_sensors
         for name in (gz_placements.get(sensor.name, {}).get("collisions") or ())
     } if combine_link_meshes else set()
-    named_materials = {}
     if combine_link_meshes:
         for material in root.findall("material") + root.findall("link/visual/material"):
             if material.get("name") and len(material):
@@ -3462,7 +3461,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   urdf_text=None, package_revision=None,
                                   combine_link_meshes=False, description_only=False,
                                   allow_incomplete_meshes=False, generated_paths=None,
-                                  colcon_ignore=False):
+                                  colcon_ignore=False, package_config=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -3496,6 +3495,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   materials=materials, glb_up=glb_up,
                                   gazebo_sensors=gazebo_sensors,
                                   mass_only=mass_only, urdf_text=urdf_text,
+                                  packages=package_config.get("packages", {}) if package_config is not None else None,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes,
                                   combine_link_meshes=combine_link_meshes)

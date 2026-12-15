@@ -88,6 +88,7 @@ def test_build_cli_places_description_in_workspace(tmp_path, monkeypatch):
 def test_http_export_writes_description_and_marker(tmp_path):
     graph = GraphState.load(EXAMPLE / "graph.json")
     with _server(tmp_path, graph, "package_revision: true\n") as (base, config):
+        shutil.copytree(EXAMPLE / "meshes", config.parent / "meshes")
         destination = tmp_path / "ros packages"
         query = urllib.parse.urlencode({
             "ros": 2, "ack": 1, "ros_pkg_dir": destination, "colcon_ignore": 1,
@@ -238,6 +239,7 @@ def test_cli_refuses_ignored_destination(tmp_path, monkeypatch, capsys, cli, nes
 def test_http_refuses_ignored_destination(tmp_path, endpoint, destination):
     graph = GraphState.load(EXAMPLE / "graph.json")
     with _server(tmp_path, graph, "") as (base, config):
+        shutil.copytree(EXAMPLE / "meshes", config.parent / "meshes")
         query = urllib.parse.urlencode({
             "ros": 2, "ack": 1, "ros_pkg_dir": destination, "colcon_ignore": 1,
         })
@@ -254,6 +256,7 @@ def test_http_refuses_ignored_destination(tmp_path, endpoint, destination):
 def test_opt_in_after_saving_an_internal_destination_is_refused(tmp_path):
     graph = GraphState.load(EXAMPLE / "graph.json")
     with _server(tmp_path, graph, "") as (base, config):
+        shutil.copytree(EXAMPLE / "meshes", config.parent / "meshes")
         _export_layout(base, "ros=2&ack=1&ros_pkg_dir=internal")
         working = config.parent
         assert (working / "internal/t_description/package.xml").is_file()
@@ -292,6 +295,7 @@ def test_opt_in_after_saving_an_internal_destination_is_refused(tmp_path):
 def test_regeneration_refuses_destination_hidden_by_an_existing_marker(tmp_path):
     graph = GraphState.load(EXAMPLE / "graph.json")
     with _server(tmp_path, graph, "") as (base, config):
+        shutil.copytree(EXAMPLE / "meshes", config.parent / "meshes")
         _export_layout(base, "ros=2&ack=1&ros_pkg_dir=internal")
         working = config.parent
         manifest = working / "internal/t_description/package.xml"

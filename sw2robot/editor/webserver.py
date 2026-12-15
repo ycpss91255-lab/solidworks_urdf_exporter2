@@ -965,7 +965,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 loop_closures=None, gazebo_sensors=None, materials=None, combine_link_meshes=False,
                 ros_pkg_dir=None, colcon_ignore=None,
                 root_axis=None, occurrence_links=None, cad_from_root=None, description_only=False,
-                allow_incomplete_meshes=False, diagnostic=None):
+                allow_incomplete_meshes=False, diagnostic=None, live_package=True):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1019,7 +1019,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
     working = Path(pkg_dir).resolve()
     destination = (working / ros_pkg_dir).resolve() if ros_pkg_dir else None
     source = None
-    if destination is not None and ros_version == 2 and urdf_text is None and _cad_mode(pkg_dir):
+    if destination is not None and ros_version == 2 and live_package and _cad_mode(pkg_dir):
         from sw2robot.exporter import ros2_package_state
 
         source = ros2_package_state.capture_package_source(pkg_dir, robot_name)
@@ -1362,10 +1362,16 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
         raise _VariantExportError(
             f"variant {preview['name']!r} cannot be exported: "
             + "; ".join(errors), preview["payload"]["validation"])
+    from sw2robot.exporter.export import hidden_export_diagnostics
     out = dict(params, urdf_text=preview["urdf"],
+               dropped_hidden_components=hidden_export_diagnostics(preview["model"]),
                mass_only=set(preview["mass_only"]),
                loop_closures=preview["closures"])
     if out.get("target") != "mujoco":
+        out["live_package"] = False
+        out["root_axis"] = preview["root_axis"]
+        out["occurrence_links"] = preview["occurrence_links"]
+        out["cad_from_root"] = preview["model"].cad_from_root
         out["gazebo_sensors"] = preview["sensors"]
         out["materials"] = _yaml_config(txt).get("materials")
     return variant_robot, out
@@ -1375,6 +1381,7 @@ def _normal_export_params(pkg_dir, urdf_rel, params):
     """:func:`_export_params` for the normal robot of a CAD package: the
     joints.yaml built as the editor's rebuild builds it (:func:`_rebuild`)."""
     from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.export import hidden_export_diagnostics
     from sw2robot.exporter.pipeline import normal_output
     from sw2robot.exporter.report import ignoring
     from sw2robot.exporter.ros_export import _own_pkg_names
@@ -1383,16 +1390,21 @@ def _normal_export_params(pkg_dir, urdf_rel, params):
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     stem = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, stem + ".joints.yaml")
-    config = jointcfg.load(yml) if os.path.exists(yml) else None
+    config = jointcfg.for_graph(jointcfg.load(yml), graph) if os.path.exists(yml) else None
     # the rebuild that made the served URDF already reported this build
     with ignoring():
-        out = normal_output(graph, config,
+        out = normal_output(graph, config, copy_renamed_meshes=True,
                             urdf_path=os.path.join(pkg_dir, urdf_rel),
                             meshes_dir=os.path.join(pkg_dir, "meshes"),
                             own_pkgs=_own_pkg_names(pkg_dir))
     result = dict(params, urdf_text=out.urdf, mass_only=out.mass_only,
+                  dropped_hidden_components=hidden_export_diagnostics(out.model),
                   loop_closures=out.closures)
     if result.get("target") != "mujoco":
+        from sw2robot.exporter.urdf_writer import emitted_occurrence_links
+        result["root_axis"] = (out.model.up_axis, out.emitted["links"][out.model.base_link])
+        result["occurrence_links"] = emitted_occurrence_links(out.model, out.emitted)
+        result["cad_from_root"] = out.model.cad_from_root
         result["gazebo_sensors"] = out.sensors
         if isinstance(config, dict):
             result["materials"] = config.get("materials")
@@ -1547,35 +1559,6 @@ def _refuse_shapeless_with_collision(pkg_dir, urdf_rel, txt, keys, which):
             f"collision: link {k!r} has a collision: entry, and {which} "
             f"drops its geometry; remove the collision: entry first"
             for k in busy])
-
-
-def _config_link_keys(index, cfg, sections):
-    """The keys of the links the per-link ``sections`` of ``cfg`` name,
-    resolved as the build resolves them (quietly: the build reports)."""
-    keys = set()
-    for section in sections:
-        raw = cfg.get(section)
-        if isinstance(raw, dict):
-            keys.update(index.resolve_map(raw, section, report=None))
-        elif isinstance(raw, (list, tuple)):
-            keys.update(index.resolve_keys(raw, section, report=None))
-    return keys
-
-
-def _config_link_numbers(index, cfg, section):
-    """``{key: float}`` of the per-link mapping ``section`` of ``cfg``,
-    resolved as the build resolves it; a value that is not a number is
-    left out."""
-    raw = cfg.get(section)
-    if not isinstance(raw, dict):
-        return {}
-    out = {}
-    for key, value in index.resolve_map(raw, section, report=None).items():
-        try:
-            out[key] = float(value)
-        except (TypeError, ValueError):
-            continue
-    return out
 
 
 def _urdf_link_keys(pkg_dir):
@@ -1803,7 +1786,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
         except Exception:
             cfg = {}
     index = config_link_index(pkg_dir, urdf_rel, gs.components)
-    inverse = _cad_inertial_link_keys(pkg_dir, urdf_rel, txt)
+    inverse = _cad_inertial_link_keys(pkg_dir, urdf_rel, txt if cfg else "")
     inertial_links = {inverse.get(name, index.match(name).key or name)
                       for name in _urdf_link_inertials(pkg_dir, urdf_rel)}
     inertial = cfg.get("inertial") or {}
@@ -2672,13 +2655,13 @@ def _frame_links_payload(graph, cfg):
     overrides = cfg.get("link_names")
     emitted = emitted_link_names(complete, overrides)
     current_emitted = emitted_link_names(current, overrides)
-    frames = [p for p in complete.ports if p.cad_owner is not None]
-    available = {p.cad_frame for p in frames}
-    active = {p.cad_frame for p in current.ports if p.cad_owner is not None}
+    frames = [p for p in complete.ports if p.cad_frame]
+    available = {p.cad_frame[1] for p in frames}
+    active = {p.cad_frame[1] for p in current.ports if p.cad_frame}
     references = {row.get("link") for row in cfg.get("gazebo_sensors") or []}
-    required = {p.cad_frame for p in current.ports
-                if p.cad_owner is not None and current_emitted[p.name] in references}
-    required.update(p.cad_frame for p in frames if emitted[p.name] in references)
+    required = {p.cad_frame[1] for p in current.ports
+                if p.cad_frame and current_emitted[p.name] in references}
+    required.update(p.cad_frame[1] for p in frames if emitted[p.name] in references)
     datums = [c.cad_frame for c in complete.components if c.cad_frame]
     if current.authored_root_frame_name:
         datums.append(current.authored_root_frame_name)
@@ -2689,12 +2672,12 @@ def _frame_links_payload(graph, cfg):
         required.add(ref.group(1) if ref else datum.strip())
     return {
         "names": sorted(active),
-        "default_names": sorted({p.cad_frame for p in defaults.ports if p.cad_owner is not None}),
+        "default_names": sorted({p.cad_frame[1] for p in defaults.ports if p.cad_frame}),
         "required": sorted(required & available),
         "frames": [
-            {"name": p.cad_frame, "instance": p.cad_owner,
+            {"name": p.cad_frame[1], "instance": p.cad_frame[0],
              "parent": emitted[p.parent_link], "xyz": p.xyz, "rpy": p.rpy}
-            for p in sorted(frames, key=lambda p: (p.cad_owner, p.cad_frame))
+            for p in sorted(frames, key=lambda p: p.cad_frame)
         ],
     }
 
@@ -4781,10 +4764,7 @@ def _limit_in_joint(joint, lower, upper, continuous):
 
 
 def _saved_limit(value):
-    """``value`` as joints.yaml keeps a range bound
-    (:data:`~sw2robot.exporter.jointsdoc.LIMIT_FORMAT`), which is all a rebuilt
-    URDF can have of it: comparing the unrounded value would call a small
-    bound (|value| < 0.5 or so) not applied."""
+    """Compare using the same round-trip representation as joints.yaml."""
     from sw2robot.exporter.jointsdoc import LIMIT_FORMAT, format_number
     if value is None:
         return None
@@ -6818,6 +6798,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                            if os.path.exists(yml) else "")
                 ycfg = _read_cfg(yml_txt, cls.pkg_dir)
                 effective_txt = _effective_joint_text(yml_txt, cls.pkg_dir) if ycfg else ""
+                yml_txt = effective_txt
 
                 def _names(key):
                     v = ycfg.get(key)
@@ -7513,7 +7494,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     from skrobot.urdf import merge_fixed_links
 
                     from sw2robot.exporter.ros_export import _read_mass_only
-                    from sw2robot.exporter.urdf_writer import remap_folded_cad_axes
                     # fold the mass-only links too, so the "merge fixed" preview
                     # matches what the export produces (build_ros_description folds
                     # them via the same sidecar; a variant's export folds the
@@ -7771,7 +7751,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                       f"{len(missed)} not matched")
                 if applied or changed_yaml:
                     self._refresh_live_ros2_package()
-                return self._send_json({"applied": applied, "missed": missed})
+                return self._send_json({"applied": applied, "missed": missed,
+                                        "not_saved": list(unsaved.values())})
             if parsed.path == "/api/set_physics":
                 # effort/velocity + <dynamics>/<safety_controller>/<calibration>
                 # per joint (matched by child).  Payload carries the COMPLETE
@@ -7837,6 +7818,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     self._refresh_live_ros2_package()
                 return self._send_json({
                     "applied": applied, "missed": missed,
+                    "not_saved": list(unsaved.values()),
                     "default_actuator_limits": self._diagnostics()["default_actuator_limits"],
                 })
             if parsed.path == "/api/set_axis":
@@ -8087,11 +8069,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # detect on the AUTO tree, but rooted at the user's chosen base
                 # so the joint names line up with their config
                 graph = GraphState.load(gj)
-                comps, adjacency, _gnd = _M.from_graph(
-                    graph, exclude=list(cfg.get("exclude") or []),
-                    expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
-                    pkg_dir=cls.pkg_dir)
-                base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
+                base_held = []
+                comps, adjacency, ground = _M.graph_with_joint_settings(
+                    graph, cfg, exclude=list(cfg.get("exclude") or []),
+                    base_held_out=base_held, pkg_dir=cls.pkg_dir, check_carried=True)
+                _M.weld_configured_fasteners(comps, adjacency, cfg)
+                base = _M.choose_base(comps, ground, cfg.get("base"), adjacency)
+                if base_held:
+                    _M.attach_base_held_limits(adjacency, base, base_held, check=True)
                 joints = _M.build_tree(comps, adjacency, base)
                 by_name = {j.name: j for j in joints}
                 doc = _parse_doc(txt)
@@ -8583,6 +8568,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt = f.read()
                 link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 doc = _parse_doc(txt)
+                if mass is not None:
+                    doc = _parse_doc(_release_cad_inertial_mass(txt, cls.pkg_dir, link))
                 _set_number_override(doc, "masses", link, mass)
                 if mass is not None:
                     _set_number_override(doc, "densities", link, None)

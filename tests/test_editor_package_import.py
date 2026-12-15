@@ -28,6 +28,11 @@ def _payload_sha256(base, query, *, compare_main_ros2=False):
             content = archive.read(name)
             if name.endswith((".urdf", ".urdf.xacro")):
                 content = without_link_key_stamps(content)
+            if compare_main_ros2 and name == "t_description/launch/display.launch.py":
+                # #571 makes both generated launch readers locale-independent.
+                reader = b'open(urdf, encoding="utf-8")'
+                assert content.count(reader) == 1
+                content = content.replace(reader, b"open(urdf)")
             if compare_main_ros2 and name == "t_description/launch/gz_sim.launch.py":
                 # Compare the rest of the launch with main while also checking
                 # that the exported callback includes the shutdown guard.

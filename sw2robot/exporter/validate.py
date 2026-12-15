@@ -143,8 +143,6 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     Returns the list of dropped component names (empty if all present, and
     when the check cannot align the URDF with the CAD scene, which it says)."""
     skip_components = {str(s) for s in (skip_components or ())}
-    hidden = set(graph.get("hidden") or ())
-    hidden_prefixes = tuple(f"{key}/" for key in hidden)
     try:
         from scipy.spatial import cKDTree
     except Exception:
@@ -266,11 +264,14 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     from anyascii import anyascii
 
     def _san(s):
-        return _re.sub(r"[^a-z0-9]", "", s.lower())
+        return _re.sub(r"[^a-z0-9]", "", anyascii(s).lower())
     # one part name can recur in two sub-assemblies, on two different files,
     # so an instance's component is found by walking down its path
     tree = InstanceTree(graph, descend_unflagged=True)
-    dwld = tree.posed_worlds
+    hidden = set(graph.get("hidden") or ())
+    hidden_prefixes = tuple(f"{key}/" for key in hidden)
+    dwld = {key: world for key, world in tree.posed_worlds.items()
+            if key not in hidden and not key.startswith(hidden_prefixes)}
     # Which part a visual draws: the URDF names each visual's mesh after the
     # part (or kept sub-assembly) it came from, so a file no other part uses
     # names it, whatever the link is called.  A renamed link, a part lumped

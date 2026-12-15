@@ -30,9 +30,6 @@ from xml.sax.saxutils import quoteattr
 
 import numpy as np
 from skrobot.utils.inertia import (
-    DEFAULT_DENSITY,
-    rescale_inertial_to_mass,
-    transform_inertial,
     validate_inertia,
 )
 
@@ -51,8 +48,6 @@ from .geometry import (
 from .inertia import (
     INERTIA_KEYS,
     InertialOverrideError,
-    scale_to_density,
-    solidworks_solid_volume,
 )
 from .mass_model import PLACEHOLDER_INERTIAL, link_inertial
 from .model import (
@@ -420,7 +415,7 @@ def _port_xml(port, rn=lambda n: n, link_name=None, joint_name=None, *, frames=N
             joint_name = safe_name("dummy_joint" + suffix)
     return "\n".join([
         _cad_frame_link(f'  <link name="{link_name}"/>',
-                        getattr(port, "cad_frame", None), link_name, frames),
+                        port.cad_frame[1] if port.cad_frame else None, link_name, frames),
         f'  <joint name="{joint_name}" type="fixed">',
         f'    <origin xyz="{fmt_urdf_vec(port.xyz)}" rpy="{fmt_urdf_vec(port.rpy)}"/>',
         f'    <parent link="{rn(port.parent_link)}"/>',
@@ -710,8 +705,11 @@ def with_cad_axis_markers(text, urdf_path):
     return ET.tostring(root, encoding="unicode")
 
 
-def write_urdf(model, urdf_path, **kwargs):
+def write_urdf(model, urdf_path, *, rendered=None, **kwargs):
     """Write the working URDF and CAD metadata, and return mass-only link names."""
+    if rendered is not None:
+        write_rendered(model, urdf_path, rendered.emitted, rendered.markers, rendered.urdf)
+        return rendered.mass_only
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
     emitted = kwargs.get("emitted_names")
     if emitted is None:

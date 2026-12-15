@@ -41,7 +41,6 @@ from .mesh import (
 from .mirror import apply_mirror_mass_inheritance, print_mirror_report
 from .model import (
     _SCOPED_FRAME_REF,
-    build_model,
     capture_deep_worlds,
     extract_coordinate_systems,
     extract_graph,
@@ -56,6 +55,9 @@ from .model import (
     resolve_sw2urdf_pids,
     safe_name,
     to_graph_state,
+)
+from .model import (
+    build_model as build_model,
 )
 from .state import CoordinateSystemState, GraphState, ReferenceAxisState
 from .swcom import (
@@ -73,7 +75,6 @@ from .swcom import (
 from .urdf_writer import (
     default_actuator_limits,
     format_default_actuator_limits,
-    replace_text,
     write_ros_package,
     write_urdf,
 )
@@ -956,11 +957,10 @@ def update_actuator_diagnostics(urdf_path, joint, *, limits=None, new_name=None)
 
 
 def _write_output(out, urdf_path, *, record_actuator_defaults=True):
-    from .urdf_writer import write_rendered
     from .validate import warn_link_pose_mismatches
 
     model, emitted_names, urdf_kwargs = out.model, out.emitted, out.settings
-    write_rendered(model, urdf_path, emitted_names, out.markers, out.urdf)
+    write_urdf(model, urdf_path, rendered=out)
     defaults = []
     for joint in model.joints:
         limits = default_actuator_limits(joint)
@@ -984,7 +984,7 @@ def _write_output(out, urdf_path, *, record_actuator_defaults=True):
                      ("world_link", "world_link_name", "world_frame") if key in urdf_kwargs}
     try:
         warn_link_pose_mismatches(urdf_path, model, emitted_names, **world_options)
-    except Exception as exc:
+    except (KeyError, OSError, ValueError) as exc:
         detail = " ".join(str(exc).splitlines())
         print(f"      WARN: link pose check skipped ({type(exc).__name__}: {detail})")
 
@@ -1168,7 +1168,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # own), its loop closures and the checked URDF text, made as the variant
     # build makes them (exporter.pipeline); nothing is written before it
     # passed the output check
-    out = normal_output(graph, config, urdf_path=urdf_path,
+    out = normal_output(graph, config, urdf_path=urdf_path, copy_renamed_meshes=True,
                         meshes_dir=os.path.join(pkg_dir, "meshes"),
                         base_hint=base_hint, exclude=exclude, density=density,
                         world_link=world_link,
@@ -1498,7 +1498,7 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
           f"(expanded: {len(out.expanded.components)} links)")
     _write_output(out, urdf_path, record_actuator_defaults=False)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
-        pkg_dir, stem, config, out.closures, mass_only=out.mass_only,
+        pkg_dir, stem, config, out.closures, mass_only=out.mass_only, variant_base=graph.robot_name,
         gazebo_sensors=out.sensors, **package_opts)
     print(f"\nDONE. Variant {name!r} of {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
@@ -1806,8 +1806,12 @@ def main():
                    glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
                    combine_link_meshes=args.combine_link_meshes,
                    ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore)
+        except SolidWorksUnavailable as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         except RosPackageLayoutError as e:
             ap.exit(1, f"{e}\n")
+    return 0
 
 
 if __name__ == "__main__":

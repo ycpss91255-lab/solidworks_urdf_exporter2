@@ -48,6 +48,8 @@ from skrobot.utils.inertia import (
     transform_inertial,
 )
 
+from .instance_tree import instances_subassembly
+
 INERTIA_KEYS = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
 
 
@@ -85,7 +87,6 @@ def normalize_inertial_override(fields):
         raise InertialOverrideError("mass must be positive")
     return result
 
-from .instance_tree import instances_subassembly
 
 MM_TO_M = 0.001
 

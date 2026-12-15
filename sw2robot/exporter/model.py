@@ -66,7 +66,6 @@ from .mate_relation import (
     _edge_is_weak,
     _mate_constraints,
     _mate_entities,
-    _mate_rows,
     _perp_basis,
     _row_rot,
     _row_trans,
@@ -3764,7 +3763,7 @@ def _demote_globally_locked(comps, adjacency, edge):
                 row[6 * idx[b]:6 * idx[b] + 6] = r6
                 rows.append(row)
                 cons.append((idx[a], idx[b], form))
-    if not rows:
+    if not rows and not datum_rows:
         return
     ordinary = _twist_nullspace(rows) if rows else np.eye(6 * len(names))
     N = ordinary
@@ -3783,6 +3782,17 @@ def _demote_globally_locked(comps, adjacency, edge):
             continue                # authoritative: a limit mate or an
                                     # author-drawn reference axis
         rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
+        if datum_rows:
+            before = ordinary[6 * idx[b]:6 * idx[b] + 6] - ordinary[6 * idx[a]:6 * idx[a] + 6]
+            if np.linalg.norm(before) >= 1e-6:
+                if np.linalg.norm(rel) < 1e-6:
+                    rigid.add(key)
+                    if edge[key][0] in _MOVABLE_TYPES:
+                        edge[key] = ("fixed", None, "globally locked by assembly datum mates")
+                        demoted += 1
+                else:
+                    edge[key] = _restrict_joint_motion(edge[key], rel, before)
+                continue
         if np.linalg.norm(rel) < 1e-6:
             if edge[key][0] in _MOVABLE_TYPES:
                 candidates[key] = (idx[a], idx[b])
@@ -4345,12 +4355,8 @@ def _auto_parent_map(comps, adjacency, base):
                                            dist2(r), r))
             if _twin_depth(root) < (1 << 30):
                 rpos = by_name[root].world[:3, 3]
-                # Mirrored copies often sit at the same distance from several
-                # placed parts; among those, take the one listed first in the
-                # graph, so the choice does not follow set order.
-                host = min((c.name for c in comps if c.name in visited),
-                           key=lambda n: float(np.sum(
-                               (by_name[n].world[:3, 3] - rpos) ** 2)))
+                # Prefer the fixed instance at a distance tie, then its stable name.
+                host = min(visited, key=lambda name: host_key(name, rpos))
                 print(f"      note: '{root}' has no usable mates; anchoring "
                       f"its mirrored limb on the nearest component '{host}'")
             else:
@@ -4389,6 +4395,9 @@ def _auto_parent_map(comps, adjacency, base):
                                           and lj.get("ref")),
                                       "rigid": frozenset((child, parent))
                                       in rigid}
+        reference = rec.get("reference_axis")
+        if reference and ax is reference["axis"]:
+            edge_info[(child, parent)]["reference_axis"] = reference["name"]
         if declared and lj.get("name"):
             edge_info[(child, parent)]["name"] = safe_name(lj["name"])
         # a declared joint (movable, or welded by declaration) is the source's
@@ -5167,9 +5176,8 @@ def _row_axis(rec, jtype, child, parent):
     # free (the twist nullspace), the same way the auto classifier reads it,
     # so the configured revolute keeps its axis instead of silently
     # degrading to fixed.
-    if jtype == "planar":
-        return _planar_mate_axis(rec)
-    return mate_relation(rec).mate_axis
+    relation = mate_relation(rec)
+    return relation.mate_axis or relation.concentric_axis
 
 
 def _same_axis(a, b, jtype):
@@ -5565,7 +5573,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     # follow its rigid group when the config uses a different joint endpoint.
     for rec in adjacency.values():
         if rec.get("assembly_limit") and not rec.get("limit_joint"):
-            kind, axis, _ = classify_edge_auto(rec)
+            kind, axis, _ = mate_relation(rec).joint
             if kind == "revolute" and axis is not None:
                 _attach_assembly_limit(adjacency, *rec["assembly_limit"], joint_axis=axis,
                                        joint_type=kind)
@@ -5612,10 +5620,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                     "skipped")
             continue
         rec = adjacency.get(frozenset((child, parent)), {})
-        try:
-            inferred, inferred_axis, note = classify_edge_auto(rec) if rec else (None, None, None)
-        except Exception:
-            inferred, inferred_axis, note = None, None, None
+        inferred, inferred_axis, note = (mate_relation(rec).joint if rec
+                                         else (None, None, None))
         from_cad = d.get("type") == "from_cad"
         jtype = (inferred or "fixed") if from_cad else (d.get("type") or "fixed")
         lj = rec.get("limit_joint")
@@ -5633,6 +5639,20 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                 ax = d.get("bound_axis")
             if ax is None and from_cad:
                 ax = inferred_axis
+        if jtype == "planar":
+            if ax is None:
+                ax = _planar_mate_axis(rec)
+            point, normal = ax if ax is not None else (
+                by_name[child].world[:3, 3], np.array([0.0, 0.0, 1.0]))
+            normal = np.asarray(normal, float)
+            norm = float(np.linalg.norm(normal))
+            if normal.shape != (3,) or not np.isfinite(norm) or norm <= 1e-12:
+                raise ValueError(f"{parent}->{child}: planar axis_dir needs a finite non-zero 3-vector")
+            if point is None:
+                point = by_name[child].world[:3, 3]
+            ax = (point, normal / norm)
+        elif jtype == "floating":
+            ax = None
         follows_child = bool(not d.get("axis_dir") and lj
                              and jtype == lj["type"] and lj.get("ref"))
         parent_of[child] = parent
@@ -5652,7 +5672,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                         else None)
         # a limit carried here from an excluded part is checked against this
         # joint's axis by _carry_limits, like one from a folded part
-        if lj and jtype == lj["type"] and not lj.get("carried"):
+        if lj and jtype == lj["type"] and not (lj.get("carried") or lj.get("assembly_datum")):
             _, olo, ohi = _oriented_limit(lj, by_name[child], by_name[parent])
             if lo is None or up is None:
                 limit_source = (("joint config + " if limit_source else "")
@@ -5664,16 +5684,9 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         # look at, and without it a configured build (which is every build once
         # a package has a joints.yaml) reports nothing at all.  Say so when the
         # config disagrees -- that is the user's own decision, not a guess.
-        note = None
-        if rec:
-            try:
-                inferred, _iax, inote = mate_relation(rec).joint
-            except Exception:
-                inferred, inote = None, None
-            note = inote
-            if inferred and inferred != jtype:
-                note = ((note + "; ") if note else "") + \
-                    f"config sets {jtype} (inference said {inferred})"
+        if inferred and inferred != jtype:
+            note = ((note + "; ") if note else "") + \
+                f"config sets {jtype} (inference said {inferred})"
         # the joint keeps the id its row spells, also when the row is turned
         # around (as the editor's JointsDoc.reverse_row pins it), so
         # joint_names:, a mimic of it and the URDF name stay with it
@@ -5824,10 +5837,14 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
     for (child, parent), info in sorted(edge_info.items()):
         if info["type"] not in _MOVABLE_TYPES or info["type"] == "continuous":
             continue
-        if info.get("limit_source"):
+        source = info.get("limit_source")
+        given_lo, given_hi = info["configured_bounds"]
+        if source and (source != "joint config" or (given_lo and given_hi)):
             continue
         pl = link_of(parent)
         for pair, lj in limits:
+            if source and not lj.get("assembly_datum"):
+                continue
             links = [link_of(x) for x in pair]
             if set(links) != {child, pl} or child == pl:
                 continue
@@ -5853,10 +5870,14 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
             reversed_axis = _axis_cos(info["axis"][1], d) < 0
             if reversed_axis:
                 lo, up = -up, -lo
+            if given_lo:
+                lo = info["lower"]
+            if given_hi:
+                up = info["upper"]
             info["lower"], info["upper"] = lo, up
             via = f"; {lj['carried']}" if lj.get("carried") else ""
             info["limit_source"] = (
-                f"limit mate {mate} carried"
+                ("joint config + " if source else "") + f"limit mate {mate} carried"
                 f"{' (axis reversed)' if reversed_axis else ''}{via}")
             say(f"      limits {parent}->{child}: {lo} .. {up} from "
                 f"{info['limit_source']}")
@@ -8739,7 +8760,7 @@ weld_fasteners
         children.append(make_component(
             cs, name=gname, link_name=ln, world=world, nested=True,
             sub_anchor=view.is_anchor(cs.name),
-            hidden_support=cs.name in supports))
+            hidden_support=cs.name in supports or inst.frame_only))
         datums = sub.assembly_mates.get(cs.name, ())
         direct = (m.model_dump() for m in datums if m.owners and m.owners[0] == cs.name)
         fixed_to_instance = (cs.fixed or (not datums and cs.name in sub.ground)
@@ -8747,6 +8768,8 @@ weld_fasteners
         if rigid or fixed_to_instance:
             adjacency.fixed_to_frame[gname] = inst.name
         if policy:
+            children[-1].color = inst.color or getattr(policy.graph, "deep_colors", {}).get(
+                gname, cs.color)
             children[-1].solving = policy.solving.get(gname, cs.solving)
         children[-1].instance_links = {**inst.instance_links,
                                        inst.name: inst.link_name}
@@ -9015,6 +9038,10 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     subs = getattr(graph, "subassemblies", None) or {}
     if not subs:
         return comps, adjacency, ground
+    if not isinstance(adjacency, MateAdjacency):
+        pairs = adjacency
+        adjacency = MateAdjacency()
+        adjacency.update(pairs)
     if policy is None:
         policy = RepresentationPolicy(
             graph, expand=expand or (), no_expand=no_expand or (),
@@ -9028,7 +9055,7 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
     empty_noted = set()
 
     def want(inst):
-        rep = policy.decide(inst.name, frame_only=inst.frame_only)
+        rep = policy.decide(inst.name, frame_only=inst.frame_only and not keep_hidden)
         if rep.reason == NO_LOADED_PARTS and inst.name not in empty_noted:
             # every part suppressed, or its file missing
             empty_noted.add(inst.name)
@@ -9236,8 +9263,6 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
             print(f"      WARN: joint {j.name!r} cannot mimic multi-DOF joint {master!r}")
             j.mimic = None
             continue
-        if m.how == "key":
-            continue
         if m.key is not None:
             if m.how != "key":
                 if m.note:
@@ -9386,7 +9411,7 @@ class AllLinksExcludedError(ValueError):
 
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
-                exclude=None, meshes_dir=None, variant_modes=None):
+                exclude=None, meshes_dir=None, variant_modes=None, *, force_expand=()):
     # `variant_modes`: a build variant's ``(modes, default)`` when this is
     # the model the variant is collapsed from; its sub-assemblies follow
     # RepresentationPolicy.for_variant_source in place of `expand:` /
@@ -9554,7 +9579,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     else:
         policy = RepresentationPolicy.for_variant_source(
             graph, config, *variant_modes, hold=sw2_force_no_expand)
-    policy.required = {name.rsplit("/", i)[0] for name in sw2_force_no_expand or ()
+    policy.required = set(force_expand) | {name.rsplit("/", i)[0] for name in sw2_force_no_expand or ()
                        for i in range(1, name.count("/") + 1)}
     overridden = sorted(name for name in sw2_force_no_expand or ()
                         if policy.names_expand(name))
@@ -9915,7 +9940,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     lumped = []
     configured_components = set()
     if sw2cfg is not None:
-        lumped = lumped_links(sw2urdf_groups(sw2cfg),
+        groups = sw2urdf_groups(sw2cfg)
+        configured_components = {sw2_bound.get(member, member)
+                                 for group in groups for member in group.members}
+        lumped = lumped_links(groups,
                               {c.name: c.link_name for c in comps})
     model = RobotModel(name=robot_name, components=comps, joints=joints,
                        detected_edges=detected, base_link=base.link_name,

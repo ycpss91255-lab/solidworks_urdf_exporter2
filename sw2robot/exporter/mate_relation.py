@@ -94,7 +94,7 @@ def _dedup_geo(mates):
     """Drop the duplicate mate records from per-component GetMates iteration."""
     seen = {}
     for m in mates:
-        key = (m["type"], tuple(sorted(
+        key = (m["type"], bool(m.get("lock_rotation")), tuple(sorted(
             tuple(round(float(v), 9) for v in (list(p) + list(d)))
             for p, d in zip(m["points"], m["dirs"]))))
         seen.setdefault(key, m)
@@ -160,7 +160,7 @@ def _mate_constraints(m, axes_out, flags):
     if t in _COUPLING_MATES:
         flags.add("coupling")
         return []
-    if t == "LOCK":
+    if t == "LOCK" or (t == "CONCENTRIC" and m.get("lock_rotation")):
         eye = np.eye(3)
         return [_con_rot(eye[i], eye[(i + 1) % 3]) for i in range(3)] + \
                [_con_trans(e, np.zeros(3)) for e in eye]
@@ -312,7 +312,7 @@ _GEOMETRY_CACHE = OrderedDict()
 _GEOMETRY_CACHE_SIZE = 1 << 16
 # what a mate set's key holds of each mate: everything _mate_constraints and
 # _dedup_geo read
-_GEOMETRY_FIELDS = ("type", "etypes", "points", "dirs", "radii")
+_GEOMETRY_FIELDS = ("type", "lock_rotation", "etypes", "points", "dirs", "radii")
 
 
 def _as_dict(m):
@@ -323,7 +323,7 @@ def _geometry_key(mates):
     """A hashable copy of the parts of ``mates`` the analysis reads."""
     key = []
     for m in mates:
-        key.append((m["type"],
+        key.append((m["type"], bool(m.get("lock_rotation")),
                     tuple(m.get("etypes") or ()),
                     tuple(tuple(float(v) for v in p) for p in m["points"]),
                     tuple(tuple(float(v) for v in d) for d in m["dirs"]),
@@ -547,13 +547,15 @@ def _edge_is_weak(jt_ax_note, types):
     return False
 
 
-def _concentric_axis_of(rec):
+def _concentric_axis_of(rec, *, locked=False):
     """(point, unit dir) of an edge's concentric/cylinder axis, or None."""
     try:
         recs = _dedup_geo(rec.get("mates") or [])
     except Exception:
         return None
     for m in recs:
+        if bool(m.get("lock_rotation")) != locked:
+            continue
         if m.get("type") in ("CONCENTRIC", "HINGE"):
             pts, dirs = m.get("points") or [], m.get("dirs") or []
             if pts and dirs:
@@ -732,7 +734,7 @@ class MateRelation:
     @cached_property
     def concentric_axis(self):
         """The first concentric (or hinge) mate's line, deduped, or None."""
-        return _concentric_axis_of(self.rec)
+        return _concentric_axis_of(self.rec) or _concentric_axis_of(self.rec, locked=True)
 
     @cached_property
     def positional(self):

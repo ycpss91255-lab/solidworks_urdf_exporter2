@@ -247,7 +247,7 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     # import_module's build has already reported this robot
     with ignoring():
         out = (variant_output(graph, config, variant, **kwargs) if variant
-               else normal_output(graph, config, **kwargs))
+               else normal_output(graph, config, copy_renamed_meshes=True, **kwargs))
     colors = config.get("colors") if isinstance(config, dict) else None
     return {"urdf_text": out.urdf, "mass_only": set(out.mass_only),
             "loop_closures": out.closures, "colors": colors or None}

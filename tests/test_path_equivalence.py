@@ -49,8 +49,18 @@ def _norm(name, data):
 
 
 def _tree(root):
+    # The fork keeps a local cleanup inventory outside the downloadable
+    # payload. Check every raw digest before normalizing COLLADA metadata.
+    import hashlib
+    import json
+
+    manifest = root / ".sw2robot-generated.json"
+    if root.name.endswith("_description"):
+        assert json.loads(manifest.read_text(encoding="utf-8")) == {
+            p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in root.rglob("*") if p.is_file() and p != manifest}
     return {p.relative_to(root.parent).as_posix(): _norm(p.name, p.read_bytes())
-            for p in sorted(root.rglob("*")) if p.is_file()}
+            for p in sorted(root.rglob("*")) if p.is_file() and p != manifest}
 
 
 def _zip(data):

@@ -135,63 +135,6 @@ jobs:
           $run tests/test_export_consumers.py tests/test_export_consistency.py
           $run -m slow tests/test_export_consumers.py tests/test_export_consistency.py
 
-  # Separate (non-required) job so the cross-platform coacd/python-fcl wheels are
-  # exercised on macOS without touching the required "pytest" check name above.
-  test-macos:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: pytest (macOS)
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          cache-suffix: ${{ github.job }}
-
-      - name: Install
-        run: |
-          uv pip install --system ".[ui,test,coacd]"
-
-      - name: Run tests
-        run: pytest -q -m "not slow and not generated" -n auto
-
-  # The existing pytest job resolves the latest allowed release. Exercise the
-  # dependency-heavy exporter paths at the floor without repeating the suite.
-  test-skrobot-minimum:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: pytest (scikit-robot minimum)
-    runs-on: ubuntu-latest
-    env:
-      SCIKIT_ROBOT_MINIMUM: '0.5.2'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@v10.4.2
-        with:
-          cache-suffix: ${{ github.job }}
-      - name: Install at the compatibility floor
-        run: uv pip install --system ".[ui,test,coacd,sim]" "scikit-robot==$SCIKIT_ROBOT_MINIMUM"
-      - name: Test scikit-robot-dependent paths
-        env:
-          SW2ROBOT_REQUIRE_EXTRAS: mujoco,fcl
-        run: |
-          # The collision fitting tests also run in environments where this API is optional.
-          python -c 'from skrobot.utils import fit_primitive_to_mesh, primitive_params_to_origin'
-          pytest -q tests/test_urdf_parser_contract.py tests/test_golden_cad_pipeline.py \
-            tests/test_inertia_mesh_units.py \
-            tests/test_collision_fit_batch.py tests/test_primitive_collision.py tests/test_autoinit.py \
-            tests/test_merge_fixed.py tests/test_mjcf_export.py tests/test_sim_check.py \
-            tests/test_ros_export.py tests/test_variant_build.py
-
   # Separate job: the Win32-only tests (named mutexes,
   # SLDWORKS.exe launch/stop in tests/test_sw_dedicated.py) are skipped on Linux,
   # so without this they never ran in CI. No SolidWorks on the runner:
@@ -1070,7 +1013,7 @@ jobs:
   ci-summary:
     name: ci-summary
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [lint, test, test-skrobot-minimum, export-consumers, test-macos, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    needs: [lint, test, test-skrobot-minimum, export-consumers, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

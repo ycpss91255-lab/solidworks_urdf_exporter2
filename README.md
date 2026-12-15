@@ -798,7 +798,7 @@ source package root beside `urdf/`, using the filename stem of the source
 URDF. The MuJoCo, ROS 2/Gazebo and Isaac exports read the same file. For a
 variant, use the variant URDF stem and its exported joint names.
 
-```yaml
+```yaml title="actuators.yaml"
 schema_version: "1.0"
 actuators:
   elbow:

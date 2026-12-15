@@ -345,9 +345,29 @@ def test_set_base(editor):
         if resp["ranges_reversed"]:
             _reverse_row(cfg, i)
         assert not resp["variant_root_settings_dropped"]
+        if cfg.get("collision"):
+            # The fork preserves the CAD-space poses on a change of link frame.
+            import numpy as np
+
+            from sw2robot.exporter import jointcfg
+            from sw2robot.exporter.model import build_model
+            from sw2robot.exporter.state import GraphState
+            from sw2robot.exporter.variant import _pose_matrix, link_frames
+
+            graph = GraphState.load(ctx.pkg / "graph.json")
+            before = link_frames(build_model(graph, config=ctx.cfg))
+            after = link_frames(build_model(graph, config=cfg))
+            actual = jointcfg.loads(ctx.text())["collision"]
+            for key, entry in cfg["collision"].items():
+                for a, b in zip(entry.get("primitives", []),
+                                actual[key].get("primitives", []), strict=True):
+                    np.testing.assert_allclose(
+                        before[key] @ _pose_matrix(a["xyz"], a["rpy"]),
+                        after[key] @ _pose_matrix(b["xyz"], b["rpy"]), atol=1e-12)
+                    a.update(xyz=b["xyz"], rpy=b["rpy"])
     _run(ctx, "/api/set_base", {"link": row.child}, change,
          [("base",), _row_path(row), ("root_rpy",), ("root_xyz",),
-          ("root_z_offset",)])
+          ("root_z_offset",), ("collision",)])
 
 
 # ---------------------------------------------------------- section edits

@@ -170,7 +170,7 @@ def render_output(out, urdf_path, settings, own_pkgs=()):
 
 def normal_output(graph, config, *, urdf_path=None, meshes_dir=None,
                   base_hint=None, exclude=None, density=None,
-                  world_link=None, own_pkgs=()):
+                  world_link=None, own_pkgs=(), copy_renamed_meshes=False):
     """Make the robot of ``config`` (no variant), as every caller writes it.
 
     Parameters
@@ -205,6 +205,12 @@ def normal_output(graph, config, *, urdf_path=None, meshes_dir=None,
     # the root link is checked before the model is built, as it always was
     settings = urdf_settings(graph, config, density=density,
                              world_link=world_link)
+    if copy_renamed_meshes and settings.get("link_overrides"):
+        groups = [graph.components, *(sub.components for sub in
+                  (graph.subassemblies or {}).values())]
+        settings["copy_renamed_meshes"] = True
+        settings["extracted_meshes"] = {
+            comp.mesh_file for group in groups for comp in group if comp.mesh_file}
     model = build_model(graph, base_hint=base_hint, config=config,
                         exclude=exclude, meshes_dir=meshes_dir)
     sensors = cfg.get("gazebo_sensors") or []

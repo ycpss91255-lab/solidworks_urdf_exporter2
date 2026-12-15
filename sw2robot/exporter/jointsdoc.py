@@ -167,9 +167,8 @@ def _dump_number(v):
     return text.splitlines()[0]
 
 
-#: The :func:`format` spec a joint range is saved with (five decimals,
-#: ``-1.57000``): what a rebuilt URDF can have of an edited range.
-LIMIT_FORMAT = ".5f"
+#: Save range bounds with the shortest round-trip representation.
+LIMIT_FORMAT = None
 
 
 def format_number(value, spec="g"):
@@ -194,7 +193,10 @@ def format_number(value, spec="g"):
     if isinstance(value, Raw):
         return value
     if spec is None:
-        return Raw(_dump_number(float(value)))
+        text = repr(float(value))
+        if text.endswith(".0"):
+            text = text[:-2]
+        return Raw(text if _is_number(yaml.safe_load(text)) else _dump_number(float(value)))
     text = format(float(value), spec)
     loaded = yaml.safe_load(text)
     if not _is_number(loaded):

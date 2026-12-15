@@ -50,8 +50,29 @@ pytestmark = pytest.mark.skipif(
 _INERTIAL = re.compile(r"<inertial>.*?</inertial>", re.DOTALL)
 
 
+_MESH_INERTIA_METHOD = re.compile(r'<!-- sw2robot inertia="(?:mesh|hull)" -->')
+
+
+def without_link_key_stamps(urdf):
+    """Compare pre-v0.5.15 bytes independently of the new link provenance key."""
+    urdf = re.sub(rb'(?m)^ *<!-- sw2robot key="[^"\r\n]*" -->\r?\n', b"", urdf)
+    return re.sub(rb'(<!-- sw2robot) key="[^"\r\n]*" ', rb'\1 ', urdf)
+
+
 def _normalize(urdf_text):
-    return _INERTIAL.sub("<inertial/>", urdf_text)
+    urdf_text = _INERTIAL.sub("<inertial/>", urdf_text)
+    return _MESH_INERTIA_METHOD.sub('<!-- sw2robot inertia="mesh-or-hull" -->',
+                                   urdf_text)
+
+
+def test_normalize_inertia_method_for_cad_edit_comparison():
+    hull = '    <!-- sw2robot inertia="hull" -->\n'
+    mesh = '    <!-- sw2robot inertia="mesh" -->\n'
+    joint_comment = '    <!-- sw2robot-drive: free; no motor on its axis -->\n'
+    assert _normalize(hull + joint_comment) == _normalize(mesh + joint_comment)
+    assert _normalize(hull + joint_comment).endswith(joint_comment)
+
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = REPO_ROOT / "tests" / "golden"
@@ -158,8 +179,33 @@ def test_golden_rename(tmp_path):
         doc.set_map_entry("joint_names", REV_JOINT, "bend", at="start")
 
     work = _fresh_pkg(tmp_path)
+    rebuilt = _edit_yaml_and_rebuild(work, rename)
+    # The fork gives a renamed link matching mesh basenames, preserving
+    # the original identity on the visual. Check the copy and the references.
+    source = "fingertip_back_1.3dxml"
+    assert (work / "meshes/tip.3dxml").read_bytes() == (work / "meshes" / source).read_bytes()
+    assert rebuilt.count("../meshes/tip.3dxml") == 2
+    tag = f'<visual name="source_mesh:{source}">'
+    assert rebuilt.count(tag) == 1
     _assert_golden("fingertip_rename_direct.urdf",
-                   _edit_yaml_and_rebuild(work, rename))
+                   rebuilt.replace(tag, "<visual>").replace("../meshes/tip.3dxml",
+                                                            "../meshes/" + source))
+
+
+def test_golden_rename_direct(tmp_path):
+    """After build() with the base config (up_axis: y), rename a link and a
+    joint and their references directly in the served URDF."""
+    _require_fixture()
+    from sw2robot.editor.webserver import _rename_in_urdf
+    from sw2robot.exporter.export import build
+
+    work = _fresh_pkg(tmp_path)
+    build(str(work), config_path=str(GOLDEN / "fingertip_base.joints.yaml"))
+    n_link = _rename_in_urdf(str(work), URDF_REL, "link", TIP_LINK, "tip")
+    n_joint = _rename_in_urdf(str(work), URDF_REL, "joint", REV_JOINT, "bend")
+    assert (n_link, n_joint) == (2, 1), "rename touched an unexpected ref count"
+    _assert_golden("fingertip_rename_direct.urdf",
+                   (work / "urdf" / "fingertip.urdf").read_text(encoding="utf-8"))
 
 
 def test_color_config_round_trips(tmp_path):
