@@ -16,7 +16,7 @@ from lxml import etree
 
 from .geometry import set_urdf_origin, urdf_link_world_poses, urdf_origin_matrix
 from .jointcfg import ConfigError, loads
-from .model import _subassembly_instances, build_model, safe_name
+from .model import _subassembly_instances, _up_axis_matrix, build_model, safe_name
 from .package_revision import (
     PACKAGE_NAME,
     _installed_urdf_dir,
@@ -79,6 +79,7 @@ class PackageMount:
     native_axis: str | None = None
     entry: tuple[str, str] | None = None
     root_pose: np.ndarray | None = None
+    stub_from_cad: np.ndarray | None = None
 
 
 def read_package_config(pkg_dir, robot_name):
@@ -357,13 +358,7 @@ def _outgoing_package_mates(graph, path, instance, package, joints, names, confi
             _LOG.warning("packages: cannot match outgoing child %r to a CAD mate for %r; "
                          "using the package root", child, instance)
     frames = _installed_link_frames(package, entry, need_links=bool(mates))
-    if frames is None:
-        if not mates:
-            return None, {}, None, None
-        _LOG.warning("packages: cannot read link frames for %r; using its root for mates to %r",
-                     package, instance)
-        return None, {}, None, None
-    base, poses, folded, native_axis, root_pose = frames
+    base, poses, folded, native_axis, root_pose = frames or (None, {}, {}, None, None)
     if not poses:
         if mates:
             _LOG.warning("packages: cannot read link frames for %r; using its root for mates to %r",
@@ -438,6 +433,7 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         outgoing = {}
         native_axis = None
         root_pose = None
+        stub_from_cad = None
         if attachment.get("name") != namespace + "mount_joint":
             base = None
             if child == stem and len(members) == 1:
@@ -445,6 +441,12 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
                 base, outgoing, native_axis, root_pose = _outgoing_package_mates(
                     graph, instances[instance], instance, package, external,
                     occurrence_links, config or {}, entries.get(package))
+                if root_pose is not None:
+                    # An authored stub frame can differ from the CAD occurrence.
+                    # Capture its mesh transform before clearing the placeholder.
+                    visual = links[child].find("visual")
+                    if visual is not None:
+                        stub_from_cad = urdf_origin_matrix(visual.find("origin"))
             references[child] = prefix + (base or "base_link")
         installed_targets = set(references.values()) | {prefix + link for link, _ in outgoing.values()}
         if installed_targets & (links.keys() - members):
@@ -464,7 +466,7 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         )
         mounts.append(PackageMount(package, prefix, attachment.get("name"),
                                    members, set(internal_joints), references, outgoing, native_axis,
-                                   entries.get(package), root_pose))
+                                   entries.get(package), root_pose, stub_from_cad))
     return mounts
 
 
@@ -488,6 +490,13 @@ def _mount_up_axis(joint, up_axis, cad_root):
     return up_axis if cad_root and _joint_link(joint, "child") == _PREFIX + cad_root else "y"
 
 
+def _move_joint(joint, pose):
+    # set_urdf_origin otherwise creates a stdlib element in an lxml tree.
+    if joint.find("origin") is None:
+        joint.insert(0, etree.Element("origin"))
+    set_urdf_origin(joint, pose)
+
+
 def retarget_package_mates(xacro_root, mounts, up_axis=None, cad_root=None):
     """Move the outgoing joint frames before any joints become macro calls."""
     robot = xacro_root.find(_XACRO + "macro")
@@ -502,21 +511,22 @@ def retarget_package_mates(xacro_root, mounts, up_axis=None, cad_root=None):
         if mount.root_pose is not None:
             # Move the connector from the CAD instance to the child root.
             # Parent-owned descendants must stay in their original CAD poses.
-            offset = correction @ mount.root_pose @ correction.T
+            stub_from_cad = mount.stub_from_cad
+            if stub_from_cad is None:
+                axis = mount.native_axis if mount_axis == "native" else mount_axis
+                stub_from_cad = _up_axis_matrix(axis).T
+            offset = stub_from_cad @ mount.root_pose @ correction.T
             if not np.allclose(offset, np.eye(4), atol=1e-12, rtol=0):
-                set_urdf_origin(boundary, urdf_origin_matrix(boundary.find("origin")) @ offset)
+                _move_joint(boundary, urdf_origin_matrix(boundary.find("origin")) @ offset)
                 inverse = np.linalg.inv(offset)
+                stub = _joint_link(boundary, "child")
                 for joint in joints.values():
-                    if _joint_link(joint, "parent") == _joint_link(boundary, "child"):
-                        set_urdf_origin(joint, inverse @ urdf_origin_matrix(joint.find("origin")))
+                    if _joint_link(joint, "parent") == stub:
+                        _move_joint(joint, inverse @ urdf_origin_matrix(joint.find("origin")))
         for name, (target, transform) in mount.outgoing.items():
             joint = joints[_PREFIX + name]
             joint.find("parent").set("link", _PREFIX + mount.prefix + target)
-            origin = joint.find("origin")
-            if origin is None:
-                origin = etree.Element("origin")
-                joint.insert(0, origin)
-            set_urdf_origin(joint, transform @ correction.T @ urdf_origin_matrix(origin))
+            _move_joint(joint, transform @ correction.T @ urdf_origin_matrix(joint.find("origin")))
 
 
 def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):

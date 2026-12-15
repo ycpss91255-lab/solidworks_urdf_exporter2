@@ -115,10 +115,9 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None, ca
     if up_axis is not None:
         _reframe_package_root(macro, package_name, _PREFIX + root_link, up_axis)
         if cad_from_root is not None:
-            # Store the assembly-to-link pose in native axes. Standalone calls
-            # still use the original connector defaults.
-            pose = _up_axis_matrix(up_axis).T @ cad_from_root
-            xyz, rpy = matrix_to_xyz_rpy(pose)
+            # The importing assembly needs the CAD pose even when the
+            # standalone macro's connector defaults to the identity.
+            xyz, rpy = matrix_to_xyz_rpy(cad_from_root)
             etree.SubElement(macro, _XACRO + "property", name=PACKAGE_ROOT_POSE,
                              value=fmt_urdf_vec([*xyz, *rpy]))
     joint_names = {joint.get("name") for joint in joints}

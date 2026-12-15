@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import trimesh
 import yaml
+from scipy.spatial.transform import Rotation
 from xacro import process_file, substitution_args
 
 from sw2robot.exporter import build
@@ -35,7 +36,11 @@ def _bounds_mm(robot, share, frame, prefix=""):
     return np.array([vertices.min(axis=0), vertices.max(axis=0)])
 
 
-@pytest.mark.parametrize("config", [{}, {"base": "Arm_brace_1"}], ids=["default", "brace"])
+@pytest.mark.parametrize("config", [
+    {},
+    {"base": "Arm_brace_1"},
+    {"base": "Arm_brace_1", "up_axis": "z", "root_rpy": [0.1, -0.2, 0.3]},
+], ids=["default", "brace", "rotated-z-up"])
 def test_mounted_arm_matches_flat_geometry(tmp_path, monkeypatch, config):
     share = tmp_path / "share"
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
@@ -71,11 +76,15 @@ def test_mounted_arm_matches_flat_geometry(tmp_path, monkeypatch, config):
     # The collapsed assembly mesh differs from the individual part meshes.
     # Use its pre-bake instance frame and place the same parts there in CAD.
     flat = ET.parse(next((tmp_path / "flat/arm/urdf").glob("*.urdf"))).getroot()
-    instance = urdf_link_world_poses(flat)[arm.link_name]
+    flat_poses = urdf_link_world_poses(flat)
+    instance = flat_poses[arm.link_name]
     base = config.get("base", "Arm_link_tube_1")
     part = next(c for c in sub.components if c.link_name == base)
     offset = np.eye(4)
     offset[:3, 3] = part.world_matrix()[:3, 3]
+    if config.get("up_axis") == "z":
+        offset[:3, :3] = (Rotation.from_euler("x", -np.pi / 2)
+                          * Rotation.from_euler("xyz", config["root_rpy"])).as_matrix()
     standalone = ET.parse(next((package / "urdf").glob("*.urdf"))).getroot()
     expected = _bounds_mm(standalone, share, instance @ offset)
 
@@ -88,3 +97,8 @@ def test_mounted_arm_matches_flat_geometry(tmp_path, monkeypatch, config):
     offset_mm = np.linalg.norm(actual - expected, axis=1).max()
     print(f"{config}: maximum corner offset = {offset_mm:.9f} mm")
     assert offset_mm <= 0.001
+    # Neither the parent's datum nor its next arm segment follows a change
+    # of base inside the imported package.
+    mounted_poses = urdf_link_world_poses(mounted)
+    for name in ("Arm_link_2_Joint_Origin", "Arm_link_3__Arm_link_tube_1"):
+        np.testing.assert_allclose(mounted_poses[name], flat_poses[name], atol=1e-6, rtol=0)
