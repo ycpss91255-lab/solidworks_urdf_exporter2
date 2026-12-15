@@ -1206,6 +1206,10 @@ class RobotModel:
     # the config's `joint_names:` keyed by joint id (jointref.JointIndex):
     # a key naming a reversed row's pair is moved to the row's id
     joint_names: dict = field(default_factory=dict)
+    # the instances an embedded SW2URDF configuration holds as links of
+    # their own (RepresentationPolicy's ``hold``): a build variant keeps
+    # them whole as the normal build does
+    sw2urdf_hold: frozenset = frozenset()
 
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
@@ -9382,7 +9386,11 @@ class AllLinksExcludedError(ValueError):
 
 
 def build_model(graph, robot_name=None, base_hint=None, config=None,
-                exclude=None, meshes_dir=None):
+                exclude=None, meshes_dir=None, variant_modes=None):
+    # `variant_modes`: a build variant's ``(modes, default)`` when this is
+    # the model the variant is collapsed from; its sub-assemblies follow
+    # RepresentationPolicy.for_variant_source in place of `expand:` /
+    # `no_expand:`
     from .jointcfg import check_keys
 
     # a top-level key no reader knows (a typo, a row key out of its row)
@@ -9540,8 +9548,12 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # fastener/bearing cut-off that welds a small free axis inside a
     # sub-assembly.  A robot built from hobby servos needs it: the default
     # 3 mm reads their 2.4 mm horn boss as a screw.
-    policy = RepresentationPolicy.from_config(graph, config,
-                                              hold=sw2_force_no_expand)
+    if variant_modes is None:
+        policy = RepresentationPolicy.from_config(graph, config,
+                                                  hold=sw2_force_no_expand)
+    else:
+        policy = RepresentationPolicy.for_variant_source(
+            graph, config, *variant_modes, hold=sw2_force_no_expand)
     policy.required = {name.rsplit("/", i)[0] for name in sw2_force_no_expand or ()
                        for i in range(1, name.count("/") + 1)}
     overridden = sorted(name for name in sw2_force_no_expand or ()
@@ -9910,6 +9922,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        ports=ports,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
+                       sw2urdf_hold=frozenset(sw2_force_no_expand or ()),
                        lumped_links=lumped, up_axis=up_axis, root_frame=root_frame,
                        authored_root=authored_name is not None,
                        cad_from_root=anchors[base.name], root_frame_name=authored_name,
