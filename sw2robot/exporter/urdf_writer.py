@@ -16,6 +16,7 @@ locally with no ROS environment.  ROS users can switch these to
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -623,8 +624,17 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
             continue
         tmp = None
         try:
-            source_mtime = src.stat().st_mtime_ns
-            if not dst.exists() or source_mtime > dst.stat().st_mtime_ns:
+            if dst.exists():
+                # A previous configuration can assign the same display name
+                # to a different part. Timestamps do not establish ownership.
+                with src.open("rb") as original, dst.open("rb") as copy:
+                    matches = (hashlib.file_digest(original, "sha256").digest()
+                               == hashlib.file_digest(copy, "sha256").digest())
+                if not matches:
+                    print(f"      WARN: mesh '{dst.name}' differs from '{src.name}'; "
+                          f"keeping the source reference and leaving '{dst.name}' intact")
+                    continue
+            else:
                 with NamedTemporaryFile(dir=dst.parent, delete=False) as f:
                     tmp = Path(f.name)
                 shutil.copy2(src, tmp)
