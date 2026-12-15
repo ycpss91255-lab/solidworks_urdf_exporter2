@@ -12,6 +12,7 @@ import threading
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -42,10 +43,16 @@ def quadruped(_quadruped_built, tmp_path):
     tuple of (str, pathlib.Path)
         The server's base URL and the package directory.
     """
-    from sw2robot.editor import webserver
-
     pkg = tmp_path / "quadruped"
     shutil.copytree(_quadruped_built, pkg)
+    with _open_package(pkg) as base:
+        yield base, pkg
+
+
+@contextmanager
+def _open_package(pkg):
+    from sw2robot.editor import webserver
+
     with socket.socket() as s:
         s.bind(("", 0))
         port = s.getsockname()[1]
@@ -58,7 +65,7 @@ def quadruped(_quadruped_built, tmp_path):
         query = urllib.parse.quote(str(pkg))
         with urllib.request.urlopen(f"{base}/api/open?path={query}") as r:
             assert json.loads(r.read())["mode"] == "cad"
-        yield base, pkg
+        yield base
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -167,3 +174,31 @@ def test_issue_284_subassembly_mode_on_a_name_with_hash(tmp_path):
                     for row in json.loads(r.read())["subassemblies"]}
         assert rows["Assembly #2-1"] == ("no_expand", "saved")
         assert rows["servo-1"] == ("auto", "saved")
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_issue_359_delete_entire_rerooted_fingertip(tmp_path, newline):
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path / "fingertip"
+    shutil.copytree(ROOT / "examples" / "fingertip", pkg)
+    config = pkg / "fingertip.joints.yaml"
+    build(str(pkg), config_path=str(config), check_geometry=False)
+    urdf = pkg / "urdf" / "fingertip.urdf"
+
+    with _open_package(pkg) as base:
+        code, resp = _post_json(base, "/api/set_base", {"link": "fingertip_front_2"})
+        assert code == 200, resp
+        config_before = config.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", newline)
+        assert newline in config_before
+        config.write_bytes(config_before)
+        urdf_before = urdf.read_bytes()
+        links = [link.attrib["name"] for link in ET.fromstring(urdf_before).findall("link")]
+        assert len(links) == 3
+
+        code, resp = _post_json(base, "/api/set_exclude", {"names": links, "on": True})
+
+        assert code == 400, resp
+        assert resp["error"] == "cannot delete every link"
+        assert config.read_bytes() == config_before
+        assert urdf.read_bytes() == urdf_before

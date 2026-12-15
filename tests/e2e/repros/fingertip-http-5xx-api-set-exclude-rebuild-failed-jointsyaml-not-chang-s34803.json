@@ -1,0 +1,113 @@
+{
+ "example": "fingertip",
+ "seed": 34803,
+ "oracle": "http",
+ "key": "5xx:/api/set_exclude:rebuild failed, jointsyaml not changed: max() iterable argument is emp",
+ "detail": "500 from POST /api/set_exclude: {\"error\": \"rebuild failed, joints.yaml not changed: max() iterable argument is empty\"}",
+ "original_length": 27,
+ "reproducible": true,
+ "steps": [
+  "click row:fingertip_front_2 button.mkroot#0  \"make this link the root (re-roots the tr\"",
+  "rename row:base_link span.jname#0 = \"fz_link_358\" +Escape  \"root link\"",
+  "click button#joint-config-button#0  \"Joint configuration\"",
+  "rename row:screwlock_male_hard_jointbase_v4_1 span.jname#0 = \"\" +Enter  \"joint: screwlock_male_hard_jointbase_v4_\""
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "fingertip_front_2"
+    },
+    "sig": "button.mkroot",
+    "nth": 0
+   },
+   "label": "make this link the root (re-roots the tr",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_47",
+    "confirm": false
+   }
+  },
+  {
+   "kind": "rename",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "base_link"
+    },
+    "sig": "span.jname",
+    "nth": 0
+   },
+   "label": "root link",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false
+   },
+   "value": "fz_link_358",
+   "commit": "Escape",
+   "dialog": {
+    "prompt": "fzv_84",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#joint-config-button",
+    "nth": 0
+   },
+   "label": "Joint configuration",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_3",
+    "confirm": false
+   }
+  },
+  {
+   "kind": "rename",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "screwlock_male_hard_jointbase_v4_1"
+    },
+    "sig": "span.jname",
+    "nth": 0
+   },
+   "label": "joint: screwlock_male_hard_jointbase_v4_",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false
+   },
+   "value": "",
+   "commit": "Enter",
+   "dialog": {
+    "prompt": null,
+    "confirm": true
+   }
+  }
+ ]
+}

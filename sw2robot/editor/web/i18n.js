@@ -149,6 +149,7 @@
     'excl.now': { en: a => `URDF exclude list now: ${a.n} item(s) ✓ (Ctrl+Z to restore)`,
                   ja: a => `URDF 除外リスト: 現在 ${a.n} 件 ✓ (Ctrl+Z で復元可)` },
     'excl.fail': { en: a => `exclude failed: ${a.e}`, ja: a => `除外に失敗: ${a.e}` },
+    'excl.allLinks': { en: 'cannot delete every link', ja: 'すべてのリンクを削除することはできません' },
     'del.deleting': { en: a => `deleting ${a.l}${a.n > 1 ? ` + ${a.n - 1} child link(s)` : ''} (Ctrl+Z to undo)`,
                       ja: a => `${a.l}${a.n > 1 ? ` と子リンク ${a.n - 1} 個` : ''} を削除 (Ctrl+Z で戻す)` },
     // rename

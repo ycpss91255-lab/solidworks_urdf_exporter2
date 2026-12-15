@@ -1,0 +1,142 @@
+{
+ "example": "fingertip",
+ "seed": 34700,
+ "oracle": "http",
+ "key": "5xx:/api/set_exclude:rebuild failed, jointsyaml not changed: max() iterable argument is emp",
+ "detail": "500 from POST /api/set_exclude: {\"error\": \"rebuild failed, joints.yaml not changed: max() iterable argument is empty\"}",
+ "original_length": 32,
+ "reproducible": true,
+ "steps": [
+  "click row:fingertip_back_1 button.mkroot#0  \"make this link the root (re-roots the tr\"",
+  "click button.rot[ax=2][s=1]#0  \"Z+90\"",
+  "click button#boxselect#0  \"box-select mode: drag a rectangle to sel\"",
+  "click 3D fingertip_front_2",
+  "click summary[i18n=diagnostics.defaultActuator]#0  \"Placeholder actuator limits\"",
+  "click button#bulkbardel#0  \"delete the selected links (and their sub\""
+ ],
+ "actions": [
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "row",
+     "name": "fingertip_back_1"
+    },
+    "sig": "button.mkroot",
+    "nth": 0
+   },
+   "label": "make this link the root (re-roots the tr",
+   "container": "tree",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false
+   },
+   "dialog": {
+    "prompt": "fzv_69",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button.rot[ax=2][s=1]",
+    "nth": 0
+   },
+   "label": "Z+90",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": true,
+    "persist": false
+   },
+   "dialog": {
+    "prompt": "fzv_25",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#boxselect",
+    "nth": 0
+   },
+   "label": "box-select mode: drag a rectangle to sel",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   },
+   "dialog": {
+    "prompt": "fzv_48",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "viewerClick",
+   "link": "fingertip_front_2",
+   "verify": {
+    "undoRedo": true,
+    "persist": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "summary[i18n=diagnostics.defaultActuator]",
+    "nth": 0
+   },
+   "label": "Placeholder actuator limits",
+   "container": "doc",
+   "group": "details#default-actuator-diagnostics#0",
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": false
+   },
+   "dialog": {
+    "prompt": "fzv_96",
+    "confirm": true
+   }
+  },
+  {
+   "kind": "click",
+   "loc": {
+    "ctx": {
+     "type": "doc",
+     "name": null
+    },
+    "sig": "button#bulkbardel",
+    "nth": 0
+   },
+   "label": "delete the selected links (and their sub",
+   "container": "doc",
+   "group": null,
+   "overlay": null,
+   "verify": {
+    "undoRedo": false,
+    "persist": true
+   },
+   "dialog": {
+    "prompt": "fzv_46",
+    "confirm": true
+   }
+  }
+ ]
+}

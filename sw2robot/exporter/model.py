@@ -8126,6 +8126,10 @@ def _config_link_index(comps, config, base_link, root_link_name):
     return component_index(comps, outputs)
 
 
+class AllLinksExcludedError(ValueError):
+    """The configured exclusions leave no link to use as the root."""
+
+
 def build_model(graph, robot_name=None, base_hint=None, config=None,
                 exclude=None, meshes_dir=None, *, force_expand=()):
     robot_name = robot_name or graph.robot_name
@@ -8365,6 +8369,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         frame_comps, frame_rows, frame_root = config_frame_links(
             graph, comps, config["frames"])
         comps = comps + frame_comps
+    if exclude and not comps:
+        raise AllLinksExcludedError("cannot delete every link")
 
     directed = None
     root_rpy = None

@@ -119,6 +119,7 @@
   'excl.restoring': '正在恢复所有已排除的零部件',
   'excl.now': a => `URDF 排除列表现有 ${a.n} 项 ✓（按 Ctrl+Z 恢复）`,
   'excl.fail': a => `排除失败：${a.e}`,
+  'excl.allLinks': '无法删除所有连杆',
   'del.deleting': a => `正在删除 ${a.l}${a.n > 1 ? ` 及 ${a.n - 1} 个子连杆` : ''}（按 Ctrl+Z 撤销）`,
   'rename.resetOk': a => `已将 ${a.kind} 名称恢复为默认：${a.name}`,
   'rename.ok': a => `已重命名 ${a.kind}：${a.old} → ${a.new}`,
