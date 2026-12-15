@@ -50,6 +50,7 @@ def pr(tmp_path, monkeypatch):
     save({"app.py": OLD + "\nvalue = 1\n", "tests/test_old.py": "def test_old(): assert False\n",
           "handler.py": "try: f()\nexcept Exception:\n    log()\n    raise\n",
           "handler.js": "try {} catch {\n  // optional\n}\n",
+          "rule.py": "def pick(x):\n    if is_fallback(x): return 1\n",
           "reader.py": "p.read_text(\n    encoding='utf8',\n)\n"})
 
     def run(files, error="", body=BODY, bug=False):
@@ -117,6 +118,8 @@ def test_deleted_decision(pr):
 
 @pytest.mark.parametrize(("path", "remaining", "error"), [
     ("handler.py", "try: f()\nexcept Exception:\n    log()\n", "BLE001"),
+    ("handler.py", "try: f()\nexcept Exception:\n    log()\n    return_value = None\n", "BLE001"),
+    ("rule.py", "def pick(x):\n    if x: return 1\n", "positive"),
     ("handler.js", "try {} catch {\n}\n", "empty catch"),
     ("reader.py", "p.read_text(\n)\n", "encoding="),
 ])
