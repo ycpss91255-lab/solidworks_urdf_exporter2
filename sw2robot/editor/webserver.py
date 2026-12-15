@@ -1341,8 +1341,8 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
             f"variant {preview['name']!r} cannot be exported: "
             + "; ".join(errors), preview["payload"]["validation"])
     cfg = preview["config"]
-    closures = _loop_closures_cfg(preview["model"],
-                                  cfg.get("joint_names") or {}) or {}
+    closures = _loop_closures_cfg(preview["model"], cfg.get("joint_names") or {},
+                                  cfg.get("link_names")) or {}
     out = dict(params, urdf_text=preview["urdf"],
                mass_only=set(preview["mass_only"]), loop_closures=closures,
                dropped_hidden_components=hidden_export_diagnostics(preview["model"]))

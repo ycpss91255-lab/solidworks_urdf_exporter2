@@ -1,6 +1,6 @@
 """CLI: build URDF from a cached graph.json (fast, no SolidWorks).
 
-    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--mujoco] [--variant NAME]
+    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--visual-format F] [--collision-format F] [--mujoco] [--variant NAME]
 """
 from __future__ import annotations
 

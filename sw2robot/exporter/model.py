@@ -36,6 +36,7 @@ from .inertia import (
     normalize_inertial_override,
     solidworks_solid_volume,
 )
+from .instance_tree import InstanceTree
 from .state import (
     AssemblyMate,
     ComponentState,
@@ -58,7 +59,7 @@ from .sw2urdf_import import (
     reconstruct_sw2urdf_config_geometric,
 )
 from .sw2urdf_import._common import _axis_line, frame_link_key
-from .swcom import as_iface, safe_call, safe_prop
+from .swcom import as_iface, raise_if_dead, safe_call, safe_prop
 
 MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
               3: "PARALLEL", 4: "TANGENT", 5: "DISTANCE", 6: "ANGLE",
@@ -1543,35 +1544,70 @@ def _subassembly_instances(graph):
     return _instances(graph)[0]
 
 
-def _instances(graph):
+def _instances(graph, tree=None):
     """``(sub-assemblies, nested parts)``: both ``{path: [(name, world)]}``,
     the second the parts INSIDE sub-assemblies at every depth
-    (``a-1/b-1/c-1``), posed the same way."""
+    (``a-1/b-1/c-1``), posed the same way.  Hidden components are listed
+    too: a frame authored in one still has a place.  A frame authored in a
+    sub-assembly document belongs to every instance of that sub-assembly, so
+    each instance gets its own copy of the frame.  Poses use the as-posed
+    ``deep_worlds`` transform when the extract captured one (a flexible
+    instance poses its internals its own way), else compose the instance
+    chain.  ``tree`` is the graph's :class:`InstanceTree` when the caller
+    already walked it."""
     out, parts = {}, {}
-    deep = getattr(graph, "deep_worlds", None) or {}
-    subs = getattr(graph, "subassemblies", None) or {}
-
-    def walk(prefix, components, parent_world, branch):
-        for cs in components:
-            name = f"{prefix}/{cs.name}" if prefix else cs.name
-            if name in deep:
-                world = np.array(deep[name], float).reshape(4, 4)
-            else:
-                world = parent_world @ cs.world_matrix()
-            if not (cs.is_subassembly and cs.part_path):
-                if prefix and cs.part_path:
-                    parts.setdefault(cs.part_path, []).append((name, world))
-                continue
-            out.setdefault(cs.part_path, []).append((name, world))
-            sub = subs.get(cs.part_path)
-            # a sub-assembly cannot contain itself; guard anyway so a corrupt
-            # graph cannot spin here
-            if sub is not None and cs.part_path not in branch:
-                walk(name, sub.components, world,
-                     branch | {cs.part_path})
-
-    walk("", graph.components, np.eye(4), frozenset())
+    for node in (tree if tree is not None else InstanceTree(graph)):
+        if not node.instanced_file:
+            if node.parent is not None and node.part_path:
+                parts.setdefault(node.part_path, []).append(
+                    (node.path, node.world))
+            continue
+        out.setdefault(node.part_path, []).append((node.path, node.world))
     return out, parts
+
+
+def _document_world_posed_by(tree, inst_path, inst_world, owner):
+    """The root pose of a sub-assembly document as its owner part sits.
+
+    A frame drawn in a sub-assembly document on one of its parts belongs to
+    that part.  A flexible instance can pose the part away from where the
+    sub-assembly's own file has it, so the frame follows the part's posed
+    world, not the instance's: the document is placed where the part's
+    posed world puts it, given the part's pose in the file.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree.
+    inst_path : str
+        The sub-assembly instance's full nested path.
+    inst_world : numpy.ndarray
+        4x4 root pose of the instance.
+    owner : str or None
+        The frame's ``owner_component``, a path within the sub-assembly
+        document; None when the frame was built on the document's own
+        origin or planes.
+
+    Returns
+    -------
+    numpy.ndarray
+        4x4 root pose of the document frame: ``inst_world`` when the frame
+        has no owner, or no node of the tree is that owner, else the owner's
+        posed world composed with the inverse of its pose in the file (equal
+        to ``inst_world`` when the part sits at its file pose).
+    """
+    if not owner:
+        return inst_world
+    inst = tree.find(inst_path)
+    node = tree.find(f"{inst_path}/{owner}")
+    if inst is None or node is None:
+        return inst_world
+    in_file = np.eye(4)
+    cur = node
+    while cur is not inst:
+        in_file = cur.local @ in_file
+        cur = cur.parent
+    return node.world @ np.linalg.inv(in_file)
 
 
 _SCOPED_FRAME_REF = re.compile(r"^(.*\S) <([^<>]+)>$")
@@ -1629,19 +1665,23 @@ def _resolve_cad_datum(graph, ref, field, part_field, to_world):
         return None
     name, owner = match.group(1), match.group(2).strip()
 
-    def find(frames, world):
+    def find(frames, world, instance=None):
         for cs in frames or []:
             if cs.name == name:
+                if instance and field == "coordinate_systems":
+                    world = _document_world_posed_by(
+                        tree, instance, world, cs.owner_component)
                 return to_world(cs, np.asarray(world, float))
         return None
 
-    sub_instances, nested_parts = _instances(graph)
+    tree = InstanceTree(graph)
+    sub_instances, nested_parts = _instances(graph, tree)
     subs = getattr(graph, "subassemblies", None) or {}
     part_frames = getattr(graph, part_field, None) or {}
     for path, instances in sub_instances.items():
         for inst_name, world in instances:
             if inst_name == owner:
-                hit = find(getattr(subs.get(path), field, None), world)
+                hit = find(getattr(subs.get(path), field, None), world, inst_name)
                 if hit is not None:
                     return hit
     for cs in getattr(graph, "components", None) or []:
@@ -1834,7 +1874,8 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     todo = []
     for cs in getattr(graph, "coordinate_systems", None) or []:
         todo.append((cs.owner_component or base.name, cs, np.eye(4)))
-    sub_instances, nested_parts = _instances(graph)
+    tree = InstanceTree(graph)
+    sub_instances, nested_parts = _instances(graph, tree)
     for path, frames in sorted(
             (getattr(graph, "part_coordinate_systems", None) or {}).items()):
         for c in comps:
@@ -1856,7 +1897,9 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
             for cs in frames:
                 owner = (f"{inst_name}/{cs.owner_component}"
                          if cs.owner_component else inst_name)
-                todo.append((owner, cs, inst_world))
+                doc_world = _document_world_posed_by(
+                    tree, inst_name, inst_world, cs.owner_component)
+                todo.append((owner, cs, doc_world))
 
     out = []
     skipped = []
@@ -2006,8 +2049,8 @@ def extract_components(doc, exclude=None, progress=None,
                 # the shared doc happens to show
                 _show_config(md, config)
                 props = _read_part_props(md, is_assembly=is_asm)
-        except Exception:
-            pass
+        except Exception as e:
+            raise_if_dead(e, "reading mass properties", path)
         # Walking a part's feature tree is by far the most expensive thing in an
         # extraction: measured 121 s of a 410 s run on a 62-part assembly (4514
         # features, ~1.25 s per FeatureManager.GetFeatures plus ~10 ms per
@@ -2025,6 +2068,7 @@ def extract_components(doc, exclude=None, progress=None,
                     frames, axes = extract_part_reference_geometry(
                         md, sw2urdf_out=part_sw2urdf_out, part_path=path)
                 except Exception as e:
+                    raise_if_dead(e, "reading coordinate systems", path)
                     print(f"      WARN: coordinate systems of "
                           f"{os.path.basename(path)} could not be read: {e!r}")
                     frames, axes = [], []
@@ -4321,6 +4365,39 @@ def apply_declared_joints(comps, adjacency, declared):
     return n
 
 
+def _negated_mimic(mimic, follower):
+    """``mimic`` for a joint value turned to ``-q``, as
+    JointsDoc.reverse_sense rewrites it.
+
+    Parameters
+    ----------
+    mimic : dict or None
+        A row's ``mimic:`` (``multiplier`` / ``offset`` / ``poly``, highest
+        power first).
+    follower : bool
+        Whether the master's value turned (``q_f = f(-q_m)``: the
+        multiplier and the odd powers change sign) rather than the joint's
+        own (``-q_f = f(q_m)``: every term does).
+
+    Returns
+    -------
+    dict or None
+        A new dict; anything else is returned as given.
+    """
+    if not isinstance(mimic, dict):
+        return mimic
+    out = dict(mimic)
+    for k in ("multiplier", "offset"):
+        if out.get(k) is not None and (k == "multiplier" or not follower):
+            out[k] = -out[k]
+    poly = out.get("poly")
+    if isinstance(poly, list):
+        n = len(poly)
+        out["poly"] = [-c if not follower or (n - 1 - i) % 2 else c
+                       for i, c in enumerate(poly)]
+    return out
+
+
 def _auto_mimic(comps, adjacency, parent_of, edge_info):
     """Couple joints that a RACKPINION/GEAR mate ties to a common component.
 
@@ -4685,6 +4762,52 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                   f"->{link_of[driver['tedge'][0]]} "
                   f"range [{round(np.degrees(d_lo))},{round(np.degrees(d_hi))}] deg"
                   f", {n_set} mimic follower(s)")
+
+
+# the name a loop closure gives the model's root link, whatever the URDF
+# calls it (``root_link_name:``)
+CLOSURE_ROOT_LINK = "base_link"
+
+
+def loop_closure_link_name(link_name, base_link):
+    """The name :attr:`RobotModel.loop_closures` gives a link.
+
+    These are the model's own names, not the URDF's: ``link_names:`` and
+    ``root_link_name:`` are applied when the closures are written out
+    (:func:`~.export._loop_closures_cfg`).
+
+    Parameters
+    ----------
+    link_name : str
+        The link's name in the model.
+    base_link : str
+        The model's root link.
+
+    Returns
+    -------
+    str
+        :data:`CLOSURE_ROOT_LINK` for the root, else the sanitised name.
+    """
+    return (CLOSURE_ROOT_LINK if link_name == base_link
+            else safe_name(link_name))
+
+
+def loop_closure_link_keys(model):
+    """``{closure link name: model link name}`` for the links of ``model``.
+
+    The inverse of :func:`loop_closure_link_name` over the model's links.
+
+    Parameters
+    ----------
+    model : RobotModel
+
+    Returns
+    -------
+    dict
+    """
+    keys = {safe_name(c.link_name): c.link_name for c in model.components}
+    keys[CLOSURE_ROOT_LINK] = model.base_link
+    return keys
 
 
 def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
@@ -6376,6 +6499,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                 md = sw.open_copy(path)
                 opened_docs.append(md)
             except Exception as e:
+                raise_if_dead(e, "opening a sub-assembly", path)
                 print(f"      WARN: cannot open sub-assembly "
                       f"{os.path.basename(path)}: {e!r}")
                 continue
@@ -6396,6 +6520,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
                     switched = model_doc.ShowConfiguration2(cfg)
                 out_cfg[path] = cfg
             except Exception as e:
+                raise_if_dead(e, f"switching to configuration {cfg!r}", path)
                 print(f"      WARN: could not switch "
                       f"{os.path.basename(path)} to configuration "
                       f"{cfg!r}: {e!r}")
@@ -7604,6 +7729,8 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             mass_inherited_from=getattr(cs, "mass_inherited_from", None),
             mass_target=getattr(cs, "mass_target", None),
             frame_only=cs.name in anchors or inst.frame_only,
+            mass_only=getattr(cs, "mass_only", False),
+            configuration=getattr(cs, "configuration", None),
             solving=solving,
             sub_anchor=bool(cs.fixed) or cs.name in sub.ground))
         datums = sub.assembly_mates.get(cs.name, ())

@@ -61,8 +61,11 @@ from .state import CoordinateSystemState, GraphState, ReferenceAxisState
 from .swcom import (
     SW_DOC_PART,
     SolidWorks,
+    SolidWorksUnavailable,
     as_iface,
     doc_type_for,
+    ensure_alive,
+    raise_if_dead,
     safe_call,
     safe_prop,
     solidworks_job_lock,
@@ -409,8 +412,10 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     # a movable sub-assembly is expanded at build time and ITS children become
     # the links, while a rigid one keeps a document total that SolidWorks summed
     # from the wrong child density -- both need the fix, from the same plans.
+    ensure_alive(sw, "reading components, mates and sub-assemblies")
     print_mirror_report(
         apply_mirror_mass_inheritance(sw.app, comps, subgraphs))
+    ensure_alive(sw, "the mirror mass check")
 
     by_path = {}
     n = export_meshes(
@@ -422,6 +427,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         _say("exporting sub-assembly internal meshes ...")
         n += export_subgraph_meshes(sw.app, subgraphs, meshes_dir,
                                     by_path=by_path)
+    ensure_alive(sw, "mesh export")
     _say("exporting full assembly mesh ...")
     whole_rel = None
     # absolute: SolidWorks resolves a relative SaveAs path against its OWN cwd,
@@ -443,6 +449,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                      f"variant(s) sharing a part name")
             whole_rel = os.path.basename(whole)
     except Exception as e:
+        raise_if_dead(e, "the full-assembly mesh export", assembly_path)
         print(f"      assembly 3dxml raised {e!r}")
 
     # Read every mesh back and compare it with what the file says it holds.
@@ -761,21 +768,55 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
     return pkg_dir
 
 
-def _loop_closures_cfg(model, joint_overrides):
-    """The runtime-IK relay config from ``model.loop_closures``, with dependent/
-    independent joint names mapped to the SAME final names the URDF emits (the
-    closures' link names are already final)."""
+def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
+    """The runtime-IK relay config from ``model.loop_closures``, its links and
+    joints named as the URDF names them.
+
+    Parameters
+    ----------
+    model : RobotModel
+    joint_overrides : dict
+        The model's ``joint_names`` (keyed by joint id).
+    link_overrides : dict, optional
+        The config's ``link_names:``.
+
+    Returns
+    -------
+    dict or None
+        ``{closures, dependent, independent}``; None without a closed loop.
+
+    Raises
+    ------
+    ValueError
+        When a closure names a link the model does not have.
+    """
     lc = getattr(model, "loop_closures", None)
     if not lc:
         return None
-    from .model import safe_name
+    from .model import loop_closure_link_keys, safe_name
+    from .urdf_writer import component_output_names
     jo = joint_overrides or {}
 
     def jn(n):
         return safe_name(jo.get(n, n))
 
+    keys = loop_closure_link_keys(model)
+    urdf_links = component_output_names(
+        model.components, model.base_link,
+        getattr(model, "root_link_name", "") or model.base_link,
+        link_overrides)
+
+    def ln(n):
+        key = keys.get(n)
+        if key not in urdf_links:
+            raise ValueError(
+                f"closed loop names link {n!r}, which the model does not "
+                "have")
+        return urdf_links[key]
+
     return {
-        "closures": lc["closures"],
+        "closures": [dict(c, link_a=ln(c["link_a"]), link_b=ln(c["link_b"]))
+                     for c in lc["closures"]],
         "dependent": [jn(n) for n in lc["dependent"]],
         "independent": [jn(n) for n in lc["independent"]],
     }
@@ -1177,7 +1218,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # Refresh every build; drop stale files once a re-wire removes the loop.
     # (The editor re-runs build() on every edit, so this stays current.)
     import yaml as _yaml
-    closures = _loop_closures_cfg(model, model.joint_names)
+    closures = _loop_closures_cfg(model, model.joint_names, cfg.get("link_names"))
     cside = os.path.join(pkg_dir, "loop_closures.yaml")
     if closures:
         with open_lf(cside) as f:
@@ -1413,7 +1454,7 @@ def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
     # Variant builds log their defaults without adding an editor sidecar.
     mass_only = _write_urdf_with_pose_check(
         model, urdf_path, record_actuator_defaults=False, **urdf_kwargs)
-    closures = _loop_closures_cfg(model, model.joint_names) or {}
+    closures = _loop_closures_cfg(model, model.joint_names, cfg.get("link_names")) or {}
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, closures, mass_only=mass_only,
         gazebo_sensors=sensors, variant_base=graph.robot_name, **package_opts)
@@ -1693,9 +1734,12 @@ def main():
                    glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
                    combine_link_meshes=args.combine_link_meshes,
                    ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore)
+        except SolidWorksUnavailable as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         except RosPackageLayoutError as e:
             ap.exit(1, f"{e}\n")
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
