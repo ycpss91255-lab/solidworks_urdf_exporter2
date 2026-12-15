@@ -837,6 +837,18 @@ def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path, mo
     expected[2, 3] += 1
     assert urdf_link_world_poses(mounted)["base_link"] == pytest.approx(expected)
 
+    etree.SubElement(top, "link", name="table")
+    joint = etree.SubElement(top, "joint", name="support", type="fixed")
+    etree.SubElement(joint, "parent", link="world")
+    etree.SubElement(joint, "child", link="table")
+    call.set("parent_link", "table")
+    for prefix in ("1", ""):
+        call.set("prefix", prefix)
+        entry.write_bytes(etree.tostring(top))
+        mounted = ET.fromstring(process_file(str(entry)).toxml())
+        assert len(mounted.findall("link[@name='world']")) == 1
+        assert urdf_link_world_poses(mounted)[prefix + "base_link"] == pytest.approx(expected)
+
 
 def test_world_root_with_more_than_a_hang_is_refused(tmp_path):
     """A root named ``world`` that is not a bare link would lose its

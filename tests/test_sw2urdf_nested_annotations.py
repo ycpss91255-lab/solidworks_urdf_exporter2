@@ -703,7 +703,7 @@ def _assert_mounted_link_contents(
     ("z", "z", True, "child", False),
     ("z", "z", False, None, True),
 ])
-@pytest.mark.parametrize("world_datum", [False, True])
+@pytest.mark.parametrize("world_datum", [False, True, "without-coordinate-system"])
 def test_fingertip_package_mount_up_axis(
         tmp_path, monkeypatch, parent_axis, child_axis, at_root, legacy_source, zero_origins,
         world_datum):
@@ -722,7 +722,7 @@ def test_fingertip_package_mount_up_axis(
     example = GraphState.load(example_dir / "graph.json")
     base, tip = example.components[:2]
     base.world = _flat(_pose([0, 0, 0]))
-    datum = ("root", "fixed", "mount_link", None) if world_datum else None
+    datum = ("root", "fixed", "mount_link", None) if world_datum is True else None
     child_xml = _link("base_link", [f"{base.name}@fingertip"], joint=datum, children=[
         _link("tip", [f"{tip.name}@fingertip"], root=False,
               joint=("bend", "revolute", "hinge", [0, 1, 0])),
@@ -730,7 +730,7 @@ def test_fingertip_package_mount_up_axis(
     sub = SubGraph(components=[base, tip], ground=[base.name],
                    coordinate_systems=[_coord("hinge", [0.03, 0.05, 0.07])],
                    sw2urdf_config_xml=child_xml)
-    if world_datum:
+    if world_datum is True:
         sub.coordinate_systems.append(_coord("mount_link", [0.01, 0.02, 0.03]))
     child = GraphState(robot_name="fingertip", source_assembly="fingertip.SLDASM",
                        **sub.model_dump())
@@ -738,7 +738,7 @@ def test_fingertip_package_mount_up_axis(
     child_dir = tmp_path / "child"
     shutil.copytree(example_dir / "meshes", child_dir / "meshes")
     child_urdf = child_dir / "urdf/fingertip.urdf"
-    write_urdf(_build(child, up_axis=child_axis), str(child_urdf), world_link=world_datum)
+    write_urdf(_build(child, up_axis=child_axis), str(child_urdf), world_link=bool(world_datum))
     if legacy_source == "child":
         root_axis_path(child_urdf).unlink()
     def install(files):
