@@ -27,7 +27,9 @@ def changes(base):
         lines = set()
         removed = {}
         gaps = set()
+        offsets = []
         for prev, size, start, count in re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+            offsets.append((int(prev), int(count or 1) - int(size or 1)))
             lines.update(range(int(start), int(start) + int(count or 1)))
             for row in range(int(prev), int(prev) + int(size or 1)):
                 removed[row] = int(start)
@@ -37,6 +39,14 @@ def changes(base):
             continue
         source = "" if status == "D" else git("show", f"HEAD:{name}")
         prior = ast.parse(git("show", f"{base}:{old}")) if removed and old.endswith(".py") else None
+        if prior:
+            # Ruff reports a newly swallowed exception at the handler header,
+            # even when its last statement was replaced by dedented code.
+            for handler in ast.walk(prior):
+                if not isinstance(handler, ast.ExceptHandler) or handler.lineno in removed:
+                    continue
+                if any(isinstance(n, ast.Raise) and n.lineno in removed for n in ast.walk(handler)):
+                    lines.add(handler.lineno + sum(delta for row, delta in offsets if row < handler.lineno))
         yield path, lines, source, prior, removed, gaps
 
 
@@ -263,9 +273,8 @@ def check(base, body, bug):
             errors.extend(exceptions(path, lines, source, gaps))
             continue
         tree = ast.parse(source, filename=str(path))
-        # Map removed safeguards to their own hunk, including replacements
-        # where Ruff reports the newly blind handler on an unchanged row.
-        if prior:
+        # Removing the encoding keyword can leave no new line inside the call.
+        if prior and gaps:
             for node in ast.walk(prior):
                 start = removed.get(getattr(node, "lineno", None))
                 if start is None:
@@ -273,9 +282,6 @@ def check(base, body, bug):
                 if isinstance(node, ast.keyword) and node.arg == "encoding" and start in gaps:
                     lines.update(n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call)
                                  and n.lineno <= start < n.end_lineno)
-                if isinstance(node, ast.Raise):
-                    lines.update(n.lineno for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)
-                                 and n.lineno <= start <= n.end_lineno)
         errors.extend(exceptions(path, lines, source, gaps))
         errors.extend(encoding_errors(path, tree, lines))
         if is_test(path):
