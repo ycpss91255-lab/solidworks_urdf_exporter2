@@ -16,17 +16,25 @@ def git(*args):
 
 
 def changes(base):
-    names = git("diff", "--name-only", "-z", "--diff-filter=AMR", base, "HEAD")
-    for name in names.split("\0"):
+    entries = iter(git("diff", "-M", "--name-status", "-z", base, "HEAD").split("\0")[:-1])
+    for status in entries:
+        old = next(entries)
+        name = next(entries) if status.startswith("R") else old
         path = Path(name)
         if path.suffix not in {".py", ".js", ".mjs", ".cjs"} or path.is_symlink():
             continue
-        diff = git("--literal-pathspecs", "diff", "-U0", base, "HEAD", "--", name)
+        diff = git("--literal-pathspecs", "diff", "-M", "-U0", base, "HEAD", "--", old, name)
         lines = set()
-        for start, count in re.findall(r"^@@ -[\d,]+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        removed = set()
+        for prev, size, start, count in re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", diff, re.M):
             lines.update(range(int(start), int(start) + int(count or 1)))
-        if lines:
-            yield path, lines, git("show", f"HEAD:{name}")
+            if count == "0":
+                removed.update(range(int(prev), int(prev) + int(size or 1)))
+        if not lines and not removed:
+            continue
+        source = "" if status == "D" else git("show", f"HEAD:{name}")
+        prior = ast.parse(git("show", f"{base}:{old}")) if removed and old.endswith(".py") else None
+        yield path, lines, source, prior, removed
 
 
 def exceptions(path, lines, source):
@@ -242,7 +250,7 @@ def check(base, body, bug):
     tests = {}
     kinds = set()
     decisions = []
-    for path, lines, source in changes(base):
+    for path, lines, source, prior, removed in changes(base):
         errors.extend(exceptions(path, lines, source))
         if path.suffix != ".py":
             continue
@@ -256,7 +264,9 @@ def check(base, body, bug):
                     )
                     for label in test_ids(node):
                         kinds.update(re.split("[^a-z]+", label.lower()))
-        elif "tests" not in path.parts and decision_changed(path, tree, lines):
+        elif "tests" not in path.parts and (
+            decision_changed(path, tree, lines) or (prior and decision_changed(path, prior, removed))
+        ):
             decisions.append(str(path))
     missing = [kind.lower() for kind in KINDS if kind.lower() not in kinds]
     if decisions and missing:
