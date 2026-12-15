@@ -291,7 +291,7 @@ def test_installed_mate_matches_flat_export(
             f"base: {support.name}\nup_axis: {axis}\nno_expand: [{instance.name}]\n"
             "packages:\n  module: {package: module_description, prefix: module__}\n"
         )
-        with _server(tmp_path, parent, settings) as (url, config_path):
+        with _server(tmp_path, parent.model_copy(update={"robot_name": "t"}), settings) as (url, config_path):
             editor_urdf = config_path.parent / "urdf/t.urdf"
             write_urdf(build_model(parent, config=collapsed_config), str(editor_urdf))
             editor_urdf.write_bytes(editor_urdf.read_bytes().replace(b"\n", b"\r\n"))

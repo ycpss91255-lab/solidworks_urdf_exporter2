@@ -23,19 +23,11 @@ missing.  three.js comes from the vendored ``sw2robot/editor/web/vendor/``
 (filled by the package build); missing files fail the test, not skip it.
 """
 
-import asyncio
 import json
-import os
-import shutil
-import subprocess
-import tempfile
-import threading
-import time
-import urllib.request
-from pathlib import Path
 
 import numpy as np
 import pytest
+from viewer_browser import _load_viewer  # noqa: F401
 
 TOL = 6
 
@@ -46,32 +38,6 @@ BOXES = [
     ("blue_mat", (0, 78, 252), "material"),
     ("orange_mat", (255, 61, 0), "material"),
 ]
-
-
-def _chromium():
-    cands = [os.environ.get("CHROME_PATH")]
-    for name in ("google-chrome", "google-chrome-stable", "chromium",
-                 "chromium-browser", "chrome", "msedge"):
-        cands.append(shutil.which(name))
-    cands += [
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    ]
-    for c in cands:
-        if c and Path(c).is_file():
-            return c
-    return None
-
-
-def _free_port():
-    import socket
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def _write_package(root):
@@ -142,107 +108,6 @@ _SAMPLE_JS = r"""
   return Array.from(px.slice(0, 3));
 })
 """
-
-
-class _Cdp:
-    def __init__(self, ws):
-        self.ws, self.n = ws, 0
-
-    async def call(self, method, **params):
-        self.n += 1
-        await self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
-        while True:
-            msg = json.loads(await self.ws.recv())
-            if msg.get("id") == self.n:
-                if "error" in msg:
-                    raise RuntimeError(msg["error"])
-                return msg["result"]
-
-    async def eval(self, expr):
-        r = await self.call("Runtime.evaluate", expression=expr,
-                            awaitPromise=True, returnByValue=True)
-        if "exceptionDetails" in r:
-            raise RuntimeError(r["exceptionDetails"])
-        return r["result"].get("value")
-
-
-async def _render(base, browser, read_page):
-    import websockets
-
-    port = _free_port()
-    profile = tempfile.mkdtemp(prefix="sw2robot-colour-")
-    args = [browser, "--headless=new", f"--remote-debugging-port={port}",
-            f"--user-data-dir={profile}", "--remote-allow-origins=*",
-            "--no-first-run", "--window-size=1000,700", "--disable-gpu",
-            "--enable-unsafe-swiftshader", "--use-gl=angle",
-            "--use-angle=swiftshader", "about:blank"]
-    if os.name != "nt":
-        args[1:1] = ["--no-sandbox", "--disable-setuid-sandbox"]
-    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        page = None
-        for _ in range(100):
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json") as r:
-                    page = next(t for t in json.load(r) if t["type"] == "page")
-                break
-            except Exception:
-                time.sleep(0.2)
-        assert page, "browser did not start"
-        async with websockets.connect(page["webSocketDebuggerUrl"], max_size=2**26) as ws:
-            cdp = _Cdp(ws)
-            await cdp.call("Page.enable")
-            await cdp.call("Page.navigate", url=base + "/?lang=en")
-            fitted = False
-            for _ in range(240):
-                fitted = await cdp.eval(
-                    "[...document.querySelectorAll('#log div')]"
-                    ".some(d => d.textContent.includes('camera fitted'))")
-                if fitted:
-                    break
-                await asyncio.sleep(0.5)
-            assert fitted, "the viewer never finished loading the package"
-            await asyncio.sleep(1.0)
-            return await read_page(cdp)
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        shutil.rmtree(profile, ignore_errors=True)
-
-
-@pytest.fixture(scope="module", name="load_viewer")
-def _load_viewer(tmp_path_factory):
-    browser = _chromium()
-    if not browser:
-        pytest.skip("no Chrome/Chromium/Edge found (set CHROME_PATH)")
-    pytest.importorskip("websockets")
-
-    from sw2robot.editor import vendor_fetch, webserver
-
-    missing = vendor_fetch.missing_files()
-    assert not missing, (f"vendored web libraries missing ({missing[:3]} ...): "
-                         f"{vendor_fetch.FETCH_HINT}")
-
-    def load(name, write_package, read_page):
-        pkg = tmp_path_factory.mktemp(name) / name
-        write_package(pkg)
-        httpd, port = webserver._bind_free_port(webserver._Handler, _free_port())
-        httpd.daemon_threads = True
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
-        base = f"http://127.0.0.1:{port}"
-        try:
-            with urllib.request.urlopen(f"{base}/api/open?path={pkg}") as r:
-                assert json.load(r).get("name") == name
-            return asyncio.run(_render(base, browser, read_page))
-        finally:
-            httpd.shutdown()
-            httpd.server_close()
-            webserver._um["state"] = None
-
-    return load
 
 
 @pytest.fixture(scope="module")

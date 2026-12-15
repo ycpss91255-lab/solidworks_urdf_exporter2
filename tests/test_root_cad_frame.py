@@ -7,8 +7,8 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import yaml
-from test_golden_cad_pipeline import without_link_key_stamps
 from test_up_axis_webserver import _free_port, _get, _get_json, _post, _xlate
+from urdf_provenance import without_link_key_stamps
 
 from sw2robot.editor import webserver
 from sw2robot.exporter.export import build

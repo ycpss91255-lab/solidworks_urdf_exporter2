@@ -748,6 +748,7 @@ def test_live_cad_edit_during_extract_is_rejected(server, monkeypatch):
 
 
 def test_set_limits_reflected_without_rebuild(server):
+    # Round-trip YAML numbers replace fixed-width decimals in fork edits.
     import yaml
 
     base, pkg = server
@@ -1027,12 +1028,18 @@ def test_default_actuator_export_diagnostics(server, capsys):
     assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
     assert "effort=10, velocity=3.14" in capsys.readouterr().out
 
-def test_physics_edits_update_actuator_diagnostics_without_rebuild(server, monkeypatch):
+def test_physics_edits_update_actuator_diagnostics_after_rebuild(server, monkeypatch):
     from sw2robot.editor import webserver
 
     base, _ = server
-    monkeypatch.setattr(webserver, "_rebuild_cad",
-                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    rebuilds = []
+    rebuild = webserver._rebuild_cad
+
+    def track(*args, **kwargs):
+        rebuilds.append(args[0])
+        return rebuild(*args, **kwargs)
+
+    monkeypatch.setattr(webserver, "_rebuild_cad", track)
     for physics, remaining, values in [
         ({"effort": 10, "velocity": None}, {"velocity": 3.14}, (10, 3.14)),
         ({"effort": 42, "velocity": 7}, {}, (42, 7)),
@@ -1047,15 +1054,22 @@ def test_physics_edits_update_actuator_diagnostics_without_rebuild(server, monke
         expected = [{"joint": REV_JOINT, "limits": remaining}] if remaining else []
         assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
         assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
+    assert rebuilds
 
 
-def test_continuous_limit_edit_clears_actuator_diagnostics_without_rebuild(
+def test_continuous_limit_edit_clears_actuator_diagnostics_after_rebuild(
         server, monkeypatch):
     from sw2robot.editor import webserver
 
     base, _ = server
-    monkeypatch.setattr(webserver, "_rebuild_cad",
-                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    rebuilds = []
+    rebuild = webserver._rebuild_cad
+
+    def track(*args, **kwargs):
+        rebuilds.append(args[0])
+        return rebuild(*args, **kwargs)
+
+    monkeypatch.setattr(webserver, "_rebuild_cad", track)
     assert _get_json(base, "/api/diagnostics")["default_actuator_limits"]
     status, result = _post(base, "/api/set_limits", {
         "limits": [{"child": TIP_LINK, "lower": 0, "upper": 0, "continuous": True}],
@@ -1064,6 +1078,7 @@ def test_continuous_limit_edit_clears_actuator_diagnostics_without_rebuild(
     assert _joint(_served_urdf(base), REV_JOINT).get("type") == "continuous"
     assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == []
     assert _get_json(base, "/api/info")["default_actuator_limits"] == []
+    assert rebuilds
 
 
 def test_continuous_limit_edit_omits_placeholder_only_limit(server):
@@ -1082,13 +1097,19 @@ def test_continuous_limit_edit_omits_placeholder_only_limit(server):
     }
 
 
-def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monkeypatch):
+def test_joint_rename_updates_actuator_diagnostics_after_rebuild(server, monkeypatch):
     from sw2robot.editor import webserver
     from sw2robot.exporter import check
 
     base, pkg = server
-    monkeypatch.setattr(webserver, "_rebuild_cad",
-                        lambda *args, **kwargs: pytest.fail("unexpected rebuild"))
+    rebuilds = []
+    rebuild = webserver._rebuild_cad
+
+    def track(*args, **kwargs):
+        rebuilds.append(args[0])
+        return rebuild(*args, **kwargs)
+
+    monkeypatch.setattr(webserver, "_rebuild_cad", track)
     status, result = _post(base, "/api/rename", {
         "kind": "joint", "old": REV_JOINT, "new": "tip_hinge",
     })
@@ -1102,6 +1123,7 @@ def test_joint_rename_updates_actuator_diagnostics_without_rebuild(server, monke
                 if item["code"] == "joint-default-actuator-limits"]
     assert finding["subjects"] == ["tip_hinge"]
     assert finding["message"].startswith("tip_hinge:")
+    assert rebuilds
 
 
 def test_skipped_export_check_without_log(server, monkeypatch):
@@ -1258,7 +1280,7 @@ def test_reset_joint_overrides_preserves_configured_edges(server):
     path = next(pkg.glob("*.joints.yaml"))
     original = yaml.safe_load(path.read_text(encoding="utf-8"))
     row = next(row for row in original["joints"] if row["type"] == "revolute")
-    row["safety_controller"] = {"k_position": 0.7}
+    row["safety_controller"] = {"k_position": 0.7, "k_velocity": 1.0}
     path.write_text(yaml.safe_dump(original), encoding="utf-8")
     assert _post(base, "/api/set_types", {"changes": [{
         "name": REV_JOINT, "child": TIP_LINK, "type": "fixed",
@@ -1451,3 +1473,29 @@ def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
         code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
         assert code == 200
         assert result == {"ready": False, "unsupported_joints": [REV_JOINT]}
+def test_set_limits_of_a_small_range_is_reported_applied(server):
+    """Fork edits preserve the full binary64 value in YAML and the served URDF."""
+    import math
+
+    import yaml
+
+    base, pkg = server
+    ten = math.radians(10)
+    code, r = _post(base, "/api/set_limits",
+                    {"limits": [{"child": TIP_LINK, "lower": -ten,
+                                 "upper": ten, "continuous": False}]})
+    assert code == 200 and r["applied"] == [TIP_LINK], r
+    lim = _joint(_served_urdf(base), REV_JOINT).find("limit")
+    assert float(lim.get("lower")) == -ten
+    assert float(lim.get("upper")) == ten
+    rows = yaml.safe_load(_joints_yaml(pkg))["joints"]
+    row = next(row for row in rows if row["child"] == TIP_LINK)
+    assert (row["lower"], row["upper"]) == (-ten, ten)
+
+
+def test_components_carry_the_build_report(server):
+    """The editor shows what the last rebuild inferred on its own."""
+    base, _pkg = server
+    notes = _get_json(base, "/api/components")["build_report"]
+    assert any(n["subject"] == SCREW_LINK and n["kind"] == "inferred"
+               for n in notes), notes

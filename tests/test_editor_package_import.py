@@ -5,8 +5,8 @@ from hashlib import sha256
 import pytest
 import yaml
 from test_expand import _get_json, _post_json, _server, make_graph
-from test_golden_cad_pipeline import without_link_key_stamps
 from test_variant_editor_export import _zip
+from urdf_provenance import without_link_key_stamps
 
 from sw2robot.exporter.export import build
 
@@ -28,6 +28,11 @@ def _payload_sha256(base, query, *, compare_main_ros2=False):
             content = archive.read(name)
             if name.endswith((".urdf", ".urdf.xacro")):
                 content = without_link_key_stamps(content)
+            if compare_main_ros2 and name == "t_description/launch/display.launch.py":
+                # #571 makes both generated launch readers locale-independent.
+                reader = b'open(urdf, encoding="utf-8")'
+                assert content.count(reader) == 1
+                content = content.replace(reader, b"open(urdf)")
             if compare_main_ros2 and name == "t_description/launch/gz_sim.launch.py":
                 # Compare the rest of the launch with main while also checking
                 # that the exported callback includes the shutdown guard.

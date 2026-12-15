@@ -267,13 +267,111 @@ def test_issue_413_horn_first_modules_keep_every_servo_joint(tmp_path, pin):
             tn[case] @ np.linalg.inv(tn0[case]), atol=1e-9)
 
 
+# ---------------------------------------------------------------------- #506
+@pytest.mark.parametrize("emptied", [("servo", "module"), ("module",)],
+                         ids=["every-ground", "module-ground"])
+def test_issue_506_modules_held_by_a_fixed_bracket_keep_every_servo_joint(
+        tmp_path, capsys, emptied):
+    """A module whose bracket is Fixed in SolidWorks, not mated to the
+    sub-assembly's planes, turns on its own servo as one listed in
+    ``ground`` does.
+
+    The extract records SolidWorks' Fixed as ``fixed: true`` and leaves
+    ``ground`` empty.  The variant read only ``ground``, so it fixed
+    ``mod_1`` to the base and dropped the third servo joint while the
+    normal build kept all three.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        pytest's temporary directory.
+    capsys : pytest.CaptureFixture
+        Captures the build's ``info:`` lines.
+    emptied : tuple of str
+        The sub-assemblies (by file stem) whose ``ground`` is emptied; their
+        first part keeps ``fixed: true``.
+    """
+    pkg = tmp_path / "servo_chain"
+    pkg.mkdir()
+    graph = _servo_chain_graph()
+    for path, sub in graph.subassemblies.items():
+        if Path(path).stem in emptied:
+            sub.ground = []
+            assert any(c.fixed for c in sub.components)
+    graph.save(str(pkg / "graph.json"))
+    config = pkg / "arm.joints.yaml"
+    config.write_text(yaml.safe_dump({
+        "base": "base-1",
+        "variants": {"modules": {"default": "no_expand"}}}), encoding="utf-8")
+
+    build(str(pkg), config_path=str(config), check_geometry=False)
+    assert sorted(_revolute(pkg / "urdf" / "arm.urdf")) == SERVO_JOINTS
+    capsys.readouterr()
+    build(str(pkg), config_path=str(config), check_geometry=False,
+          variant="modules")
+    out = capsys.readouterr().out
+
+    assert _revolute(pkg / "urdf" / "arm_modules.urdf") == {
+        SERVO_JOINTS[0]: ("base_link", "mod_1"),
+        SERVO_JOINTS[1]: ("mod_1", "mod_2"),
+        SERVO_JOINTS[2]: ("mod_2", "mod_3")}
+    assert _masses(pkg / "urdf" / "arm_modules.urdf") == pytest.approx({
+        "base_link": 0.10, "mod_1": 0.15, "mod_2": 0.15, "mod_3": 0.10})
+    for k in (1, 2, 3):
+        assert f"mod_{k} is mounted by mod_{k}__servo_1__horn_1" in out
+
+
+@pytest.mark.parametrize("graph_path", [STS_GRAPH, JEFY / "graph.json"],
+                         ids=["sts3215_quadruped", "jefy"])
+def test_issue_506_variant_holds_each_module_by_the_parts_the_build_anchors(
+        graph_path):
+    """On the real extracts, where most sub-assemblies record their held
+    part only as Fixed, the variant takes the same parts as each module's
+    fixed parts as the normal build takes as its anchors.
+
+    Parameters
+    ----------
+    graph_path : pathlib.Path
+        A checked-in extract.
+    """
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import _ground_links, expanded_model
+
+    graph = GraphState.load(str(graph_path))
+    model = expanded_model(graph, {"variants": {"v": {"default": "no_expand"}}})
+    modules = [c.name for c in graph.components if c.is_subassembly]
+    assert any(not graph.subassemblies[c.part_path].ground
+               for c in graph.components if c.is_subassembly)
+    for name in modules:
+        anchors = {c.link_name for c in model.components
+                   if c.sub_anchor and c.name.startswith(name + "/")
+                   and "/" not in c.name[len(name) + 1:]}
+        assert anchors, name
+        assert _ground_links(model, graph, name) == anchors, name
 
 
 # ---------------------------------------------------------------------- #400
+def _touch_meshes(pkg, node):
+    """Create an empty file for every ``mesh_file`` in the graph ``node``, so
+    a graph-only fixture builds a package whose mesh references resolve."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "mesh_file" and isinstance(value, str) and value:
+                path = pkg.joinpath(*re.split(r"[\\/]", value))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            else:
+                _touch_meshes(pkg, value)
+    elif isinstance(node, list):
+        for value in node:
+            _touch_meshes(pkg, value)
+
+
 def test_issue_400_folded_leg_has_the_kept_legs_inertia(tmp_path, capsys):
     pkg = tmp_path / "sts"
     pkg.mkdir()
     shutil.copy(STS_GRAPH, pkg / "graph.json")
+    _touch_meshes(pkg, json.loads(STS_GRAPH.read_text(encoding="utf-8")))
     config = pkg / "sts.joints.yaml"
     config.write_text(
         "no_expand: [leg_left-1]\n"

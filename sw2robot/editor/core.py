@@ -19,13 +19,15 @@ issues (lower>=upper, duplicate servo ids) are surfaced by ``validate()``.
 
 from __future__ import annotations
 
+import io
 import math
 import re
 import shutil
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
-from sw2robot.exporter.geometry import fmt_urdf_num
+from sw2robot.exporter.geometry import fmt_joint_num
 from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES, URDF_JOINT_TYPES
 
 from .state import RobotCompilerState
@@ -194,23 +196,61 @@ def import_module(package_dir, config_path=None, base_hint=None,
     return load_module(urdf_path, package_dir=package_dir)
 
 
-def mass_only_links(urdf_text):
-    """Links of a URDF that carry only weight: an ``<inertial>``, no
-    ``<visual>`` or ``<collision>``, on a fixed joint.
+def package_inputs(package_dir, config_path=None, base_hint=None,
+                   exclude=None, variant=None) -> dict:
+    """What a package writer takes from the build of a CAD package.
 
-    A package's mass-only list is a sidecar the normal build writes; a URDF
-    built otherwise (a build variant) is folded by this list instead, which
-    names exactly the links that add mass and nothing else to their parent.
+    The robot is made by the sequence ``build`` (or ``build --variant``)
+    runs (:mod:`sw2robot.exporter.pipeline`), so a package written from
+    these inputs is the one the CLI's ``build --mujoco`` writes.
+
+    Parameters
+    ----------
+    package_dir : str
+        A package with a ``graph.json``.
+    config_path : str, optional
+        The joint config.
+    base_hint, exclude : optional
+        As for :func:`import_module`.
+    variant : str, optional
+        A build variant of the config.
+
+    Returns
+    -------
+    dict
+        ``urdf_text``, ``mass_only``, ``loop_closures`` and the config's
+        ``colors`` (None without any).
+
+    Raises
+    ------
+    ValueError
+        When the robot does not build (``ConfigError``, ``VariantError``,
+        ``OutputInvalid``).
     """
-    import xml.etree.ElementTree as ET
+    import os
 
-    root = ET.fromstring(urdf_text)
-    fixed = {j.find("child").get("link") for j in root.findall("joint")
-             if j.get("type") == "fixed" and j.find("child") is not None}
-    return {link.get("name") for link in root.findall("link")
-            if link.get("name") in fixed and link.find("inertial") is not None
-            and link.find("visual") is None
-            and link.find("collision") is None}
+    from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.pipeline import normal_output, variant_output
+    from sw2robot.exporter.report import ignoring
+    from sw2robot.exporter.ros_export import _own_pkg_names
+    from sw2robot.exporter.state import GraphState
+    from sw2robot.exporter.variant import variant_robot_name
+
+    graph = GraphState.load(os.path.join(package_dir, "graph.json"))
+    config = jointcfg.load(config_path) if config_path else None
+    stem = (variant_robot_name(graph.robot_name, variant, config)
+            if variant else graph.robot_name)
+    kwargs = {"urdf_path": os.path.join(package_dir, "urdf", stem + ".urdf"),
+              "meshes_dir": os.path.join(package_dir, "meshes"),
+              "base_hint": base_hint, "exclude": exclude,
+              "own_pkgs": _own_pkg_names(package_dir)}
+    # import_module's build has already reported this robot
+    with ignoring():
+        out = (variant_output(graph, config, variant, **kwargs) if variant
+               else normal_output(graph, config, copy_renamed_meshes=True, **kwargs))
+    colors = config.get("colors") if isinstance(config, dict) else None
+    return {"urdf_text": out.urdf, "mass_only": set(out.mass_only),
+            "loop_closures": out.closures, "colors": colors or None}
 
 
 def extract_and_import(assembly_path, out_dir=None, robot_name=None,
@@ -399,14 +439,17 @@ def export_mjcf_package(state: RobotCompilerState, dest_dir, **options) -> Path:
 
     A thin wrapper over :func:`sw2robot.exporter.mjcf_export.write_mjcf_package`
     that supplies the module's own package directory and name, and the per-link
-    colour overrides the editor holds.  Extra keyword arguments (``collision``,
-    ``floating_base``, ``armature``, ...) go straight through.
+    colour overrides the editor holds, on top of the ``colors`` given (a CAD
+    package's: :func:`package_inputs`).  Extra keyword arguments
+    (``urdf_text``, ``mass_only``, ``collision``, ``floating_base``,
+    ``armature``, ...) go straight through.
     """
     from sw2robot.exporter.mjcf_export import write_mjcf_package
 
-    options.setdefault("colors", {link: edit.color
-                                  for link, edit in state.link_edits.items()
-                                  if getattr(edit, "color", None)} or None)
+    colors = dict(options.get("colors") or {})
+    colors.update({link: edit.color for link, edit in state.link_edits.items()
+                   if getattr(edit, "color", None)})
+    options["colors"] = colors or None
     return Path(write_mjcf_package(state.package_dir, state.robot_name,
                                    dest_dir, **options))
 
@@ -500,14 +543,34 @@ _PHYSICS_FIELDS = (
 )
 
 
+def check_joint_physics(state: RobotCompilerState, joint: str,
+                        **fields) -> None:
+    """Raise ValueError when :func:`set_joint_physics` with ``fields`` would
+    leave ``joint`` a ``<safety_controller>`` without ``k_velocity``."""
+    from sw2robot.exporter.jointcfg import safety_problem
+
+    e = state.edits.get(joint)
+    keys = ("soft_lower_limit", "soft_upper_limit", "k_position",
+            "k_velocity")
+    safety = {k: (fields[k] if k in fields
+                  else getattr(e, k, None) if e is not None else None)
+              for k in keys}
+    message = safety_problem(safety)
+    if message is not None:
+        raise ValueError(f"joint '{joint}': {message}")
+
+
 def set_joint_physics(state: RobotCompilerState, joint: str, **fields) -> None:
     """Set optional URDF joint physics on the overlay -- ``<dynamics>`` (damping,
     friction), ``<safety_controller>`` (soft_lower_limit, soft_upper_limit,
     k_position, k_velocity) and ``<calibration>`` (cal_rising, cal_falling).
 
     Pass a field as ``None`` to clear it (drop that attribute); omit it to leave
-    it unchanged.  Unknown keys are ignored."""
+    it unchanged.  Unknown keys are ignored.  Raises ValueError, changing
+    nothing, when the result is a ``<safety_controller>`` without
+    ``k_velocity``, which URDF does not allow."""
     _require_joint(state, joint)
+    check_joint_physics(state, joint, **fields)
     e = state.edit_for(joint)
     for key, val in fields.items():
         if key not in _PHYSICS_FIELDS:
@@ -774,7 +837,7 @@ def _apply_joint_physics(je, edit) -> None:
         else:
             el.attrib.clear()
         for attr, val in attrs.items():
-            el.set(attr, fmt_urdf_num(val))
+            el.set(attr, fmt_joint_num(val))
 
 
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
@@ -849,20 +912,20 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
             # continuous joints carry no lower/upper, only effort/velocity
             if je.get("type") != "continuous":
                 if e.lower is not None:
-                    lim.set("lower", fmt_urdf_num(e.lower))
+                    lim.set("lower", fmt_joint_num(e.lower))
                 if e.upper is not None:
-                    lim.set("upper", fmt_urdf_num(e.upper))
+                    lim.set("upper", fmt_joint_num(e.upper))
             if e.effort is not None:
-                lim.set("effort", fmt_urdf_num(e.effort))
+                lim.set("effort", fmt_joint_num(e.effort))
             if e.velocity is not None:
-                lim.set("velocity", fmt_urdf_num(e.velocity))
+                lim.set("velocity", fmt_joint_num(e.velocity))
         if e.mimic_joint and je.get("type") not in ("fixed", *MULTI_DOF_URDF_JOINT_TYPES):
             mim = je.find("mimic")
             if mim is None:
                 mim = ET.SubElement(je, "mimic")
             mim.set("joint", e.mimic_joint)
-            mim.set("multiplier", f"{e.mimic_multiplier:g}")
-            mim.set("offset", f"{e.mimic_offset:g}")
+            mim.set("multiplier", fmt_joint_num(e.mimic_multiplier))
+            mim.set("offset", fmt_joint_num(e.mimic_offset))
         # a joint made movable (e.g. fixed -> revolute) must satisfy URDF's
         # requirement of a <limit> for revolute/prismatic; add a placeholder when
         # the type edit didn't supply one (the <axis> was backfilled above), so
@@ -954,6 +1017,30 @@ def _servo_mappings(state: RobotCompilerState, parsed_joints: list) -> list:
     return out
 
 
+def _portable_urdf(state: RobotCompilerState):
+    """The state's URDF with every mesh converted to what ROS loaders read
+    (colour ``.dae`` visuals, ``.stl`` collisions) and referenced relative to
+    the URDF as ``../meshes/<file>``, plus ``[("meshes/<file>", bytes), ...]``
+    -- the same conversion the editor's ROS ZIP export does."""
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    colors = {link: edit.color for link, edit in state.link_edits.items()
+              if getattr(edit, "color", None)} or None
+    files = build_ros_description(state.package_dir, state.robot_name,
+                                  colors=colors, urdf_text=build_urdf(state),
+                                  url_style="relative")
+    urdfs = [blob for arc, blob in files if arc.endswith(".urdf")]
+    if len(urdfs) != 1:
+        raise RuntimeError(f"expected one URDF from the ROS conversion, "
+                           f"got {len(urdfs)}")
+    meshes = []
+    for arc, blob in files:
+        _, _, rel = arc.partition("/")
+        if rel.startswith("meshes/"):
+            meshes.append((rel, blob))
+    return urdfs[0].decode("utf-8"), meshes
+
+
 def export_ros_package(state: RobotCompilerState, out_path,
                        export_options: dict | None = None,
                        strict: bool = False) -> Path:
@@ -991,6 +1078,8 @@ def export_ros_package(state: RobotCompilerState, out_path,
     urdf = ET.tostring(root, encoding="unicode", xml_declaration=True)
     parsed = parse_urdf_content(urdf)
     name = state.robot_name
+    urdf, meshes = _portable_urdf(state)
+    parsed = parse_urdf_content(urdf)
     extra = {}
     if options.get("include_servo_mapping", True):
         extra[f"{name}/config/servo_mapping.yaml"] = \
@@ -1005,6 +1094,13 @@ def export_ros_package(state: RobotCompilerState, out_path,
         export_options={k: v for k, v in options.items()
                         if k in skrobot_keys} or None,
         extra_files=extra)
+    if options.get("include_urdf", True):
+        # the URDF refers to ../meshes/<file> next to it: ship those files
+        buf = io.BytesIO(data)
+        with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as zf:
+            for rel, blob in meshes:
+                zf.writestr(f"{name}/{rel}", blob)
+        data = buf.getvalue()
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(data)

@@ -70,9 +70,10 @@ dependencies = [
     # zero-volume stamped part, a perfectly flat sheet) so a real robot fails to
     # compile in MuJoCo, and has neither joint_damping='backemf' nor
     # home_base_height='auto', which sw2robot asks it for by name.
-    # 0.4.27 introduced GzSensor, needed by ROS 2 Gazebo sensor export.
-    # Extend the upper bound after verifying the next minor release.
-    "scikit-robot>=0.4.27,<0.6",
+    #
+    # >=0.5.2 is validate_urdf_structure(parser_rules=True), the check the
+    # build runs on a URDF before it writes it.
+    "scikit-robot>=0.5.2,<0.6",
     # only the EXTRACT step (driving SolidWorks COM) needs this, and only on Windows
     "pywin32>=306; sys_platform == 'win32'",
 ]
@@ -191,6 +192,12 @@ cache-keys = [
 # put the repo root on sys.path so `sw2robot` imports without an install
 pythonpath = ["."]
 testpaths = ["tests"]
+# long checks (`pytest -m slow` runs them); left out of a plain run
+markers = [
+    "slow: a long check (a seeded search, a heavy example), run with -m slow",
+    "generated: a check over generated inputs; the macOS and Windows CI jobs leave it out",
+]
+addopts = "-m 'not slow'"
 
 [tool.ruff]
 target-version = "py312"

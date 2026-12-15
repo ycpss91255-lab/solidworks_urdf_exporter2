@@ -21,13 +21,17 @@ from xml.sax.saxutils import escape as xml_escape
 
 from sw2robot._text_io import open_lf
 
+from .instance_tree import instances_subassembly
 from .swcom import (
+    COM_ERRORS,
     SW_OPEN_SILENT,
     SW_SAVEAS_COPY,
     SW_SAVEAS_SILENT,
     as_iface,
     doc_type_for,
+    is_dead_com_error,
     open_doc6,
+    raise_if_dead,
     safe_call,
     safe_prop,
 )
@@ -50,7 +54,6 @@ _MIN_MESH_BYTES = 2000
 # SolidWorks process; every later COM call then fails with RPC disconnect.
 # Remember the files that were in flight when a crash happened so the batch
 # retry (fresh session) skips just their meshes instead of dying again.
-_RPC_DISCONNECTED = -2147417848
 _crash_suspects = set()
 _recent_opens = []
 # meshes/<file>.glb -> source part path, for per-part meshes persisted while
@@ -92,14 +95,14 @@ def _open_doc(app, path):
         doc, _err, _warn = open_doc6(app, path, doc_type_for(path),
                                      SW_OPEN_SILENT | 0x80)
         return doc
-    except Exception as e:
-        if getattr(e, "hresult", None) == _RPC_DISCONNECTED:
+    except COM_ERRORS as e:
+        if is_dead_com_error(e):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED around "
                   f"{os.path.basename(path)}; blacklisting recent file(s) "
                   f"for the retry: "
                   f"{[os.path.basename(p) for p in _recent_opens]}")
-            raise
+            raise_if_dead(e, "mesh export (opening the file)", path)
         print(f"  open failed for {os.path.basename(path)}: {e!r}")
         return None
 
@@ -726,7 +729,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
             continue
         if key in by_path:
             comp.mesh_file = by_path[key]
-            if path in divergent and not comp.is_subassembly:
+            if path in divergent and not instances_subassembly(comp):
                 _refresh_mass_with_config(app, comp)
             continue
         if progress:
@@ -746,7 +749,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
                 reused = True
                 break  # reuse existing mesh (fast re-runs, unless CAD is newer)
         if reused:
-            if path in divergent and not comp.is_subassembly:
+            if path in divergent and not instances_subassembly(comp):
                 _refresh_mass_with_config(app, comp)
             continue
         ok = False
@@ -766,11 +769,12 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
                 _show_config(md, cfg)
                 ok = _save_3dxml(md, out)
             except Exception as e:
+                raise_if_dead(e, "mesh export", path)
                 print(f"  {comp.name}: in-session export failed ({e!r}); "
                       f"opening file")
         if not ok:
             ok = _export_by_opening(app, path, out, config=cfg)
-        if not ok and comp.is_subassembly:
+        if not ok and instances_subassembly(comp):
             # 3DXML of a sub-assembly doc reliably comes out EMPTY however it
             # is opened; compose the mesh from its child PARTS instead (parts
             # always export) into a single .glb in sub-assembly coordinates
@@ -786,7 +790,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
             _manifest_record(meshes_dir, out, path, cfg)
             print(f"  mesh: {comp.link_name} <- {os.path.basename(path)} "
                   f"({os.path.getsize(out)} B)")
-            if path in divergent and not comp.is_subassembly:
+            if path in divergent and not instances_subassembly(comp):
                 _refresh_mass_with_config(app, comp)
         else:
             st = safe_call(ct, "GetSuppression") if ct else "no-live-comp"
@@ -817,6 +821,7 @@ def export_part_mesh(md, comp, meshes_dir):
     try:
         ok = _save_3dxml(md, out)
     except Exception as e:
+        raise_if_dead(e, "mesh export", comp.part_path)
         print(f"  part mesh in-session export failed ({e!r})")
     if ok:
         comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
@@ -868,7 +873,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
                 continue
             if key in by_path:
                 sc.mesh_file = by_path[key]
-                if p in divergent and not sc.is_subassembly:
+                if p in divergent and not instances_subassembly(sc):
                     _refresh_mass_with_config(app, sc)
                 n += 1
                 continue
@@ -903,7 +908,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
                 n += 1
                 if not reused:
                     _manifest_record(meshes_dir, out, p, cfg)
-                if p in divergent and not sc.is_subassembly:
+                if p in divergent and not instances_subassembly(sc):
                     _refresh_mass_with_config(app, sc)
                 print(f"  sub-mesh: {base} <- {os.path.basename(p)} "
                       f"({os.path.getsize(out)} B)")
@@ -1112,6 +1117,8 @@ def _show_config(md, config):
     try:
         as_iface(md, "IModelDoc2").ShowConfiguration2(config)
     except Exception as e:
+        raise_if_dead(e, f"switching to configuration {config!r}",
+                      safe_prop(md, "GetPathName"))
         print(f"    could not switch to configuration {config!r}: {e!r}")
 
 
@@ -1147,12 +1154,12 @@ def _export_by_opening(app, path, out, config=None):
         # reference a different one (length variants) -- switch before saving
         _show_config(md, config)
         return _save_3dxml(md, out)
-    except Exception as e:
-        if getattr(e, "hresult", None) == _RPC_DISCONNECTED:
+    except COM_ERRORS as e:
+        if is_dead_com_error(e):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED exporting "
                   f"{os.path.basename(path)}; blacklisted for the retry")
-            raise
+            raise_if_dead(e, "mesh export", path)
         print(f"  export raised for {os.path.basename(path)}: {e!r}")
         return False
     finally:

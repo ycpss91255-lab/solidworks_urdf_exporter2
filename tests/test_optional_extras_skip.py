@@ -52,6 +52,7 @@ def _test_outcomes(stdout):
 
 
 def test_fcl_tests_skip_when_python_fcl_is_missing():
+    # Fork developer installs allow missing FCL. Required CI extras still fail below.
     proc = _run_without_fcl(require_fcl=False)
     output = proc.stdout + proc.stderr
     assert proc.returncode == 0, output

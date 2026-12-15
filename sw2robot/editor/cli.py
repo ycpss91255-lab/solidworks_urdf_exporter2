@@ -17,7 +17,10 @@ from pathlib import Path
 from . import core
 
 
-def main(argv=None):
+def run(argv=None):
+    """Run the CLI on ``argv`` and return the imported
+    :class:`RobotCompilerState` (for Python callers; :func:`main` is the
+    console script)."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("package_dir",
@@ -72,14 +75,14 @@ def main(argv=None):
         out = core.export_ros_package(state, args.export)
         print(f"[sw2robot] exported  -> {out}")
     if args.export_mujoco:
-        variant_opts = {}
-        if args.variant:
-            # the package's sidecars describe the normal robot, not this one
-            urdf_text = Path(state.urdf_path).read_text(encoding="utf-8")
-            variant_opts = {"mass_only": core.mass_only_links(urdf_text),
-                            "loop_closures": {}}
+        # the robot as `build --mujoco` packages it: the build's URDF,
+        # mass-only links and loop closures, and the config's `colors:`
+        inputs = core.package_inputs(args.package_dir,
+                                     config_path=args.config,
+                                     base_hint=args.base,
+                                     variant=args.variant)
         out = core.export_mjcf_package(
-            state, args.export_mujoco, **variant_opts,
+            state, args.export_mujoco, **inputs,
             collision=args.mujoco_collision,
             floating_base=not args.mujoco_fixed_base,
             armature=args.mujoco_armature,
@@ -92,5 +95,15 @@ def main(argv=None):
     return state
 
 
+def main(argv=None):
+    """The ``sw2robot`` console script: 0 when every step succeeded.
+
+    The installed wrapper does ``sys.exit(main())``, which turns anything but
+    an int or None into a printed message and exit status 1, so this returns
+    the status and leaves the state to :func:`run`."""
+    run(argv)
+    return 0
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

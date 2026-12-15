@@ -83,10 +83,12 @@ def test_expanded_foot_with_cad_type_uses_its_movable_mate(first_build, tmp_path
     assert all(f"{foot}__{HORN}" in moving for foot in FEET)
 
 
-def test_unmated_expanded_row_warns(capsys):
-    """No part of the expanded sub-assembly mates with the other end: say so."""
+def test_unmated_expanded_row_stops_the_build():
+    """No part of the expanded sub-assembly mates with the other end: the
+    build stops naming the row, instead of binding the first-listed part."""
     import numpy as np
 
+    from sw2robot.exporter.jointcfg import ConfigError
     from sw2robot.exporter.model import Component, resolve_directed
 
     def comp(name):
@@ -97,7 +99,6 @@ def test_unmated_expanded_row_warns(capsys):
 
     comps = [comp("arm-1"), comp("foot-1/screw-1"), comp("foot-1/horn-1")]
     row = {"parent": "arm_1", "child": "foot_1", "type": "revolute"}
-    assert resolve_directed(comps, [row], adjacency={})[0]["child"] \
-        == "foot-1/screw-1"
-    assert "none of its 2 parts has a mate with an axis" in \
-        capsys.readouterr().out
+    with pytest.raises(ConfigError,
+                       match="none of its 2 parts has a mate with an axis"):
+        resolve_directed(comps, [row], adjacency={})

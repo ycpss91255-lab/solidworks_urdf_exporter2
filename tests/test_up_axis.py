@@ -66,7 +66,7 @@ def _lid_mesh_in_root(model):
 
 # --------------------------------------------------------------- opt-in Z-up
 
-def test_opt_in_puts_solidworks_y_up_on_urdf_z():
+def test_up_axis_z_puts_solidworks_y_up_on_urdf_z():
     from sw2robot.exporter.model import build_model
     model = build_model(_graph(), config=_config(up_axis="z"))
     # SW (x, y, z) -> URDF (x, -z, y): up (SW +Y) is URDF +Z
@@ -74,7 +74,7 @@ def test_opt_in_puts_solidworks_y_up_on_urdf_z():
                                atol=1e-9)
 
 
-def test_opt_in_turns_the_base_mesh_with_the_root_frame():
+def test_up_axis_z_turns_the_base_mesh_with_the_root_frame():
     from sw2robot.exporter.model import build_model
     model = build_model(_graph(), config=_config(up_axis="z"))
     base = next(c for c in model.components if c.link_name == "base")
@@ -84,7 +84,7 @@ def test_opt_in_turns_the_base_mesh_with_the_root_frame():
     np.testing.assert_allclose(mesh[:3, 3], [0, 0, 0], atol=1e-9)
 
 
-def test_opt_in_puts_a_hinge_about_cad_up_on_urdf_z():
+def test_up_axis_z_puts_a_hinge_about_cad_up_on_urdf_z():
     from sw2robot.exporter.model import build_model
     model = build_model(_graph(), config=_config("revolute", up_axis="z"))
     j = _lid_joint(model)
@@ -97,8 +97,9 @@ def test_opt_in_puts_a_hinge_about_cad_up_on_urdf_z():
 
 def test_explicit_up_axis_y_is_the_default():
     from sw2robot.exporter.model import build_model
-    default = build_model(_graph(), config=_config())
-    explicit = build_model(_graph(), config=_config(up_axis="y"))
+    default = build_model(_graph(), config=_config("revolute"))
+    explicit = build_model(_graph(), config=_config("revolute", up_axis="y"))
+    np.testing.assert_allclose(_lid_joint(explicit).axis, _lid_joint(default).axis, atol=1e-12)
     np.testing.assert_allclose(_lid_in_root(explicit), _lid_in_root(default),
                                atol=1e-12)
 
@@ -139,7 +140,7 @@ def test_root_xyz_shifts_along_the_z_up_axes():
                                atol=1e-9)
 
 
-def test_hand_written_z_up_root_rpy_matches_opt_in():
+def test_up_axis_z_matches_a_hand_written_root_rpy():
     """Manual and opt-in Z-up rotations give the same pose."""
     from sw2robot.exporter.model import build_model
     by_hand = build_model(_graph(), config=_config(
@@ -160,7 +161,7 @@ def _urdf_lid_xyz(urdf_path):
     return [float(v) for v in joint.find("origin").get("xyz").split()]
 
 
-def test_build_without_a_config_keeps_y_up(tmp_path):
+def test_build_without_a_config_keeps_the_cad_frame(tmp_path):
     from sw2robot.exporter.export import build
     pkg = tmp_path / "pkg"
     pkg.mkdir()
@@ -449,3 +450,53 @@ def test_export_preserves_urdf_when_pose_check_has_no_cad_base(tmp_path, monkeyp
     path = Path(export.build(str(tmp_path), check_geometry=False))
     np.testing.assert_allclose(_urdf_lid_xyz(path), LID_SW, atol=1e-9)
     assert "WARN: link pose check skipped (KeyError:" in capsys.readouterr().out
+
+
+def test_default_keeps_the_cad_frame():
+    from sw2robot.exporter.model import build_model
+    model = build_model(_graph(), config=_config())
+    np.testing.assert_allclose(_lid_in_root(model), LID_SW, atol=1e-9)
+    np.testing.assert_allclose(_lid_joint(model).rpy, [0, 0, 0], atol=1e-9)
+    base = next(c for c in model.components if c.link_name == "base")
+    np.testing.assert_allclose(base.visual_xyz, [0, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(base.visual_rpy, [0, 0, 0], atol=1e-12)
+
+
+def test_up_axis_is_case_insensitive():
+    from sw2robot.exporter.model import build_model
+    model = build_model(_graph(), config=_config(up_axis="Z"))
+    np.testing.assert_allclose(_lid_in_root(model), [0.3, -0.2, 0.5],
+                               atol=1e-9)
+
+
+def test_build_with_up_axis_z_comes_out_z_up(tmp_path):
+    import yaml
+
+    from sw2robot.exporter.export import build
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    _graph().save(str(pkg / "graph.json"))
+    cfg = pkg / "r.joints.yaml"
+    cfg.write_text(yaml.safe_dump(_config(up_axis="z")), encoding="utf-8")
+    urdf = build(str(pkg), config_path=str(cfg), check_geometry=False)
+    np.testing.assert_allclose(_urdf_lid_xyz(urdf), [0.3, -0.2, 0.5],
+                               atol=1e-6)
+
+
+def _world_joint(model, tmp_path, name="world", **kwargs):
+    from sw2robot.exporter.urdf_writer import write_urdf
+    out = tmp_path / "urdf" / "r.urdf"
+    write_urdf(model, str(out), **kwargs)
+    joint = ET.parse(out).getroot().find(f"joint[@name='{name}_to_base_link']")
+    o = joint.find("origin")
+    return ([float(v) for v in o.get("xyz").split()],
+            [float(v) for v in o.get("rpy").split()])
+
+
+def test_world_link_by_default_is_unchanged(tmp_path):
+    from sw2robot.exporter.model import build_model
+    model = build_model(_graph(base_world=_xlate(0.0, 0.074, 0.0)),
+                        config=_config())
+    xyz, rpy = _world_joint(model, tmp_path, world_link=True)
+    np.testing.assert_allclose(xyz, [0, 0.074, 0], atol=1e-6)
+    np.testing.assert_allclose(rpy, [0, 0, 0], atol=1e-6)

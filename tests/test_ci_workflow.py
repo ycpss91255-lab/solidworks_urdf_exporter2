@@ -57,7 +57,7 @@ def _strip_expr(value):
     return "".join(text.split())
 
 
-def test_triggers_include_merge_group(wf):
+def test_runs_on_merge_group(wf):
     trig = _triggers(wf)
     assert "merge_group" in trig, f"merge_group missing from triggers: {sorted(trig)}"
     assert "pull_request" in trig
@@ -350,12 +350,12 @@ def test_pull_request_activities_and_no_push_trigger(wf):
 def test_reported_focused_editor_checks_run_in_ci(wf):
     commands = {
         r"sh tests/e2e/verify_fixture\.sh \S+ \d+": {
-            "verify_mesh_material.mjs",
             "verify_multi_box.mjs",
             "verify_obj_materials.mjs",
             "verify_shiftclick.mjs",
             "verify_type_optimistic.mjs",
         },
+        "node": {"verify_mesh_material.mjs"},
         "node --test": {"wait-for-editor.test.mjs"},
         "sh": {"verify_cad_frames.sh"},
     }
@@ -400,8 +400,12 @@ def test_ci_job_conditions(wf, event, draft, expected):
             assert condition.startswith("always()"), "summary must run after failed jobs"
 
 
-def test_ci_summary_fails_on_failure_or_cancelled(wf):
+def test_ci_summary_always_runs_and_fails_on_failure_or_cancel(wf):
     job = _summary(wf)
+    # Fork drafts skip all jobs. Other events still summarize failed dependencies.
+    assert _strip_expr(job["if"]) == (
+        "always()&&(github.event_name!='pull_request'||github.event.pull_request.draft==false)"
+    )
     steps = job.get("steps") or []
     run = "\n".join(str(s.get("run", "")) for s in steps if isinstance(s, dict))
     assert run.strip(), "ci-summary has no run step"
@@ -418,7 +422,7 @@ def test_ci_summary_fails_on_failure_or_cancelled(wf):
         assert "skipped" not in line, f"ci-summary treats skipped as failure: {line!r}"
 
 
-def test_queue_runs_are_not_cancelled(wf):
+def test_merge_queue_runs_are_not_cancelled(wf):
     conc = wf.get("concurrency")
     if conc is None or isinstance(conc, str):
         return  # no cancel-in-progress at all

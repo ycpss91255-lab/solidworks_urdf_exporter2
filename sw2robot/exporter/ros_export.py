@@ -210,24 +210,24 @@ def place_sensor_frames(model, entries, link_overrides=None,
     Raises
     ------
     ValueError
-        When a frame link's or its joint's name is already taken.
+        When a sensor's ``link`` names no link of the model at all,
+        or a frame link's or its joint's name is already taken.
     """
     import numpy as np
 
     from .geometry import matrix_to_xyz_rpy
     from .linkref import component_index
     from .model import Port
-    from .urdf_writer import _name_maps
+    from .names import emitted_names
 
     out = []
     for entry in entries or []:
         pose = entry.get("pose")
-        needs_frame = (entry.get("type") in _FRAMED_SENSOR_TYPES and pose
-                       and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
+        needs_frame = _needs_sensor_frame(entry)
         ref = entry.get("link")
         ports = list(model.ports)
-        links, joints = _name_maps(model, ports, link_overrides or {},
-                                   joint_overrides or {})
+        links, joints = emitted_names(model, ports, link_overrides or {},
+                                      joint_overrides or {})
         if ref is not None and str(ref) not in links.values():
             # not a URDF link name: a link's key (or another name of it)
             outputs = {key[1]: name for key, name in links.items()
@@ -237,7 +237,15 @@ def place_sensor_frames(model, entries, link_overrides=None,
                 if found.note:
                     print(f"note: gazebo_sensors: {found.note}")
                 entry = dict(entry, link=outputs[found.key])
-            elif found.how != "none":
+            elif found.how == "none":
+                # the sidecar would name a link the URDF does not have, and
+                # the ROS export refuses that later (_gz_sensor_elements);
+                # say so now, as for a turned sensor below
+                raise ValueError(
+                    f"gazebo_sensors: {entry.get('name')!r} is on link "
+                    f"{ref!r}, which the model does not have; its links "
+                    f"are {sorted(set(links.values()))}")
+            else:
                 print(f"      WARN: gazebo_sensors: {entry.get('name')!r}: "
                       f"{found.note}")
         if not needs_frame:
@@ -258,13 +266,8 @@ def place_sensor_frames(model, entries, link_overrides=None,
             raise ValueError(
                 f"gazebo_sensors: {entry.get('name')!r} is on link "
                 f"{entry.get('link')!r}, which the model does not have")
-        frame = f"{entry['name']}{SENSOR_FRAME_SUFFIX}"
-        joint = f"{frame}_joint"
-        if frame in links.values() or joint in joints.values():
-            raise ValueError(
-                f"gazebo_sensors: {entry['name']!r} needs a frame link "
-                f"{frame!r} (joint {joint!r}) for its rotated pose, and the "
-                "model already has that name; rename the sensor")
+        frame, joint = _sensor_frame_names(entry, links.values(),
+                                           joints.values())
         xyz, rpy = matrix_to_xyz_rpy(
             offset @ _xyz_rpy_matrix(pose[:3], pose[3:]))
         model.ports.append(Port(name=frame, parent_link=carrier,
@@ -272,6 +275,184 @@ def place_sensor_frames(model, entries, link_overrides=None,
                                 joint_name=joint))
         moved = {k: v for k, v in entry.items() if k != "pose"}
         moved["link"] = frame
+        out.append(moved)
+    return out
+
+
+def _needs_sensor_frame(entry):
+    """Whether ``entry`` is a sensor reporting in a frame (an IMU) that its
+    ``pose`` turns relative to its link, so it needs a frame link of its own
+    (see :func:`place_sensor_frames`).
+
+    Parameters
+    ----------
+    entry : dict
+        A ``gazebo_sensors:`` entry.
+
+    Returns
+    -------
+    bool
+    """
+    pose = entry.get("pose")
+    return bool(entry.get("type") in _FRAMED_SENSOR_TYPES and pose
+                and _rotation_angle(pose[3:]) > SENSOR_FRAME_ROTATION_TOLERANCE)
+
+
+def _sensor_frame_names(entry, links, joints):
+    """The frame link and joint names a turned sensor gets.
+
+    Parameters
+    ----------
+    entry : dict
+        A ``gazebo_sensors:`` entry.
+    links, joints : iterable of str
+        The link and joint names already taken.
+
+    Returns
+    -------
+    tuple of str
+        ``(<name>_frame, <name>_frame_joint)``.
+
+    Raises
+    ------
+    ValueError
+        When either name is already taken.
+    """
+    frame = f"{entry['name']}{SENSOR_FRAME_SUFFIX}"
+    joint = f"{frame}_joint"
+    if frame in set(links) or joint in set(joints):
+        raise ValueError(
+            f"gazebo_sensors: {entry['name']!r} needs a frame link "
+            f"{frame!r} (joint {joint!r}) for its rotated pose, and the "
+            "model already has that name; rename the sensor")
+    return frame, joint
+
+
+def move_gz_sensor(entry, link, offset, collisions=None):
+    """A ``gazebo_sensors:`` entry moved onto the link its link is part of.
+
+    The sensor keeps its name; its ``pose`` becomes the sensor's frame in
+    ``link``: ``offset`` composed with the sensor's own pose.  An entry
+    already on ``link`` at the identity keeps its pose as it is.
+
+    Parameters
+    ----------
+    entry : dict
+        A ``gazebo_sensors:`` entry.
+    link : str
+        The URDF name of the link the sensor moves onto.
+    offset : numpy.ndarray
+        4x4 pose of the entry's link in ``link``'s frame.
+    collisions : list of str, optional
+        The URDF ``name`` of the collisions a contact sensor reports there;
+        replaces the entry's ``collisions``.
+
+    Returns
+    -------
+    dict
+        The moved entry (a new dict).
+    """
+    from .geometry import matrix_to_xyz_rpy
+
+    moved = dict(entry)
+    if link != entry.get("link") or not np.allclose(offset, np.eye(4)):
+        own = entry.get("pose") or [0.0] * _GZ_POSE_SIZE
+        xyz, rpy = matrix_to_xyz_rpy(
+            offset @ _xyz_rpy_matrix(own[:3], own[3:]))
+        moved["link"] = link
+        moved["pose"] = [float(v) for v in (*xyz, *rpy)]
+    if collisions is not None:
+        moved["collisions"] = list(collisions)
+    return moved
+
+
+def fold_gz_sensors(root, entries, fold):
+    """Fold the URDF's fixed links, moving the sensors on the links folded
+    away onto the links they become part of.
+
+    ``fold`` merges fixed children into their parents (the editor's merge
+    fixed links, or the ``mass_only:`` fold), which drops their links.  A
+    sensor on one moves onto the surviving ancestor it was folded into, at
+    the same place (:func:`move_gz_sensor`), as a build variant moves a
+    sensor on a part it folds (:func:`~.variant.variant_gz_sensors`).  A
+    contact sensor whose link shares a link with other collisions once
+    folded reports only its own link's collisions: they get its link's name
+    when they have none.  An IMU the move turns gets a frame link
+    ``<name>_frame`` (:func:`place_sensor_frames`).
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, modified in place.
+    entries : list of dict
+        The ``gazebo_sensors:`` entries; ``link`` is a URDF link name.
+    fold : callable
+        Zero-argument callable folding ``root`` in place.
+
+    Returns
+    -------
+    list of dict
+        The entries as placed on the folded URDF.
+
+    Raises
+    ------
+    ValueError
+        For a contact sensor on a link with no collision of its own whose
+        link is folded or receives others' collisions, or a turned IMU whose
+        frame link name is taken.
+    """
+    from .geometry import set_urdf_origin
+
+    links = {el.get("name"): el for el in root.findall("link")}
+    # {fixed child: (parent, 4x4 child pose in the parent)} before the fold
+    up = {}
+    for joint in root.findall("joint"):
+        if joint.get("type") == "fixed":
+            up[joint.find("child").get("link")] = (
+                joint.find("parent").get("link"),
+                urdf_origin_matrix(joint.find("origin")))
+    own = {name: link.findall("collision") for name, link in links.items()}
+    fold()
+    kept = {el.get("name"): el for el in root.findall("link")}
+    out = []
+    for entry in entries or []:
+        name = str(entry.get("link"))
+        if name not in links:
+            out.append(entry)       # _gz_sensor_elements names the mistake
+            continue
+        # a link is folded into its fixed parent, up to the one left
+        target, offset = name, np.eye(4)
+        while target not in kept:
+            target, step = up[target]
+            offset = step @ offset
+        collisions = None
+        mine = own[name]
+        shared = ([id(c) for c in kept[target].findall("collision")]
+                  != [id(c) for c in mine])
+        if entry.get("type") == "contact" and shared \
+                and not entry.get("collisions"):
+            if not mine:
+                raise ValueError(
+                    f"gazebo_sensors: contact sensor {entry.get('name')!r} "
+                    f"is on {name!r}, which has no collision to report once "
+                    f"folded into {target!r}")
+            for block in mine:
+                if not block.get("name"):
+                    block.set("name", name)
+            collisions = list(dict.fromkeys(b.get("name") for b in mine))
+        moved = move_gz_sensor(entry, target, offset, collisions)
+        if target != name and _needs_sensor_frame(moved):
+            frame, joint_name = _sensor_frame_names(
+                moved, [el.get("name") for el in root.findall("link")],
+                [el.get("name") for el in root.findall("joint")])
+            pose = moved.pop("pose")
+            ET.SubElement(root, "link", name=frame)
+            joint = ET.SubElement(root, "joint", name=joint_name,
+                                  type="fixed")
+            ET.SubElement(joint, "parent", link=target)
+            ET.SubElement(joint, "child", link=frame)
+            set_urdf_origin(joint, _xyz_rpy_matrix(pose[:3], pose[3:]))
+            moved["link"] = frame
         out.append(moved)
     return out
 
@@ -950,15 +1131,46 @@ def _first_entry(entries, keys):
     return None
 
 
+def _drop_baked_material(block, named_materials):
+    """Drop the ``<material>`` of an OBJ ``<visual>`` whose colour went to the MTL.
+
+    A ``<texture>`` is not baked, so it stays: an inline ``<material>`` with
+    one keeps the element and loses only its ``<color>``, and a name-only
+    reference to a definition with one is kept as it is.
+
+    Parameters
+    ----------
+    block : xml.etree.ElementTree.Element
+        The ``<visual>`` element.
+    named_materials : dict
+        Root-level ``<material>`` definitions by name.
+    """
+    material = block.find("material")
+    if material is None:
+        return
+    if material.find("texture") is not None:
+        for color in material.findall("color"):
+            material.remove(color)
+        return
+    definition = named_materials.get(material.get("name")) if not len(material) else None
+    if definition is not None and definition.find("texture") is not None:
+        return
+    block.remove(material)
+
+
 def _material_hex(block, named_materials=None):
     """The ``<material><color rgba>`` of a URDF ``<visual>`` as ``'#RRGGBBAA'``,
-    or ``None`` when the block has none.  graph.json's per-part ``color`` reaches
+    or ``None`` when the block has none. Resolve named colours when a material
+    lookup is provided. graph.json's per-part ``color`` reaches
     the export this way: the build writes it as that material."""
-    color = block.find("material/color")
+    material = block.find("material")
+    if material is None:
+        return None
+    color = material.find("color")
     if color is None and named_materials:
-        material = block.find("material")
-        if material is not None and material.get("name") in named_materials:
-            color = named_materials[material.get("name")].find("color")
+        definition = named_materials.get(material.get("name"))
+        if definition is not None:
+            color = definition.find("color")
     if color is None or not color.get("rgba"):
         return None
     try:
@@ -1322,7 +1534,7 @@ class _MeshCache:
         path = os.path.join(
             self._cache_dir, f"{self.sha(src)}.measure{_MESH_CACHE_VERSION}.json")
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 d = json.load(f)
             return float(d[0]), np.asarray(d[1:4], float)
         except (OSError, ValueError, IndexError, TypeError):
@@ -1434,7 +1646,7 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None, *, reuse_only=Fals
 
     def _read_cache():
         try:
-            with open(manifest) as f:
+            with open(manifest, encoding="utf-8") as f:
                 names = json.load(f)
             if reuse_only:
                 return [None] * len(names)
@@ -2523,6 +2735,21 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if mass_only is None:
         mass_only = _read_mass_only(pkg_dir)
     mass_only = set(mass_only)
+    named_materials = {}
+    material_copies = []
+    if ("visual", "obj") in ctx_fmt:
+        named_materials = {mat.get("name"): mat for mat in root.findall("material")}
+        inline = root.findall("link/visual/material")
+        references = {mat.get("name") for mat in inline if not len(mat)}
+        for mat in inline:
+            name = mat.get("name")
+            if name and name in references and name not in named_materials and len(mat):
+                # A primitive can still reference the definition after the OBJ visual
+                # bakes its colour and drops its inline material.
+                definition = copy.deepcopy(mat)
+                named_materials[name] = definition
+                material_copies.append(definition)
+                root.append(definition)
     # `colors:` / `materials:` name a link by its canonical key, or by
     # another name of it (see exporter.linkref); resolve them once, against
     # the links as built, before any fold moves blocks between them
@@ -2531,15 +2758,25 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     colors = index.resolve_map(colors, "colors")
     materials = index.resolve_map(materials, "materials")
     from skrobot.urdf import merge_fixed_links
-    if merge_fixed:
-        # lump ALL fixed-joint children with geometry into their parents (and the
-        # mass-only ones too) BEFORE the mesh conversion / collision loop runs;
-        # each folded part's blocks keep its name and finish for the loop below
-        _pbr.fold_keeping_parts(root, force_merge=mass_only)
-    elif mass_only:
-        # fold ONLY the mass-only links, leaving the rest of the fixed tree intact
-        imported_links = set().union(*(mount.links for mount in package_mounts))
-        merge_fixed_links(root, only=mass_only - imported_links)
+
+    def _fold():
+        if merge_fixed:
+            # lump ALL fixed-joint children with geometry into their parents
+            # (and the mass-only ones too) BEFORE the mesh conversion /
+            # collision loop runs; each folded part's blocks keep its name and
+            # finish for the loop below
+            _pbr.fold_keeping_parts(root, force_merge=mass_only)
+        elif mass_only:
+            # fold ONLY the mass-only links, leaving the rest of the fixed
+            # tree intact
+            merge_fixed_links(root, only=mass_only)
+    if gz_sensors:
+        # a sensor on a folded link moves onto the link it becomes part of
+        gazebo_sensors = fold_gz_sensors(root, gazebo_sensors, _fold)
+        gz_sensors = gz_sensors_from_config(gazebo_sensors)
+        gz_placements = gz_sensor_placements(gazebo_sensors)
+    else:
+        _fold()
     # load each source mesh ONCE and reuse it (size measurement + visual .dae +
     # collision .stl all share one load); disk-cache converted bytes + the size
     # measurement so a re-export of an unchanged model touches no trimesh at all
@@ -2849,7 +3086,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         for sensor in gz_sensors
         for name in (gz_placements.get(sensor.name, {}).get("collisions") or ())
     } if combine_link_meshes else set()
-    named_materials = {}
     if combine_link_meshes:
         for material in root.findall("material") + root.findall("link/visual/material"):
             if material.get("name") and len(material):
@@ -2880,7 +3116,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             link_parts = []
             combine = combine_link_meshes and (ctx == "visual" or collision == "copy")
             for block in link.findall(ctx):
-                material_color = _material_hex(block, named_materials) if ctx == "visual" else None
+                material_color = (
+                    _material_hex(block, named_materials if fmt == "obj" else None)
+                    if ctx == "visual" else None
+                )
                 if (ctx == "collision" and collision != "copy"
                         and not is_configured_collision(block)):
                     continue               # handled by the collision expanders
@@ -2949,10 +3188,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     # in RViz.  Emit a URDF <material> instead: the per-link colour
                     # override if set, else a default colour.  dae/glb keep their
                     # colour in the mesh and get no <material>.
-                    if ctx == "visual" and fmt == "obj":
-                        material = block.find("material")
-                        if material is not None:
-                            block.remove(material)
+                    if ctx == "visual" and fmt == "obj" and _hex_to_rgba(color) is not None:
+                        _drop_baked_material(block, named_materials)
                     existing = block.find("material/color")
                     override_rgba = _hex_to_rgba(override)
                     if ctx == "visual" and existing is not None \
@@ -3025,6 +3262,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             elif name in named_materials and name not in defined:
                 root.insert(0, copy.deepcopy(named_materials[name]))
                 defined.add(name)
+    # a definition copied to the root for name-only references is dead weight
+    # once every such reference was an OBJ visual whose colour went to the MTL
+    referenced = {mat.get("name") for mat in root.iter("material")
+                  if not len(mat)}
+    for definition in material_copies:
+        if definition.get("name") not in referenced:
+            root.remove(definition)
 
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
@@ -3151,7 +3395,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             launch = launch.replace("import os", "import os\n\nimport xacro", 1)
             plain_urdf_loader = (
                 '    urdf = os.path.join(pkg, "urdf", "{robot}.urdf")\n'
-                '    with open(urdf) as f:\n'
+                '    with open(urdf, encoding="utf-8") as f:\n'
                 '        robot_description = f.read()'
             )
             if plain_urdf_loader not in launch:
@@ -3232,7 +3476,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   urdf_text=None, package_revision=None,
                                   combine_link_meshes=False, description_only=False,
                                   allow_incomplete_meshes=False, generated_paths=None,
-                                  colcon_ignore=False):
+                                  colcon_ignore=False, package_config=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -3266,6 +3510,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   materials=materials, glb_up=glb_up,
                                   gazebo_sensors=gazebo_sensors,
                                   mass_only=mass_only, urdf_text=urdf_text,
+                                  packages=package_config.get("packages", {}) if package_config is not None else None,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes,
                                   combine_link_meshes=combine_link_meshes)

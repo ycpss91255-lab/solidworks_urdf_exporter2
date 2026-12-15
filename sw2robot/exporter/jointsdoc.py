@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from sw2robot.exporter.jointcfg import ConfigError, loads
+from sw2robot.exporter.jointref import pair_key
 
 #: The key of the row list in a joint config.
 JOINTS_KEY = "joints"
@@ -47,6 +48,10 @@ JOINTS_KEY = "joints"
 #: The comment on a ``name:`` line :meth:`JointsDoc.reverse_row` wrote to
 #: pin a joint's id; the next reversal recognises the pin by it.
 PIN_NOTE = "# id kept when the row was reversed"
+
+#: The comment on an ``axis_point:`` line :meth:`JointsDoc.reverse_row`
+#: wrote to keep a joint's axis where it was; the next reversal removes it.
+AXIS_PIN_NOTE = "# axis kept when the row was reversed"
 
 #: Row keys :meth:`JointsDoc.set_physics` accepts.
 PHYSICS_KEYS = ("effort", "velocity", "dynamics", "safety_controller",
@@ -162,6 +167,10 @@ def _dump_number(v):
     return text.splitlines()[0]
 
 
+#: Save range bounds with the shortest round-trip representation.
+LIMIT_FORMAT = None
+
+
 def format_number(value, spec="g"):
     """A number in the editor's format, as :class:`Raw`.
 
@@ -184,7 +193,10 @@ def format_number(value, spec="g"):
     if isinstance(value, Raw):
         return value
     if spec is None:
-        return Raw(_dump_number(float(value)))
+        text = repr(float(value))
+        if text.endswith(".0"):
+            text = text[:-2]
+        return Raw(text if _is_number(yaml.safe_load(text)) else _dump_number(float(value)))
     text = format(float(value), spec)
     loaded = yaml.safe_load(text)
     if not _is_number(loaded):
@@ -1179,7 +1191,7 @@ class JointsDoc:
             else:
                 pa = ch = None
             name = j.get("name")
-            key = name if name else (f"{pa}__{ch}" if pa is not None
+            key = name if name else (pair_key(pa, ch) if pa is not None
                                      and ch is not None else None)
             out.append(Row(index=i, parent=pa, child=ch, name=name, key=key,
                            data=j))
@@ -1258,8 +1270,8 @@ class JointsDoc:
             The range (rad or m).
         """
         p = self._ri(row)
-        lo = format_number(lower, ".10g")
-        up = format_number(upper, ".10g")
+        lo = format_number(lower, LIMIT_FORMAT)
+        up = format_number(upper, LIMIT_FORMAT)
         if self.has((*p, "lower")) and self.has((*p, "upper")):
             self.set_value((*p, "lower"), lo)
             self.set_value((*p, "upper"), up)
@@ -1525,10 +1537,11 @@ class JointsDoc:
                 out.add(str(mm["joint"]))
         return out
 
-    def reverse_row(self, row, axis_follows_child=False, key_of=None):
+    def reverse_row(self, row, axis_follows_child=False, key_of=None,
+                    axis_point=None):
         """Swap a row's parent and child, keeping its joint and its motion.
 
-        Three things change together, so the joint stays the same joint:
+        Four things change together, so the joint stays the same joint:
 
         - ``parent:`` and ``child:`` swap (:meth:`swap_parent_child`);
         - the joint id is pinned: a row without ``name:`` gets
@@ -1548,7 +1561,14 @@ class JointsDoc:
           relative motion is reached at ``-q``.  When the build turns the
           axis around itself (a limit mate's axis is oriented for the
           child; :attr:`sw2robot.exporter.model.Joint.axis_follows_child`)
-          the motion is already the same at ``q`` and nothing is converted.
+          the motion is already the same at ``q`` and nothing is converted;
+        - a row with ``axis_dir:`` and no ``axis_point:`` has its axis run
+          through a point the build takes from the row's child.  The swap
+          changes the child, which would move the axis line, so
+          ``axis_point`` (the point the build used) is written, with
+          :data:`AXIS_PIN_NOTE`.  A point written that way is removed when
+          the row is reversed again: the child it came from is the child
+          once more.
 
         Parameters
         ----------
@@ -1561,6 +1581,10 @@ class JointsDoc:
             without ``name:`` (default ``parent__child`` as written).  The
             editor passes one that maps the ends to link names, since the
             model names a joint by its links.
+        axis_point : sequence of float, optional
+            Where the build puts the joint of a row with ``axis_dir:`` and
+            no ``axis_point:`` (world coordinates, as ``axis_point:`` is
+            written).  Without it such a row is swapped as it is.
 
         Returns
         -------
@@ -1573,8 +1597,6 @@ class JointsDoc:
             For a row without both ends, or a value to convert that is not
             a plain number.
         """
-        from sw2robot.exporter.jointref import pair_key
-
         key_of = key_of or pair_key
         i = self._ri(row)[1]
         r = self.rows()[i]
@@ -1582,6 +1604,7 @@ class JointsDoc:
             raise JointsDocError(f"joint row {i} has no parent/child")
         old_id = str(r.name) if r.name else key_of(r.parent, r.child)
         pinned = bool(r.name) and self._is_pin(i)
+        axis_pinned = self._is_pin(i, "axis_point", AXIS_PIN_NOTE)
         converted = not axis_follows_child
         if converted:
             self.reverse_sense(i, self.followers(i))
@@ -1593,11 +1616,22 @@ class JointsDoc:
             self.set_value((JOINTS_KEY, i, "name"),
                            Raw(f"{yaml_scalar(old_id)}  {PIN_NOTE}"),
                            after=("child", "between", "parent"))
+        if axis_pinned:
+            self.remove_row_key(i, "axis_point")
+        elif (axis_point is not None and r.data.get("axis_dir") is not None
+              and r.data.get("axis_point") is None):
+            point = ", ".join(format_number(float(x), ".9g").text
+                              for x in axis_point)
+            self.set_value((JOINTS_KEY, i, "axis_point"),
+                           Raw(f"[{point}]  {AXIS_PIN_NOTE}"),
+                           after=("axis_dir",))
         return converted
 
-    def _is_pin(self, i):
-        """Whether row ``i``'s ``name:`` is a pin :meth:`reverse_row`
-        wrote (its line carries :data:`PIN_NOTE`)."""
-        first, last = self.line_span((JOINTS_KEY, i, "name"))
+    def _is_pin(self, i, key="name", note=PIN_NOTE):
+        """Whether row ``i``'s ``key:`` is a pin :meth:`reverse_row` wrote
+        (its line carries ``note``)."""
+        if not self.has((JOINTS_KEY, i, key)):
+            return False
+        first, last = self.line_span((JOINTS_KEY, i, key))
         lines = self._text.splitlines()[first:last + 1]
-        return any(line.rstrip().endswith(PIN_NOTE) for line in lines)
+        return any(line.rstrip().endswith(note) for line in lines)

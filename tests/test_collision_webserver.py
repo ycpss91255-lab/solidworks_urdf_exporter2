@@ -306,3 +306,160 @@ def test_fit_multi_box_keeps_frame_open_and_merges_leftover(server):
     assert thicknesses == pytest.approx([0.004, 0.004, 0.004, 0.005], abs=1e-6)
     assert sorted(max(box.size) for box in boxes) == pytest.approx(
         [0.039, 0.039, 0.10, 0.10], abs=1e-6)
+
+
+@pytest.mark.parametrize("edit", ["reset", "configuration", "noop", "invalid"])
+def test_fork_frame_edits_invalidate_only_committed_previews(server, monkeypatch, edit):
+    from sw2robot.editor import webserver as web
+
+    base, pkg = server
+    if edit == "reset":
+        assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
+    before = (pkg / "urdf/fingertip.urdf").read_bytes()
+    parts = {"base_link": "/pkg/old.glb"}
+    job = dict(web._coll_preview_job, running=True, parts=parts.copy(),
+               cancel=False, invalidated=False)
+    monkeypatch.setattr(web, "_coll_preview_job", job)
+    monkeypatch.setattr(web, "_coll", dict(web._coll, key="previous"))
+    if edit == "configuration":
+        config = _get(base, "/api/joint_config")
+        status, result = _post(base, "/api/joint_config", {
+            "scope": "shared", "configuration": config["configuration"],
+            "yaml": yaml.safe_dump({**config["shared"], "root_xyz": [0.02, 0, 0]}),
+        })
+    else:
+        section = {"reset": "root_pose", "noop": "collision", "invalid": "unknown"}[edit]
+        status, result = _post(base, "/api/reset_overrides", {"section": section})
+    assert status == (400 if edit == "invalid" else 200), result
+    changed = edit in ("reset", "configuration")
+    assert ((pkg / "urdf/fingertip.urdf").read_bytes() != before) == changed
+    assert job["parts"] == ({} if changed else parts)
+    assert job["running"] and job["cancel"] == job["invalidated"] == changed
+    assert web._coll["key"] == (None if changed else "previous")
+
+
+@pytest.mark.parametrize(("endpoint", "body"), [
+    ("cad_motion", {"kind": "solving", "key": "", "value": "rigid"}),
+    ("root_cad_frame", {"world_link": "top_servo_frame"}),
+    ("frame_links", {"names": ["top_servo_frame"]}),
+    ("subassembly_packages", {"name": "removed-1", "package": ""}),
+])
+def test_fork_rebuild_drops_preview_parts(tmp_path, monkeypatch, endpoint, body):
+    from test_expand import _post_json, _server, make_coordinate_frame_graph
+
+    from sw2robot.editor import webserver as web
+
+    config = "base: plate-1\ncoordinate_system_links: off\n"
+    if endpoint == "subassembly_packages":
+        config += "packages: {removed-1: missing_description}\n"
+    with _server(tmp_path, make_coordinate_frame_graph(), config) as (base, path):
+        job = dict(web._coll_preview_job, running=False, parts={"base_link": "/pkg/old.glb"})
+        monkeypatch.setattr(web, "_coll_preview_job", job)
+        status, result = _post_json(base, "/api/" + endpoint, body)
+        assert status == 200, result
+        assert path.read_text(encoding="utf-8") != config
+        assert job["parts"] == {}
+
+
+def test_failed_pose_reset_preserves_preview(server, monkeypatch):
+    from sw2robot.editor import webserver as web
+
+    base, pkg = server
+    assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
+    config = pkg / "fingertip.joints.yaml"
+    original = config.read_bytes()
+    job = dict(web._coll_preview_job, running=False, parts={"base_link": "/pkg/old.glb"})
+    monkeypatch.setattr(web, "_coll_preview_job", job)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("injected pose rebuild failure")
+
+    monkeypatch.setattr(web, "_rebuild_cad", fail)
+    status, result = _post(base, "/api/reset_overrides", {"section": "root_pose"})
+    assert status == 500 and "injected pose rebuild failure" in result["error"]
+    assert config.read_bytes() == original
+    assert job["parts"] == {"base_link": "/pkg/old.glb"}
+
+
+def test_enabling_embedded_frames_discards_previous_preview(tmp_path, monkeypatch):
+    from test_expand import _server
+    from test_sw2urdf_config import _payload_graph, _payload_xml_full
+
+    from sw2robot.editor import webserver as web
+    from sw2robot.exporter.export import build
+
+    graph = _payload_graph(_payload_xml_full())
+    graph.robot_name = "t"
+    # Keep the link name fixed across modes, but move the embedded joint
+    # frame along its axis so the old GLB would sit 30 mm off the part.
+    graph.components[1].link_name = "hip_link"
+    graph.components[1].mesh_file = "meshes/hip.stl"
+    graph.coordinate_systems[1].document_from_frame[3] = 0.03
+    with _server(tmp_path, graph, "sw2urdf_config: off\n") as (base, config):
+        pkg = config.parent
+        (pkg / "meshes").mkdir()
+        trimesh.creation.box().export(pkg / "meshes/hip.stl")
+        build(str(pkg), config_path=str(config), check_geometry=False)
+        urdf = pkg / "urdf/t.urdf"
+
+        def hip_origin():
+            return ET.parse(urdf).find("./link[@name='hip_link']/collision/origin").attrib
+
+        before = hip_origin()
+        job = dict(web._coll_preview_job, running=False, parts={"hip_link": "/pkg/old.glb"})
+        monkeypatch.setattr(web, "_coll_preview_job", job)
+        assert _post(base, "/api/set_sw2urdf_mode", {"mode": "off"})[0] == 200
+        assert hip_origin() == before
+        assert job["parts"] == {"hip_link": "/pkg/old.glb"}
+        status, result = _post(base, "/api/set_sw2urdf_mode", {"mode": "sw2urdf_compat"})
+        assert status == 200, result
+        assert hip_origin() != before
+        assert job["parts"] == {}
+
+
+def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
+    """An already running decomposition may finish after the edit."""
+    from sw2robot.editor import webserver as web
+    from sw2robot.exporter import ros_export
+
+    base, pkg = server
+
+    def generate(*args, progress, should_cancel, **kwargs):
+        progress(1, 2, BACK, "first.glb")
+        assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
+        progress(2, 2, "base_link", "late.glb")
+
+    monkeypatch.setattr(ros_export, "collision_preview_glbs", generate)
+    monkeypatch.setattr(web, "_coll_preview_job", dict(
+        web._coll_preview_job, running=True, parts={}, inflight=[]))
+    web._run_coll_preview_job(str(pkg), "fingertip", "urdf/fingertip.urdf", "balanced")
+    status = _get(base, "/api/collision/preview/status")
+    assert not status["error"]
+    assert not status["parts"]
+    assert status["cancelled"]
+
+
+def test_invalidated_glbs_are_not_used_by_self_collision(server, monkeypatch):
+    from types import SimpleNamespace
+
+    from skrobot.models import urdf
+
+    from sw2robot.editor import autoinit
+    from sw2robot.editor import webserver as web
+
+    base, pkg = server
+    monkeypatch.setattr(web, "_coll", dict(web._coll, key="preview"))
+    monkeypatch.setattr(web, "_coll_preview_job", dict(
+        web._coll_preview_job, parts={BACK: "/pkg/back.glb"}))
+    assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
+    requested = []
+    monkeypatch.setattr(urdf, "RobotModelFromURDF", lambda **kw: SimpleNamespace(joint_list=[]))
+    monkeypatch.setattr(autoinit, "link_meshes", lambda robot: {BACK: object()})
+    monkeypatch.setattr(autoinit, "load_collision_parts",
+                        lambda path, names: requested.extend(names) or {})
+    monkeypatch.setattr(autoinit, "SelfCollision",
+                        lambda *a, **kw: SimpleNamespace(baseline=[]))
+    web._coll["key"] = "new"
+    web._build_collision(str(pkg / "urdf/fingertip.urdf"), "new", str(pkg))
+    assert web._coll["ctx"] is not None
+    assert not requested

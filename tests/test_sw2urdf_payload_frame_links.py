@@ -1,7 +1,7 @@
 """SW2URDF payload links that carry no component (frame-only links).
 
 The add-in lets a link be only a coordinate system: a ``base_link`` that is
-the assembly's mount frame, or a grouping link such as ``frame_01`` whose
+the assembly's mount frame, or a grouping link such as ``group_01`` whose
 children carry the parts.  The payload stores such a link with an empty
 ``SWComponentPIDs``.  The configured tree must survive: the frame link sits
 at its coordinate system, joins its parent with the configured joint, and its
@@ -83,32 +83,32 @@ def _payload(root):
         'xmlns:i="http://www.w3.org/2001/XMLSchema-instance">', 1)
 
 
-def _frame_payload():
-    """base_link (frame) -> frame_01 (frame) -> upright_01, slider_01."""
+def _group_payload():
+    """base_link (frame) -> group_01 (frame) -> post_01, slider_01."""
     return _payload(_link(
         "base_link", None, _joint("", "", "Origin_global"), [
-            _link("frame_01", None,
-                  _joint("frame_01_joint", "fixed", "frame_frame"), [
-                      _link("upright_01", "upright-1@assembly",
-                            _joint("upright_01_joint", "fixed",
-                                   "upright_frame")),
-                      _link("slider_01", "slider-1@assembly",
+            _link("group_01", None,
+                  _joint("group_01_joint", "fixed", "group_frame"), [
+                      _link("post_01", "post-1@unit",
+                            _joint("post_01_joint", "fixed",
+                                   "post_frame")),
+                      _link("slider_01", "slider-1@unit",
                             _joint("slider_01_joint", "prismatic",
                                    "slider_frame", "slider_axis")),
                   ]),
         ]))
 
 
-def _frame_graph(xml):
+def _group_graph(xml):
     return GraphState(
-        robot_name="assembly", source_assembly="assembly.SLDASM",
-        components=[_comp("upright-1", [1.0, 0.0, 0.0]),
+        robot_name="unit", source_assembly="unit.SLDASM",
+        components=[_comp("post-1", [1.0, 0.0, 0.0]),
                     _comp("slider-1", [1.0, 0.5, 0.0])],
         edges=[],
-        ground=["upright-1"],
+        ground=["post-1"],
         coordinate_systems=[_coord("Origin_global", [0.0, 0.0, 0.0]),
-                            _coord("frame_frame", [1.0, 0.0, 0.0]),
-                            _coord("upright_frame", [1.0, 0.0, 0.2]),
+                            _coord("group_frame", [1.0, 0.0, 0.0]),
+                            _coord("post_frame", [1.0, 0.0, 0.2]),
                             _coord("slider_frame", [1.0, 0.5, 0.0])],
         reference_axes=[ReferenceAxisState(
             name="slider_axis", document_point=[1.0, 0.5, 0.0],
@@ -118,30 +118,30 @@ def _frame_graph(xml):
 
 
 def _build(xml, **config):
-    return build_model(_frame_graph(xml),
+    return build_model(_group_graph(xml),
                        config={"sw2urdf_config": "require", "up_axis": "y",
                                **config})
 
 
 def test_frame_root_and_grouping_link_keep_the_configured_tree():
-    model = _build(_frame_payload())
+    model = _build(_group_payload())
     assert model.base_link == "base_link"
     tree = {j.name: (j.parent, j.child, j.jtype) for j in model.joints}
     assert tree == {
-        "frame_01_joint": ("base_link", "frame_01", "fixed"),
-        "upright_01_joint": ("frame_01", "upright_01", "fixed"),
-        "slider_01_joint": ("frame_01", "slider_01", "prismatic"),
+        "group_01_joint": ("base_link", "group_01", "fixed"),
+        "post_01_joint": ("group_01", "post_01", "fixed"),
+        "slider_01_joint": ("group_01", "slider_01", "prismatic"),
     }
     # a grouping link with children is a link of the tree, not a port
-    assert "frame_01" not in {p.name for p in model.ports}
+    assert "group_01" not in {p.name for p in model.ports}
 
 
 def test_frame_links_sit_at_their_coordinate_systems():
-    model = _build(_frame_payload())
+    model = _build(_group_payload())
     by_name = {j.name: j for j in model.joints}
-    np.testing.assert_allclose(by_name["frame_01_joint"].xyz, [1.0, 0.0, 0.0],
+    np.testing.assert_allclose(by_name["group_01_joint"].xyz, [1.0, 0.0, 0.0],
                                atol=1e-9)
-    np.testing.assert_allclose(by_name["upright_01_joint"].xyz,
+    np.testing.assert_allclose(by_name["post_01_joint"].xyz,
                                [0.0, 0.0, 0.2], atol=1e-9)
     np.testing.assert_allclose(by_name["slider_01_joint"].xyz, [0.0, 0.5, 0.0],
                                atol=1e-9)
@@ -149,10 +149,10 @@ def test_frame_links_sit_at_their_coordinate_systems():
 
 
 def test_frame_links_carry_no_geometry():
-    model = _build(_frame_payload())
+    model = _build(_group_payload())
     frames = {c.link_name: c for c in model.components
-              if c.link_name in ("base_link", "frame_01")}
-    assert set(frames) == {"base_link", "frame_01"}
+              if c.link_name in ("base_link", "group_01")}
+    assert set(frames) == {"base_link", "group_01"}
     for comp in frames.values():
         assert comp.frame_only
         assert comp.mesh_file is None
@@ -160,11 +160,11 @@ def test_frame_links_carry_no_geometry():
 
 def test_a_component_less_leaf_is_still_a_port():
     xml = _payload(_link(
-        "base_link", "upright-1@assembly", _joint("", "", "upright_frame"), [
+        "base_link", "post-1@unit", _joint("", "", "post_frame"), [
             _link("tool0", None, _joint("tool0_joint", "fixed",
                                         "slider_frame")),
         ]))
-    graph = _frame_graph(xml)
+    graph = _group_graph(xml)
     graph.components = graph.components[:1]
     model = build_model(graph, config={"sw2urdf_config": "require"})
     assert "tool0" in {p.name for p in model.ports}
@@ -189,3 +189,50 @@ def test_zero_payload_mass_is_not_reported(capsys):
     parsed = parse_sw2urdf_payload(xml)
     assert parsed["root"]["inertial"] is None
     assert "not positive" not in capsys.readouterr().out
+
+
+def _zero_mass_inertial():
+    return '''<ChildElements>
+        <URDFElement i:type="Inertial">
+          <Attributes/>
+          <ChildElements>
+            <URDFElement i:type="Mass">
+              <Attributes>
+                <Attribute><AttributeType>value</AttributeType><Value>0</Value></Attribute>
+              </Attributes>
+            </URDFElement>
+          </ChildElements>
+        </URDFElement>
+      </ChildElements>'''
+
+
+def test_zero_payload_mass_on_a_part_link_is_reported(capsys):
+    """A 0 on a link with parts may mean the add-in never computed it."""
+    from sw2robot.exporter.sw2urdf_import import parse_sw2urdf_payload
+
+    xml = _payload(_link("base_link", "post-1@unit", _zero_mass_inertial()))
+    parsed = parse_sw2urdf_payload(xml)
+    assert parsed["root"]["inertial"] is None
+    assert "not positive" in capsys.readouterr().out
+
+
+def test_frame_link_without_coordinate_system_is_reported(capsys):
+    """A frame link with no CoordSys and no axis falls back with a warning."""
+    xml = _payload(_link(
+        "base_link", None, _joint("", "", "Origin_global"), [
+            _link("group_01", None, _joint("group_01_joint", "fixed", ""), [
+                _link("post_01", "post-1@unit",
+                      _joint("post_01_joint", "fixed", "post_frame")),
+                _link("slider_01", "slider-1@unit",
+                      _joint("slider_01_joint", "prismatic",
+                             "slider_frame", "slider_axis")),
+            ]),
+        ]))
+    model = _build(xml)
+    by_name = {j.name: j for j in model.joints}
+    # it still sits on its parent, as before
+    np.testing.assert_allclose(by_name["group_01_joint"].xyz, [0.0, 0.0, 0.0],
+                               atol=1e-9)
+    warnings = [line for line in capsys.readouterr().out.splitlines()
+                if "SW2URDF config warning" in line and "group_01" in line]
+    assert warnings, "frame link placed on its parent without a warning"

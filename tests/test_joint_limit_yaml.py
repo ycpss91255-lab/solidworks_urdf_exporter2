@@ -44,6 +44,7 @@ def _limit(txt, child, lower, upper, continuous):
 
 
 def test_limit_replaces_pair_below_mimic_block():
+    # Fork limits use round-trip scalar formatting without fixed-width padding.
     out, n = _limit(_YAML, "arm_2", -0.5, 2.5, False)
     assert n == 1
     assert _count(out, "lower") == 2 and _count(out, "upper") == 2

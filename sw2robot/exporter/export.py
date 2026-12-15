@@ -7,7 +7,7 @@
 
   export   = extract + build (one shot).
 
-    uv run python -m sw2robot.exporter.export  <assembly.sldasm> [-o OUT] [-n NAME]
+    uv run python -m sw2robot.exporter.export  <assembly.sldasm> [-o OUT] [-n NAME] [--ros-pkg|--ros2 [--visual-format F] [--collision-format F]]
     uv run python -m sw2robot.exporter.extract <assembly.sldasm> [-o OUT] [-n NAME]
     uv run python -m sw2robot.exporter.build   <pkg_dir> [--config c.yaml] [--base ..] [--exclude ..]
 
@@ -41,7 +41,6 @@ from .mesh import (
 from .mirror import apply_mirror_mass_inheritance, print_mirror_report
 from .model import (
     _SCOPED_FRAME_REF,
-    build_model,
     capture_deep_worlds,
     extract_coordinate_systems,
     extract_graph,
@@ -57,12 +56,18 @@ from .model import (
     safe_name,
     to_graph_state,
 )
+from .model import (
+    build_model as build_model,
+)
 from .state import CoordinateSystemState, GraphState, ReferenceAxisState
 from .swcom import (
     SW_DOC_PART,
     SolidWorks,
+    SolidWorksUnavailable,
     as_iface,
     doc_type_for,
+    ensure_alive,
+    raise_if_dead,
     safe_call,
     safe_prop,
     solidworks_job_lock,
@@ -420,8 +425,13 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     # a movable sub-assembly is expanded at build time and ITS children become
     # the links, while a rigid one keeps a document total that SolidWorks summed
     # from the wrong child density -- both need the fix, from the same plans.
+    # Most per-part reads above turn ANY COM failure into "no value", so a
+    # SolidWorks that died during one of them leaves only empty-looking parts
+    # behind.  Check at each stage that it is still there (see ensure_alive).
+    ensure_alive(sw, "reading components, mates and sub-assemblies")
     print_mirror_report(
         apply_mirror_mass_inheritance(sw.app, comps, subgraphs))
+    ensure_alive(sw, "the mirror mass check")
 
     by_path = {}
     n = export_meshes(
@@ -433,6 +443,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
         _say("exporting sub-assembly internal meshes ...")
         n += export_subgraph_meshes(sw.app, subgraphs, meshes_dir,
                                     by_path=by_path)
+    ensure_alive(sw, "mesh export")
     _say("exporting full assembly mesh ...")
     whole_rel = None
     # absolute: SolidWorks resolves a relative SaveAs path against its OWN cwd,
@@ -454,6 +465,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                      f"variant(s) sharing a part name")
             whole_rel = os.path.basename(whole)
     except Exception as e:
+        raise_if_dead(e, "the full-assembly mesh export", assembly_path)
         print(f"      assembly 3dxml raised {e!r}")
 
     # Read every mesh back and compare it with what the file says it holds.
@@ -807,21 +819,55 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
     return pkg_dir
 
 
-def _loop_closures_cfg(model, joint_overrides):
-    """The runtime-IK relay config from ``model.loop_closures``, with dependent/
-    independent joint names mapped to the SAME final names the URDF emits (the
-    closures' link names are already final)."""
+def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
+    """The runtime-IK relay config from ``model.loop_closures``, its links and
+    joints named as the URDF names them.
+
+    Parameters
+    ----------
+    model : RobotModel
+    joint_overrides : dict
+        The model's ``joint_names`` (keyed by joint id).
+    link_overrides : dict, optional
+        The config's ``link_names:``.
+
+    Returns
+    -------
+    dict or None
+        ``{closures, dependent, independent}``; None without a closed loop.
+
+    Raises
+    ------
+    ValueError
+        When a closure names a link the model does not have.
+    """
     lc = getattr(model, "loop_closures", None)
     if not lc:
         return None
-    from .model import safe_name
+    from .model import loop_closure_link_keys, safe_name
+    from .names import component_output_names
     jo = joint_overrides or {}
 
     def jn(n):
         return safe_name(jo.get(n, n))
 
+    keys = loop_closure_link_keys(model)
+    urdf_links = component_output_names(
+        model.components, model.base_link,
+        getattr(model, "root_link_name", "") or model.base_link,
+        link_overrides)
+
+    def ln(n):
+        key = keys.get(n)
+        if key not in urdf_links:
+            raise ValueError(
+                f"closed loop names link {n!r}, which the model does not "
+                "have")
+        return urdf_links[key]
+
     return {
-        "closures": lc["closures"],
+        "closures": [dict(c, link_a=ln(c["link_a"]), link_b=ln(c["link_b"]))
+                     for c in lc["closures"]],
         "dependent": [jn(n) for n in lc["dependent"]],
         "independent": [jn(n) for n in lc["independent"]],
     }
@@ -956,12 +1002,11 @@ def update_actuator_diagnostics(urdf_path, joint, *, limits=None, new_name=None)
     _atomic_write(_export_diagnostics_path(urdf_path), json.dumps(data).encode("utf-8"))
 
 
-def _write_urdf_with_pose_check(model, urdf_path, *, record_actuator_defaults=True,
-                               **urdf_kwargs):
+def _write_output(out, urdf_path, *, record_actuator_defaults=True):
     from .validate import warn_link_pose_mismatches
 
-    emitted_names = {}
-    mass_only = write_urdf(model, urdf_path, emitted_names=emitted_names, **urdf_kwargs)
+    model, emitted_names, urdf_kwargs = out.model, out.emitted, out.settings
+    write_urdf(model, urdf_path, rendered=out)
     defaults = []
     for joint in model.joints:
         limits = default_actuator_limits(joint)
@@ -985,10 +1030,9 @@ def _write_urdf_with_pose_check(model, urdf_path, *, record_actuator_defaults=Tr
                      ("world_link", "world_link_name", "world_frame") if key in urdf_kwargs}
     try:
         warn_link_pose_mismatches(urdf_path, model, emitted_names, **world_options)
-    except Exception as exc:
+    except (KeyError, OSError, ValueError) as exc:
         detail = " ".join(str(exc).splitlines())
         print(f"      WARN: link pose check skipped ({type(exc).__name__}: {detail})")
-    return mass_only
 
 
 def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
@@ -1035,6 +1079,28 @@ def _write_root_frame_metadata(pkg_dir, urdf_path, model, world_options):
                                        for c in model.components}, **details}, stream)
 
 
+def _reporting(fn):
+    """Run the build ``fn`` collecting its notes, and write them beside the
+    package as the report of the URDF it returns
+    (:mod:`sw2robot.exporter.report`)."""
+    import functools
+
+    from . import report
+
+    @functools.wraps(fn)
+    def wrapper(pkg_dir, *args, **kwargs):
+        with report.collecting() as notes:
+            urdf_path = fn(pkg_dir, *args, **kwargs)
+        # build() returns the URDF path as it joined it onto pkg_dir (relative
+        # to the working directory, not to pkg_dir)
+        path = report.write_report(pkg_dir, os.path.abspath(urdf_path), notes)
+        if notes:
+            print(f"  Report: {path}")
+        return urdf_path
+    return wrapper
+
+
+@_reporting
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           ros_pkg=False, density=None, ros_version=1, ros_pkg_name=None,
           ros_urdf_name=None, ros_robot_name=None, collision="copy",
@@ -1068,6 +1134,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 
+    config_bytes = Path(config_path).read_bytes() if config_path else None
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     config = None
     settings_path = config_path
@@ -1105,22 +1172,13 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # else a top-level `density:` in the joint config, else the writer default.
     if density is None and isinstance(config, dict):
         density = config.get("density")
-    urdf_kwargs = {} if density is None else {"density": float(density)}
-    # editor rename overlay: component link/joint name -> user-chosen display name
-    if isinstance(config, dict):
-        urdf_kwargs["link_overrides"] = config.get("link_names") or {}
-        urdf_kwargs["joint_overrides"] = config.get("joint_names") or {}
-        if urdf_kwargs["link_overrides"]:
-            # Excluded and collapsed components still own their extracted meshes.
-            groups = [graph.components, *(sub.components for sub in
-                      (graph.subassemblies or {}).values())]
-            urdf_kwargs["extracted_meshes"] = {
-                comp.mesh_file for group in groups for comp in group
-                if comp.mesh_file}
-    urdf_kwargs.update(world_link_kwargs(graph, config, world_link))
-    if urdf_kwargs.get("world_frame_ref"):
-        print(f"[build] root link {urdf_kwargs['world_link_name']!r} at the "
-              f"coordinate system {urdf_kwargs['world_frame_ref']!r}")
+    from .pipeline import urdf_settings
+    # the root link fails here, before any model is built
+    root = urdf_settings(graph, config, density=density,
+                         world_link=world_link).get("world_link_name")
+    if root:
+        print(f"[build] root link {root!r} at the assembly coordinate "
+              "system of that name")
     package_opts = {
         "ros_pkg": ros_pkg or description_only,
         "description_only": description_only,
@@ -1154,37 +1212,30 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "glb_up": glb_up,
     }
     if variant is not None:
-        return _build_variant(pkg_dir, graph, config, variant, urdf_kwargs,
-                              package_opts, base_hint=base_hint,
-                              exclude=exclude)
+        return _build_variant(pkg_dir, graph, config, variant, package_opts,
+                              base_hint=base_hint, exclude=exclude,
+                              density=density, world_link=world_link)
     print("[build] model from graph ...")
-    model = build_model(graph, base_hint=base_hint, config=config,
-                        exclude=exclude,
-                        meshes_dir=os.path.join(pkg_dir, "meshes"))
+    from .pipeline import normal_output
+    from .ros_export import GZ_SENSORS_SIDECAR, _own_pkg_names
+    # the model, its Gazebo sensors (a rotated one on a frame link of its
+    # own), its loop closures and the checked URDF text, made as the variant
+    # build makes them (exporter.pipeline); nothing is written before it
+    # passed the output check
+    out = normal_output(graph, config, urdf_path=urdf_path, copy_renamed_meshes=True,
+                        meshes_dir=os.path.join(pkg_dir, "meshes"),
+                        base_hint=base_hint, exclude=exclude, density=density,
+                        world_link=world_link,
+                        own_pkgs=_own_pkg_names(pkg_dir))
+    model = out.model
     print(f"      {len(model.components)} links, {len(model.joints)} joints")
-    if isinstance(config, dict):
-        # `joint_names:` keyed by joint id (a reversed row's pair resolved)
-        urdf_kwargs["joint_overrides"] = model.joint_names
-    # Gazebo sensors (joint config `gazebo_sensors:`): a rotated one gets a
-    # frame link of its own, which has to be in the model before it is written
-    from .ros_export import (
-        GZ_SENSORS_SIDECAR,
-        _atomic_write,
-        gz_sensors_from_config,
-        place_sensor_frames,
-    )
-    cfg = config if isinstance(config, dict) else {}
-    sensors_cfg = cfg.get("gazebo_sensors") or []
-    gz_sensors_from_config(sensors_cfg)
-    sensors_cfg = place_sensor_frames(model, sensors_cfg,
-                                      cfg.get("link_names"),
-                                      model.joint_names)
     # the working URDF keeps URDF-relative mesh paths (our viewer + skrobot
     # auto-limits resolve those); the portable ROS variant is a SEPARATE package.
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
     # selectable in the editor tree; only the exported package folds it away.
-    mass_only_links = _write_urdf_with_pose_check(model, urdf_path, **urdf_kwargs)
-    _write_root_frame_metadata(pkg_dir, urdf_path, model, urdf_kwargs)
+    _check_contact_sensors(out.urdf, out.sensors)
+    _write_output(out, urdf_path)
+    _write_root_frame_metadata(pkg_dir, urdf_path, model, out.settings)
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
     # Surface parts that resolved + got a mesh but whose geometry never makes it
@@ -1219,6 +1270,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         except Exception as _e:
             print(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
+    from .ros_export import _atomic_write
+
     if not config_path and index:
         # A generated tree for one assembly can reference absent components in
         # another. Leave inference enabled until the user authors a layer.
@@ -1229,9 +1282,18 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
             {"configurations": layers}, allow_unicode=True, sort_keys=False).encode("utf-8"))
     elif not config_path:
         jointcfg.write_template(model, tmpl)
-    elif not os.path.exists(tmpl) or not os.path.samefile(config_path, tmpl):
-        # The editor reads and edits the package copy when rebuilding the URDF.
-        _atomic_write(tmpl, Path(config_path).read_bytes())
+    elif not os.path.exists(tmpl):
+        _atomic_write(tmpl, config_bytes)
+    elif not os.path.samefile(config_path, tmpl):
+        # The package's copy may hold edits (the editor saves there), so an
+        # outside --config never replaces it; say that the two differ.
+        with open(tmpl, "rb") as f:
+            kept = f.read()
+        if kept != config_bytes:
+            print(f"      WARN: kept the package's {os.path.basename(tmpl)}, "
+                  f"which differs from the --config file this build used "
+                  f"({config_path}); copy that file over it to keep it with "
+                  f"the package.")
 
     # Persist any closed-loop data beside the package so a LATER ROS 2 export --
     # the CLI here OR the editor's ZIP download, which both only see the on-disk
@@ -1239,7 +1301,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # Refresh every build; drop stale files once a re-wire removes the loop.
     # (The editor re-runs build() on every edit, so this stays current.)
     import yaml as _yaml
-    closures = _loop_closures_cfg(model, model.joint_names)
+    closures = out.closures
     cside = os.path.join(pkg_dir, "loop_closures.yaml")
     if closures:
         with open_lf(cside) as f:
@@ -1254,11 +1316,11 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # geometry-less links to fold into their fixed parent.  Names are the final
     # (emitted) URDF link names, so they match the on-disk URDF directly.
     mside = os.path.join(pkg_dir, "mass_only.yaml")
-    if mass_only_links:
+    if out.mass_only:
         with open_lf(mside) as f:
             f.write("# Mass-only links: weight kept, geometry dropped; folded "
                     "into their fixed parent on export.\n")
-            _yaml.safe_dump(sorted(mass_only_links), f)
+            _yaml.safe_dump(sorted(out.mass_only), f)
     elif os.path.exists(mside):
         os.remove(mside)
 
@@ -1267,16 +1329,19 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # in the export.  Link names are the emitted URDF link names; a rotated
     # sensor names its frame link (placed above).
     sside = os.path.join(pkg_dir, GZ_SENSORS_SIDECAR)
-    if sensors_cfg:
+    if out.sensors:
         with open_lf(sside) as f:
             f.write("# Gazebo sensors for the ROS 2 export (joint config "
                     "`gazebo_sensors:`).\n")
-            _yaml.safe_dump(sensors_cfg, f, sort_keys=False)
+            _yaml.safe_dump(out.sensors, f, sort_keys=False)
     elif os.path.exists(sside):
         os.remove(sside)
 
+    # the packages are made from this build's result, not from the sidecar
+    # files just written (those are for a later, detached export)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
-        pkg_dir, robot_name, config, closures, **package_opts)
+        pkg_dir, robot_name, config, closures, mass_only=out.mass_only,
+        gazebo_sensors=out.sensors, **package_opts)
 
     print(f"\nDONE. Package: {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
@@ -1427,58 +1492,76 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
     return desc_dir, isaac_dir, mjcf_dir
 
 
-def _build_variant(pkg_dir, graph, config, name, urdf_kwargs, package_opts,
-                   base_hint=None, exclude=None):
-    """Write variant ``name`` as ``urdf/<robot>_<name>.urdf`` (+ packages)."""
-    from .ros_export import gz_sensors_from_config, place_sensor_frames
-    from .variant import (
-        build_variant,
-        expanded_model,
-        quiet_normal_model,
-        variant_gz_sensors,
-        variant_robot_name,
-    )
+def _check_contact_sensors(urdf, sensors):
+    """Stop on a contact sensor whose link has no collision to report.
+
+    A contact sensor reports the contacts of its link's collisions; the ROS
+    2 export refuses one on a link without any (skrobot's
+    ``gz_sensor_elements``), and a variant refuses one whose parts left it
+    none (``variant.variant_gz_sensors``).  A link is without collisions when
+    every part of it is ``frame_only:`` or ``mass_only:``, or has no mesh.
+
+    Parameters
+    ----------
+    urdf : str
+        The URDF text the build is about to write; ``link`` of each entry is
+        one of its link names (:func:`~.ros_export.place_sensor_frames`
+        resolved them).
+    sensors : list of dict
+        The ``gazebo_sensors:`` entries.
+
+    Raises
+    ------
+    ValueError
+        Naming the sensor and its link.
+    """
+    contacts = [s for s in sensors or [] if s.get("type") == "contact"]
+    if not contacts:
+        return
+    import xml.etree.ElementTree as ET
+
+    robot = ET.fromstring(urdf)
+    collisions = {el.get("name"): len(el.findall("collision"))
+                  for el in robot.findall("link")}
+    for sensor in contacts:
+        link = str(sensor.get("link"))
+        if collisions.get(link, 1) == 0:
+            raise ValueError(
+                f"gazebo_sensors: contact sensor {sensor.get('name')!r} is on "
+                f"link {link!r}, which has no collision to report (its parts "
+                "are frame_only, mass_only or without a mesh); put it on a "
+                "link with a collision")
+
+
+def _build_variant(pkg_dir, graph, config, name, package_opts,
+                   base_hint=None, exclude=None, density=None,
+                   world_link=None):
+    """Write variant ``name`` as ``urdf/<robot>_<name>.urdf`` (+ packages).
+
+    The variant is made by :func:`~.pipeline.variant_output`, the sequence the
+    editor's variant preview and export run as well."""
+    from .pipeline import variant_output
+    from .ros_export import _own_pkg_names
+    from .variant import variant_robot_name
 
     stem = variant_robot_name(graph.robot_name, name, config)
     print(f"[build] variant {name!r} from the expanded model ...")
-    expanded = expanded_model(graph, config, base_hint=base_hint,
-                              exclude=exclude,
-                              meshes_dir=os.path.join(pkg_dir, "meshes"))
-    built = []
-
-    def normal_model():
-        # the normal build, made once and only when something needs it
-        if not built:
-            built.append(quiet_normal_model(
-                graph, config, base_hint=base_hint, exclude=exclude,
-                meshes_dir=os.path.join(pkg_dir, "meshes")))
-        return built[0]
-
-    model, plan = build_variant(graph, config, name, model=expanded,
-                                normal_model=normal_model)
+    urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
+    out = variant_output(graph, config, name, urdf_path=urdf_path,
+                         meshes_dir=os.path.join(pkg_dir, "meshes"),
+                         base_hint=base_hint, exclude=exclude,
+                         density=density, world_link=world_link,
+                         own_pkgs=_own_pkg_names(pkg_dir))
+    model, plan = out.model, out.plan
     for issue in plan.issues:
         print(f"      {issue['severity']}: {issue['message']}")
     print(f"      {len(model.components) - len(model.lumped_links)} links, "
           f"{len(model.joints) - len(model.lumped_links)} joints "
-          f"(expanded: {len(expanded.components)} links)")
-    urdf_path = os.path.join(pkg_dir, "urdf", stem + ".urdf")
-    cfg = config if isinstance(config, dict) else {}
-    sensors = cfg.get("gazebo_sensors") or []
-    gz_sensors_from_config(sensors)
-    if sensors:
-        sensors = variant_gz_sensors(sensors, normal_model(), expanded, plan,
-                                     model, cfg.get("link_names"))
-        sensors = place_sensor_frames(model, sensors, cfg.get("link_names"),
-                                      model.joint_names)
-    if isinstance(config, dict):
-        urdf_kwargs = dict(urdf_kwargs, joint_overrides=model.joint_names)
-    # Variant builds log their defaults without adding an editor sidecar.
-    mass_only = _write_urdf_with_pose_check(
-        model, urdf_path, record_actuator_defaults=False, **urdf_kwargs)
-    closures = _loop_closures_cfg(model, model.joint_names) or {}
+          f"(expanded: {len(out.expanded.components)} links)")
+    _write_output(out, urdf_path, record_actuator_defaults=False)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
-        pkg_dir, stem, config, closures, mass_only=mass_only,
-        gazebo_sensors=sensors, variant_base=graph.robot_name, **package_opts)
+        pkg_dir, stem, config, out.closures, mass_only=out.mass_only, variant_base=graph.robot_name,
+        gazebo_sensors=out.sensors, **package_opts)
     print(f"\nDONE. Variant {name!r} of {pkg_dir}")
     print(f"  URDF:   {urdf_path}")
     for label, path in (("ROS pkg", desc_dir), ("Isaac Sim", isaac_dir),
@@ -1547,19 +1630,49 @@ def _add_ros_mesh_format_args(parser):
                         help="lump fixed-joint child links (with geometry) into "
                              "their parents in ROS packages")
     parser.add_argument("--visual-format", choices=("dae", "stl", "glb", "obj"),
-                        help="ROS visual mesh format (default: dae); "
-                        "obj includes a companion MTL with mesh colours")
+                        help="<visual> mesh format of the --ros-pkg/--ros2 "
+                             "package: 'dae' (default, RViz-loadable, colours) "
+                             "/ 'stl' (colourless; a <material> is emitted "
+                             "instead) / 'glb' (glTF with a PBR material per "
+                             "link -- metallic/roughness from the part's "
+                             "SolidWorks appearance or material, or a "
+                             "joints.yaml 'materials:' override; for Isaac "
+                             "Sim, three.js) / 'obj' (Wavefront OBJ with a "
+                             "companion MTL holding the colours)")
     parser.add_argument("--collision-format", choices=("stl", "glb", "obj"),
-                        default="stl", help="ROS collision mesh format (default: stl); "
-                        "generated convex hull and CoACD pieces use STL")
+                        help="<collision> mesh format of the --ros-pkg/--ros2 "
+                             "package for the copied part meshes: 'stl' "
+                             "(default) / 'glb' / 'obj' (with a companion "
+                             "MTL); the convex hull and CoACD pieces of "
+                             "--collision hull/coacd are always STL")
 
 
-def _ros_visual_format(parser, args):
-    if args.visual_format is not None and not (
-        args.ros_pkg or args.ros2 or getattr(args, "description_only", False)
-    ):
-        parser.error("--visual-format requires --ros-pkg or --ros2")
-    return args.visual_format or "dae"
+def _ros_mesh_formats(args):
+    """The ``(visual, collision)`` mesh formats of the ROS package.
+
+    The two flags only shape the --ros-pkg/--ros2 package, so without one a
+    warning on stderr says they are ignored, and the run goes on.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed arguments with ``ros_pkg``, ``ros2``, ``visual_format`` and
+        ``collision_format``.
+
+    Returns
+    -------
+    tuple of str
+        The visual format (default ``'dae'``) and the collision format
+        (default ``'stl'``).
+    """
+    if not (args.ros_pkg or args.ros2 or getattr(args, "description_only", False)):
+        for flag, value in (("--visual-format", args.visual_format),
+                            ("--collision-format", args.collision_format)):
+            if value is not None:
+                print(f"warning: {flag} only affects the ROS package "
+                      "(--ros-pkg/--ros2), which is not being written; "
+                      "ignoring it", file=sys.stderr)
+    return args.visual_format or "dae", args.collision_format or "stl"
 
 
 def _add_ros_layout_args(parser):
@@ -1725,7 +1838,7 @@ def main():
                          "packages from it")
     add_export_log_arg(ap)
     args = ap.parse_args()
-    visual_format = _ros_visual_format(ap, args)
+    visual_format, collision_format = _ros_mesh_formats(args)
     from .ros_export import RosPackageLayoutError
 
     pkg_dir = _pkg_paths(args.assembly, args.out, args.name)[1]
@@ -1750,15 +1863,19 @@ def main():
                    mujoco_armature=args.mujoco_armature,
                    mujoco_self_collision=args.mujoco_self_collision,
                    mujoco_backemf_damping=not args.mujoco_no_backemf_damping,
-                   visual_format=visual_format, collision_format=args.collision_format,
+                   visual_format=visual_format, collision_format=collision_format,
                    isaac=args.isaac,
                    isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
                    glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
                    combine_link_meshes=args.combine_link_meshes,
                    ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore)
+        except SolidWorksUnavailable as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         except RosPackageLayoutError as e:
             ap.exit(1, f"{e}\n")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

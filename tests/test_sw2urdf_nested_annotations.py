@@ -152,6 +152,19 @@ def test_auto_reuses_nested_annotations_without_a_parent_payload():
     assert _joints(model)["slider_group_1__mount_joint"].parent == "base_link"
 
 
+def test_variant_auto_preserves_nested_payload_motion():
+    from sw2robot.exporter.variant import build_variant
+
+    graph = _graph(None)
+    config = {"sw2urdf_config": "auto", "variants": {"modules": {
+        "default": "auto", "subassemblies": {"slider_group-2": "no_expand"}}}}
+    model, plan = build_variant(graph, config, "modules")
+    rows = {row["name"]: row for row in plan.rows}
+    assert not rows["slider_group-1"]["collapsed"]
+    assert rows["slider_group-2"]["collapsed"]
+    assert [joint.jtype for joint in model.joints if joint.jtype != "fixed"] == ["continuous"]
+
+
 def test_compat_requires_a_parent_payload_even_with_nested_annotations():
     with pytest.raises(RuntimeError, match="embedded configuration payload in the parent assembly"):
         build_model(_graph(None), config={"sw2urdf_config": "sw2urdf_compat"})

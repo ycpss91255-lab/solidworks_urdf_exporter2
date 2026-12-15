@@ -19,6 +19,7 @@ from sw2robot.exporter.jointsdoc import (
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = sorted([*ROOT.glob("examples/*/*.joints.yaml"),
+                ROOT / "tests/fixtures/fingertip_base.joints.yaml",
                 *ROOT.glob("tests/golden/*.joints.yaml")])
 
 # hand-written layouts the template never produces
@@ -79,6 +80,7 @@ DOCS = {**{p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8")
 def _pick_rows(doc):
     """A few rows per file: first, last, and the ones with limits/mimic."""
     rows = [r for r in doc.rows() if r.parent is not None]
+    # Fork configs may specify only the root frame, without any joint rows.
     if not rows:
         return []
     picked = {rows[0].index, rows[-1].index}
@@ -273,6 +275,7 @@ def test_reverse_sense_flow_mimic_and_followers():
 
 # -- golden snippets -----------------------------------------------------------
 def test_set_limits_golden_under_type_keeps_comments():
+    # Fork scalar edits keep round-trip precision without trailing zeroes.
     doc = JointsDoc.parse(ALIGNED)
     doc.set_limits(0, -1, 1)
     assert doc.text == ALIGNED.replace(
@@ -319,7 +322,7 @@ def test_set_mimic_updates_flow_mimic_in_place():
     assert doc.text == COL0.replace("multiplier: 1,", "multiplier: 2,")
     doc.set_mimic(0, "x__y", 2, 0, poly=[1, 0])
     assert "  mimic: {joint: x__y, multiplier: 2, offset: 0, " \
-        "poly: [1.0, 0.0]}\n" in doc.text
+        "poly: [1, 0]}\n" in doc.text
     doc.set_mimic(0, "x__y", 2, 0)
     assert doc.text == COL0.replace("multiplier: 1,", "multiplier: 2,")
 

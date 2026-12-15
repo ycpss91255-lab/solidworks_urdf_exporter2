@@ -229,6 +229,15 @@ The editor opens in URDF-input mode when you point it at a `.urdf` file: re-root
 retype joints, set mimic/limits/materials, add end-coord ports, and re-export a
 ROS package — then closing the tab leaves your original `.urdf` untouched.
 
+An `.obj` visual with no `<material>` in the URDF is drawn with the colours of
+the `.mtl` its `mtllib` line names (next to the `.obj`); before, such a visual
+was drawn flat grey. A visual that has a `<material>` keeps that colour, as in
+RViz. When the `.mtl` is missing or cannot be read, the visual stays grey and
+the browser console names the file. Texture maps in the `.mtl` load only from
+paths relative to it; a map with an absolute URL (`http://`, `https://`, `//`)
+is left out with a console warning, so the editor never fetches from another
+host.
+
 ## Editor — features & keyboard shortcuts
 
 Everything below edits the package server-side and rebuilds the URDF in place
@@ -648,7 +657,10 @@ by its URDF name.
 else `parent__child` (the two links the row joins). `joint_names:`, a
 `mimic:` `joint:`, `joint_reviewed:` and a variant's joint `source:` /
 `drop_joints:` name a joint by its id, and the URDF joint name is the id
-unless `joint_names:` renames it. When the editor swaps a row's `parent:` and
+unless `joint_names:` renames it. A row naming a sub-assembly keeps its id
+when a build variant or `expand:` expands the sub-assembly and binds the row
+to the part mated across it; the pair of that part, which such builds used
+as the id before, still names the joint, with a note. When the editor swaps a row's `parent:` and
 `child:` (Make root), it pins the id: a row without `name:` gets
 `name: <old parent__child>`, so every reference keeps its joint and the URDF
 name does not change; turning the row back removes the pin. It also converts
@@ -793,7 +805,7 @@ source package root beside `urdf/`, using the filename stem of the source
 URDF. The MuJoCo, ROS 2/Gazebo and Isaac exports read the same file. For a
 variant, use the variant URDF stem and its exported joint names.
 
-```yaml
+```yaml title="actuators.yaml"
 schema_version: "1.0"
 actuators:
   elbow:
@@ -849,8 +861,10 @@ joint that turns the horn becomes the module's joint and the horn moves with
 the module, as it does in the CAD. The other way round, when a module (a servo
 with its bracket) is mounted by its own servo's horn, that servo joint becomes
 the module's joint and the horn stays with the part it is screwed to; this
-needs the module's sub-assembly to have a fixed part on the bracket side, as
-an extract records it. Variants live in `joints.yaml` and never
+needs the module's sub-assembly to have a fixed part on the bracket side: a
+part Fixed in SolidWorks (the first part placed in it is, by default) or mated
+to the sub-assembly's own planes or origin, the same parts the normal build
+holds the expanded module by. Variants live in `joints.yaml` and never
 change the normal build:
 
 ```yaml
@@ -859,7 +873,7 @@ variants:
     default: no_expand            # mode of sub-assemblies not listed below
     subassemblies:                # CAD instance -> auto | expand | no_expand
       arm-1: expand               #   expand keeps its parts as links;
-      gripper-1: auto             #   auto: one link unless the export tree has an internal movable joint
+      gripper-1: auto             #   auto: follow internal motion and embedded SW2URDF links
     links:                        # per variant link (a collapsed
       leg_left_1:                 #   sub-assembly's link name)
         parent: body_1            # pick the parent when several fit

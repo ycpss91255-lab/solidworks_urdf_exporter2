@@ -204,6 +204,14 @@ def test_boundary_joint_type_limits_and_reference_axis(tmp_path):
                                           "velocity")] == [-0.5, 0.75, 3, 4]
 
 
+@pytest.mark.parametrize("axis", [[], [None, 0, 0], [0, 0, 0],
+                                [float("nan"), 1, 0], [1e308, 0, 1],
+                                [10**400, 0, 0]])
+def test_invalid_variant_axis_is_rejected_before_reversing_limits(axis):
+    with pytest.raises(VariantError, match=r"joint\.axis"):
+        parse_variant("modules", {"links": {"servo_1": {"joint": {"axis": axis}}}})
+
+
 def test_explicit_axis_in_the_link_frame():
     model, _plan = _variant(make_graph(), {"links": {"servo_1": {
         "joint": {"type": "prismatic", "axis": [0, 0, 2],
@@ -569,3 +577,22 @@ def test_loop_inside_one_variant_link_is_dropped(capsys):
     built = variant_model(model, plan)
     assert built.loop_closures is None
     assert "redundant" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("field, value", [
+    ("document_point", [float("nan"), 0, 0]),
+    ("document_direction", [float("nan"), 0, 0]),
+    ("document_direction", [1e308, 0, 0]),
+    ("document_direction", [0, 0, 0]),
+])
+def test_invalid_reference_axis_cannot_bypass_the_origin_check(field, value):
+    graph = make_coordinate_frame_graph()
+    cfg = _config({"links": {"servo_1": {
+        "origin": {"coordinate_system": "top_servo_frame"},
+        "joint": {"type": "revolute", "lower": -1, "upper": 1,
+                  "axis_reference": "fl_hip"}}}})
+    model = expanded_model(graph, cfg)
+    axis = next(a for a in graph.reference_axes if a.name == "fl_hip")
+    setattr(axis, field, value)
+    plan = plan_variant(model, graph, variant_spec(cfg, "v", graph), cfg)
+    assert "unresolved_reference_axis" in [i["code"] for i in plan.errors()]

@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from test_golden_cad_pipeline import without_link_key_stamps
+from urdf_provenance import without_link_key_stamps
 
 from sw2robot.exporter.export import build
 

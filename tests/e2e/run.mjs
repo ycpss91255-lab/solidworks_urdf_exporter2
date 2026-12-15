@@ -13,6 +13,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// The focused check edits a disposable fingertip package. Keep the default
+// suite package-agnostic and forward the optional screenshot argument.
+if (process.argv[3] === '--collision-preview') {
+  process.argv.splice(3, 1);
+  await import('./verify_collision_preview.mjs');
+}
+
 // force Japanese so the suite's display-text assertions are deterministic
 // regardless of the test machine's browser locale (?lang= overrides detection)
 const BASE = process.argv[2] ?? 'http://localhost:8090';
@@ -37,8 +44,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // local runs keep their default launch flags untouched.
 const EXTRA_ARGS = (process.env.CHROME_ARGS ?? '')
   .split(',').map(s => s.trim()).filter(Boolean);
+// A cold Chrome on a busy Windows runner has missed puppeteer's default 30 s
+// launch timeout; E2E_LAUNCH_TIMEOUT_MS lets CI give it longer.
+const LAUNCH_TIMEOUT = Number(process.env.E2E_LAUNCH_TIMEOUT_MS ?? 30000);
 const browser = await puppeteer.launch({
-  executablePath: CHROME, headless: 'new',
+  executablePath: CHROME, headless: 'new', timeout: LAUNCH_TIMEOUT,
   args: ['--disable-gpu', ...EXTRA_ARGS] });
 const page = await browser.newPage();
 const pageErrors = [];

@@ -127,21 +127,31 @@ jobs:
           # usd-core -> read the exported Isaac USDA with OpenUSD
           uv pip install --system ".[ui,test,coacd,mcp,sim,step]" usd-core
 
+      - name: Install urdfdom (check_urdf)
+        # the URDF parser ROS itself uses: the editor checks
+        # (tests/test_editor_oracle.py) and the joints.yaml combination checks
+        # (tests/test_config_combinations.py) run every URDF they make through it
+        # (the runner is not root, unlike the ROS containers below)
+        run: sudo bash .github/scripts/apt-install.sh liburdfdom-tools
+
       - name: Run tests
         # the extras installed above must import: a broken wheel fails the
         # job instead of quietly skipping tests that need those dependencies
         env:
-          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl,pxr.Usd
-        run: pytest -q -n auto
+          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl,pxr.Usd,check_urdf,catkin_pkg
+        # the export checks run in the export-consumers job below, with the
+        # ROS 2 consumers this runner cannot install: not twice
+        run: >-
+          pytest -q -n auto
+          --ignore=tests/test_export_consumers.py
+          --ignore=tests/test_export_consistency.py
 
-  # The existing pytest job resolves the latest allowed release. Exercise the
-  # dependency-heavy exporter paths at the floor without repeating the suite.
   test-skrobot-minimum:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: pytest (scikit-robot minimum)
     runs-on: ubuntu-latest
     env:
-      SCIKIT_ROBOT_MINIMUM: '0.4.27'
+      SCIKIT_ROBOT_MINIMUM: '0.5.2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -164,6 +174,37 @@ jobs:
             tests/test_merge_fixed.py tests/test_mjcf_export.py tests/test_sim_check.py \
             tests/test_ros_export.py tests/test_variant_build.py
 
+  # The export x consumer checks with the ROS 2 consumers too (xacro, the
+  # launch loader), which the Ubuntu 24.04 runner above cannot install: the
+  # fast cases, then the `slow` matrix (every example x variant x option row).
+  export-consumers:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: export consumers (ROS 2 Humble)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: ros:humble-ros-base
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xacro + urdf checker
+        run: bash .github/scripts/apt-install.sh ros-humble-xacro liburdfdom-tools
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
+      - name: Run the export checks
+        shell: bash
+        env:
+          SW2ROBOT_ROS_SETUP: /opt/ros/humble/setup.bash
+          SW2ROBOT_REQUIRE_EXTRAS: check_urdf,xacro,ros2launch,mujoco,catkin_pkg
+        run: |
+          set -e
+          run="uv run --python 3.12 --extra ui --extra test --extra sim --extra step --extra mcp pytest -q -n auto"
+          $run tests/test_export_consumers.py tests/test_export_consistency.py
+          $run -m slow tests/test_export_consumers.py tests/test_export_consistency.py
+
   # Separate job: the Win32-only tests (named mutexes,
   # SLDWORKS.exe launch/stop in tests/test_sw_dedicated.py) are skipped on Linux,
   # so without this they never ran in CI. No SolidWorks on the runner:
@@ -172,7 +213,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: pytest (Windows)
     runs-on: windows-latest
-    timeout-minutes: 16
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -190,8 +231,16 @@ jobs:
         run: |
           uv pip install --system ".[ui,test,coacd]"
 
+      # pywin32 writes its gen_py cache index (dicts.dat) the first time
+      # win32com.client is imported.  Under -n auto every worker imports it
+      # at once, and one that reads the index while another is writing it
+      # fails collection with "EOFError: Ran out of input".  Writing it once
+      # here leaves the workers only reading it.
+      - name: Write the pywin32 gen_py cache before the workers start
+        run: python -c "import win32com.client"
+
       - name: Run tests
-        run: pytest -q -rs -n auto --durations=25
+        run: pytest -q -m "not slow and not generated" -rs -n auto --durations=25
 
   build-check:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -256,6 +305,7 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_SMOKE: '1'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          E2E_LAUNCH_TIMEOUT_MS: '120000'
         run: |
           # the .exe's own HTTP goes to a dead proxy
           $env:HTTP_PROXY = 'http://127.0.0.1:9'
@@ -503,6 +553,7 @@ jobs:
           node verify_editor_locale.mjs http://localhost:8090
           node verify_notices.mjs http://localhost:8090
           node verify_model_description.mjs http://localhost:8090
+          node run.mjs http://localhost:8090 --collision-preview
           node verify_frameonly.mjs http://localhost:8090
           node verify_logexport.mjs http://localhost:8090
           node verify_record.mjs    http://localhost:8090
@@ -515,6 +566,8 @@ jobs:
           node verify_offline.mjs http://localhost:8090
           node verify_shiftclick.mjs http://localhost:8090
           node verify_bulk_types.mjs http://localhost:8090
+          node verify_obj_export.mjs http://localhost:8090
+          node verify_obj_materials.mjs http://localhost:8090
           # LAST on purpose: proving the bare 'f' shortcut still works POSTs
           # /api/set_axis, which edits the served URDF.  The script flips back
           # when the count is odd, but keeping it after the others means no
@@ -546,7 +599,7 @@ jobs:
             exit 1
           )
 
-          run_joint_endpoints fixtures/joint_endpoints 8091
+          run_joint_endpoints fixtures/joint_endpoints_long 8091 --long-travel
 
           # Isolate 07-physics.urdf so the editor loads only the control model.
           ros_ref=050f1e47cfdb2c5f3eb0746bc15c57e6a870faef
@@ -583,7 +636,6 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
         run: |
           node --test tests/e2e/wait-for-editor.test.mjs
-          sh tests/e2e/verify_fixture.sh tests/e2e/fixtures/mesh_material 8100 verify_mesh_material.mjs
           sh tests/e2e/verify_fixture.sh examples/fingertip 8101 verify_multi_box.mjs after
           sh tests/e2e/verify_fixture.sh examples/fingertip 8102 verify_obj_materials.mjs
           sh tests/e2e/verify_fixture.sh examples/fingertip 8103 verify_type_optimistic.mjs
@@ -624,7 +676,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: web e2e -- URDF-input mode (puppeteer)
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -650,8 +702,8 @@ jobs:
           chrome-version: stable
 
       - name: Install sw2robot
-        # no [ui]/mesh deps: the fixture is a box-geometry URDF (no meshes), so
-        # the viewer renders it without the glb converter
+        # no [ui] deps: the box fixture has no meshes, and the mesh-material
+        # fixture needs only the core trimesh to read 3DXML and write glb
         run: |
           uv pip install --system .
 
@@ -680,9 +732,59 @@ jobs:
           NODE_OPTIONS: --import ./diag.mjs
         run: node verify_inertial.mjs http://localhost:8099
 
+      # URDF colours on meshes that load as a Group: the stage script copies
+      # the 4_WHEELER wheel into the package and converts it to glb (trimesh,
+      # a core dependency), then the package is served on its own port
+      - name: Stage and serve the mesh-material URDF fixture
+        run: |
+          python tests/e2e/fixtures/mesh_material/stage.py "$RUNNER_TEMP/mesh_material"
+          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/mesh_material" \
+            --port 8097 > server-mesh-material.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8097/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-mesh-material.log; exit 1
+
+      - name: Run the mesh-material e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
+        run: node verify_mesh_material.mjs http://localhost:8097
+
+      # the joint-endpoint fixture is box geometry too, served on its own port
+      - name: Start the web editor on the joint-endpoint URDF fixture
+        run: |
+          nohup python -m sw2robot.editor.webserver tests/e2e/fixtures/joint_endpoints \
+            --port 8098 --no-browser > server-endpoints.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8098/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-endpoints.log; exit 1
+
+      - name: Run the joint-slider endpoint e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: --no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
+        run: node verify_joint_endpoints.mjs http://localhost:8098
+
       - name: Server log (on failure)
         if: failure()
-        run: cat server.log
+        run: |
+          cat server.log
+          cat server-mesh-material.log 2>/dev/null || true
+          cat server-endpoints.log 2>/dev/null || true
 
       - name: Upload e2e screenshots and console logs (on failure)
         if: failure()
@@ -1038,7 +1140,7 @@ jobs:
   ci-summary:
     name: ci-summary
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [review, lint, test, test-skrobot-minimum, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    needs: [review, lint, test, test-skrobot-minimum, export-consumers, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

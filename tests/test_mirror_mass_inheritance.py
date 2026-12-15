@@ -245,6 +245,7 @@ def test_inherited_mass_survives_the_graph_round_trip():
 def test_editor_does_not_flag_a_link_whose_mass_came_from_its_mirror_source():
     """Its material really IS unset -- but the weight it carries is the source
     part's real one, so the export gate must not stop on it."""
+    # Fork mass review requires emitted inertials, including the unresolved control.
     import json
     import os
     import tempfile

@@ -67,29 +67,32 @@ def test_every_editor_rebuild_passes_the_flag():
     """The editor rebuilds from many handlers (most through ``_rebuild``);
     one call left on the default would put the 46-second check back on that
     one edit and nobody would know which."""
-    import re
+    import ast
     from pathlib import Path
 
-    src = Path("sw2robot/editor/webserver.py").read_text(encoding="utf-8")
-    calls = re.findall(r"_rebuild_cad\(cls\.pkg_dir, config_path=yml[^)]*\)", src)
-    assert calls, "the rebuild call shape changed -- update this test"
-    missing = [c for c in calls if "check_geometry=False" not in c]
+    # Fork rebuilds share a checked wrapper. Include rollback and import paths
+    # regardless of variable names, line breaks or nested str(path) calls.
+    tree = ast.parse(Path("sw2robot/editor/webserver.py").read_text(encoding="utf-8"))
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "_rebuild_cad"]
+    assert calls
+    missing = [call.lineno for call in calls if not any(
+        kw.arg == "check_geometry" and isinstance(kw.value, ast.Constant)
+        and kw.value.value is False for kw in call.keywords)]
     assert not missing, missing
 
 
 def test_the_export_path_runs_it(tmp_path, monkeypatch):
     """Skipping it during editing is only acceptable because shipping a package
     still checks."""
+    # The fork forwards an optional export-log diagnostic to the warning hook.
     from sw2robot.editor import webserver
 
     pkg, _cfg = _pkg(tmp_path)
     called = {}
     monkeypatch.setattr(webserver, "_warn_dropped_geometry_on_export",
                         lambda p, diagnostic=None: called.setdefault("pkg", p))
-    try:
-        webserver._export_zip(str(pkg), "demo")
-    except Exception:
-        pass                     # the zip itself may need optional deps
+    webserver._export_zip(str(pkg), "demo")
     assert called.get("pkg") == str(pkg)
 
 

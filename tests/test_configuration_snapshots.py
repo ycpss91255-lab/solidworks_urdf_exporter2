@@ -115,6 +115,9 @@ def test_offline_selection_rebuilds_geometry_and_keeps_layers(tmp_path):
     snapshots.capture(tmp_path, names, None, capture, print)
     robot = graph["robot_name"]
     cfg = tmp_path / (robot + ".joints.yaml")
+    # First build has no user YAML. Generate one editable layer per snapshot.
+    export.build(str(tmp_path), check_geometry=False)
+    assert yaml.safe_load(cfg.read_bytes()) == {"configurations": {name: {} for name in names}}
     cfg.write_bytes("configurations:\r\n  三輪: {root_link_name: tripod} # keep\r\n".encode())
     original = cfg.read_bytes()
     for name, count in (("Default", 5), ("三輪", 4), ("Default", 5)):

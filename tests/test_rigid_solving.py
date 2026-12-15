@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from test_classify_geo import O, Z, coinc_planes, conc, dup
 from test_expand import _comp, _edge, make_graph
-from test_golden_cad_pipeline import without_link_key_stamps
+from urdf_provenance import without_link_key_stamps
 
 from sw2robot.exporter.cad_motion import inventory, read_overrides
 from sw2robot.exporter.model import (
@@ -144,6 +144,22 @@ def test_auto_uses_each_nested_occurrences_solving_mode():
     assert [j.child for j in model.joints if j.jtype == "revolute"] == [
         "wrapper_2__servo_1__horn_1",
     ]
+
+
+@pytest.mark.parametrize(("outer", "expected"), [("rigid", "fixed"), ("flexible", "revolute")])
+def test_expanded_wrapper_constrains_its_flexible_servo(outer, expected):
+    graph = make_graph()
+    plate, servo = graph.components
+    path = "wrapper.SLDASM"
+    graph.subassemblies[path] = SubGraph(components=[servo], edges=[], ground=[servo.name])
+    wrapper = _comp("wrapper-1", "wrapper_1", sub=True, path=path)
+    wrapper.solving = outer
+    graph.components = [plate, wrapper]
+    graph.edges = []
+    graph.deep_solving = {"wrapper-1/servo-1": "flexible"}
+    model = build_model(graph, config={"base": "plate-1", "expand": ["wrapper-1", "servo-1"]})
+    horn, = [j for j in model.joints if j.child == "wrapper_1__servo_1__horn_1"]
+    assert horn.jtype == expected
 
 
 def test_expanded_rigid_unit_can_rotate_at_its_external_mate():

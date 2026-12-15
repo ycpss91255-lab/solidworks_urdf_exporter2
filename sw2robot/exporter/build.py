@@ -1,6 +1,6 @@
 """CLI: build URDF from a cached graph.json (fast, no SolidWorks).
 
-    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--mujoco] [--variant NAME]
+    uv run python -m sw2robot.exporter.build <pkg_dir> [--config c.yaml] [--base S] [--exclude a,b] [--ros-pkg] [--ros2] [--visual-format F] [--collision-format F] [--mujoco] [--variant NAME]
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import sys
 from .export import (
     _add_ros_layout_args,
     _add_ros_mesh_format_args,
-    _ros_visual_format,
+    _ros_mesh_formats,
     build,
 )
 from .export_log import add_export_log_arg, export_transcript
@@ -124,7 +124,7 @@ def main():
                          "requested packages from it")
     add_export_log_arg(ap)
     args = ap.parse_args()
-    visual_format = _ros_visual_format(ap, args)
+    visual_format, collision_format = _ros_mesh_formats(args)
     if args.allow_incomplete_meshes and not args.description_only:
         ap.error("--allow-incomplete-meshes requires --description-only")
     exclude = [x.strip() for x in args.exclude.split(",")] if args.exclude else None
@@ -135,7 +135,7 @@ def main():
                   ros_version=2 if args.ros2 else 1, ros_pkg_name=args.ros_pkg_name,
                   ros_urdf_name=args.ros_urdf_name, ros_robot_name=args.ros_robot_name,
                   ros_mesh_dir=args.ros_mesh_dir,
-                  visual_format=visual_format, collision_format=args.collision_format,
+                  visual_format=visual_format, collision_format=collision_format,
                   collision=args.collision, coacd_quality=args.coacd_quality,
                   merge_fixed=args.merge_fixed, combine_link_meshes=args.combine_link_meshes,
                   mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
