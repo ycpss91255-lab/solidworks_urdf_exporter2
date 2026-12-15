@@ -223,7 +223,7 @@ def test_package_keeps_scaled_reflected_and_separate_sources_distinct(tmp_path, 
     assert [mesh.get("scale") for mesh in meshes] == ["1 1 1", "2 1 1", "-1 1 1", "1 1 1"]
 
 
-def test_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):
+def test_fork_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):
     from xml.etree import ElementTree as ET
 
     from sw2robot.exporter.ros_export import build_ros_description

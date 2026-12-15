@@ -17,6 +17,7 @@ from urllib.parse import unquote
 import numpy as np
 
 from .inertia import mesh_scale_to_metres
+from .instance_tree import InstanceTree, instances_subassembly
 from .pbr import provenance
 from .state import package_path
 
@@ -265,10 +266,14 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     from anyascii import anyascii
 
     def _san(s):
-        return _re.sub(r"[^a-z0-9]", "", anyascii(s).lower())
-    dwld = graph.get("deep_worlds") or {}
-    # Which part a visual draws: its original mesh identifies the part
-    # (or kept sub-assembly) it came from when no other part uses that file.  A renamed link, a part lumped
+        return _re.sub(r"[^a-z0-9]", "", s.lower())
+    # one part name can recur in two sub-assemblies, on two different files,
+    # so an instance's component is found by walking down its path
+    tree = InstanceTree(graph, descend_unflagged=True)
+    dwld = tree.posed_worlds
+    # Which part a visual draws: the URDF names each visual's mesh after the
+    # part (or kept sub-assembly) it came from, so a file no other part uses
+    # names it, whatever the link is called.  A renamed link, a part lumped
     # into another part's link and a `mirror_limbs:` copy (drawn from its own
     # __mirrored file) cannot mislead that.  Identical parts share one file;
     # among those, the link's name still picks the part, when it picks one
@@ -277,16 +282,9 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
 
     def _component(key):
         """The graph component of the instance at ``key``, walked down its
-        path (None when the path does not resolve): one part name can recur
-        in two sub-assemblies, on two different files."""
-        comps, comp = graph.get("components", []), None
-        for name in key.split("/"):
-            comp = next((c for c in comps if c.get("name") == name), None)
-            if comp is None:
-                return None
-            comps = (subassemblies.get(comp.get("part_path")) or {}).get(
-                "components", [])
-        return comp
+        path (None when the path does not resolve)."""
+        node = tree.find(key)
+        return node.record if node is not None else None
 
     def _mesh_file(key):
         """Mesh file of the instance at ``key`` (see :func:`_component`)."""
@@ -371,10 +369,10 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     mesh_of = {}
     for sa in (graph.get("subassemblies") or {}).values():
         for c in sa.get("components", []):
-            if c.get("mesh_file") and not c.get("is_subassembly"):
+            if c.get("mesh_file") and not instances_subassembly(c):
                 mesh_of[c["name"]] = c["mesh_file"]
     for c in graph.get("components", []):
-        if c.get("mesh_file") and not c.get("is_subassembly"):
+        if c.get("mesh_file") and not instances_subassembly(c):
             mesh_of[c["name"]] = c["mesh_file"]
 
     def _leaf_mesh(key):
@@ -382,15 +380,15 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         sub-assembly root or a part with no mesh.  Walked down the path, as
         the visuals that can draw the part are told apart by this file; a
         path the graph does not resolve looks the part name up instead."""
-        comp = _component(key)
-        if comp is None:
+        node = tree.find(key)
+        if node is None:
             return mesh_of.get(key.split("/")[-1])
-        if comp.get("is_subassembly"):
+        if node.is_subassembly:
             return None
-        return comp.get("mesh_file")
+        return node.record.get("mesh_file")
 
     _prefetch(package_path(pkg_dir, mf)
-              for k in (graph.get("deep_worlds") or {})
+              for k in dwld
               for mf in [_leaf_mesh(k)] if mf)
 
     # Which visuals can draw a part.  A part's own mesh file holds that part
@@ -409,7 +407,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                                 + [sa.get("components") or []
                                    for sa in subassemblies.values()])
                   for c in comps
-                  if c.get("mesh_file") and not c.get("is_subassembly")}
+                  if c.get("mesh_file") and not instances_subassembly(c)}
     open_pts = [p for fn, pts in pts_of_file.items() if fn not in part_files
                 for p in pts]
     open_kd = cKDTree(np.vstack(open_pts)) if open_pts else None
@@ -430,9 +428,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     rng = np.random.RandomState(0)
     dropped = []
     drawn = 0
-    for key, wl in (graph.get("deep_worlds") or {}).items():
-        if key in hidden or key.startswith(hidden_prefixes):
-            continue
+    for key, wl in dwld.items():
         nm2 = key.split("/")[-1]
         mf = _leaf_mesh(key)
         if not mf:

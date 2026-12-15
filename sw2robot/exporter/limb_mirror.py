@@ -60,7 +60,9 @@ import posixpath
 import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 
+from . import report
 from .geometry import matrix_to_xyz_rpy
+from .jointref import JointIdentity
 from .mirror import reflect_inertial
 from .state import package_path
 
@@ -393,6 +395,12 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
         _mass, com, inertia = reflect_inertial(
             comp.sw_mass or 0.0, comp.sw_com, comp.sw_inertia, signs)
         out.sw_com, out.sw_inertia = com, list(inertia)
+    carried = getattr(comp, "carried_mass", None)
+    if carried:
+        _mass, com, inertia = reflect_inertial(
+            carried["mass"], carried["com"], carried["inertia"], signs)
+        out.carried_mass = {"mass": carried["mass"], "com": com,
+                            "inertia": inertia}
     if isinstance(getattr(comp, "inertial_override", None), dict):
         ov = comp.inertial_override
         _mass, com, inertia = reflect_inertial(
@@ -467,7 +475,7 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
     anchors = link_anchors(model.joints, root)
 
     reports = []
-    for spec in specs:
+    for spec_index, spec in enumerate(specs):
         if not isinstance(spec, dict):
             continue
         limb_root = spec.get("root")
@@ -572,10 +580,21 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
             mesh_file = comp.mesh_file
             if mesh_file and meshes_dir:
                 mesh_file = mesh_cache.get(mesh_file)
+                if mesh_file is None:
+                    # the reflection failed (mirror_mesh_file printed why, in
+                    # a worker process maybe): the link keeps its mass and
+                    # frame but has no geometry, so the report says so
+                    report.note(
+                        "cad", f"mirrored link '{names[link]}' has no mesh: "
+                        f"cannot mirror {os.path.basename(comp.mesh_file)} "
+                        f"of '{link}'", subject=names[link])
             new = _mirrored_component(comp, link, names[link], signs, mesh_file)
+            new.mirror_spec = spec_index
             model.components.append(new)
             by_link[new.link_name] = new
             added_mass += float(comp.sw_mass or 0.0)
+            if getattr(comp, "carried_mass", None):
+                added_mass += float(comp.carried_mass["mass"])
 
         for link in links:
             joint = parent_of[link]
@@ -594,6 +613,10 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None):
                 new_joint.name = f"{joint.name}__mirrored"
             new_joint.parent = new_parent
             new_joint.child = names[link]
+            # a generated joint is who its generated name says
+            new_joint.identity = JointIdentity(new_joint.parent,
+                                               new_joint.child,
+                                               new_joint.name)
             new_joint.xyz, new_joint.rpy = xyz, rpy
             new_joint.axis = mirror_axis(joint.axis, signs, joint.jtype)
             # the CAD axis line is a WORLD-frame debug record of a real mate;
@@ -626,11 +649,13 @@ def print_limb_report(reports):
               f"(+{r['mass']:.3f} kg): {', '.join(r['names'])}")
         sh = r.get("shared")
         if sh:
-            print(f"        WARN: the copy hangs off the same parent as "
-                  f"'{r['root']}', which joint '{sh['joint']}' drives -- so "
-                  f"that one joint now moves BOTH limbs.  The mount the copy "
-                  f"belongs on is already in the model: set "
-                  f"attach_to: {sh['attach_to']}")
+            report.note(
+                "inferred",
+                f"the copy hangs off the same parent as '{r['root']}', which "
+                f"joint '{sh['joint']}' drives -- so that one joint now moves "
+                f"BOTH limbs.  The mount the copy belongs on is already in "
+                f"the model: set attach_to: {sh['attach_to']}",
+                subject=r["root"], indent="        ")
     if any(not r.get("skip") for r in reports):
         print("        these links have NO CAD behind them -- they are exact "
               "reflections, so anything genuinely asymmetric is not modelled")

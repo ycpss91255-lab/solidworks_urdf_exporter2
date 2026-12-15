@@ -57,25 +57,21 @@ from skrobot.coordinates.math import (
     rpy2homogeneous,
 )
 
+from . import representation
 from .geometry import matrix_to_xyz_rpy
+from .instance_tree import instanced_file, level_anchors
+from .jointcfg import LEGACY_VARIANT_KEYS
+from .mass_model import in_frame
 from .model import UNDRIVEN, _negated_mimic
+from .name_index import below, rule_matches, within
+from .representation import RepresentationPolicy
+from .rigid_groups import lumped_links, variant_group
 from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES, URDF_JOINT_TYPES
 
 VARIANTS_KEY = "variants"
 # the variant the deprecated top-level sub-assembly keys are read as
 LEGACY_VARIANT_NAME = "collapsed"
-LEGACY_KEYS = (
-    "subassembly_modes",
-    "subassembly_parent_overrides",
-    "subassembly_origin_links",
-    "subassembly_frame_sources",
-    "subassembly_frame_names",
-    "subassembly_driver_joints",
-    "collapsed_driver_joints",
-    "collapsed_joint_axis_sources",
-    "collapsed_joint_axis_names",
-    "subassembly_cycle_break_joints",
-)
+LEGACY_KEYS = LEGACY_VARIANT_KEYS
 
 MODES = ("auto", "expand", "no_expand")
 DEFAULT_MODE = "no_expand"
@@ -151,6 +147,14 @@ class VariantSpec:
     drop_joints: list = field(default_factory=list)
 
 
+def _migration_note(message):
+    """A ``FutureWarning`` for a setting in an older form, also recorded in
+    the build report (:mod:`sw2robot.exporter.report`)."""
+    from . import report
+    warnings.warn(message, FutureWarning, stacklevel=3)
+    report.note("migration", message, echo=False)
+
+
 def _where(name, *path):
     return "variants." + ".".join([str(name), *[str(p) for p in path]])
 
@@ -199,7 +203,7 @@ def _number(value, where):
         raise VariantError(f"{where} must be a number")
     try:
         number = float(value)
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError):
         raise VariantError(f"{where} must be a number") from None
     if not np.isfinite(number):
         raise VariantError(f"{where} must be a finite number")
@@ -245,13 +249,7 @@ def _parse_joint(raw, where):
         if not isinstance(axis, (list, tuple)) or len(axis) != 3:
             raise VariantError(f"{where}.axis must be [x, y, z]")
         axis = [_number(v, f"{where}.axis") for v in axis]
-        if any(v is None for v in axis):
-            raise VariantError(f"{where}.axis must contain three numbers")
-        with np.errstate(over="ignore"):
-            norm = float(np.linalg.norm(axis))
-        if not np.isfinite(norm):
-            raise VariantError(f"{where}.axis must have a finite length")
-        if norm <= _MIN_NORM:
+        if float(np.linalg.norm(axis)) <= _MIN_NORM:
             raise VariantError(f"{where}.axis has no direction")
     if axis is not None and raw.get("axis_reference"):
         raise VariantError(f"{where}: set axis or axis_reference, not both")
@@ -502,21 +500,20 @@ def migrate_legacy(config, graph, known_links=()):
     known = set(known_links)
     subs = {}
     for c in getattr(graph, "components", None) or []:
-        if getattr(c, "is_subassembly", False) and c.part_path:
+        if instanced_file(c):
             subs[c.name] = c.link_name
             known.add(c.link_name)
     modes = {str(k): str(v) for k, v in
              (config.get("subassembly_modes") or {}).items()
              if str(v) in MODES}
-    expand = [str(x).lower() for x in config.get("expand") or []]
-    no_expand = [str(x).lower() for x in config.get("no_expand") or []]
+    expand = [str(x) for x in config.get("expand") or []]
+    no_expand = [str(x) for x in config.get("no_expand") or []]
     for name in subs:
         if name in modes:
             continue
-        low = name.lower()
-        if any(s in low for s in no_expand):
+        if rule_matches("legacy_no_expand", no_expand, name):
             continue                        # same as the default
-        if any(s in low for s in expand):
+        if rule_matches("legacy_expand", expand, name):
             modes[name] = "expand"
     links = {}
 
@@ -591,20 +588,18 @@ def variant_spec(config, name, graph=None, known_links=()):
     raw = _variants_map(config)
     if name in raw:
         if name == LEGACY_VARIANT_NAME and has_legacy_keys(config):
-            warnings.warn(
+            _migration_note(
                 "joints.yaml: the top-level sub-assembly keys are ignored "
-                f"because variants.{name} is defined", FutureWarning,
-                stacklevel=2)
+                f"because variants.{name} is defined")
         return parse_variant(name, raw[name])
     if name == LEGACY_VARIANT_NAME and has_legacy_keys(config):
         if graph is None:
             raise VariantError(
                 "reading the deprecated sub-assembly keys needs the CAD graph")
         present = [k for k in LEGACY_KEYS if config.get(k) is not None]
-        warnings.warn(
+        _migration_note(
             f"joints.yaml: {', '.join(present)} are deprecated; read as "
-            f"variants.{LEGACY_VARIANT_NAME} (the editor saves that form)",
-            FutureWarning, stacklevel=2)
+            f"variants.{LEGACY_VARIANT_NAME} (the editor saves that form)")
         return parse_variant(name, migrate_legacy(config, graph, known_links))
     known = variant_names(config)
     raise VariantError(f"no variant {name!r} in the joint config; "
@@ -612,7 +607,20 @@ def variant_spec(config, name, graph=None, known_links=()):
 
 
 # --------------------------------------------------------------- grouping
-def subassembly_rows(graph, spec, model):
+# the sub-assembly panel's words for a Representation's reason
+_ROW_REASONS = {
+    representation.NO_EXPAND: "one link (no_expand)",
+    representation.EXPAND: "expanded (expand)",
+    representation.MOVES: "expanded (auto: moves inside)",
+    representation.RIGID: "one link (auto: rigid inside)",
+    representation.FRAME_ONLY: "one link (hidden in the CAD)",
+    representation.NO_INTERNALS: "one link (no parts extracted)",
+    representation.NO_LOADED_PARTS: "one link (no loaded parts)",
+    representation.HELD: "one link (SW2URDF link)",
+}
+
+
+def subassembly_rows(graph, spec, config=None):
     """Which top-level CAD sub-assemblies the variant collapses, and why.
 
     Auto uses the joints of the expanded export model. A joint across a
@@ -625,12 +633,20 @@ def subassembly_rows(graph, spec, model):
         ``link_name``, ``path``, ``children``, ``internal_edges``,
         ``movable``, ``mode`` (effective), ``mode_source`` (``saved`` |
         ``default``), ``collapsed`` and ``reason``.
+
+    Notes
+    -----
+    The variant keeps an instance whole or expands it by the
+    :class:`~.representation.RepresentationPolicy` of the normal build, with
+    the variant's modes in place of ``expand:`` / ``no_expand:``.  An
+    instance the expanded model could not expand (hidden, no parts
+    extracted, every part suppressed) is one link whatever its mode.
     """
+    config = config if isinstance(config, dict) else {}
     subs = getattr(graph, "subassemblies", None) or {}
-    movable_joints = [(j.parent, j.child) for j in model.joints
-                      if j.jtype in MOVABLE]
-    names = {c.name for c in getattr(graph, "components", None) or []
-             if getattr(c, "is_subassembly", False) and c.part_path}
+    policy = RepresentationPolicy.for_variant(graph, config,
+                                              spec.subassemblies, spec.default)
+    names = {node.name for node in policy.tree.roots if node.instanced_file}
     out = []
     for c in getattr(graph, "components", None) or []:
         if c.name not in names:
@@ -639,25 +655,15 @@ def subassembly_rows(graph, spec, model):
         mode = spec.subassemblies.get(c.name)
         source = "saved" if mode else "default"
         mode = mode or spec.default
-        members = set(subassembly_member_links(model, c.name))
-        movable = any(parent in members and child in members
-                      for parent, child in movable_joints)
-        if mode == "no_expand":
-            collapsed, reason = True, "one link (no_expand)"
-        elif mode == "expand":
-            collapsed, reason = False, "expanded (expand)"
-        elif movable:
-            collapsed = False
-            reason = "expanded (auto: movable internal joint in the export tree)"
-        else:
-            collapsed = True
-            reason = "one link (auto: no movable internal joint in the export tree)"
+        node = policy.node(c.name)
+        rep = policy.decide(node, frame_only=node.hidden)
         out.append({
             "name": c.name, "link_name": c.link_name, "path": c.part_path,
             "children": len(sub.components) if sub else 0,
             "internal_edges": len(sub.edges) if sub else 0,
-            "movable": movable, "mode": mode, "mode_source": source,
-            "collapsed": collapsed, "reason": reason,
+            "movable": policy.moves_inside(node), "mode": mode,
+            "mode_source": source, "collapsed": rep.whole,
+            "reason": _ROW_REASONS[rep.reason],
         })
     out.sort(key=lambda r: r["name"])
     return out
@@ -667,7 +673,7 @@ def unknown_subassemblies(graph, spec):
     """Names in ``spec.subassemblies`` that are no top-level CAD
     sub-assembly of ``graph``."""
     names = {c.name for c in getattr(graph, "components", None) or []
-             if getattr(c, "is_subassembly", False) and c.part_path}
+             if instanced_file(c)}
     return sorted(set(spec.subassemblies) - names)
 
 
@@ -811,10 +817,49 @@ def subassembly_member_links(model, name):
     copied from (plus ``__mirrored``), but it is no part of that
     sub-assembly: it belongs to its own, mirrored limb.
     """
-    prefix = name + "/"
     return [c.link_name for c in model.components
-            if c.name.startswith(prefix)
+            if below(c.name, name)
             and getattr(c, "mirrored_from", None) is None]
+
+
+def normal_link_parts(expanded, normal, link):
+    """The components of ``expanded`` that the normal build's ``link`` is.
+
+    A link of the normal build is one part, or a CAD sub-assembly the normal
+    build keeps whole; the expanded model has that part, or the
+    sub-assembly's parts (instance names under its own).  A ``mirror_limbs:``
+    copy keeps the instance name of the part it was copied from (plus
+    ``__mirrored``), so instance names alone mix a limb with its copies: a
+    copy is matched to a copy made by the same ``mirror_limbs:`` entry from
+    a part of the link the normal copy was made from.
+
+    Parameters
+    ----------
+    expanded : RobotModel
+    normal : RobotModel
+    link : str
+        A component link name of ``normal``.
+
+    Returns
+    -------
+    list of Component
+    """
+    x_comps = {c.link_name: c for c in expanded.components}
+    n_comps = {c.link_name: c for c in normal.components}
+
+    def made_of(part, comp):
+        p_src = getattr(part, "mirrored_from", None)
+        n_src = getattr(comp, "mirrored_from", None)
+        if n_src is None:
+            return p_src is None and within(part.name, comp.name)
+        return (p_src is not None
+                and getattr(part, "mirror_spec", None)
+                == getattr(comp, "mirror_spec", None)
+                and p_src in x_comps and n_src in n_comps
+                and made_of(x_comps[p_src], n_comps[n_src]))
+
+    comp = n_comps[link]
+    return [c for c in expanded.components if made_of(c, comp)]
 
 
 def _setting_names(config, key):
@@ -854,9 +899,10 @@ def quiet_normal_model(graph, config=None, meshes_dir=None,
     import contextlib
     import io
 
+    from . import report
     from .model import build_model
 
-    with contextlib.redirect_stdout(io.StringIO()):
+    with contextlib.redirect_stdout(io.StringIO()), report.ignoring():
         return build_model(graph, base_hint=base_hint, config=config,
                            exclude=exclude, meshes_dir=meshes_dir)
 
@@ -910,8 +956,7 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
         comp = by_key.get(normal_index.match(k).key)
         if comp is None:
             continue                    # no link of the normal build either
-        prefix = comp.name + "/"
-        parts = [c for c in model.components if c.name.startswith(prefix)
+        parts = [c for c in model.components if below(c.name, comp.name)
                  and getattr(c, "mirrored_from", None) is None]
         if parts and all(c.link_name in entries for c in parts):
             continue                    # the variant's parts are set one by one
@@ -966,7 +1011,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         ``plan.issues`` so an editor can show them.  Malformed names in the
         settings are issues too.
     """
-    rows = subassembly_rows(graph, spec, model)
+    rows = subassembly_rows(graph, spec, config)
     links = [c.link_name for c in model.components]
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}
@@ -1384,6 +1429,15 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
 def _ground_links(model, graph, name):
     """Links of the parts CAD sub-assembly ``name`` holds fixed.
 
+    A part is held fixed when it is mated to the sub-assembly itself (its
+    ``ground``) or Fixed in SolidWorks (``fixed`` on the component; SolidWorks
+    fixes the first part placed in an assembly, so most modules record their
+    bracket this way and leave ``ground`` empty).  Both count alike and every
+    such part is taken: the rule is :func:`~.instance_tree.level_anchors`,
+    the one the expansion takes the sub-assembly's anchors by, so the normal
+    build and a variant agree on what the module is held by.  Whether
+    several of them point at one joint is for the caller to decide.
+
     Parameters
     ----------
     model : RobotModel
@@ -1396,21 +1450,20 @@ def _ground_links(model, graph, name):
     Returns
     -------
     set of str
-        The links of the parts listed as the sub-assembly's ground (a
-        grounded part that is itself a sub-assembly gives all its parts);
-        empty when the graph records none.
+        The links of the parts listed as the sub-assembly's ground or Fixed
+        in it (such a part that is itself a sub-assembly gives all its
+        parts); empty when the graph records none.
     """
     inst = _instance(graph, name)
     sub = (getattr(graph, "subassemblies", None) or {}).get(
         getattr(inst, "part_path", None))
-    ground = list(getattr(sub, "ground", None) or [])
+    ground = level_anchors(sub) if sub is not None else ()
     out = set()
     for c in model.components:
         if getattr(c, "mirrored_from", None) is not None:
             continue
         for part in ground:
-            path = f"{name}/{part}"
-            if c.name == path or c.name.startswith(path + "/"):
+            if within(c.name, f"{name}/{part}"):
                 out.add(c.link_name)
     return out
 
@@ -1588,12 +1641,6 @@ def _plan_joints(plan, model, graph, joints):
                 continue
             direction = np.asarray(ref.document_direction, float)
             line = np.asarray(ref.document_point, float)
-            if (line.shape != (3,) or direction.shape != (3,)
-                    or not np.isfinite(line).all() or not np.isfinite(direction).all()):
-                _issue(plan, "error", "unresolved_reference_axis",
-                       f"{g}: reference axis {js.axis_reference!r} needs a finite "
-                       "point and direction", link=g, axis_name=js.axis_reference)
-                continue
             out["axis_source"] = ("reference_axis", js.axis_reference)
         elif js.axis is not None:
             direction = F[:3, :3] @ np.asarray(js.axis, float)
@@ -1608,9 +1655,8 @@ def _plan_joints(plan, model, graph, joints):
                    f"{name!r} needs axis_reference or axis",
                    link=g, joint=name)
             continue
-        with np.errstate(over="ignore", invalid="ignore"):
-            norm = float(np.linalg.norm(direction))
-        if not np.isfinite(norm) or norm <= _MIN_NORM:
+        norm = float(np.linalg.norm(direction))
+        if norm <= _MIN_NORM:
             _issue(plan, "error", "unresolved_reference_axis",
                    f"{g}: the joint axis has no direction", link=g)
             continue
@@ -1776,7 +1822,9 @@ def variant_model(model, plan, name=None, joint_names=None):
     W = plan.link_world
     comp_by_link = {c.link_name: c for c in model.components}
     carrier = {g: _carrier(plan, model, g, comp_by_link) for g in plan.groups}
-    comps, joints, lumped = [], [], []
+    groups = [variant_group(g, info["members"], carrier[g])
+              for g, info in plan.groups.items()]
+    comps, joints = [], []
     for c in model.components:
         g = plan.group_of[c.link_name]
         F = plan.frames[g]
@@ -1804,27 +1852,21 @@ def variant_model(model, plan, name=None, joint_names=None):
                 # collision primitives are in the link frame, which moves
                 nc.collision = c.collision.moved(T)
             if c.inertial_override:
-                from skrobot.utils.inertia import transform_inertial
-
-                xyz, rpy = matrix_to_xyz_rpy(T)
-                info = transform_inertial(
-                    c.inertial_override["mass"], c.inertial_override["com"],
-                    c.inertial_override["inertia"], xyz, rpy)
+                info = in_frame(c.inertial_override, T)
                 nc.inertial_override = {k: info[k] for k in
                                         ("mass", "com", "inertia")}
         comps.append(nc)
-    names = {}
-    for g, info in plan.groups.items():
-        names[carrier[g]] = g
-        for m in info["members"]:
-            if m == carrier[g]:
-                continue
+    for group in groups:
+        g = group.link
+        for m in group.riders:
             xyz, rpy = matrix_to_xyz_rpy(np.linalg.inv(plan.frames[g]) @ W[m])
             joints.append(_fixed_joint(f"{g}__lump__{m}", g, m, xyz, rpy))
-            lumped.append(m)
+    lumped = lumped_links(groups, {m: m for m in comp_by_link})
     movable = {plan.boundary[g] for g, j in plan.joints.items()
                if j["type"] in SINGLE_DOF_JOINT_TYPES}
-    turned = {plan.boundary[g] for g, j in plan.joints.items() if j["reversed"]}
+    # the source joints whose coordinate the variant turns to -q
+    turned = {plan.boundary[g] for g, j in plan.joints.items()
+              if j["reversed"]}
     internal = {str(v): str(k) for k, v in (joint_names or {}).items()}
     for src in _tree_order(model, _children_of(model)):
         g = plan.group_of[src.child]
@@ -1840,11 +1882,10 @@ def variant_model(model, plan, name=None, joint_names=None):
             print(f"      variant: {src.name} no longer mimics "
                   f"{mimic.get('joint')!r}, which this variant freezes")
             mimic = None
-        movable_src = (src.jtype in SINGLE_DOF_JOINT_TYPES
-                       and spec["type"] in SINGLE_DOF_JOINT_TYPES)
         if mimic:
             mimic = _turned_mimic(mimic, spec["reversed"],
                                   internal.get(master, master) in turned)
+        movable_src = src.jtype in SINGLE_DOF_JOINT_TYPES and spec["type"] in SINGLE_DOF_JOINT_TYPES
         safety = src.safety if movable_src else None
         calibration = src.calibration if movable_src else None
         if spec["reversed"]:
@@ -1995,12 +2036,14 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         contact sensor whose link has no collision left to report.
     """
     from .linkref import model_index
-    from .urdf_writer import emitted_link_names
+    from .names import emitted_link_names
+    from .ros_export import move_gz_sensor
 
     if not entries:
         return []
     normal_index = model_index(normal, link_overrides)
-    source = {v: k for k, v in normal_index.outputs().items()}
+    # {URDF name of the normal build: link key}
+    source = normal_index.outputs()
     variant_names = emitted_link_names(model, link_overrides)
     normal_comps = {c.link_name: c for c in normal.components}
     normal_frames = link_frames(normal)
@@ -2018,9 +2061,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         if link not in normal_comps:
             out.append(entry)           # a frame link, or not the model's
             continue
-        name = normal_comps[link].name
-        parts = [c for c in expanded.components
-                 if c.name == name or c.name.startswith(name + "/")]
+        parts = normal_link_parts(expanded, normal, link)
         groups = sorted({plan.group_of[c.link_name] for c in parts})
         if len(groups) != 1:
             raise VariantError(
@@ -2039,11 +2080,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         if kept and not folded:
             out.append(entry)
             continue
-        if not kept:
-            own = entry.get("pose") or [0.0] * 6
-            xyz, rpy = matrix_to_xyz_rpy(T @ _pose_matrix(own[:3], own[3:]))
-            entry["link"] = variant_names[group]
-            entry["pose"] = [float(v) for v in (*xyz, *rpy)]
+        solid = None
         if folded:
             solid = [c.link_name for c in parts if c.mesh_file
                      and not c.frame_only and not c.mass_only]
@@ -2052,8 +2089,7 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
                     f"gazebo_sensors: contact sensor {entry.get('name')!r} is "
                     f"on {link!r}, which has no collision to report once "
                     f"folded into {group!r}")
-            entry["collisions"] = solid
-        out.append(entry)
+        out.append(move_gz_sensor(entry, variant_names[group], T, solid))
     return out
 
 
@@ -2108,7 +2144,7 @@ def _normal_frame_names(ports, normal_model):
     name the normal build gives the same frame.
 
     The frame is the same one when its owning component's instance path and
-    its own name are (``Port.cad_owner``, ``Port.cad_frame``); a frame that is not exactly once
+    its own name are (``Port.cad_frame``); a frame that is not exactly once
     in each build keeps its name.
 
     Parameters
@@ -2123,7 +2159,7 @@ def _normal_frame_names(ports, normal_model):
     -------
     list of Port
     """
-    renamed = [p for p in ports if p.cad_frame and p.name != p.cad_frame]
+    renamed = [p for p in ports if p.cad_frame and p.name != p.cad_frame[1]]
     if not renamed:
         return list(ports)
 
@@ -2131,7 +2167,7 @@ def _normal_frame_names(ports, normal_model):
         seen = {}
         for p in items:
             if p.cad_frame:
-                seen.setdefault((p.cad_owner, p.cad_frame), []).append(p)
+                seen.setdefault(p.cad_frame, []).append(p)
         return {key: found[0] for key, found in seen.items()
                 if len(found) == 1}
 
@@ -2246,19 +2282,15 @@ def build_variant(graph, config, name, meshes_dir=None, model=None,
     ------
     VariantError
         On an unknown variant, malformed settings or an unresolvable plan.
+
+    See Also
+    --------
+    sw2robot.exporter.pipeline.variant_output : the whole sequence (this is
+        its model, without Gazebo sensors and URDF).
     """
-    if model is None:
-        model = expanded_model(graph, config, meshes_dir=meshes_dir)
-    known = [c.link_name for c in model.components]
-    spec = variant_spec(config, name, graph=graph, known_links=known)
-    plan = plan_variant(model, graph, spec, config, normal_model=normal_model)
-    if plan.ok:
-        if normal_model is None:
-            def normal_model():
-                return quiet_normal_model(graph, config,
-                                          meshes_dir=meshes_dir)
-        model = replace(model, ports=variant_ports(model, plan, config,
-                                                   normal_model))
-    # `joint_names:` as the expanded build resolved it (keyed by joint id)
-    return variant_model(model, plan, name=f"{model.name}_{name}",
-                         joint_names=model.joint_names), plan
+    from .pipeline import variant_output
+
+    out = variant_output(graph, config, name, meshes_dir=meshes_dir,
+                         expanded=model, normal_model=normal_model,
+                         place_sensors=False)
+    return out.model, out.plan

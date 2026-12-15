@@ -506,3 +506,27 @@ def test_select_without_names_stops_with_the_reason():
         with pytest.raises(ConfigError, match="as a list"):
             build_model(graph, config={
                 "base": "base", "coordinate_system_links": "select"})
+
+
+def test_a_frame_named_in_japanese_gets_a_usable_link_name():
+    """SolidWorks in Japanese calls its coordinate systems '座標系1', which
+    plain ASCII sanitizing would reduce to 'c_1'."""
+    from sw2robot.exporter.model import _frame_link_name
+    assert _frame_link_name("座標系1") == "coord1"
+    assert _frame_link_name("座標系") == "coord"
+    assert _frame_link_name("end_coords") == "end_coords"
+    assert _frame_link_name("TCP 2") == "TCP_2"
+
+
+def test_japanese_named_frames_stay_unique_per_link():
+    from sw2robot.exporter.model import build_model
+    comps = _parts(("base", _eye(), "base.SLDPRT"),
+                   ("hand", _xlate(0.3, 0, 0), "hand.SLDPRT"))
+    graph = _graph(comps, part_coordinate_systems={
+        "base.SLDPRT": [_frame("座標系1", _eye())],
+        "hand.SLDPRT": [_frame("座標系1", _eye())]})
+    model = build_model(graph, config={
+        "base": "base",
+        "joints": [{"parent": "base", "child": "hand", "type": "fixed"}]})
+
+    assert sorted(_ports(model)) == ["base_coord1", "hand_coord1"]

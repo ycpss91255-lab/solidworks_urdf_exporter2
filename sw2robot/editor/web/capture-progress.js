@@ -56,6 +56,16 @@ export function stopScreenRecording() {
 }
 
 let compMetaGen = 0;     // only the newest /api/components answer is applied
+let shownNotes = '';     // the build report last written to the log
+
+// The last build's report (what it inferred or corrected on its own) goes to
+// the log once per rebuild that changes it, as warnings.
+function logBuildReport(notes) {
+  const key = JSON.stringify(notes);
+  if (key === shownNotes) { return; }
+  shownNotes = key;
+  for (const n of notes) { log(t('build.note', n), 'wrn'); }
+}
 
 export async function refreshCompMeta() {
   const gen = ++compMetaGen;
@@ -78,6 +88,8 @@ export async function refreshCompMeta() {
       // `mirror_limbs:` entries, so a link panel knows whether THIS link
       // already generates the limb on the other side
       packageState.mirrorLimbs = r.mirror_limbs ?? [];
+      packageState.buildReport = r.build_report ?? [];
+      logBuildReport(packageState.buildReport);
       updateMassChip(r);
       refreshMassHeat();
       const chip = document.getElementById('exclchip');
@@ -87,6 +99,9 @@ export async function refreshCompMeta() {
       // keep an open mass-editor popup in sync with mass-only / material edits
       // made from the main panel (both read the same /api/components data)
       if (document.getElementById('masslist')) { openMassList(); }
+      // the tree rows show frame-only / mass-only / review state from this
+      // data; a load draws them when the meshes arrive, which may be BEFORE
+      // this answer, so redraw them now or they keep the previous state
       treeState.onCompMeta?.();
     }
   } catch { /* no package yet */ }
@@ -413,6 +428,38 @@ function splitObjMaterialGroups(loaded) {
   return loaded;
 }
 
+// MTL statements that name a texture file (MTLLoader lower-cases the key).
+const MTL_TEXTURE_KEY = /^(map_\w+|bump|disp|decal|refl|norm)$/i;
+// A URL with a scheme (http:, https:, data:, ...) or a protocol-relative one
+// (`//host`, or `\\host`, which browsers read the same way) leaves the
+// package; MTLLoader hands such a URL to the texture loader unchanged.
+const ABSOLUTE_URL = /^(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i;
+
+function localMtlText(text, url) {
+  // An MTL comes with the robot package; a texture map that points at another
+  // host would make the editor fetch from it.  Leave such a map out and keep
+  // the relative ones, which resolve next to the MTL.
+  return text.split(/\r?\n/).filter(line => {
+    const [key, ...values] = line.trim().split(/\s+/);
+    if (!MTL_TEXTURE_KEY.test(key ?? '') || !values.some(v => ABSOLUTE_URL.test(v))) {
+      return true;
+    }
+    console.warn(`Ignoring an MTL texture map with an absolute URL in ${url}: ${line.trim()}`);
+    return false;
+  }).join('\n');
+}
+
+function mtlFailed(sidecar, error) {
+  // The OBJ itself loaded, so its flat mesh stays; report the MTL once per
+  // sidecar as one more failed mesh item, so the load log and status show it.
+  if (sidecar.failed) return;
+  sidecar.failed = true;
+  const detail = error?.message ?? String(error);
+  console.warn(`Could not use the MTL ${sidecar.url}; keeping the flat OBJ mesh:`, error);
+  meshStats.want += 1;
+  meshTick(sidecar.url.split('/').pop(), false, detail);
+}
+
 function useObjSidecar(flat, sidecar, manager) {
   // urdf-loader synchronously attaches the flat mesh inside its callback.
   // Its parent carries the source XML for this particular mesh placement,
@@ -422,12 +469,17 @@ function useObjSidecar(flat, sidecar, manager) {
       || [...visual.urdfNode.children].some(child => child.localName === 'material')) return;
   const apply = shaded => {
     flat.removeFromParent();
-    visual.add(shaded.clone(true));
+    const instance = shaded.clone(true);
+    instance.traverse(node => {
+      if (node.isMesh) node.material = node.material.clone();
+    });
+    visual.add(instance);
   };
   if (sidecar.shaded) {
     apply(sidecar.shaded);
     return;
   }
+  if (sidecar.failed) return;
   // FileLoader coalesces matching URLs, possibly across loading managers.
   // This placement must count its MTL even when another request owns the fetch.
   const finish = () => manager.itemEnd(sidecar.url);
@@ -436,18 +488,21 @@ function useObjSidecar(flat, sidecar, manager) {
     try {
       if (!sidecar.shaded) {
         const base = THREE.LoaderUtils.extractUrlBase(sidecar.url);
-        const materials = new MTLLoader(manager).parse(text, base);
+        const materials = new MTLLoader(manager).parse(localMtlText(text, sidecar.url), base);
         const shaded = new OBJLoader().setMaterials(materials).parse(sidecar.text);
         sidecar.shaded = splitObjMaterialGroups(shaded);
         sidecar.text = null;
       }
       apply(sidecar.shaded);
-    } catch {
-      // Keep the flat mesh if the optional MTL cannot be used.
+    } catch (error) {
+      mtlFailed(sidecar, error);
     } finally {
       finish();
     }
-  }, undefined, finish);
+  }, undefined, error => {
+    mtlFailed(sidecar, error);
+    finish();
+  });
 }
 
 viewer.loadMeshFunc = (path, manager, done) => {
@@ -502,7 +557,9 @@ viewer.loadMeshFunc = (path, manager, done) => {
         if (library && !/[/\\:]/.test(library) && /\.mtl$/i.test(library)) {
           const url = clean.slice(0, clean.lastIndexOf('/') + 1)
             + encodeURIComponent(library);
-          objSidecars.set(path, { text, url, shaded: null });
+          // Placements that ask before the first load finishes load the
+          // OBJ again; keep one sidecar so its MTL is read (and reported) once.
+          if (!objSidecars.has(path)) objSidecars.set(path, { text, url, shaded: null });
         }
         ok(flat);
       } catch (error) {

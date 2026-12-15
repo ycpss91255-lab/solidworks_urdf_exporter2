@@ -85,12 +85,82 @@ jobs:
           # usd-core -> read the exported Isaac USDA with OpenUSD
           uv pip install --system ".[ui,test,coacd,mcp,sim,step]" usd-core
 
+      - name: Install urdfdom (check_urdf)
+        # the URDF parser ROS itself uses: the editor checks
+        # (tests/test_editor_oracle.py) and the joints.yaml combination checks
+        # (tests/test_config_combinations.py) run every URDF they make through it
+        # (the runner is not root, unlike the ROS containers below)
+        run: sudo bash .github/scripts/apt-install.sh liburdfdom-tools
+
       - name: Run tests
         # the extras installed above must import: a broken wheel fails the
         # job instead of quietly skipping tests that need those dependencies
         env:
-          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl,pxr.Usd
-        run: pytest -q -n auto
+          SW2ROBOT_REQUIRE_EXTRAS: mcp,mujoco,build123d,fcl,pxr.Usd,check_urdf,catkin_pkg
+        # the export checks run in the export-consumers job below, with the
+        # ROS 2 consumers this runner cannot install: not twice
+        run: >-
+          pytest -q -n auto
+          --ignore=tests/test_export_consumers.py
+          --ignore=tests/test_export_consistency.py
+
+  # The export x consumer checks with the ROS 2 consumers too (xacro, the
+  # launch loader), which the Ubuntu 24.04 runner above cannot install: the
+  # fast cases, then the `slow` matrix (every example x variant x option row).
+  export-consumers:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: export consumers (ROS 2 Humble)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: ros:humble-ros-base
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xacro + urdf checker
+        run: bash .github/scripts/apt-install.sh ros-humble-xacro liburdfdom-tools
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
+      - name: Run the export checks
+        shell: bash
+        env:
+          SW2ROBOT_ROS_SETUP: /opt/ros/humble/setup.bash
+          SW2ROBOT_REQUIRE_EXTRAS: check_urdf,xacro,ros2launch,mujoco,catkin_pkg
+        run: |
+          set -e
+          run="uv run --python 3.12 --extra ui --extra test --extra sim --extra step --extra mcp pytest -q -n auto"
+          $run tests/test_export_consumers.py tests/test_export_consistency.py
+          $run -m slow tests/test_export_consumers.py tests/test_export_consistency.py
+
+  # Separate (non-required) job so the cross-platform coacd/python-fcl wheels are
+  # exercised on macOS without touching the required "pytest" check name above.
+  test-macos:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: pytest (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+
+      - name: Install
+        run: |
+          uv pip install --system ".[ui,test,coacd]"
+
+      - name: Run tests
+        run: pytest -q -m "not slow and not generated" -n auto
 
   # The existing pytest job resolves the latest allowed release. Exercise the
   # dependency-heavy exporter paths at the floor without repeating the suite.
@@ -99,7 +169,7 @@ jobs:
     name: pytest (scikit-robot minimum)
     runs-on: ubuntu-latest
     env:
-      SCIKIT_ROBOT_MINIMUM: '0.4.27'
+      SCIKIT_ROBOT_MINIMUM: '0.5.2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -130,7 +200,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: pytest (Windows)
     runs-on: windows-latest
-    timeout-minutes: 16
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -157,7 +227,7 @@ jobs:
         run: python -c "import win32com.client"
 
       - name: Run tests
-        run: pytest -q -rs -n auto --durations=25
+        run: pytest -q -m "not slow and not generated" -rs -n auto --durations=25
 
   build-check:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -481,6 +551,8 @@ jobs:
           node verify_offline.mjs http://localhost:8090
           node verify_shiftclick.mjs http://localhost:8090
           node verify_bulk_types.mjs http://localhost:8090
+          node verify_obj_export.mjs http://localhost:8090
+          node verify_obj_materials.mjs http://localhost:8090
           # LAST on purpose: proving the bare 'f' shortcut still works POSTs
           # /api/set_axis, which edits the served URDF.  The script flips back
           # when the count is odd, but keeping it after the others means no
@@ -998,7 +1070,7 @@ jobs:
   ci-summary:
     name: ci-summary
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [lint, test, test-skrobot-minimum, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    needs: [lint, test, test-skrobot-minimum, export-consumers, test-macos, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

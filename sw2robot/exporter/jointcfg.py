@@ -150,8 +150,17 @@ import yaml
 
 from sw2robot._text_io import open_lf
 
-from .geometry import fmt_urdf_num
-from .jointref import JointIndex
+from .geometry import fmt_joint_num
+from .jointref import JointIndex, pair_key, row_id
+
+
+def _yaml_joint_num(value):
+    """Preserve joint scalars with YAML's exponent syntax."""
+    text = fmt_joint_num(value)
+    mantissa, exponent_separator, exponent = text.partition("e")
+    if exponent_separator and "." not in mantissa:
+        return f"{mantissa}.0e{exponent}"
+    return text
 
 
 def yaml_num(v):
@@ -160,7 +169,7 @@ def yaml_num(v):
     ``fmt_urdf_num`` (``%.10g``) keeps the value; a dot is added to an
     exponent form (``1e-05`` -> ``1.0e-05``) because YAML 1.1, as PyYAML
     reads it, takes a float without one for a string."""
-    s = fmt_urdf_num(v)
+    s = fmt_joint_num(v)
     if "e" in s and "." not in s:
         mant, exp = s.split("e")
         s = f"{mant}.0e{exp}"
@@ -171,7 +180,7 @@ def _inline_map(d, keys):
     """A YAML flow-mapping ``{k: v, ...}`` for present float keys, or ''."""
     if not isinstance(d, dict):
         return ""
-    parts = [f"{k}: {float(d[k]):g}" for k in keys
+    parts = [f"{k}: {_yaml_joint_num(d[k])}" for k in keys
              if d.get(k) is not None]
     return "{" + ", ".join(parts) + "}" if parts else ""
 
@@ -182,9 +191,9 @@ def _physics_yaml_lines(j):
     eff = getattr(j, "effort", None)
     vel = getattr(j, "velocity", None)
     if eff is not None:
-        lines.append(f"    effort:   {float(eff):g}")
+        lines.append(f"    effort:   {_yaml_joint_num(eff)}")
     if vel is not None:
-        lines.append(f"    velocity: {float(vel):g}")
+        lines.append(f"    velocity: {_yaml_joint_num(vel)}")
     dyn = _inline_map(getattr(j, "dynamics", None), ("damping", "friction"))
     if dyn:
         lines.append(f"    dynamics: {dyn}")
@@ -276,8 +285,8 @@ def write_template(model, path):
         # the default on the next build.  continuous joints have no endpoints.
         if j.jtype in ("revolute", "prismatic") \
                 and j.lower is not None and j.upper is not None:
-            lines.append(f"    lower: {yaml_num(j.lower)}")
-            lines.append(f"    upper: {yaml_num(j.upper)}")
+            lines.append(f"    lower: {_yaml_joint_num(j.lower)}")
+            lines.append(f"    upper: {_yaml_joint_num(j.upper)}")
         # round-trip an axis the pair's mates do not give back (a slide found
         # by the closed-loop analysis, say): without it the joint reads back
         # with no axis and silently becomes fixed.  Assembly frame, metres.
@@ -296,10 +305,10 @@ def write_template(model, path):
         if m and m.get("joint"):
             lines.append("    mimic:")
             lines.append(f"      joint: {m['joint']}")
-            lines.append(f"      multiplier: {float(m.get('multiplier', 1.0)):g}")
-            lines.append(f"      offset: {float(m.get('offset', 0.0)):g}")
+            lines.append(f"      multiplier: {_yaml_joint_num(m.get('multiplier', 1.0))}")
+            lines.append(f"      offset: {_yaml_joint_num(m.get('offset', 0.0))}")
             if m.get("poly"):
-                poly = ", ".join(repr(float(x)) for x in m["poly"])
+                poly = ", ".join(repr(float(x) + 0.0) for x in m["poly"])
                 lines.append(f"      poly: [{poly}]")
         # round-trip optional joint physics so editor / hand edits survive a
         # rebuild and a re-extract (the editor rebuilds from this config, which
@@ -327,6 +336,208 @@ def write_template(model, path):
 
 class ConfigError(ValueError):
     """A joints.yaml that cannot be read as written (e.g. a duplicate key)."""
+
+
+# the joint types a ``joints:`` row (and a variant's ``joint:``) may set
+JOINT_TYPES = ("fixed", "revolute", "continuous", "prismatic", "planar", "floating", "from_cad")
+
+
+def check_row_values(rows):
+    """Refuse a ``joints:`` row whose values the URDF cannot carry.
+
+    A row's ``type`` must be one of :data:`JOINT_TYPES` (it is written into
+    ``<joint type=>`` as given, and urdfdom refuses any other), and its
+    ``lower`` / ``upper``, when given, must be finite numbers with ``lower``
+    not above ``upper`` -- the checks a variant's ``joint:``
+    (:mod:`sw2robot.exporter.variant`) and the editor's limit fields make.
+
+    Parameters
+    ----------
+    rows : list
+        The config's ``joints:`` entries (entries that are not mappings are
+        skipped, as the build skips them).
+
+    Raises
+    ------
+    ConfigError
+        Naming the row and the value.
+    """
+    import math
+
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        ends = _row_ends(row)
+        where = (f"joints row {ends[0]} -> {ends[1]}" if ends
+                 else f"joints row {row!r}")
+        jtype = row.get("type")
+        if jtype is not None and jtype not in JOINT_TYPES:
+            raise ConfigError(f"{where}: type must be one of "
+                              f"{list(JOINT_TYPES)}, not {jtype!r}")
+        limits = {}
+        for key in ("lower", "upper"):
+            value = row.get(key)
+            if value is None:
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise ConfigError(f"{where}: {key} must be a number, "
+                                  f"not {value!r}") from None
+            if not math.isfinite(number):
+                raise ConfigError(f"{where}: {key} must be a finite number, "
+                                  f"not {value!r}")
+            limits[key] = number
+        if len(limits) == 2 and limits["lower"] > limits["upper"]:
+            raise ConfigError(f"{where}: lower {limits['lower']:g} is above "
+                              f"upper {limits['upper']:g}")
+
+
+# The older form of build variants: one coarse model, read as a variant
+# ``collapsed`` (sw2robot.exporter.variant.LEGACY_KEYS).
+LEGACY_VARIANT_KEYS = (
+    "subassembly_modes",
+    "subassembly_parent_overrides",
+    "subassembly_origin_links",
+    "subassembly_frame_sources",
+    "subassembly_frame_names",
+    "subassembly_driver_joints",
+    "collapsed_driver_joints",
+    "collapsed_joint_axis_sources",
+    "collapsed_joint_axis_names",
+    "subassembly_cycle_break_joints",
+)
+
+# Every top-level key of a joints.yaml and what reads it: the one list a
+# config is checked against (:func:`unknown_key_problems`).  A key no reader
+# knows -- a typo, a key in the wrong place -- would otherwise be ignored
+# without a word.
+TOP_LEVEL_KEYS = {
+    "inertial": "CAD inertial overrides",
+    "solving": "per-instance solving mode",
+    "lock_rotation": "concentric mate locks",
+    "frames": "authored reference frames",
+    "keep_hidden": "hidden components kept as frames",
+    "configurations": "configuration overrides",
+    "sw2urdf_mapping": "explicit SW2URDF mapping",
+    # the tree (model.resolve_directed, model.build_model)
+    "base": "root part",
+    "joints": "the joint rows",
+    # names (export.build, model.build_model, variant)
+    "link_names": "link display names",
+    "joint_names": "joint display names",
+    "joint_reviewed": "joints marked reviewed in the editor",
+    # generated and coarser models (limb_mirror, variant)
+    "mirror_limbs": "limbs to build by reflection",
+    "variants": "build variants (--variant NAME)",
+    **dict.fromkeys(LEGACY_VARIANT_KEYS, "older build-variant form"),
+    # the root and its frame (model.build_model, export.world_link_kwargs)
+    "world_link": "a world link at the CAD origin or a coordinate system",
+    "root_link_name": "the root link's URDF name",
+    "root_rpy": "root orientation",
+    "root_xyz": "root position",
+    "root_z_offset": "root height",
+    "up_axis": "the CAD up axis",
+    # frames (model.resolve_ports, model.build_model)
+    "ports": "output ports",
+    "coordinate_system_links": "CAD coordinate systems as links",
+    # per-link settings (variant.LINK_SETTING_KEYS, editor)
+    "colors": "link colours",
+    "materials": "link PBR materials",
+    "densities": "per-link density",
+    "masses": "per-link target mass",
+    "mass_only": "links kept for their mass only",
+    "frame_only": "links kept as frames only",
+    "mass_reviewed": "masses marked reviewed in the editor",
+    "collision": "collision shapes",
+    "density": "default density",
+    # ROS output (export.build)
+    "gazebo_sensors": "Gazebo sensors",
+    # reading the extracted graph (model.build_model)
+    "expand": "sub-assemblies to expand",
+    "no_expand": "sub-assemblies to keep whole",
+    "strict_min_radius": "fastener size limit",
+    "use_limit_joints": "limit mates as joints",
+    "weld_fasteners": "fasteners welded to what they hold",
+    "hidden_mass": "hidden parts' mass counted in expanded sub-assemblies",
+    "fastener": "parts to treat as fasteners",
+    "not_fastener": "parts never treated as fasteners",
+    "use_declared_joints": "joints declared in the CAD",
+    "force_fixed": "pairs forced fixed",
+    "exclude": "parts left out",
+    "reference_axes": "CAD reference axes",
+    "axis_joints": "joints defined by reference axes",
+    "actuators": "actuated joints",
+    "not_actuator": "joints never actuated",
+    "actuated_joints_only": "keep only actuated joints movable",
+    "sw2urdf_config": "an embedded SW2URDF configuration",
+}
+
+# How alike (difflib ratio) a known key must be to be offered for an unknown
+# one, and to be offered before a row key the unknown one spells out.
+_CLOSE = 0.6
+_VERY_CLOSE = 0.75
+
+# Keys of a ``joints:`` row, offered when one is written at the top level.
+ROW_KEYS = ("parent", "child", "between", "type", "lower", "upper",
+            "axis_point", "axis_dir", "flip_axis", "mimic", "name")
+
+
+def unknown_key_problems(cfg):
+    """One message per top-level key of ``cfg`` that no reader knows.
+
+    Each names the key and, when one is close, the known key it may stand
+    for (a row key written at the top level is said to belong in a row).
+
+    Parameters
+    ----------
+    cfg : dict
+        The loaded config.
+
+    Returns
+    -------
+    list of str
+    """
+    import difflib
+
+    if not isinstance(cfg, dict):
+        return []
+    out = []
+    for key in cfg:
+        if key in TOP_LEVEL_KEYS:
+            continue
+        text = str(key)
+        hint = ""
+        close = difflib.get_close_matches(text, list(TOP_LEVEL_KEYS), n=1,
+                                          cutoff=_CLOSE)
+        # a row key spelled out in the name (``mimic_joint``), or close to
+        # it, belongs in a row -- unless a top-level key is closer still
+        row = [k for k in ROW_KEYS if k in text.split("_")] or \
+            difflib.get_close_matches(text, ROW_KEYS, n=1, cutoff=_CLOSE)
+        if close and (not row or difflib.SequenceMatcher(
+                None, text, close[0]).ratio() >= _VERY_CLOSE):
+            hint = f"; did you mean {close[0]!r}?"
+        elif row and row[0] == text:
+            hint = "; it is a key of a joints: row, not of the top level"
+        elif row:
+            hint = (f"; did you mean {row[0]!r}, a key of a joints: row "
+                    "(not of the top level)?")
+        out.append(f"unknown top-level key {text!r}{hint}")
+    return out
+
+
+def check_keys(cfg):
+    """Raise :class:`ConfigError` naming every unknown top-level key of
+    ``cfg`` (see :func:`unknown_key_problems`); do nothing when there is
+    none.
+
+    Parameters
+    ----------
+    cfg : dict or None
+    """
+    problems = unknown_key_problems(cfg) if cfg else []
+    if problems:
+        raise ConfigError("joints.yaml: " + "; ".join(problems))
 
 
 # YAML's merge key: its value is folded into the mapping, so it may repeat a
@@ -475,6 +686,34 @@ def _row_ends(row):
     return None
 
 
+def safety_problem(safety):
+    """Why a joint's ``safety_controller`` values make no valid URDF, or None.
+
+    URDF requires ``k_velocity`` on every ``<safety_controller>`` (urdfdom
+    refuses the file without it: ``joint safety: no k_velocity``), so soft
+    limits or ``k_position`` given without it are a problem; no value at
+    all is none.
+
+    Parameters
+    ----------
+    safety : dict or None
+        ``soft_lower_limit``, ``soft_upper_limit``, ``k_position``,
+        ``k_velocity``; a missing or None value is not set.
+
+    Returns
+    -------
+    str or None
+    """
+    if not isinstance(safety, dict):
+        return None
+    given = sorted(k for k, v in safety.items() if v is not None)
+    if not given or "k_velocity" in given:
+        return None
+    return (f"safety_controller has {', '.join(given)} but no k_velocity, "
+            f"which URDF requires (set k_velocity, or clear the "
+            f"safety_controller)")
+
+
 def validate(cfg, known_joints=None):
     """Structural problems of a joints.yaml config; empty when there are none.
 
@@ -492,9 +731,12 @@ def validate(cfg, known_joints=None):
       a row's pair written the other way round (see
       :class:`sw2robot.exporter.jointref.JointIndex`), or one of
       ``known_joints``;
+    - a row's ``safety_controller`` has ``k_velocity`` whenever it has a
+      value (see :func:`safety_problem`);
     - each key of ``joint_names:`` and each item of ``joint_reviewed:``
       names at most one joint, and no two of them in one section name the
       same joint (``a__b`` and ``b__a`` for one row, say).
+    - every top-level key is one of :data:`TOP_LEVEL_KEYS`.
 
     A ``joint_names:`` key that matches no row is not a problem: fixed joints
     the build adds for unlisted parts, and keys an older editor wrote, have
@@ -532,8 +774,7 @@ def validate(cfg, known_joints=None):
             continue
         parent, child = (str(e) for e in ends)
         children[child] = children.get(child, 0) + 1
-        name = row.get("name")
-        key = str(name) if name else f"{parent}__{child}"
+        key = row_id(row)
         keys[key] = keys.get(key, 0) + 1
     for child, n in children.items():
         if n > 1:
@@ -565,10 +806,20 @@ def validate(cfg, known_joints=None):
         master = str(mimic["joint"])
         if master not in masters and index.match(master).how != "pair":
             ends = _row_ends(row)
-            follower = (f"{ends[0]}__{ends[1]}" if ends else repr(row))
+            follower = (pair_key(*ends) if ends else repr(row))
             problems.append(f"joint {follower!r} mimics {master!r}, which "
                             f"names no joint")
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        message = safety_problem(row.get("safety_controller")
+                                 or row.get("safety"))
+        if message is not None:
+            ends = _row_ends(row)
+            row_key = (pair_key(*ends) if ends else repr(row))
+            problems.append(f"joint {row_key!r}: {message}")
     problems += index.section_problems(joint_names, "joint_names")
+    problems += unknown_key_problems(cfg)
     reviewed = cfg.get("joint_reviewed")
     if isinstance(reviewed, list):
         problems += index.section_problems(reviewed, "joint_reviewed",

@@ -21,6 +21,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from sw2robot._text_io import open_lf
 
+from .instance_tree import instances_subassembly
 from .swcom import (
     SW_OPEN_SILENT,
     SW_SAVEAS_COPY,
@@ -727,7 +728,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
             continue
         if key in by_path:
             comp.mesh_file = by_path[key]
-            if path in divergent and not comp.is_subassembly:
+            if path in divergent and not instances_subassembly(comp):
                 _refresh_mass_with_config(app, comp)
             continue
         if progress:
@@ -747,7 +748,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
                 reused = True
                 break  # reuse existing mesh (fast re-runs, unless CAD is newer)
         if reused:
-            if path in divergent and not comp.is_subassembly:
+            if path in divergent and not instances_subassembly(comp):
                 _refresh_mass_with_config(app, comp)
             continue
         ok = False
@@ -772,7 +773,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
                       f"opening file")
         if not ok:
             ok = _export_by_opening(app, path, out, config=cfg)
-        if not ok and comp.is_subassembly:
+        if not ok and instances_subassembly(comp):
             # 3DXML of a sub-assembly doc reliably comes out EMPTY however it
             # is opened; compose the mesh from its child PARTS instead (parts
             # always export) into a single .glb in sub-assembly coordinates
@@ -788,7 +789,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
             _manifest_record(meshes_dir, out, path, cfg)
             print(f"  mesh: {comp.link_name} <- {os.path.basename(path)} "
                   f"({os.path.getsize(out)} B)")
-            if path in divergent and not comp.is_subassembly:
+            if path in divergent and not instances_subassembly(comp):
                 _refresh_mass_with_config(app, comp)
         else:
             st = safe_call(ct, "GetSuppression") if ct else "no-live-comp"
@@ -871,7 +872,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
                 continue
             if key in by_path:
                 sc.mesh_file = by_path[key]
-                if p in divergent and not sc.is_subassembly:
+                if p in divergent and not instances_subassembly(sc):
                     _refresh_mass_with_config(app, sc)
                 n += 1
                 continue
@@ -906,7 +907,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None):
                 n += 1
                 if not reused:
                     _manifest_record(meshes_dir, out, p, cfg)
-                if p in divergent and not sc.is_subassembly:
+                if p in divergent and not instances_subassembly(sc):
                     _refresh_mass_with_config(app, sc)
                 print(f"  sub-mesh: {base} <- {os.path.basename(p)} "
                       f"({os.path.getsize(out)} B)")

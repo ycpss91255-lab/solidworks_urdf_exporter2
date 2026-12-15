@@ -217,7 +217,7 @@ def place_sensor_frames(model, entries, link_overrides=None,
     from .geometry import matrix_to_xyz_rpy
     from .linkref import component_index
     from .model import Port
-    from .urdf_writer import _name_maps
+    from .names import emitted_names
 
     out = []
     for entry in entries or []:
@@ -225,8 +225,8 @@ def place_sensor_frames(model, entries, link_overrides=None,
         needs_frame = _needs_sensor_frame(entry)
         ref = entry.get("link")
         ports = list(model.ports)
-        links, joints = _name_maps(model, ports, link_overrides or {},
-                                   joint_overrides or {})
+        links, joints = emitted_names(model, ports, link_overrides or {},
+                                      joint_overrides or {})
         if ref is not None and str(ref) not in links.values():
             # not a URDF link name: a link's key (or another name of it)
             outputs = {key[1]: name for key, name in links.items()
@@ -1126,16 +1126,46 @@ def _first_entry(entries, keys):
     return None
 
 
+def _drop_baked_material(block, named_materials):
+    """Drop the ``<material>`` of an OBJ ``<visual>`` whose colour went to the MTL.
+
+    A ``<texture>`` is not baked, so it stays: an inline ``<material>`` with
+    one keeps the element and loses only its ``<color>``, and a name-only
+    reference to a definition with one is kept as it is.
+
+    Parameters
+    ----------
+    block : xml.etree.ElementTree.Element
+        The ``<visual>`` element.
+    named_materials : dict
+        Root-level ``<material>`` definitions by name.
+    """
+    material = block.find("material")
+    if material is None:
+        return
+    if material.find("texture") is not None:
+        for color in material.findall("color"):
+            material.remove(color)
+        return
+    definition = named_materials.get(material.get("name")) if not len(material) else None
+    if definition is not None and definition.find("texture") is not None:
+        return
+    block.remove(material)
+
+
 def _material_hex(block, named_materials=None):
     """The ``<material><color rgba>`` of a URDF ``<visual>`` as ``'#RRGGBBAA'``,
     or ``None`` when the block has none. Resolve named colours when a material
     lookup is provided. graph.json's per-part ``color`` reaches
     the export this way: the build writes it as that material."""
-    color = block.find("material/color")
+    material = block.find("material")
+    if material is None:
+        return None
+    color = material.find("color")
     if color is None and named_materials:
-        material = block.find("material")
-        if material is not None and material.get("name") in named_materials:
-            color = named_materials[material.get("name")].find("color")
+        definition = named_materials.get(material.get("name"))
+        if definition is not None:
+            color = definition.find("color")
     if color is None or not color.get("rgba"):
         return None
     try:
@@ -1499,7 +1529,7 @@ class _MeshCache:
         path = os.path.join(
             self._cache_dir, f"{self.sha(src)}.measure{_MESH_CACHE_VERSION}.json")
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 d = json.load(f)
             return float(d[0]), np.asarray(d[1:4], float)
         except (OSError, ValueError, IndexError, TypeError):
@@ -1611,7 +1641,7 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None, *, reuse_only=Fals
 
     def _read_cache():
         try:
-            with open(manifest) as f:
+            with open(manifest, encoding="utf-8") as f:
                 names = json.load(f)
             if reuse_only:
                 return [None] * len(names)
@@ -2699,6 +2729,21 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if mass_only is None:
         mass_only = _read_mass_only(pkg_dir)
     mass_only = set(mass_only)
+    named_materials = {}
+    material_copies = []
+    if ("visual", "obj") in ctx_fmt:
+        named_materials = {mat.get("name"): mat for mat in root.findall("material")}
+        inline = root.findall("link/visual/material")
+        references = {mat.get("name") for mat in inline if not len(mat)}
+        for mat in inline:
+            name = mat.get("name")
+            if name and name in references and name not in named_materials and len(mat):
+                # A primitive can still reference the definition after the OBJ visual
+                # bakes its colour and drops its inline material.
+                definition = copy.deepcopy(mat)
+                named_materials[name] = definition
+                material_copies.append(definition)
+                root.append(definition)
     # `colors:` / `materials:` name a link by its canonical key, or by
     # another name of it (see exporter.linkref); resolve them once, against
     # the links as built, before any fold moves blocks between them
@@ -2718,8 +2763,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         elif mass_only:
             # fold ONLY the mass-only links, leaving the rest of the fixed
             # tree intact
-            imported_links = set().union(*(mount.links for mount in package_mounts))
-            merge_fixed_links(root, only=mass_only - imported_links)
+            merge_fixed_links(root, only=mass_only)
     if gz_sensors:
         # a sensor on a folded link moves onto the link it becomes part of
         gazebo_sensors = fold_gz_sensors(root, gazebo_sensors, _fold)
@@ -3058,7 +3102,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             link_parts = []
             combine = combine_link_meshes and (ctx == "visual" or collision == "copy")
             for block in link.findall(ctx):
-                material_color = _material_hex(block, named_materials) if ctx == "visual" else None
+                material_color = (
+                    _material_hex(block, named_materials if fmt == "obj" else None)
+                    if ctx == "visual" else None
+                )
                 if (ctx == "collision" and collision != "copy"
                         and not is_configured_collision(block)):
                     continue               # handled by the collision expanders
@@ -3127,10 +3174,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     # in RViz.  Emit a URDF <material> instead: the per-link colour
                     # override if set, else a default colour.  dae/glb keep their
                     # colour in the mesh and get no <material>.
-                    if ctx == "visual" and fmt == "obj":
-                        material = block.find("material")
-                        if material is not None:
-                            block.remove(material)
+                    if ctx == "visual" and fmt == "obj" and _hex_to_rgba(color) is not None:
+                        _drop_baked_material(block, named_materials)
                     existing = block.find("material/color")
                     override_rgba = _hex_to_rgba(override)
                     if ctx == "visual" and existing is not None \
@@ -3203,6 +3248,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             elif name in named_materials and name not in defined:
                 root.insert(0, copy.deepcopy(named_materials[name]))
                 defined.add(name)
+    # a definition copied to the root for name-only references is dead weight
+    # once every such reference was an OBJ visual whose colour went to the MTL
+    referenced = {mat.get("name") for mat in root.iter("material")
+                  if not len(mat)}
+    for definition in material_copies:
+        if definition.get("name") not in referenced:
+            root.remove(definition)
 
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
@@ -3329,7 +3381,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             launch = launch.replace("import os", "import os\n\nimport xacro", 1)
             plain_urdf_loader = (
                 '    urdf = os.path.join(pkg, "urdf", "{robot}.urdf")\n'
-                '    with open(urdf) as f:\n'
+                '    with open(urdf, encoding="utf-8") as f:\n'
                 '        robot_description = f.read()'
             )
             if plain_urdf_loader not in launch:

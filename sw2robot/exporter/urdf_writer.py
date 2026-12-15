@@ -38,20 +38,26 @@ from skrobot.utils.inertia import (
 
 from sw2robot._text_io import open_lf
 
+from . import names as _names
+from . import report
 from .collision import collision_xml_lines
-from .geometry import fmt_urdf_num, fmt_urdf_vec, matrix_to_xyz_rpy, rpy2homogeneous
+from .geometry import (
+    fmt_joint_num,
+    fmt_urdf_num,
+    fmt_urdf_vec,
+    matrix_to_xyz_rpy,
+    rpy2homogeneous,
+)
 from .inertia import (
     INERTIA_KEYS,
     InertialOverrideError,
-    link_inertial,
     scale_to_density,
     solidworks_solid_volume,
 )
+from .mass_model import PLACEHOLDER_INERTIAL, link_inertial
 from .model import (
     _up_axis_matrix,
-    canonical_link_overrides,
     safe_name,
-    unique_name,
 )
 from .state import package_path
 from .variant import _pose_matrix
@@ -76,10 +82,11 @@ DEFAULT_EFFORT = 10
 DEFAULT_VELOCITY = 3.14
 
 # Fallback inertial when no mesh is available / its volume is unusable.
-_PLACEHOLDER_INERTIAL = {
-    "mass": 0.1, "com": [0.0, 0.0, 0.0],
-    "inertia": (1e-4, 0.0, 0.0, 1e-4, 0.0, 1e-4), "method": "placeholder",
-}
+_PLACEHOLDER_INERTIAL = PLACEHOLDER_INERTIAL
+
+# the forward name maps moved to .names; kept importable from here
+component_output_names = _names.component_output_names
+emitted_link_names = _names.emitted_link_names
 
 
 def _comment_safe(text):
@@ -131,88 +138,11 @@ def _provenance_comment(comp, method):
     return f'    <!-- sw2robot {" ".join(fields)} -->'
 
 
-def _computed_inertial(comp, mesh_dir, density):
-    """Compute the baseline link inertial.
-
-    Source priority:
-
-    0. A complete authored inertial (``comp.inertial_override``), already in
-       the link frame -- currently the SW2URDF payload's own mass properties
-       under ``sw2urdf_config: sw2urdf_compat``.  It states the answer outright, so
-       nothing is recomputed and no density applies.
-    1. SolidWorks-native mass properties (exact CAD geometry + material /
-       manual override), unless the caller passed an explicit global
-       ``density`` or the link carries a per-link density override -- both of
-       which mean "drive the mass from this density instead".
-    2. With such a density: the density times the volume of the SolidWorks
-       solid (its mass over its material density), with that solid's com and
-       its inertia scaled to the new mass (``solidworks_volume``).  Exact, and
-       no mesh is involved.
-    3. Only when SolidWorks gave no usable volume: the mesh estimate (volume x
-       density via trimesh), with the part's SolidWorks material density
-       winning over the global default.
-    4. A small placeholder if none of these is usable.
-
-    Finally, if the link carries a per-link target mass (``comp.mass_target``,
-    the ``masses:`` override), whatever inertial the above produced is rescaled
-    to that exact weight (mass + tensor scale together, com unchanged)."""
-    info = None
-    # 0. an authored inertial: link-frame values to emit unchanged
-    override = getattr(comp, "inertial_override", None)
-    if override:
-        info = {"mass": float(override["mass"]),
-                "com": [float(v) for v in override["com"]],
-                "inertia": tuple(float(v) for v in override["inertia"]),
-                "method": "sw2urdf"}
-    # 1. SolidWorks-native values (only when no density override is in force)
-    if info is None and density is None and not getattr(
-            comp, "density_override", False):
-        # SI already (kg, metres, kg.m^2) and expressed in the part's OWN
-        # frame -- the frame the mesh is exported in -- so the visual origin
-        # maps them into the link frame exactly as the mesh path does, with
-        # NO extra scaling.
-        info = transform_inertial(
-            getattr(comp, "sw_mass", None), getattr(comp, "sw_com", None),
-            getattr(comp, "sw_inertia", None),
-            comp.visual_xyz, comp.visual_rpy, method="solidworks")
-    # per-link density: the part's SolidWorks material (or its `densities:`
-    # override) wins over the global default
-    d = (getattr(comp, "density", None)
-         or (density if density is not None else DEFAULT_DENSITY))
-    # 2. density x the SolidWorks solid's volume, with that solid's com and
-    # inertia.  The volume was taken before an override replaced the density.
-    if info is None:
-        volume = getattr(comp, "sw_volume", None)
-        if volume is None and not getattr(comp, "density_override", False):
-            volume = solidworks_solid_volume(comp)
-        solid = transform_inertial(
-            getattr(comp, "sw_mass", None), getattr(comp, "sw_com", None),
-            getattr(comp, "sw_inertia", None),
-            comp.visual_xyz, comp.visual_rpy, method="solidworks")
-        if volume is not None and solid is not None:
-            info = scale_to_density(solid, volume, d, "solidworks_volume")
-    # 3. Mesh estimate
-    if info is None and comp.mesh_file and mesh_dir:
-        info = link_inertial(
-            package_path(mesh_dir, comp.mesh_file),
-            comp.visual_xyz, comp.visual_rpy, density=d)
-    if info is None:
-        info = _PLACEHOLDER_INERTIAL
-    # 5. per-link target mass: rescale whatever inertial we derived (SW-native,
-    # mesh, or placeholder) to the exact requested weight -- see the `masses:`
-    # override applied in model.build.  Mass and the full tensor scale together;
-    # the com is unchanged (skrobot.utils.inertia.rescale_inertial_to_mass).
-    mass_target = getattr(comp, "mass_target", None)
-    if mass_target:
-        info = rescale_inertial_to_mass(info, mass_target)
-    return info
-
-
 def _inertial_xml(comp, mesh_dir, density):
     cad = getattr(comp, "cad_inertial", None) or {}
     reframe = getattr(comp, "cad_inertial_reframe", None)
     source, transform = reframe if reframe else (comp, None)
-    info = _computed_inertial(source, mesh_dir, density)
+    info = link_inertial(source, mesh_dir, density)
     mass = cad.get("mass", info["mass"])
     com = cad.get("com", info["com"])
     rpy = cad.get("rpy", (0, 0, 0))
@@ -240,6 +170,18 @@ def _inertial_xml(comp, mesh_dir, density):
     if cad:
         method = "override" if cad.keys() >= {"mass", *INERTIA_KEYS} else f"{method}->inertial"
     return lines, method, problems
+
+
+#: inertia sources that are approximations (see :func:`_report_inertia`)
+_APPROXIMATE_INERTIA = ("hull", "bbox", "placeholder")
+
+
+def _approximate(method):
+    """Whether an inertia ``method`` tag (``'hull->mass'``, ``'mesh+bbox'``,
+    ...) involves an approximation."""
+    import re
+    return method is not None and any(
+        tag in _APPROXIMATE_INERTIA for tag in re.split(r"[^a-z_]+", method))
 
 
 def _report_inertia(methods):
@@ -275,6 +217,8 @@ def _report_inertia_problems(bad):
     for link, problems in sorted(bad.items()):
         for p in problems:
             print(f"        - {link}: {p}")
+            report.note("physics", f"{link}: physically invalid inertial: "
+                        f"{p}", subject=link, echo=False)
 
 
 def _link_xml(comp, ros_pkg=None, rn=lambda n: n, mesh_dir=None, density=None,
@@ -385,7 +329,7 @@ def _attrs(spec, source):
     for key in spec:
         v = source.get(key)
         if v is not None:
-            parts.append(f'{key}="{fmt_urdf_num(v)}"')
+            parts.append(f'{key}="{fmt_joint_num(v)}"')
     return " ".join(parts)
 
 
@@ -421,24 +365,21 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n, *, axis_sources=None):
     if joint.jtype in ("revolute", "prismatic"):
         lo = joint.lower if joint.lower is not None else -3.14159
         up = joint.upper if joint.upper is not None else 3.14159
-        lines.append(f'    <limit lower="{fmt_urdf_num(lo)}" '
-                     f'upper="{fmt_urdf_num(up)}" '
-                     f'effort="{fmt_urdf_num(eff)}" '
-                     f'velocity="{fmt_urdf_num(vel)}"/>')
+        lines.append(f'    <limit lower="{fmt_joint_num(lo)}" upper="{fmt_joint_num(up)}" '
+                     f'effort="{fmt_joint_num(eff)}" velocity="{fmt_joint_num(vel)}"/>')
     elif joint.jtype == "continuous" and (
             getattr(joint, "effort", None) is not None
             or getattr(joint, "velocity", None) is not None):
         # continuous joints carry no lower/upper, but a <limit> may still pin
         # effort/velocity when the user set them
-        lines.append(f'    <limit effort="{fmt_urdf_num(eff)}" '
-                     f'velocity="{fmt_urdf_num(vel)}"/>')
+        lines.append(f'    <limit effort="{fmt_joint_num(eff)}" velocity="{fmt_joint_num(vel)}"/>')
     lines.extend(_physics_lines(joint))
     if joint.mimic:
         mj = jn(joint.mimic.get("joint"))
         mult = joint.mimic.get("multiplier", 1.0)
         off = joint.mimic.get("offset", 0.0)
-        lines.append(f'    <mimic joint="{mj}" multiplier="{mult:g}" '
-                     f'offset="{off:g}"/>')
+        lines.append(f'    <mimic joint="{mj}" multiplier="{fmt_joint_num(mult)}" '
+                     f'offset="{fmt_joint_num(off)}"/>')
     if joint.mate_types:
         lines.append(f'    <!-- mates: {", ".join(joint.mate_types)} -->')
     # WHY this joint came out as it did.  It also goes into the joints.yaml
@@ -586,100 +527,62 @@ def _remap_cad_axes(root, fold, axes):
             continue
 
 
-def _unique_safe(items, *, case_sensitive=False):
-    """``{key: safe, de-duplicated name}`` of ``(key, raw name)`` items."""
-    used = set()
-    return {key: unique_name(safe_name(raw), used, case_sensitive=case_sensitive)
-            for key, raw in items}
+# How often, and how long apart, replace_text retries a replace that Windows
+# refuses because a reader has the file open (os.replace raises
+# PermissionError there; POSIX never does).
+REPLACE_ATTEMPTS = 40
+REPLACE_WAIT_S = 0.05
 
 
-def _component_name_items(components, base_link, root_name, link_overrides):
-    """``[(("comp", link name), raw URDF name)]``, the root link first.
+def replace_text(path, text):
+    """Write ``text`` to ``path`` so a concurrent reader sees the old file or
+    the new one, never a truncated one.
 
-    Parameters
-    ----------
-    components : list of Component
-    base_link : str
-        The root component's link name.
-    root_name : str
-        The name the root link is emitted under.
-    link_overrides : dict
-        The joint config's ``link_names:``.
-
-    Returns
-    -------
-    list of tuple
-    """
-    link_overrides = canonical_link_overrides(components, link_overrides)
-    items = [
-        (("comp", c.link_name),
-         root_name if c.link_name == base_link
-         else link_overrides.get(c.link_name) or c.link_name)
-        for c in components]
-    items.sort(key=lambda item: item[0][1] != base_link)
-    return items
-
-
-def component_output_names(components, base_link, root_name,
-                           link_overrides=None):
-    """``{component link name: URDF link name}`` as :func:`render_urdf`
-    names the components (sanitised, de-duplicated, the root renamed).
-
-    The ports, named after the components, take no name from them, so
-    the components' names do not depend on the ports.
+    Opening the target with ``"w"`` empties it before the new text lands; a
+    reader in that window (the editor's collision fit or auto-limits reading
+    the URDF while a save rebuilds it) parses an empty file.  The text goes
+    to a temporary file in the same directory instead, then ``os.replace``
+    swaps it in.  The temporary name starts with ``.`` and ends in ``.tmp``,
+    so nothing that looks for ``*.urdf`` picks it up.
 
     Parameters
     ----------
-    components : list of Component
-    base_link : str
-        The root component's link name.
-    root_name : str
-        The name the root link is emitted under.
-    link_overrides : dict, optional
-        The joint config's ``link_names:``.
+    path : str
+        The file to write.
+    text : str
+        Its new content.
 
-    Returns
-    -------
-    dict
+    Raises
+    ------
+    PermissionError
+        Windows still refused the replace after :data:`REPLACE_ATTEMPTS`
+        tries, because a reader kept the file open; the target is unchanged.
     """
-    names = _unique_safe(_component_name_items(
-        components, base_link, root_name, link_overrides or {}))
-    return {key[1]: name for key, name in names.items()}
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(
+        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
+    try:
+        with open_lf(fd) as f:
+            f.write(text)
+        for attempt in range(REPLACE_ATTEMPTS):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(REPLACE_WAIT_S)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
-def _name_maps(model, ports, link_overrides, joint_overrides):
-    """The emitted (sanitised, de-duplicated) names of ``model``'s links,
-    joints and ``ports``: ``(links, joints)``, keyed ``("comp", link name)``,
-    ``("joint", joint name)`` and ``("port", index)``."""
-    root_name = getattr(model, "root_link_name", "") or model.base_link
-    comp_name_items = _component_name_items(
-        model.components, model.base_link, root_name, link_overrides)
-    link_names = _unique_safe(
-        comp_name_items
-        + [(("port", i), p.name) for i, p in enumerate(ports)])
-    joint_names = _unique_safe(
-        [(("joint", j.name), joint_overrides.get(j.name, j.name))
-         for j in model.joints]
-        + [(("port", i), p.joint_name or ("dummy_joint" + (
-            p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
-            else "_" + p.name))) for i, p in enumerate(ports)], case_sensitive=True)
-    return link_names, joint_names
-
-
-def emitted_link_names(model, link_overrides=None):
-    """``{component link name or port name: URDF link name}`` as
-    :func:`render_urdf` writes them (no ``world_link``)."""
-    ports = list(getattr(model, "ports", []))
-    links, _joints = _name_maps(model, ports, link_overrides or {}, {})
-    out = {}
-    for key, name in links.items():
-        out[key[1] if key[0] == "comp" else ports[key[1]].name] = name
-    return out
 
 
 def emitted_joint_names(model, joint_overrides=None):
     """Map model joint keys to the names the URDF writer emits."""
-    _, joints = _name_maps(model, list(getattr(model, "ports", [])), {},
+    _, joints = _names.emitted_names(model, list(getattr(model, "ports", [])), {},
                            joint_overrides or {})
     return {key[1]: name for key, name in joints.items() if key[0] == "joint"}
 
@@ -688,7 +591,7 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
     """Copy renamed meshes beside their sources, leaving graph paths intact."""
     from .mesh import _manifest_load
 
-    overrides = canonical_link_overrides(model.components, link_overrides)
+    overrides = _names.canonical_link_overrides(model.components, link_overrides)
     if not overrides:
         return {}
     mesh_dir = Path(mesh_dir).resolve()
@@ -807,57 +710,6 @@ def with_cad_axis_markers(text, urdf_path):
     return ET.tostring(root, encoding="unicode")
 
 
-# How often, and how long apart, replace_text retries a replace that Windows
-# refuses because a reader has the file open (os.replace raises
-# PermissionError there; POSIX never does).
-REPLACE_ATTEMPTS = 40
-REPLACE_WAIT_S = 0.05
-
-
-def replace_text(path, text):
-    """Write ``text`` to ``path`` so a concurrent reader sees the old file or
-    the new one, never a truncated one.
-
-    Opening the target with ``"w"`` empties it before the new text lands; a
-    reader in that window (the editor's collision fit or auto-limits reading
-    the URDF while a save rebuilds it) parses an empty file.  The text goes
-    to a temporary file in the same directory instead, then ``os.replace``
-    swaps it in.  The temporary name starts with ``.`` and ends in ``.tmp``,
-    so nothing that looks for ``*.urdf`` picks it up.
-
-    Parameters
-    ----------
-    path : str
-        The file to write.
-    text : str
-        Its new content.
-
-    Raises
-    ------
-    PermissionError
-        Windows still refused the replace after :data:`REPLACE_ATTEMPTS`
-        tries, because a reader kept the file open; the target is unchanged.
-    """
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
-    try:
-        with open_lf(fd) as f:
-            f.write(text)
-        for attempt in range(REPLACE_ATTEMPTS):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == REPLACE_ATTEMPTS - 1:
-                    raise
-                time.sleep(REPLACE_WAIT_S)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
 def write_urdf(model, urdf_path, **kwargs):
     """Write the working URDF and CAD metadata, and return mass-only link names."""
     os.makedirs(os.path.dirname(urdf_path), exist_ok=True)
@@ -868,6 +720,11 @@ def write_urdf(model, urdf_path, **kwargs):
     text, mass_only_links = render_urdf(
         model, urdf_path, copy_renamed_meshes=True, cad_axes=markers["axes"],
         cad_joint_axes=markers["joint_axes"], cad_frames=markers["frames"], **kwargs)
+    write_rendered(model, urdf_path, emitted, markers, text)
+    return mass_only_links
+
+
+def write_rendered(model, urdf_path, emitted, markers, text):
     data = (json.dumps(markers, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     replace_text(urdf_path, text)
     root_axis = (getattr(model, "up_axis", "y"), emitted["links"][model.base_link])
@@ -884,7 +741,6 @@ def write_urdf(model, urdf_path, **kwargs):
         tmp = Path(directory) / path.name
         tmp.write_bytes(data)
         tmp.replace(path)
-    return mass_only_links
 
 
 def render_urdf(model, urdf_path, ros_pkg=None, density=None,
@@ -941,8 +797,8 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
         # the root IS that coordinate system: its output port would be a
         # second link of the same name hanging off the base (a cycle)
         ports = [p for p in ports if p.name != world_link_name]
-    link_names, joint_names = _name_maps(model, ports, link_overrides,
-                                         joint_overrides)
+    link_names, joint_names = _names.emitted_names(
+        model, ports, link_overrides, joint_overrides)
     if emitted_names is not None:
         emitted_names["links"] = {
             key[1]: name for key, name in link_names.items() if key[0] == "comp"}
@@ -993,6 +849,10 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
             methods[method] = methods.get(method, 0) + 1
         if problems:
             bad_inertia[rn(comp.link_name)] = problems
+        if _approximate(method):
+            report.note("inferred",
+                        f"{rn(comp.link_name)}: inertia approximated "
+                        f"({method})", subject=rn(comp.link_name), echo=False)
         if getattr(comp, "mass_only", False):
             mass_only_links.add(rn(comp.link_name))
     _report_inertia(methods)
@@ -1144,7 +1004,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg = get_package_share_directory("{name}")
     urdf = os.path.join(pkg, "urdf", "{robot}.urdf")
-    with open(urdf) as f:
+    with open(urdf, encoding="utf-8") as f:
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
     actions = [
@@ -1403,7 +1263,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     pkg = get_package_share_directory("{name}")
     urdf = os.path.join(pkg, "urdf", "{robot}.urdf")
-    with open(urdf) as f:
+    with open(urdf, encoding="utf-8") as f:
         robot_description = f.read()
     rviz = os.path.join(pkg, "rviz", "{robot}.rviz")
     closures = os.path.join(pkg, "config", "loop_closures.yaml")
@@ -1551,7 +1411,7 @@ class LoopClosureRelay(Node):
         cfg = {}
         path = self.get_parameter("config_file").value
         if path:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 cfg = yaml.safe_load(f) or {}
         self.deps = list(cfg.get("dependent", []))
         self.indep = set(cfg.get("independent", []))
