@@ -723,6 +723,8 @@ def write_urdf(model, urdf_path, *, rendered=None, **kwargs):
 
 
 def write_rendered(model, urdf_path, emitted, markers, text):
+    if getattr(model, "has_mount_datum", False):
+        markers["authored_root"] = emitted["links"][model.base_link]
     data = (json.dumps(markers, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     replace_text(urdf_path, text)
     root_axis = (getattr(model, "up_axis", "y"), emitted["links"][model.base_link])

@@ -1210,6 +1210,13 @@ class RobotModel:
     # them whole as the normal build does
     sw2urdf_hold: frozenset = frozenset()
 
+    @property
+    def has_mount_datum(self):
+        """An expanded parent attaches directly to this configured base."""
+        return self.authored_root or any(
+            c.link_name == self.base_link and c.name in self.configured_components
+            for c in self.components)
+
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
 

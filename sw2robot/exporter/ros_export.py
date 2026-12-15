@@ -81,6 +81,7 @@ from .urdf_writer import (
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
     SOURCE_MESH_VISUAL_PREFIX,
+    read_cad_markers,
     root_axis_path,
     strip_cad_marker_comments,
 )
@@ -678,9 +679,8 @@ def _detach_world_root(urdf_text):
     text : str
         ``urdf_text`` itself when its root is not the world link, else the
         URDF without that link and its joint, rooted at the base.
-    origin : tuple of str or None
-        ``(xyz, rpy)`` of the removed joint's ``<origin>`` as URDF writes
-        them, or ``None`` when nothing was removed.
+    joint : tuple of str or None
+        Name, xyz and rpy of the removed fixed joint, or None.
 
     Raises
     ------
@@ -713,7 +713,7 @@ def _detach_world_root(urdf_text):
     rpy = "0 0 0" if origin is None else origin.get("rpy", "0 0 0")
     robot.remove(world)
     robot.remove(hang)
-    return ET.tostring(robot, encoding="unicode"), (xyz, rpy)
+    return ET.tostring(robot, encoding="unicode"), (hang.get("name"), xyz, rpy)
 
 
 def _set_macro_origin_defaults(xacro_root, xyz, rpy):
@@ -792,9 +792,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     # Preserve the root of a composed package: mounts may refer to it, and
     # its wrappers choose an unused parent link below. Standalone packages
     # fold the world-to-base transform into the robot macro's pose defaults.
-    root_origin = None
+    world_joint = None
     if not package_mounts:
-        urdf_text, root_origin = _detach_world_root(urdf_text)
+        urdf_text, world_joint = _detach_world_root(urdf_text)
     fd, tmp = tempfile.mkstemp(suffix=".urdf")
     try:
         with open_lf(fd) as f:
@@ -804,8 +804,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             tmp, root_link, no_prefix=False, macro_name=macro)
     finally:
         os.remove(tmp)
-    if root_origin is not None:
-        _set_macro_origin_defaults(xacro_root, *root_origin)
+    if world_joint is not None:
+        # An omitted pose means the assembly pose for standalone use and
+        # identity for a mount. Resolve it inside the selected connector.
+        _set_macro_origin_defaults(xacro_root, "", "")
     if package_mounts:
         from .package_mounts import compose_package_mounts, retarget_package_mates
 
@@ -819,7 +821,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     if package_mounts:
         module_files.extend(compose_package_mounts(xacro_root, package_mounts, up_axis, cad_root))
     enable_package_mounts(xacro_root, pkg, root_link, up_axis,
-                          cad_from_root if root_link == cad_root and root_origin is None else None)
+                          cad_from_root if root_link == cad_root and world_joint is None else None,
+                          world_joint=world_joint)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
@@ -896,6 +899,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         link_names = {link.get("name") for link in root.findall("link")}
         for mount in package_mounts:
             link_names.update(mount.references.values())
+            # An unsourced child can introduce this link at expansion time.
+            link_names.add(mount.prefix + ROS2_CONTROL_WORLD_LINK)
         display_root = "world"
         while display_root in link_names:
             display_root += "_parent"
@@ -2479,7 +2484,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
                           packages=None,
                           combine_link_meshes=False, root_axis=None, occurrence_links=None,
-                          existing_package=None, allow_incomplete_meshes=False, cad_from_root=None):
+                          existing_package=None, allow_incomplete_meshes=False,
+                          cad_from_root=None, authored_root=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2799,6 +2805,15 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         mounts = {prefix + "mount_joint" for _, prefix, _ in subassembly_instances}
         keep_frames = {joint.find("child").get("link") for joint in root.findall("joint")
                        if joint.get("name") in mounts and joint.find("child") is not None}
+        # A nested annotation can attach directly at the base below world.
+        # Baking may move its mesh, but must preserve that attachment frame.
+        if ros_version == 2:
+            if urdf_text is None:
+                authored_root = read_cad_markers(urdf_path).get("authored_root")
+            if authored_root and any(j.find("parent").get("link") == ROS2_CONTROL_WORLD_LINK
+                                     and j.find("child").get("link") == authored_root
+                                     for j in root.findall("joint")):
+                keep_frames.add(authored_root)
         bake, tf_scale = _bake_origins(root, pkg_dir, own_pkgs, cache,
                                        shifts=shifts, keep_frames=keep_frames,
                                        part_frames=_part_frame_blocks(root, _resolve_source))
