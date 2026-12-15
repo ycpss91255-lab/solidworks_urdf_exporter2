@@ -14,6 +14,41 @@ request. They exist to keep review load sustainable — not to gatekeep.
 - **Disclose AI usage.** Say which tool you used and for what. See below.
 - **Verify before you send.** If you didn't run it, it isn't ready.
 
+## Run the PR gate before creating a PR or marking it ready
+
+Commit the changes, fetch the target branch, and fill in a UTF-8 copy of
+`.github/pull_request_template.md` outside the checkout. From the repository
+root with Python 3.12, Git, Ruff 0.15.17 and the project's test dependencies:
+
+```sh
+git fetch origin main
+python scripts/pr_gate.py --base origin/main --body ../pr.md
+# For a PR carrying the bug label, use this command instead:
+python scripts/pr_gate.py --base origin/main --body ../pr.md --bug
+```
+
+Use the same file for `gh pr create --body-file`. Run the gate again with
+the current description before `gh pr ready`. A nonzero exit blocks submission.
+The fork runs it for each non-draft PR and its merge queue entry through
+`ci-summary`. Manual runs exercise the sample diffs without requiring a PR.
+
+Keep the template's section headings and put an answer after each field on
+the same line. Give positive, negative and abnormal observations and address
+all eight review items, explaining any inapplicable ones. Bugs also require
+the five failing-case fields. The gate runs changed pytest functions on the
+target checkout with only their test files overlaid. Collection errors,
+fixture errors, skips and unchanged failing tests cannot establish a red case.
+
+The gate compares committed HEAD to the merge base. On changed lines it
+checks Ruff BLE001 and E722, empty JavaScript catches (put the reason inside
+the braces), and Python text I/O including PY, PYTHON and LAUNCH template
+assignments. Specify `encoding=` for text and a literal binary mode for bytes.
+Changes to Python classification, fastener, exclusion or fallback identifiers
+or functions need changed pytest names or parameter IDs with the separate
+words `positive`, `negative` and `abnormal`. Reviewers still check the
+meaning of these examples. Run `pytest -q scripts/test_pr_gate.py` for the
+synthetic passing and failing branch samples.
+
 ## Issues
 
 - **Keep it short and specific.** State the problem, what you expected, and (for
