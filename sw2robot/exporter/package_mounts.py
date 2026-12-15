@@ -14,9 +14,20 @@ import numpy as np
 import yaml
 from lxml import etree
 
-from .geometry import set_urdf_origin, urdf_link_world_poses, urdf_origin_matrix
+from .geometry import (
+    fmt_urdf_vec,
+    set_urdf_origin,
+    urdf_link_world_poses,
+    urdf_origin_matrix,
+)
 from .jointcfg import ConfigError, loads
-from .model import _subassembly_instances, _up_axis_matrix, build_model, safe_name
+from .model import (
+    _subassembly_instances,
+    _up_axis_matrix,
+    build_model,
+    occurrence_color,
+    safe_name,
+)
 from .package_revision import (
     PACKAGE_NAME,
     _installed_urdf_dir,
@@ -84,6 +95,7 @@ class PackageMount:
     root_pose: np.ndarray | None = None
     stub_from_cad: np.ndarray | None = None
     at_base: bool = False
+    rgba: str | None = None
 
 
 def read_package_config(pkg_dir, robot_name):
@@ -161,19 +173,42 @@ def validated_package_mounts(instances, parent_package, packages):
         yield instance, package, prefix, entry
 
 
-def _component_link(graph, path):
-    """Resolve a captured occurrence path to its normal expanded link name."""
+def _component_chain(graph, path):
     assembly = graph
-    names = []
+    chain = []
     for segment in path.split("/"):
         if assembly is None:
             return None
         component = next((c for c in assembly.components if c.name == segment), None)
         if component is None:
             return None
-        names.append(component.link_name)
+        chain.append(component)
         assembly = graph.subassemblies.get(component.part_path)
-    return safe_name("__".join(names))
+    return chain
+
+
+def _component_link(graph, path):
+    """Resolve a captured occurrence path to its normal expanded link name."""
+    chain = _component_chain(graph, path)
+    return safe_name("__".join(c.link_name for c in chain)) if chain else None
+
+
+def _mount_rgba(graph, instance):
+    # Never infer assembly paint from a part's material, even when all the
+    # visible parts happen to be the same colour.
+    chain = _component_chain(graph, instance)
+    if not chain:
+        return None
+    path = chain[0].name
+    color = chain[0].color
+    for part in chain[1:]:
+        path += "/" + part.name
+        color = occurrence_color(color, graph.deep_colors, path, part)
+    if color is None:
+        return None
+    if len(color) != 4 or not all(0 <= v <= 1 for v in color):
+        raise ValueError(f"packages: invalid RGBA for {instance!r}")
+    return fmt_urdf_vec(color)
 
 
 def _mate_owners(graph, instance):
@@ -488,6 +523,8 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
             references.pop(child)
         references.update({name: prefix + name.removeprefix(namespace)
                            for name in internal_joints})
+        visible = any(links[name].find("visual") is not None for name in members)
+        rgba = _mount_rgba(graph, instance) if visible else None
         for name in members:
             links[name].clear()
             links[name].set("name", name)
@@ -498,7 +535,8 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         mounts.append(PackageMount(package, prefix, attachment.get("name"),
                                    members, set(internal_joints), references, outgoing, native_axis,
                                    entries.get(package), moving_origin=moving_origin,
-                                   root_pose=root_pose, stub_from_cad=stub_from_cad, at_base=at_base))
+                                   root_pose=root_pose, stub_from_cad=stub_from_cad, at_base=at_base,
+                                   rgba=rgba))
     return mounts
 
 
@@ -577,6 +615,11 @@ def retarget_package_mates(xacro_root, mounts, up_axis=None, cad_root=None):
             _move_joint(joint, transform @ package_from_parent @ urdf_origin_matrix(joint.find("origin")))
 
 
+def _color_warning(parent, package, condition):
+    warn = etree.SubElement(parent, _XACRO + "if", value=condition)
+    warn.text = "${xacro.warning('Rebuild " + package + " for instance colour; keeping child materials')}"
+
+
 def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
     robot = xacro_root.find(_XACRO + "macro")
     namespaces = {mount.package: f"sw2robot_import_{mount.package}" for mount in mounts}
@@ -584,6 +627,7 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
     entries = {}
     adapters = []
     unsourced = set()
+    color_packages = set()
     for package, namespace in reversed(namespaces.items()):
         entry = mapped_entries.get(package)
         if entry is None and (directory := _installed_urdf_dir(package)) is not None:
@@ -591,10 +635,14 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
             if installed is not None:
                 path, macro = installed
                 entry = path.name, macro.get("name") if macro is not None else None
-        if entry is None:
+                if macro is not None and "sw2robot_rgba:=" in macro.get("params", ""):
+                    color_packages.add(package)
+        if entry is None or package in mapped_entries:
             filename = f"{namespace}.xacro"
-            unsourced.add(package)
-            adapters.append((filename, _unsourced_mount_adapter(xacro_root, package)))
+            if entry is None:
+                unsourced.add(package)
+            color_packages.add(package)
+            adapters.append((filename, _unsourced_mount_adapter(xacro_root, package, entry)))
             macro_name = "mount"
         else:
             filename, macro_name = entry
@@ -614,12 +662,20 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
             origin = etree.Element("origin", mount.moving_origin)
         pose = origin.attrib if origin is not None else {}
         macro_name, modern = entries[mount.package]
+        if mount.rgba and mount.package not in color_packages:
+            _LOG.warning("packages: %s lacks instance colour support; keeping child materials "
+                         "for %r. Rebuild the child package.", mount.package, mount.prefix)
+        elif mount.package not in color_packages:
+            # An enclosing assembly can still supply paint at expansion time.
+            _color_warning(robot, mount.package, "${bool(sw2robot_rgba)}")
         if modern:
             call = etree.Element(
                 _XACRO + macro_name,
                 parent_link=parent, prefix=prefix, mount_joint="2" if mount.at_base else "1",
                 up_axis=axis,
                 xyz=pose.get("xyz", "0 0 0"), rpy=pose.get("rpy", "0 0 0"))
+            if mount.package in color_packages:
+                call.set("sw2robot_rgba", "${sw2robot_rgba or " + repr(mount.rgba or "") + "}")
         else:
             call = etree.Element(
                 _XACRO + macro_name, parent=parent, prefix=prefix)
@@ -653,29 +709,37 @@ def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
     return adapters
 
 
-def _unsourced_mount_adapter(xacro_root, package):
+def _unsourced_mount_adapter(xacro_root, package, entry=None):
     # The parent always uses the modern call shape, including when reframing
     # a mount at its own root. A legacy module can replace the shim inside
     # this adapter's namespace while keeping its original block interface.
     adapter = etree.Element("robot", nsmap=xacro_root.nsmap)
     directory = f"$(find {package})/urdf"
+    filename, name = entry or (f"{package}.urdf.xacro", package)
     etree.SubElement(adapter, _XACRO + "include",
-                     filename=f"{directory}/{package}.urdf.xacro", ns="main", optional="true")
+                     filename=f"{directory}/{filename}", ns="main", optional=str(entry is None).lower())
     etree.SubElement(adapter, _XACRO + "property", name=PACKAGE_MOUNT_ROOT,
                      value="${main.get('" + PACKAGE_MOUNT_ROOT + "', 'base_link')}")
     default = etree.SubElement(adapter,
         _XACRO + "macro", name=f"{package}_module",
         params="parent prefix *origin")
-    etree.SubElement(default, _XACRO + f"main.{package}",
-                     parent_link="${parent}", prefix="${prefix}", mount_joint="${mount_joint}",
-                     up_axis="${sw2robot_mount_up_axis}", xyz="${xyz}", rpy="${rpy}")
-    legacy = etree.SubElement(adapter, _XACRO + "unless",
-                              value="${main.get('" + PACKAGE_MOUNT_MARKER + "', False)}")
-    etree.SubElement(legacy, _XACRO + "include",
-                     filename=f"{directory}/{package}.module.xacro", optional="true")
+    # Older main macros must still expand for unpainted instances.
+    for tag in ("if", "unless"):
+        branch = etree.SubElement(default, _XACRO + tag, value="${main.get('sw2robot_mount_color', False)}")
+        child = etree.SubElement(branch, _XACRO + f"main.{name}",
+                                 parent_link="${parent}", prefix="${prefix}", mount_joint="${mount_joint}",
+                                 up_axis="${sw2robot_mount_up_axis}", xyz="${xyz}", rpy="${rpy}")
+        if tag == "if":
+            child.set("sw2robot_rgba", "${sw2robot_rgba}")
+    if entry is None:
+        legacy = etree.SubElement(adapter, _XACRO + "unless",
+                                  value="${main.get('" + PACKAGE_MOUNT_MARKER + "', False)}")
+        etree.SubElement(legacy, _XACRO + "include",
+                         filename=f"{directory}/{package}.module.xacro", optional="true")
     mount = etree.SubElement(adapter, _XACRO + "macro", name="mount",
-                             params="parent_link prefix mount_joint up_axis xyz rpy")
+                             params="parent_link prefix mount_joint up_axis xyz rpy sw2robot_rgba:=''")
     etree.SubElement(mount, _XACRO + "property", name="sw2robot_mount_up_axis", value="${up_axis}")
+    _color_warning(mount, package, "${bool(sw2robot_rgba) and not main.get('sw2robot_mount_color', False)}")
     call = etree.SubElement(mount, _XACRO + f"{package}_module",
                             parent="${parent_link}", prefix="${prefix}")
     etree.SubElement(call, "origin", xyz="${xyz}", rpy="${rpy}")

@@ -110,11 +110,26 @@ def _reframe_package_root(macro, package_name, root_link, up_axis, *, standalone
         value="${" + condition + "}", lazy_eval="false"))
 
 
+def _mount_materials(macro):
+    """Keep each original material unless the caller paints this occurrence."""
+    condition = "${sw2robot_rgba != ''}"
+    for visual in macro.iter("visual"):
+        original = visual.find("material")
+        if original is not None:
+            fallback = etree.Element(_XACRO + "unless", value=condition)
+            visual.replace(original, fallback)
+            fallback.append(original)
+        override = etree.SubElement(visual, _XACRO + "if", value=condition)
+        material = etree.SubElement(override, "material", name=_PREFIX + "sw2robot_mount_color")
+        etree.SubElement(material, "color", rgba="${sw2robot_rgba}")
+
+
 def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None,
                           cad_from_root=None, *, world_joint=None):
     """Add mount options to the main robot macro without changing its defaults."""
     macro = robot_xacro.find(_XACRO + "macro")
     etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_MARKER, value="true")
+    etree.SubElement(robot_xacro, _XACRO + "property", name="sw2robot_mount_color", value="true")
     # The caller may already own world, even when mounting below another link.
     mount_root = root_link
     if world_joint is not None:
@@ -125,7 +140,8 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None,
     # Unsourced parents learn the assembly connector only at expansion time.
     etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_ROOT,
                      value=mount_root)
-    macro.set("params", macro.get("params") + " up_axis:=native mount_joint:=0")
+    macro.set("params", macro.get("params") + " up_axis:=native mount_joint:=0 sw2robot_rgba:=''")
+    _mount_materials(macro)
     joints = macro.findall("joint")
     connector = next((joint for joint in joints
                       if _joint_link(joint, "parent") == "${parent_link}"
@@ -345,6 +361,9 @@ def split_subassembly_macros(xacro_root, instances, robot_macro, urdf_stem,
             macro = etree.SubElement(root, _XACRO + "macro", name=name,
                                      params="parent prefix *origin")
             macro.extend(body)
+            # A split macro can also be invoked outside the robot macro.
+            macro.insert(0, etree.Element(_XACRO + "property", name="sw2robot_rgba", default=""))
+            _mount_materials(macro)
             files.append((f"{name}.urdf.xacro", etree.tostring(
                 root, pretty_print=True, xml_declaration=True, encoding="utf-8")))
         name = definitions[key]

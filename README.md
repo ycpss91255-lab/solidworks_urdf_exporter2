@@ -696,6 +696,13 @@ package mesh paths first. The parent generates controllers for its own joints
 and can ship loop closures that reference parent-owned links and joints.
 Imported geometry is unavailable when estimating the Gazebo spawn height.
 
+A parent CAD instance colour (including opacity) applies to every visible
+visual in the mounted package. An outer override takes precedence over a
+nested one. Without an override the child keeps its materials. Rebuild the
+child and parent packages to enable this in generated ROS 2 Xacro files.
+Older child macros keep their materials and report a warning when the
+parent supplies a colour. Shared meshes and MTL files stay unchanged.
+
 When a ROS 2 package will be imported by another export, enable revision
 metadata on the child export with `--ros2 --package-revision`, or set
 `package_revision: true` in the child's joints YAML. The metadata is optional

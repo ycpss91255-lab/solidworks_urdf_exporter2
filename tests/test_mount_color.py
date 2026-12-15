@@ -7,6 +7,7 @@ import pytest
 from xacro import process_file, substitution_args
 
 from sw2robot.exporter.model import build_model
+from sw2robot.exporter.package_mounts import extract_package_mounts
 from sw2robot.exporter.ros_export import OBJ_CTX_FMT, build_ros_description
 from sw2robot.exporter.state import GraphState
 from sw2robot.exporter.urdf_writer import write_urdf
@@ -75,10 +76,14 @@ def test_mount_color(tmp_path, monkeypatch, alpha, installed, reverse):
         assert rgb[:3] == pytest.approx(BLUE, abs=1 / 255)
     packages = {leg.name: {"package": "hook_robot_description", "prefix": prefix}
                 for leg, prefix in ((painted, "blue_"), (plain, "plain_"))}
+    if reverse:
+        packages = dict(reversed(packages.items()))
     entry = _export(folder, name, share, packages) / "jefy_description_control.urdf.xacro"
     robot = ET.fromstring(process_file(str(entry)).toxml())
+    assert child.find("link[@name='arm_2']") is not None
     assert child.find("link[@name='arm_2']/visual") is None
     for prefix in ("plain_", "blue_"):
+        assert robot.find(f"link[@name='{prefix}arm_2']") is not None
         assert robot.find(f"link[@name='{prefix}arm_2']/visual") is None
         count = 0
         for link in child.findall("link"):
@@ -90,9 +95,70 @@ def test_mount_color(tmp_path, monkeypatch, alpha, installed, reverse):
                 if prefix == "plain_":
                     assert actual == _colors(original, share)
                 else:
+                    assert len(visual.findall("material")) == 1
                     for rgba in actual:
+                        print(link.get("name"), "RGB error", [abs(a - b) for a, b in zip(rgba, expected[0])])
                         assert rgba[:3] == pytest.approx(expected[0][:3], abs=1 / 255)
                         assert rgba[3] == pytest.approx(alpha, abs=1 / 255)
                 count += 1
         assert count >= 2
         print(prefix, count, "visuals", alpha, expected)
+
+
+@pytest.mark.parametrize("hidden,paint", [(False, True), (True, True), (False, False)],
+                         ids=["positive-expanded", "abnormal-hidden", "negative-part-only"])
+def test_expanded_occurrence_color(tmp_path, monkeypatch, hidden, paint):
+    monkeypatch.setenv("AMENT_PREFIX_PATH", "")
+    graph = GraphState.load(EXAMPLES / "jefy/graph.json")
+    leg = next(c for c in graph.components if c.name == "leg_left_krs-1")
+    leg.color = [*BLUE, 1] if paint else None
+    graph.save(tmp_path / "graph.json")
+    part = leg.link_name + "__part"
+    visual = '' if hidden else '<visual><material name="part"><color rgba="1 0 0 1"/></material></visual>'
+    root = ET.fromstring(
+        f'<robot><link name="base"/><link name="{part}">{visual}</link>'
+        f'<joint name="{leg.link_name}__mount_joint" type="fixed">'
+        f'<parent link="base"/><child link="{part}"/></joint></robot>')
+    mount, = extract_package_mounts(root, tmp_path, "parent", {leg.name: "leg_description"})
+    if paint and not hidden:
+        assert list(map(float, mount.rgba.split())) == pytest.approx([*BLUE, 1], abs=1 / 255)
+    else:
+        assert mount.rgba is None
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_abnormal_older_macro_keeps_material(tmp_path, monkeypatch, installed, caplog, capsys):
+    share = tmp_path / "share"
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
+    monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(share / pkg))
+    directory = share / "old_description/urdf"
+    directory.mkdir(parents=True)
+    if installed:
+        marker = share / "ament_index/resource_index/packages/old_description"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+    (directory / "old_description.urdf.xacro").write_text(
+        '<robot xmlns:xacro="http://ros.org/wiki/xacro">'
+        '<xacro:property name="sw2robot_package_mount_interface" value="true"/>'
+        '<xacro:macro name="old_description" params="parent_link prefix mount_joint:=0 up_axis xyz rpy">'
+        '<link name="${prefix}base_link"><visual><geometry><sphere radius="1"/></geometry>'
+        '<material name="red"><color rgba="1 0 0 1"/></material></visual></link>'
+        '<joint name="${prefix}mount_joint" type="fixed"><parent link="${parent_link}"/>'
+        '<child link="${prefix}base_link"/><origin xyz="${xyz}" rpy="${rpy}"/></joint>'
+        '</xacro:macro></robot>', encoding="utf-8")
+    graph = GraphState.load(EXAMPLES / "jefy/graph.json")
+    legs = [c for c in graph.components if c.name in ("leg_left_krs-1", "leg_left_krs-2")]
+    legs[0].color = [*BLUE, 1]
+    graph.save(tmp_path / "graph.json")
+    (tmp_path / "urdf").mkdir()
+    (tmp_path / "urdf/parent.urdf").write_text(
+        '<robot name="parent"><link name="base"/>' + ''.join(
+            f'<link name="{c.link_name}"><visual><geometry><sphere radius="1"/></geometry></visual></link>'
+            f'<joint name="j{i}" type="fixed"><parent link="base"/><child link="{c.link_name}"/></joint>'
+            for i, c in enumerate(legs)) + '</robot>', encoding="utf-8")
+    packages = {c.name: {"package": "old_description", "prefix": f"leg{i}_"} for i, c in enumerate(legs)}
+    entry = _export(tmp_path, "parent", share, packages) / "parent_description_control.urdf.xacro"
+    robot = ET.fromstring(process_file(str(entry)).toxml())
+    assert [c.get("rgba") for c in robot.findall("link/visual/material/color")] == ["1 0 0 1"] * 2
+    warnings = caplog.text if installed else capsys.readouterr().err
+    assert warnings.count("keeping child materials") == 1

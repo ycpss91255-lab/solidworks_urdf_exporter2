@@ -7542,6 +7542,11 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     return False
 
 
+def occurrence_color(outer, deep_colors, path, component):
+    """Outer paint wins, then the captured occurrence (including explicit null)."""
+    return outer if outer is not None else deep_colors.get(path, getattr(component, "color", None))
+
+
 def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
                 min_radius=None, use_limit_joints=True, limit_specs=None,
                 turning=None, fasteners=None, deep_colors=None,
@@ -7593,9 +7598,7 @@ def _expand_one(inst, sub, comps, adjacency, ground, deep=None, hidden=None,
             world = composed
         # An outer component override covers all descendants. Otherwise keep
         # the occurrence's own appearance, including an explicit lack of one.
-        color = inst.color
-        if color is None:
-            color = deep_colors.get(gname, getattr(cs, "color", None))
+        color = occurrence_color(inst.color, deep_colors, gname, cs)
         solving = deep_solving.get(gname, cs.solving)
         if rigid and cs.is_subassembly:
             solving = "rigid"
