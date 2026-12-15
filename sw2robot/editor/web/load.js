@@ -406,6 +406,30 @@ export function loadRobot(info, { drop = false, keepPose = false,
   document.getElementById('selbar').style.display = 'none';
   document.getElementById('linkinfo').style.display = 'none';
   document.getElementById('title').textContent = info.name;
+  const picker = document.getElementById('offline-config');
+  const names = info.offline_configurations || [];
+  picker.hidden = names.length < 2;
+  picker.title = t('cfg.title');
+  picker.setAttribute('aria-label', picker.title);
+  picker.replaceChildren(...names.map(name => new Option(name, name)));
+  picker.value = info.configuration || '';
+  picker.onchange = async () => {
+    picker.disabled = true;
+    try {
+      const response = await fetch('/api/configuration', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ configuration: picker.value }),
+      });
+      const updated = await response.json();
+      if (!response.ok || updated.error) { throw new Error(updated.error || response.status); }
+      loadRobot(updated);
+    } catch (err) {
+      picker.value = info.configuration;
+      log(String(err), 'err');
+    } finally {
+      picker.disabled = false;
+    }
+  };
   document.title = `${info.name} — sw2robot`;
   if (!drop) {
     refreshRootBox({ resetBaseline: true });
