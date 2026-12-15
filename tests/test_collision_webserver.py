@@ -408,6 +408,9 @@ def test_enabling_embedded_frames_discards_previous_preview(tmp_path, monkeypatc
         before = hip_origin()
         job = dict(web._coll_preview_job, running=False, parts={"hip_link": "/pkg/old.glb"})
         monkeypatch.setattr(web, "_coll_preview_job", job)
+        assert _post(base, "/api/set_sw2urdf_mode", {"mode": "off"})[0] == 200
+        assert hip_origin() == before
+        assert job["parts"] == {"hip_link": "/pkg/old.glb"}
         status, result = _post(base, "/api/set_sw2urdf_mode", {"mode": "sw2urdf_compat"})
         assert status == 200, result
         assert hip_origin() != before

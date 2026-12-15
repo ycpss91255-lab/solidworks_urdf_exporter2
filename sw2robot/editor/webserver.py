@@ -8464,6 +8464,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json(
                         {"error": f"rebuild failed, joints.yaml not "
                                   f"changed: {err}"}, 500)
+                # Embedded frames can move a collision without renaming its link.
+                if mode != status["mode"]:
+                    _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_sw2urdf_mode: {mode}")
                 return self._send_json(
                     {"sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel)})
