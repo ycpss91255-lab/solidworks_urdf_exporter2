@@ -315,6 +315,24 @@ def _build_missing_base_urdf(pkg_dir, urdf_rel):
     return True
 
 
+def _dir_is_package(path):
+    """True when :func:`_resolve_package` would open ``path``: a ``*.urdf``
+    sits DIRECTLY in ``path/urdf/`` or in ``path`` itself.  A bare ``urdf/``
+    subdirectory is not enough -- CAD folders often carry an unrelated
+    ``urdf/`` tree (e.g. an old export one level deeper), and flagging them
+    as packages makes the file browser open them instead of navigating."""
+    for sub in ("urdf", "."):
+        d = os.path.normpath(os.path.join(path, sub))
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        if any(n.lower().endswith(".urdf") and not n.startswith(".")
+               for n in names):
+            return True
+    return False
+
+
 # --- URDF-input editing mode -------------------------------------------------
 # A package WITHOUT a graph.json is a plain URDF the user opened directly: there
 # is no CAD graph to rebuild from, so edits cannot go through joints.yaml +
@@ -949,7 +967,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 loop_closures=None, gazebo_sensors=None, combine_link_meshes=False,
                 ros_pkg_dir=None, colcon_ignore=None,
                 root_axis=None, occurrence_links=None, cad_from_root=None, description_only=False,
-                allow_incomplete_meshes=False, diagnostic=None):
+                allow_incomplete_meshes=False, diagnostic=None, authored_root=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1028,6 +1046,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
                                   gazebo_sensors=gazebo_sensors, root_axis=root_axis,
+                                  authored_root=authored_root,
                                   occurrence_links=occurrence_links, cad_from_root=cad_from_root,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes)
@@ -1349,6 +1368,8 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
         out["root_axis"] = preview["root_axis"]
+        if preview["model"].has_mount_datum and preview["root_axis"]:
+            out["authored_root"] = preview["root_axis"][1]
         out["cad_from_root"] = preview["model"].cad_from_root
         out["occurrence_links"] = preview.get("occurrence_links")
     return variant_robot, out
@@ -4507,107 +4528,18 @@ def _urdf_root_link(pkg_dir, urdf_rel):
     return parsed["root_link"] if parsed else None
 
 
-_OPEN_DIALOG_SKIP_DESCENT = {"node_modules", "build", "install", "log"}
-
-
-def _open_dialog_can_descend(entry):
-    return (not entry.name.startswith(".")
-            and entry.name.lower() not in _OPEN_DIALOG_SKIP_DESCENT
-            and not entry.is_symlink()
-            and not os.path.isjunction(entry.path))
-
-
-def _open_dialog_entries(path):
-    try:
-        with os.scandir(path) as entries:
-            return list(entries)
-    except OSError:
-        return []
-
-
-def _open_dialog_probe(path, *, include_unavailable, validate_cad=False):
-    """Read a candidate once, with a separate probe of its own urdf/ folder."""
-    entries = _open_dialog_entries(path)
-    urdf_dir = os.path.join(path, "urdf")
-    urdf_entries = _open_dialog_entries(urdf_dir) if os.path.isdir(urdf_dir) else []
-    xacro = False
-    for entry in (*urdf_entries, *entries):
-        if entry.name.startswith("."):
-            continue
-        name = entry.name.lower()
-        if name.endswith(".urdf"):
-            if validate_cad and _cad_mode(path):
-                try:
-                    _cad_robot_name(path)
-                except ValueError:
-                    # Do not rediscover an invalid CAD package through its urdf/ folder.
-                    return False, False, []
-            return True, False, entries
-        if include_unavailable and name.endswith(".xacro"):
-            try:
-                xacro = xacro or entry.is_file()
-            except OSError:
-                continue
-    return False, xacro, entries
-
-
-def _list_packages(root, *, include_unavailable=False):
-    """Scan direct children and one nested level below the configured root."""
-    if not root:
-        return []
-    root = os.path.abspath(root)
-
-    def scan(entries, *, parent=None, parent_has_xacro=False):
-        rows = []
-        for entry in sorted(entries, key=lambda item: (item.name.lower(), item.name)):
-            name = entry.name
-            path = entry.path
-            row = {"name": name, "path": path}
-            if parent is not None:
-                row["relative_path"] = f"{parent}/{name}"
-            try:
-                is_dir = entry.is_dir()
-            except OSError:
-                continue
-            if not is_dir:
-                if name.lower().endswith(".urdf"):
-                    try:
-                        package, _ = _resolve_package(path)
-                    except (ValueError, OSError):
-                        continue
-                    rows.append({**row, "path": package})
-                continue
-            package, xacro, children = _open_dialog_probe(
-                path, include_unavailable=include_unavailable
-                and not (parent_has_xacro and os.path.normcase(name) == "urdf"),
-                validate_cad=True,
-            )
-            if package:
-                rows.append(row)
-                continue
-            nested = []
-            if parent is None and _open_dialog_can_descend(entry):
-                nested = scan(children, parent=name, parent_has_xacro=xacro)
-            if xacro and all(child.get("reason") for child in nested):
-                rows.append({**row, "reason": "xacro_only"})
-            rows.extend(nested)
-        return rows
-
-    return scan(_open_dialog_entries(root))
-
-
-def _open_dialog_has_child_package(entries):
-    for entry in entries:
+def _list_packages(root):
+    out = []
+    if not os.path.isdir(root):
+        return out
+    for name in sorted(os.listdir(root), key=str.lower):
+        d = os.path.join(root, name)
         try:
-            if entry.is_dir():
-                package, _, _ = _open_dialog_probe(
-                    entry.path, include_unavailable=False, validate_cad=True,
-                )
-                if package:
-                    return True
-        except OSError:
+            pkg, _rel = _resolve_package(d)
+            out.append({"name": name, "path": pkg})
+        except (ValueError, OSError):
             continue
-    return False
+    return out
 
 
 # undo/redo: every persistent edit is a joints.yaml rewrite, so history is
@@ -6580,8 +6512,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/cad_motion":
                 return self._cad_motion()
             if path == "/api/list":
-                return self._send_json(_list_packages(
-                    cls.root_dir, include_unavailable=query.get("include_unavailable") == ["1"]))
+                return self._send_json(_list_packages(cls.root_dir))
             if path == "/api/version":
                 # current build vs the latest GitHub Release (cached; ?force=1
                 # re-checks).  Drives the in-browser update banner / version chip.
@@ -6890,30 +6821,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                            400)
                 dirs, files = [], []
                 try:
-                    with os.scandir(p) as entries:
-                        ordered = sorted(entries, key=lambda entry: entry.name.lower())
-                    for child in ordered:
-                        e, full = child.name, child.path
+                    for e in sorted(os.listdir(p), key=str.lower):
+                        full = os.path.join(p, e)
                         if e.startswith(("~$", ".")):
                             continue
-                        try:
-                            if child.is_symlink():
-                                # A dangling link can otherwise look like a normal file.
-                                child.stat()
-                            is_dir = child.is_dir()
-                        except OSError:
-                            continue
-                        if is_dir:
-                            if len(dirs) >= 400:
-                                continue
-                            package, xacro, children = _open_dialog_probe(
-                                full, include_unavailable=True,
-                            )
-                            entry = {"name": e, "path": full, "package": package}
-                            if xacro and not (_open_dialog_can_descend(child)
-                                              and _open_dialog_has_child_package(children)):
-                                entry["reason"] = "xacro_only"
-                            dirs.append(entry)
+                        if os.path.isdir(full):
+                            dirs.append({"name": e, "path": full,
+                                         "package": _dir_is_package(full)})
                         elif e.lower().endswith((".sldasm", ".sldprt", ".urdf")):
                             files.append({"name": e, "path": full})
                 except OSError as e:

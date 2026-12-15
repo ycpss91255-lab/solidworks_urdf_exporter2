@@ -43,9 +43,12 @@ def _pose(robot, link, name, q):
     return pose
 
 
-@pytest.mark.parametrize("kind", ["revolute", "prismatic"])
-@pytest.mark.parametrize("with_root_pose", [False, True])
-def test_arm_moving_package(tmp_path, monkeypatch, kind, with_root_pose):
+@pytest.mark.parametrize("kind,frame", [
+    ("revolute", "plain"), ("prismatic", "plain"),
+    ("revolute", "root_pose"), ("prismatic", "root_pose"),
+    ("prismatic", "world"), ("prismatic", "world_no_origin"),
+])
+def test_arm_moving_package(tmp_path, monkeypatch, kind, frame):
     graph = GraphState.load(Path(__file__).parent / "fixtures/ros_examples/ORIGINAL_3_DOF_ARM/graph.json")
     tip = next(c for c in graph.components if c.name == "Arm_link-3")
     mate = next(m for m in graph.limit_joints if tip.name in (m.a, m.b))
@@ -74,8 +77,21 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind, with_root_pose):
         '<robot name="module"><link name="base_link"/><link name="probe"/>'
         '<joint name="tip" type="fixed"><parent link="base_link"/><child link="probe"/>'
         '<origin xyz="0.13 0.02 -0.04"/></joint></robot>', encoding="utf-8")
+    has_world = frame in ("world", "world_no_origin")
+    if has_world:
+        # Default world_link output keeps the base pose below the moving mount.
+        tree = etree.parse(str(child / "urdf/module.urdf"))
+        etree.SubElement(tree.getroot(), "link", name="world")
+        joint = etree.SubElement(tree.getroot(), "joint", name="world_to_base", type="fixed")
+        etree.SubElement(joint, "parent", link="world")
+        etree.SubElement(joint, "child", link="base_link")
+        # An omitted origin must leave the world-to-base transform at identity.
+        if frame == "world":
+            pose = etree.SubElement(joint, "origin", xyz="0.03 -0.07 0.05", rpy="0.2 0.1 -0.3")
+            offset = offset @ urdf_origin_matrix(pose)
+        tree.write(str(child / "urdf/module.urdf"))
     _install(child, "module", zero_origins=False)
-    if with_root_pose:
+    if frame == "root_pose":
         # A child base away from the occurrence must follow the moving pivot.
         path = child / "module_description/urdf/module_description.urdf.xacro"
         tree = etree.parse(str(path))
@@ -100,6 +116,7 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind, with_root_pose):
     assert actual.find("limit").attrib == source.find("limit").attrib
     assert robot.find(f"ros2_control/joint[@name='{name}']") is not None
     assert robot.find("link[@name='end_probe']") is not None
+    assert len(robot.findall("link[@name='end_mount_world']")) == int(has_world)
     probe = np.eye(4)
     probe[:3, 3] = [0.13, 0.02, -0.04]
     lo, hi = (float(source.find("limit").get(key)) for key in ("lower", "upper"))
@@ -111,7 +128,8 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind, with_root_pose):
         distance = np.linalg.norm(delta[:3, 3])
         angle = Rotation.from_matrix(delta[:3, :3]).magnitude()
         print(f"{kind} q={q:.8g}: {distance:.4g} m, {angle:.4g} rad")
-        assert distance < 2e-6 and angle < 2e-6
+        assert distance * 1000 < (0.001 if has_world else 0.002)
+        assert angle < 2e-6
 
 
 @pytest.mark.parametrize("authored", [True, False])
