@@ -126,8 +126,8 @@ def test_expanded_occurrence_color(tmp_path, monkeypatch, hidden, paint):
         assert mount.rgba is None
 
 
-@pytest.mark.parametrize("installed", [True, False])
-def test_abnormal_older_macro_keeps_material(tmp_path, monkeypatch, installed, caplog, capsys):
+@pytest.mark.parametrize("installed,wrapper", [(True, False), (False, False), (False, True)])
+def test_abnormal_older_macro_keeps_material(tmp_path, monkeypatch, installed, wrapper, caplog, capsys):
     share = tmp_path / "share"
     monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
     monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(share / pkg))
@@ -157,6 +157,17 @@ def test_abnormal_older_macro_keeps_material(tmp_path, monkeypatch, installed, c
             f'<joint name="j{i}" type="fixed"><parent link="base"/><child link="{c.link_name}"/></joint>'
             for i, c in enumerate(legs)) + '</robot>', encoding="utf-8")
     packages = {c.name: {"package": "old_description", "prefix": f"leg{i}_"} for i, c in enumerate(legs)}
+    if wrapper:
+        # An unqualified include exposes the inner macro's capabilities too.
+        (directory / "inner.xacro").write_text(
+            '<robot xmlns:xacro="http://ros.org/wiki/xacro">'
+            '<xacro:property name="sw2robot_mount_color" value="inner"/>'
+            '<xacro:macro name="inner" params="sw2robot_rgba:=none"/></robot>', encoding="utf-8")
+        source = (directory / "old_description.urdf.xacro").read_text(encoding="utf-8")
+        (directory / "custom.urdf.xacro").write_text(source.replace(
+            '<xacro:macro', '<xacro:include filename="inner.xacro"/><xacro:macro'), encoding="utf-8")
+        for spec in packages.values():
+            spec.update(urdf_stem="custom", macro="old_description")
     entry = _export(tmp_path, "parent", share, packages) / "parent_description_control.urdf.xacro"
     robot = ET.fromstring(process_file(str(entry)).toxml())
     assert [c.get("rgba") for c in robot.findall("link/visual/material/color")] == ["1 0 0 1"] * 2

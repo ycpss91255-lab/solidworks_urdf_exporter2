@@ -723,9 +723,11 @@ def _unsourced_mount_adapter(xacro_root, package, entry=None):
     default = etree.SubElement(adapter,
         _XACRO + "macro", name=f"{package}_module",
         params="parent prefix *origin")
-    # Older main macros must still expand for unpainted instances.
+    # A custom wrapper may include a generated robot without accepting its
+    # optional parameter. Only forward colour to the advertised macro.
+    supports_color = f"main.get('sw2robot_mount_color', '') == {name!r}"
     for tag in ("if", "unless"):
-        branch = etree.SubElement(default, _XACRO + tag, value="${main.get('sw2robot_mount_color', False)}")
+        branch = etree.SubElement(default, _XACRO + tag, value="${" + supports_color + "}")
         child = etree.SubElement(branch, _XACRO + f"main.{name}",
                                  parent_link="${parent}", prefix="${prefix}", mount_joint="${mount_joint}",
                                  up_axis="${sw2robot_mount_up_axis}", xyz="${xyz}", rpy="${rpy}")
@@ -739,7 +741,7 @@ def _unsourced_mount_adapter(xacro_root, package, entry=None):
     mount = etree.SubElement(adapter, _XACRO + "macro", name="mount",
                              params="parent_link prefix mount_joint up_axis xyz rpy sw2robot_rgba:=''")
     etree.SubElement(mount, _XACRO + "property", name="sw2robot_mount_up_axis", value="${up_axis}")
-    _color_warning(mount, package, "${bool(sw2robot_rgba) and not main.get('sw2robot_mount_color', False)}")
+    _color_warning(mount, package, "${bool(sw2robot_rgba) and not (" + supports_color + ")}")
     call = etree.SubElement(mount, _XACRO + f"{package}_module",
                             parent="${parent_link}", prefix="${prefix}")
     etree.SubElement(call, "origin", xyz="${xyz}", rpy="${rpy}")

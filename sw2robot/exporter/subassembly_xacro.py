@@ -129,7 +129,8 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None,
     """Add mount options to the main robot macro without changing its defaults."""
     macro = robot_xacro.find(_XACRO + "macro")
     etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_MARKER, value="true")
-    etree.SubElement(robot_xacro, _XACRO + "property", name="sw2robot_mount_color", value="true")
+    etree.SubElement(robot_xacro, _XACRO + "property", name="sw2robot_mount_color",
+                     value=macro.get("name"))
     # The caller may already own world, even when mounting below another link.
     mount_root = root_link
     if world_joint is not None:
