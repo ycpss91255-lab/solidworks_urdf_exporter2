@@ -152,7 +152,9 @@ try {
     });
     return { selected, restored, recoloured, shared, reloaded: palette() };
   });
-  assert.deepEqual(edited.selected, ['0e5d80', '0e5d80']);
+  // Fork #73 uses a contrast-aware selection tint. Red and blue both take
+  // cyan (0x2fb8ff) at 25% linear intensity, sRGB 0x146189.
+  assert.deepEqual(edited.selected, ['146189', '146189']);
   assert.deepEqual(edited.restored, colours.palette);
   assert.deepEqual(edited.recoloured, ['00ff00', '00ff00']);
   assert.deepEqual(edited.shared, colours.palette);
