@@ -6179,7 +6179,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         )
 
         src, cfg = _graph_origin(cls.pkg_dir)
-        saved = snapshots.read(cls.pkg_dir) if _cad_mode(cls.pkg_dir) else {}
+        warning = None
+        try:
+            saved = snapshots.read(cls.pkg_dir) if _cad_mode(cls.pkg_dir) else {}
+        except (ValueError, OSError) as exc:
+            saved = {}
+            warning = f"Offline switching disabled. Cannot read {snapshots.INDEX}: {exc}"
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
                 "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
                 **self._diagnostics(),
@@ -6189,6 +6194,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 "source_assembly": src,
                 "configuration": cfg,
                 "offline_configurations": list(saved.get("snapshots", {})),
+                "configuration_warning": warning,
                 "sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
                 "ros2_package": self._ros2_package_status(),
                 "variant": cls.default_variant,
@@ -6496,7 +6502,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/diagnostics":
                 return self._send_json(self._diagnostics())
             if path == "/api/info":
-                return self._send_json(self._info())
+                try:
+                    info = self._info()
+                except (ValueError, OSError) as exc:
+                    return self._send_json({"error": str(exc)}, 500)
+                return self._send_json(info)
             if path == "/api/ros2_package":
                 return self._send_json(self._ros2_package_status())
             if path == "/api/cad_source":
@@ -7366,6 +7376,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _switch_configuration(self, body):
+        from sw2robot.exporter import snapshots
+        from sw2robot.exporter.ros_export import _atomic_write
+
+        cls = type(self)
+        pkg = cls.pkg_dir
+        index = snapshots.read(pkg) if pkg and _cad_mode(pkg) else {}
+        name = body.get("configuration") if isinstance(body, dict) else None
+        if (not isinstance(name, str) or name not in index.get("snapshots", {})
+                or set(body) != {"configuration"}):
+            return self._send_json({"error": "unknown offline configuration"}, 400)
+        path = Path(pkg, snapshots.INDEX)
+        previous = path.read_bytes()
+        yml = Path(pkg, cls.robot_name + ".joints.yaml")
+        snapshots.write(pkg, {**index, "active": name})
+        done = False
+        try:
+            _rebuild(pkg, str(yml))
+            done = True
+        finally:
+            if not done:
+                _atomic_write(path, previous)
+                snapshots.activate(pkg, index)
+                _rebuild(pkg, str(yml))
+        return self._send_json(self._info())
+
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         live = parsed.path in _LIVE_CAD_EDIT_PATHS
@@ -7451,30 +7487,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                          "Edit those settings in Joint configuration."
                             }, 409)
             if parsed.path == "/api/configuration":
-                from sw2robot.exporter import snapshots
-                from sw2robot.exporter.ros_export import _atomic_write
-
-                body = read_json()
-                pkg = cls.pkg_dir
-                index = snapshots.read(pkg) if pkg and _cad_mode(pkg) else {}
-                name = body.get("configuration") if isinstance(body, dict) else None
-                if (not isinstance(name, str) or name not in index.get("snapshots", {})
-                        or set(body) != {"configuration"}):
-                    return self._send_json({"error": "unknown offline configuration"}, 400)
-                path = Path(pkg, snapshots.INDEX)
-                previous = path.read_bytes()
-                yml = Path(pkg, cls.robot_name + ".joints.yaml")
-                done = False
                 try:
-                    snapshots.write(pkg, {**index, "active": name})
-                    _rebuild(pkg, str(yml))
-                    done = True
-                finally:
-                    if not done:
-                        _atomic_write(path, previous)
-                        snapshots.activate(pkg, index)
-                        _rebuild(pkg, str(yml))
-                return self._send_json(self._info())
+                    return self._switch_configuration(read_json())
+                except json.JSONDecodeError as exc:
+                    return self._send_json({"error": f"Invalid JSON: {exc}"}, 400)
+                except (ValueError, OSError) as exc:
+                    return self._send_json({"error": str(exc)}, 500)
             if parsed.path == "/api/joint_config":
                 return self._joint_config(write=True)
             if parsed.path == "/api/reset_overrides":

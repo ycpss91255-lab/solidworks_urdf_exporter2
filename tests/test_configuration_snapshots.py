@@ -135,8 +135,13 @@ def test_offline_selection_rebuilds_geometry_and_keeps_layers(tmp_path):
 @pytest.mark.parametrize("mode", ["attach", "setting", "environment", "single"])
 def test_selected_only_reads_one_document(monkeypatch, tmp_path, mode):
     names = ["Default"] if mode == "single" else ["Default", "三輪"]
-    active = SimpleNamespace(Name=names[-1])
-    doc = SimpleNamespace(GetTitle="demo", GetConfigurationNames=lambda: names,
+    active = SimpleNamespace(Name="Default" if mode == "setting" else names[-1])
+
+    def switch(name):
+        assert mode == "setting" and name == "三輪"
+        active.Name = name
+        return True
+    doc = SimpleNamespace(GetTitle="demo", GetConfigurationNames=lambda: names, ShowConfiguration2=switch,
                           ConfigurationManager=SimpleNamespace(ActiveConfiguration=active))
     opened, captured, messages = [], [], []
     sw = SimpleNamespace(api_batch=contextlib.nullcontext,

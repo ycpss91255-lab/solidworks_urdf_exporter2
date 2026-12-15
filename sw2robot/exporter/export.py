@@ -286,7 +286,8 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None,
 
 
 def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
-                  _part=None, configuration=None, scan_part_frames=False, manifest_root=None):
+                  _part=None, configuration=None, scan_part_frames=False, manifest_root=None,
+                  single_configuration=False):
     """Extraction body against an already-running SolidWorks session.  ``_part``
     (optional) reports the part currently being read, for the load indicator.
     ``configuration`` -- extract THIS assembly configuration instead of the
@@ -307,23 +308,24 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         active = str(md.ConfigurationManager.ActiveConfiguration.Name)
         used_cfg = configuration or active
         if len(cfgs) > 1:
-            _activate_configuration(sw, doc, md, cfgs, used_cfg)
+            _activate_configuration(sw, doc, md, cfgs, used_cfg, selected_only=single_configuration)
         elif active != used_cfg:
-            raise ValueError(f"SolidWorks did not activate configuration {used_cfg!r}")
+            _say(f"WARN: configuration {used_cfg!r} not found; staying on {active!r}")
+            used_cfg = active
         return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                                  _say, _part, scan_part_frames, doc, cfgs, used_cfg, manifest_root)
     finally:
         sw.close_doc(doc)
 
 
-def _activate_configuration(sw, doc, md, names, name):
-    """Only switch a disposable copy. Verify the rebuild before reading CAD."""
-    if str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
+def _activate_configuration(sw, doc, md, names, name, *, selected_only=False):
+    """Batch capture and refresh must rebuild a disposable copy."""
+    if not selected_only and str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
         raise ValueError("Close the open assembly to extract configurations from a copy")
     active = str(md.ConfigurationManager.ActiveConfiguration.Name)
     if name not in names or (active != name and not md.ShowConfiguration2(name)):
         raise ValueError(f"cannot activate configuration {name!r}")
-    if not md.EditRebuild3():
+    if not selected_only and not md.EditRebuild3():
         raise ValueError(f"cannot rebuild configuration {name!r}")
     if str(md.ConfigurationManager.ActiveConfiguration.Name) != name:
         raise ValueError(f"SolidWorks did not activate configuration {name!r}")
@@ -501,7 +503,7 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
 
 def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
             progress=None, sw=None, configuration=None, attach=False,
-            scan_part_frames=False):
+            scan_part_frames=False, single_configuration=False):
     """SolidWorks -> graph.json (+ per-link 3DXML).  ``progress(msg)`` -- if
     given -- receives short human-readable status strings at each stage and once
     per exported mesh, so a UI can show how far along the (multi-minute) extract
@@ -560,16 +562,20 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
     # The job lock is taken BEFORE the session starts, so the spawned-or-shared
     # decision SolidWorks() makes cannot race another job (see
     # swcom.SW_JOB_MUTEX_NAME).
+    single_configuration = (attach or single_configuration
+                            or os.getenv("SW2ROBOT_SINGLE_CONFIGURATION") == "1")
+
     def run(session):
         from . import snapshots
 
         def one(dest, name):
             _extract_into(session, assembly_path, str(dest), str(dest / "meshes"),
                           robot_name, _say, _part, configuration=name,
-                          scan_part_frames=scan_part_frames, manifest_root=pkg_dir)
+                          scan_part_frames=scan_part_frames, manifest_root=pkg_dir,
+                          single_configuration=single_configuration)
 
         names = []
-        if doc_type_for(assembly_path) != SW_DOC_PART:
+        if not single_configuration and doc_type_for(assembly_path) != SW_DOC_PART:
             names = list(safe_call(session.app, "GetConfigurationNames", assembly_path) or [])
             if not names:
                 # Some sessions only expose the list on the opened document.
@@ -1496,10 +1502,10 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
            collision_format="stl", package_revision=None, combine_link_meshes=False,
-           ros_pkg_dir=None, colcon_ignore=False):
+           ros_pkg_dir=None, colcon_ignore=False, single_configuration=False):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
-                      scan_part_frames=scan_part_frames)
+                      scan_part_frames=scan_part_frames, single_configuration=single_configuration)
     package = Path(pkg_dir)
     if (config_path is None and robot_name is None
             and not Path(assembly_path).stem.isascii()
@@ -1582,7 +1588,9 @@ def main():
                          "is still used (SolidWorks hands it out instead of "
                          "a new one), but left open and never quit")
     ap.add_argument("--configuration", default=None, metavar="NAME",
-                    help="select the initial assembly configuration after capturing all configurations")
+                    help="select the initial assembly configuration")
+    ap.add_argument("--single-configuration", action="store_true",
+                    help="capture only the selected or active configuration (implied by --attach)")
     ap.add_argument("--part-frames", action="store_true",
                     help="also scan every PART file for coordinate-system "
                          "features.  OFF by default: that scan walks every "
@@ -1725,6 +1733,7 @@ def main():
         try:
             export(args.assembly, args.out, args.name, args.visible,
                    configuration=args.configuration, attach=args.attach,
+                   single_configuration=args.single_configuration,
                    config_path=args.config, base_hint=args.base,
                    exclude=_exclude_list(args.exclude),
                    ros_pkg=args.ros_pkg or args.ros2,

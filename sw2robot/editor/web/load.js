@@ -409,6 +409,9 @@ export function loadRobot(info, { drop = false, keepPose = false,
   const picker = document.getElementById('offline-config');
   const names = info.offline_configurations || [];
   picker.hidden = names.length < 2;
+  const warning = document.getElementById('configuration-warning');
+  warning.textContent = info.configuration_warning || '';
+  warning.hidden = !info.configuration_warning;
   picker.title = t('cfg.title');
   picker.setAttribute('aria-label', picker.title);
   picker.replaceChildren(...names.map(name => new Option(name, name)));

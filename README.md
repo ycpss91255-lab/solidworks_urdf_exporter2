@@ -1046,12 +1046,24 @@ elapsed time. It keeps the saved-active selection unless you pass
 the configuration. Close an already-open assembly before extraction so the
 exporter can work on copies.
 
+For faster extraction, use `--single-configuration` on either extraction CLI,
+set `SW2ROBOT_SINGLE_CONFIGURATION=1` in the environment, or pass
+`single_configuration=True` to Python's `extract` or `export`. This captures
+only the active configuration or the one named by `--configuration NAME`
+and removes any previous offline index. `--attach` always uses this mode.
+An explicit selection can change the active configuration in the open document.
+On a single-configuration assembly an unknown name warns and keeps the active
+configuration. On a multi-configuration assembly an unknown name fails.
+
 Keep `configurations.yaml` and `.sw2robot-configurations/` with the package.
 The YAML maps exact CAD names to snapshot folders. Edit only `active` and
 rebuild, or use the dropdown beside the package name in the editor. Both
 paths load the saved graph and meshes without SolidWorks. The editor exposes
 the names as `offline_configurations` in `GET /api/info` and accepts
 `POST /api/configuration` with JSON `{"configuration":"Default"}`.
+A failed switch returns JSON with an `error` message. If the index is unreadable,
+`/api/info` returns an empty list and a `configuration_warning` displayed
+beside the model. Repair the index and reload to restore switching.
 
 The shared settings and named overrides in `<robot>.joints.yaml` still apply.
 New multi-configuration packages start with empty named layers so a wheel
