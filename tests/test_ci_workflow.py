@@ -449,13 +449,13 @@ def test_review_metadata(monkeypatch):
 
     metadata = runpy.run_path(str(CI_YML.parents[1] / "scripts/review_event.py"))["metadata"]
     pr = {"body": "sample"}
-    assert metadata({"pull_request": pr}, "owner/repo") == pr
 
     def api(args):
         assert args == ["gh", "api", "repos/owner/repo/pulls/23"]
         return b'{"body":"sample"}'
 
     monkeypatch.setattr(subprocess, "check_output", api)
+    assert metadata({"pull_request": {"body": "old"}, "number": 23}, "owner/repo") == pr
     queue = {"head_ref": "refs/heads/gh-readonly-queue/main/pr-23-abc123"}
     assert metadata({"merge_group": queue}, "owner/repo") == pr
     with pytest.raises(ValueError, match="queued PR"):

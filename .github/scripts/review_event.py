@@ -7,16 +7,19 @@ from pathlib import Path
 
 
 def metadata(event, repo):
-    if "pull_request" in event:
-        return event["pull_request"]
     # ALLGREEN creates a check for each entry. Earlier entries in a speculative
     # group have their own checks and must not contribute tests to this PR.
-    ref = event["merge_group"]["head_ref"]
-    match = re.search(r"/pr-(\d+)-", ref)
-    if not match:
-        raise ValueError(f"cannot identify queued PR from {ref}")
+    if "pull_request" in event:
+        number = event["number"]
+    else:
+        ref = event["merge_group"]["head_ref"]
+        match = re.search(r"/pr-(\d+)-", ref)
+        if not match:
+            raise ValueError(f"cannot identify queued PR from {ref}")
+        number = match[1]
+    # Re-runs replay the original payload. Always read current labels and body.
     return json.loads(subprocess.check_output(
-        ["gh", "api", f"repos/{repo}/pulls/{match[1]}"]
+        ["gh", "api", f"repos/{repo}/pulls/{number}"]
     ))
 
 
