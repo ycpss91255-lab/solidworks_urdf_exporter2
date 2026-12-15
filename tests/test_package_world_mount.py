@@ -35,8 +35,11 @@ def _bounds_mm(robot, share, prefix="", frame=None):
     return np.array([points.min(axis=0), points.max(axis=0)]) * 1000
 
 
-@pytest.mark.parametrize("base", [None, "Arm_brace_1"])
-def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch, base):
+@pytest.mark.parametrize("sourced", [True, False])
+@pytest.mark.parametrize("base,world", [
+    (None, "world"), ("Arm_brace_1", "world"), (None, "base_link"),
+])
+def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch, base, world, sourced):
     def export(case, name, graph, config):
         directory = tmp_path / case / name
         shutil.copytree(ARM / "meshes", directory / "meshes")
@@ -57,6 +60,8 @@ def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch, base):
     share = tmp_path / "share"
     monkeypatch.setattr(substitution_args, "_eval_find", lambda pkg: str(share / pkg))
     settings = {"world_link": True}
+    if world == "base_link":
+        settings.update(world_link_name=world, root_link_name="arm_base")
     if base:
         settings["base"] = base
     package = export("child", "arm_link", child, settings)
@@ -64,16 +69,22 @@ def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch, base):
     index = share / "ament_index/resource_index/packages"
     index.mkdir(parents=True)
     (index / package.name).touch()
-    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
+    if sourced:
+        monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
+    else:
+        monkeypatch.delenv("AMENT_PREFIX_PATH", raising=False)
 
     for edge in graph.edges:
         edge.force_fixed = True
     config = {"sw2urdf_config": "off", "no_expand": [instance.name]}
     robot = ET.parse(next((package / "urdf").glob("*.urdf"))).getroot()
     expected = _bounds_mm(robot, share)
+    flat = export("flat", "arm", graph, config)
+    flat_poses = urdf_link_world_poses(ET.parse(next((flat / "urdf").glob("*.urdf"))).getroot())
 
     config["packages"] = {instance.name: {"package": package.name, "prefix": "imp_"}}
     parent = export("parent", "arm", graph, config)
+    monkeypatch.setenv("AMENT_PREFIX_PATH", str(tmp_path))
     installed = shutil.copytree(parent, share / parent.name)
     entry = next((installed / "urdf").glob("*_control.urdf.xacro"))
     mounted = ET.fromstring(process_file(str(entry)).toxml())
@@ -91,3 +102,19 @@ def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch, base):
     error_mm = np.linalg.norm(actual - expected, axis=1).max()
     print(f"Maximum assembly bounds error: {error_mm:.9f} mm")
     assert error_mm <= 0.001
+
+    poses = urdf_link_world_poses(mounted)
+    common = flat_poses.keys() & poses.keys()
+    assert any(name.startswith("Arm_link_3__") for name in common)
+    drift = max(np.linalg.norm(poses[n][:3, 3] - flat_poses[n][:3, 3]) for n in common) * 1000
+    print(f"Maximum parent link displacement: {drift:.9f} mm")
+    assert drift <= 0.001
+    for name in common:
+        np.testing.assert_allclose(poses[name][:3, :3], flat_poses[name][:3, :3], atol=1e-7, rtol=0)
+
+    if not base and world == "world":
+        standalone = next((package / "urdf").glob("*_control.urdf.xacro"))
+        for model in (robot, ET.fromstring(process_file(str(standalone)).toxml())):
+            xyz_mm = urdf_link_world_poses(model)["base_link"][:3, 3] * 1000
+            # Original fixed-link recentering of the standalone arm.
+            np.testing.assert_allclose(xyz_mm, [0.000312, 79.375240, 0.000122], atol=0.001, rtol=0)

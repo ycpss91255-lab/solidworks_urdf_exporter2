@@ -822,6 +822,16 @@ def test_world_link_root_is_not_declared_twice_in_the_control_xacro(tmp_path, mo
     assert origins["arm_base_link"].get("xyz") == xyz
     assert origins["arm_base_link"].get("rpy") == rpy
 
+    call.set("prefix", "")
+    call.set("parent_link", "world")
+    call.set("xyz", "0 0 1")
+    entry.write_bytes(etree.tostring(top))
+    mounted = ET.fromstring(process_file(str(entry)).toxml())
+    links = [link.get("name") for link in mounted.findall("link")]
+    assert links.count("world") == 1
+    assert all(j.find("parent").get("link") != j.find("child").get("link")
+               for j in mounted.findall("joint"))
+
 
 def test_world_root_with_more_than_a_hang_is_refused(tmp_path):
     """A root named ``world`` that is not a bare link would lose its
