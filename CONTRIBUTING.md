@@ -36,8 +36,10 @@ Keep the template's section headings and put an answer after each field on
 the same line. Give positive, negative and abnormal observations and address
 all eight review items, explaining any inapplicable ones. Bugs also require
 the five failing-case fields. The gate runs changed pytest functions on the
-target checkout with only their test files overlaid. Collection errors,
-fixture errors, skips and unchanged failing tests cannot establish a red case.
+merge base with changed test files and support under `tests/` overlaid. Collection
+errors, fixture errors, skips and unchanged failing tests cannot establish a
+red case. If the bug itself is a missing file or import, assert that behavior
+explicitly. An uncaught missing file or import counts as a setup problem.
 
 The gate compares committed HEAD to the merge base. On changed lines it
 checks Ruff BLE001 and E722, empty JavaScript catches (put the reason inside
