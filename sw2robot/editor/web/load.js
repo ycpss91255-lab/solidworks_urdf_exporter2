@@ -7,7 +7,7 @@ import { clearBoxSelection } from './box-select.js';
 import { setView } from './camera-reroot.js';
 import { resetFrameLinkPicker } from './frame-link-picker.js';
 import {
-  apply3dxmlVisualColors, hideLoadbar, meshStats, refreshCompMeta, showLoadbar,
+  applyGroupVisualColors, hideLoadbar, meshStats, refreshCompMeta, showLoadbar,
 } from './capture-progress.js';
 import {
   alignBtn, jointsEl, mimicBar, portBtn, tfBtn, viewer,
@@ -84,7 +84,7 @@ function removeLoadCover() {
 }
 
 viewer.addEventListener('geometry-loaded', () => {
-  apply3dxmlVisualColors(viewer.robot);
+  applyGroupVisualColors(viewer.robot);
   hideLoadbar();
   document.getElementById('loadbackdrop').style.display = 'none';  // new model in
   log(t('mesh.allLoaded'), 'ok');
@@ -142,6 +142,7 @@ function setUpLoadedRobot(restore) {
   refreshMassHeat();             // ...then re-apply the heat view over them
   collisionState.collisionLinks = new Set();    // fresh meshes wear no stale red
   initCollision();
+  collPreviewReattach();
   if (tfOn()) { setTF(true); }
   if (restore) {
     // joint edit reload: keep the camera, put the pose back

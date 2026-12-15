@@ -69,7 +69,7 @@ def test_overlay_load_callback_redraws():
     # the success callback is the first arrow function body after .load(
     cb = _block_from(body, body.index("=>", m.end()))
     flat = _squash(cb)
-    add = flat.find("target.add(grp)")
+    add = flat.find("attachPreview(link,grp)")
     assert add >= 0, "load callback does not attach the group to the link"
     redraw = flat.find("viewer.redraw()", add)
     assert redraw > add, (
@@ -89,10 +89,13 @@ def test_overlay_reattached_on_robot_reload():
     assert "collPreviewGroups" in flat and re.search(
         r"for\(const\[\w+,\w+\]ofObject\.entries\(collPreviewGroups\)\)", flat), (
         "collPreviewReattach does not loop over collPreviewGroups")
-    assert "viewer.robot?.links" in flat or "viewer.robot.links" in flat, (
+    assert "attachPreview(link,grp)" in flat
+    attach = _squash(_function_body(src, "attachPreview"))
+    assert "collisionKey(target.urdfNode)===previewKeys.get(link)" in attach
+    assert "viewer.robot?.links" in attach, (
         "collPreviewReattach does not look links up on the new robot")
-    assert ".add(" in flat, "collPreviewReattach does not re-parent the groups"
-    assert "deletecollPreviewGroups[" in flat, (
+    assert "target.add(grp)" in attach, "collPreviewReattach does not re-parent the groups"
+    assert "deletecollPreviewGroups[" in attach, (
         "collPreviewReattach does not drop groups whose link disappeared")
     assert flat.endswith("viewer.redraw();}"), (
         "collPreviewReattach does not end with viewer.redraw()")

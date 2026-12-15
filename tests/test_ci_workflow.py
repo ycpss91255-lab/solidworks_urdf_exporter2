@@ -350,12 +350,12 @@ def test_pull_request_activities_and_no_push_trigger(wf):
 def test_reported_focused_editor_checks_run_in_ci(wf):
     commands = {
         r"sh tests/e2e/verify_fixture\.sh \S+ \d+": {
-            "verify_mesh_material.mjs",
             "verify_multi_box.mjs",
             "verify_obj_materials.mjs",
             "verify_shiftclick.mjs",
             "verify_type_optimistic.mjs",
         },
+        "node": {"verify_mesh_material.mjs"},
         "node --test": {"wait-for-editor.test.mjs"},
         "sh": {"verify_cad_frames.sh"},
     }
