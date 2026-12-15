@@ -13,7 +13,8 @@ import puppeteer from 'puppeteer-core';
 import {waitForEditor} from './wait-for-editor.mjs';
 
 const base = process.argv[2] ?? 'http://localhost:8090';
-const screenshot = process.argv[3];
+const longTravel = process.argv[3] === '--long-travel';
+const screenshot = longTravel ? undefined : process.argv[3];
 const ros = process.argv[4] === 'ros';
 const name = ros ? 'gripper_extension' : 'travel';
 const chrome = process.env.CHROME_PATH;
@@ -84,7 +85,7 @@ try {
     await page.keyboard.press('Tab');
   };
   const initial = await state(name);
-  const lower = ros ? -0.38 : -2.502500125;
+  const lower = ros ? -0.38 : longTravel ? -2.502500125 : -1.237008376;
   const exact = async (label, selector, field, scale, lo, hi, joint = name) => {
     await key(selector, 'Home');
     const home = await state(joint);
@@ -120,6 +121,10 @@ try {
     check(label + ' panel slider', actual.panel, 0);
     check(label + ' panel readout', actual.panelText, '0.0');
   }
+
+  // The tree row nudges a prismatic joint by 0.5 mm, like the collapsed preview.
+  await key(tree, 'ArrowLeft');
+  check('tree arrow nudge from zero', (await state(name)).position, -0.0005);
 
   await page.click('#playmode');
   await page.evaluate(async name => {
