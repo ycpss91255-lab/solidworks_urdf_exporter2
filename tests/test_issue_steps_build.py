@@ -302,7 +302,7 @@ def test_issue_506_modules_held_by_a_fixed_bracket_keep_every_servo_joint(
     config = pkg / "arm.joints.yaml"
     config.write_text(yaml.safe_dump({
         "base": "base-1",
-        "variants": {"modules": {"default": "no_expand"}}}))
+        "variants": {"modules": {"default": "no_expand"}}}), encoding="utf-8")
 
     build(str(pkg), config_path=str(config), check_geometry=False)
     assert sorted(_revolute(pkg / "urdf" / "arm.urdf")) == SERVO_JOINTS

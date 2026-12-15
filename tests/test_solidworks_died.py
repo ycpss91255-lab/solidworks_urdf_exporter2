@@ -29,7 +29,7 @@ DEAD = (RPC_S_CALL_FAILED, RPC_S_SERVER_UNAVAILABLE,
 E_FAIL = -2147467259                      # an ordinary failed call
 
 
-class FakeComError(Exception):
+class FakeComError(RuntimeError):
     """``pywintypes.com_error`` as pywin32 builds it."""
 
     def __init__(self, hresult, text="COM error"):

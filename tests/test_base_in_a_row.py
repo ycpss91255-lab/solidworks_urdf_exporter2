@@ -59,7 +59,7 @@ def _build(pkg, txt, name):
     with contextlib.redirect_stdout(io.StringIO()):
         urdf = build(str(pkg), config_path=str(yml), check_geometry=False)
     # the comments name the config the URDF was built from
-    return re.sub(r"<!--.*?-->", "", Path(urdf).read_text(), flags=re.S)
+    return re.sub(r"<!--.*?-->", "", Path(urdf).read_text(encoding="utf-8"), flags=re.S)
 
 
 def _made_root(pkg, txt):

@@ -47,6 +47,7 @@ import numpy as np
 
 from .instance_tree import instanced_file, instances_subassembly
 from .swcom import (
+    COM_ERRORS,
     as_iface,
     doc_type_for,
     open_doc6,
@@ -164,7 +165,7 @@ def unit_density_props(part_doc):
     pd = as_iface(part_doc, "IPartDoc")
     try:
         bodies = list(safe_call(pd, "GetBodies2", 0, False) or [])
-    except Exception as e:
+    except COM_ERRORS as e:
         raise_if_dead(e, "mirror check (reading bodies)",
                       safe_prop(part_doc, "GetPathName"))
         return None
@@ -302,7 +303,7 @@ def mirror_source_path(app, part_path):
         return None
     try:
         dep = app.GetDocumentDependencies2(part_path, False, False, False)
-    except Exception as e:
+    except COM_ERRORS as e:
         raise_if_dead(e, "mirror check (reading references)", part_path)
         return None
     if not dep:
@@ -330,7 +331,7 @@ def has_mirror_feature(part_doc):
         for feature in _document_features(part_doc):
             if safe_call(feature, "GetTypeName2") == MIRROR_FEATURE_TYPE:
                 return True
-    except Exception as e:
+    except COM_ERRORS as e:
         raise_if_dead(e, "mirror check (reading features)",
                       safe_prop(part_doc, "GetPathName"))
         return False

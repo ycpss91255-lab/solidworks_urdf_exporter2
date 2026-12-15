@@ -72,9 +72,9 @@ def _build(tmp_path, graph, config):
 
     pkg = tmp_path / graph["robot_name"]
     pkg.mkdir()
-    (pkg / "graph.json").write_text(json.dumps(graph))
+    (pkg / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
     path = pkg / "rig.joints.yaml"
-    path.write_text(yaml.safe_dump(config, sort_keys=False))
+    path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     build(str(pkg), config_path=str(path), check_geometry=False)
     root = ET.parse(pkg / "urdf" / f"{graph['robot_name']}.urdf").getroot()
     out = {}

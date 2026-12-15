@@ -40,7 +40,7 @@ pytestmark = pytest.mark.generated
 
 EXAMPLES = sorted(
     p.parent for p in (ROOT / "examples").glob("*/*.joints.yaml")
-    if (yaml.safe_load(p.read_text()) or {}).get("variants"))
+    if (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get("variants"))
 SEEDS = range(4)
 STEPS = 8
 TOL = 1e-6
@@ -48,7 +48,7 @@ BOGUS = "no_such_thing"
 
 
 def _variant_names(pkg):
-    cfg = yaml.safe_load((pkg / f"{pkg.name}.joints.yaml").read_text())
+    cfg = yaml.safe_load((pkg / f"{pkg.name}.joints.yaml").read_text(encoding="utf-8"))
     return sorted(cfg["variants"])
 
 

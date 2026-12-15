@@ -145,7 +145,7 @@ def _report(what, ex_name, seed, gen, problems, variant=None):
 def _problems(problems_of, gen):
     try:
         return problems_of(gen)
-    except Exception as e:      # a generated config only names what exists
+    except (OSError, ValueError, RuntimeError) as e:      # a generated config only names what exists
         return [f"build failed: {e!r}"]
 
 

@@ -23,6 +23,7 @@ from sw2robot._text_io import open_lf
 
 from .instance_tree import instances_subassembly
 from .swcom import (
+    COM_ERRORS,
     SW_OPEN_SILENT,
     SW_SAVEAS_COPY,
     SW_SAVEAS_SILENT,
@@ -94,7 +95,7 @@ def _open_doc(app, path):
         doc, _err, _warn = open_doc6(app, path, doc_type_for(path),
                                      SW_OPEN_SILENT | 0x80)
         return doc
-    except Exception as e:
+    except COM_ERRORS as e:
         if is_dead_com_error(e):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED around "
@@ -1153,7 +1154,7 @@ def _export_by_opening(app, path, out, config=None):
         # reference a different one (length variants) -- switch before saving
         _show_config(md, config)
         return _save_3dxml(md, out)
-    except Exception as e:
+    except COM_ERRORS as e:
         if is_dead_com_error(e):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED exporting "

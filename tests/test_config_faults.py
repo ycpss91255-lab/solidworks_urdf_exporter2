@@ -349,7 +349,7 @@ def _outcome(pkg, cfg, token):
             return []
         return [f"stopped with {type(e).__name__} not naming {token!r}: "
                 f"{str(e)[:600]}"]
-    except Exception as e:
+    except (OSError, RuntimeError, TypeError, LookupError) as e:
         return [f"crashed with {type(e).__name__}: {str(e)[:600]}"]
     out = []
     if not _names(log, token):

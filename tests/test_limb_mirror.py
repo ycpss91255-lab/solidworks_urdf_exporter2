@@ -639,7 +639,7 @@ def test_a_mirrored_link_whose_mesh_cannot_be_reflected_is_reported(tmp_path):
 
     pkg = tmp_path / "pkg"
     config = _limb_package(pkg, [("right_arm_0", [0.1, -0.2, 0.3])])
-    (pkg / "meshes" / "servo.glb").write_text("this is not a mesh")
+    (pkg / "meshes" / "servo.glb").write_text("this is not a mesh", encoding="utf-8")
     graph = GraphState.load(str(pkg / "graph.json"))
     with report.collecting() as notes:
         model = build_model(graph, config={**config, "mirror_limbs": [

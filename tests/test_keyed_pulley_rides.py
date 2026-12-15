@@ -31,9 +31,9 @@ def _build(tmp_path, extra, variant=None, graph=None):
     pkg = tmp_path / "drive"
     shutil.copytree(DRIVE, pkg)
     if graph is not None:
-        (pkg / "graph.json").write_text(json.dumps(graph))
+        (pkg / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
     path = pkg / "drive.joints.yaml"
-    path.write_text(yaml.safe_dump({**ROWS, **extra}, sort_keys=False))
+    path.write_text(yaml.safe_dump({**ROWS, **extra}, sort_keys=False), encoding="utf-8")
     build(str(pkg), config_path=str(path), check_geometry=False,
           variant=variant)
     name = "drive" if variant is None else f"drive_{variant}"
@@ -58,7 +58,7 @@ def test_a_pulley_free_on_the_shaft_is_its_bearing(tmp_path):
     """Without the key the pulley only turns on the shaft, on the hinge
     axis: that is the hinge's bearing, not a bond, so it stays on the base
     side, as before."""
-    graph = json.loads((DRIVE / "graph.json").read_text())
+    graph = json.loads((DRIVE / "graph.json").read_text(encoding="utf-8"))
     for sub in graph["subassemblies"].values():
         for e in sub["edges"]:
             e["mates"] = [m for m in e["mates"] if m["type"] != "PARALLEL"]

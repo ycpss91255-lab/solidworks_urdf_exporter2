@@ -509,7 +509,7 @@ def test_a_missing_reference_found_by_name_elsewhere_stays_missing(
     refs[paths["sub"]].append(gone)
     (tmp_path / "other").mkdir()
     elsewhere = str(tmp_path / "other" / "motor.SLDPRT")
-    open(elsewhere, "w").write("motor")
+    open(elsewhere, "w", encoding="utf-8").write("motor")
     app = FakeApp(refs)
     _search_finds(app, monkeypatch, gone, elsewhere)
     lines = []
@@ -536,7 +536,7 @@ def test_a_file_below_a_found_missing_reference_is_not_fetched(
     elsewhere = str(tmp_path / "other" / "motor.SLDASM")
     below = str(tmp_path / "other" / "rotor.SLDPRT")
     for f in (elsewhere, below):
-        open(f, "w").write(os.path.basename(f))
+        open(f, "w", encoding="utf-8").write(os.path.basename(f))
     app = FakeApp(refs)
     _search_finds(app, monkeypatch, gone, elsewhere)
     found = app.GetDocumentDependencies2
@@ -570,7 +570,7 @@ def test_a_namesake_of_a_copied_file_below_a_found_reference_passes(
     elsewhere = str(tmp_path / "other" / "motor.SLDASM")
     below = str(tmp_path / "other" / "foot.SLDPRT")
     for f in (elsewhere, below):
-        open(f, "w").write(os.path.basename(f))
+        open(f, "w", encoding="utf-8").write(os.path.basename(f))
     app = FakeApp(refs)
     _search_finds(app, monkeypatch, gone, elsewhere)
     found = app.GetDocumentDependencies2
@@ -587,7 +587,7 @@ def test_a_namesake_of_a_copied_file_below_a_found_reference_passes(
     report = P.pack(app, paths["top"], str(out), check=False,
                     allow_missing=True, progress=lines.append)
     assert report["fetched"] == []
-    assert open(out / "foot.SLDPRT").read() == "foot.SLDPRT"
+    assert open(out / "foot.SLDPRT", encoding="utf-8").read() == "foot.SLDPRT"
     assert any("2 file(s) the copy's listing names outside the folder"
                in line for line in lines)
 
@@ -600,7 +600,7 @@ def test_a_found_file_the_copy_stores_is_still_refused(project, monkeypatch):
     refs[paths["sub"]].append(gone)
     (tmp_path / "other").mkdir()
     elsewhere = str(tmp_path / "other" / "motor.SLDPRT")
-    open(elsewhere, "w").write("motor")
+    open(elsewhere, "w", encoding="utf-8").write("motor")
     app = FakeApp(refs)
     _search_finds(app, monkeypatch, gone, elsewhere)
     real = app.CopyDocument
@@ -722,7 +722,7 @@ def namesakes(tmp_path, monkeypatch):
              "b": src / "b.SLDASM", "x1": src / "d1" / "x.SLDPRT",
              "x2": src / "d2" / "x.SLDPRT"}
     for key in ("top", "a", "b", "x2"):
-        paths[key].write_text(paths[key].name)
+        paths[key].write_text(paths[key].name, encoding="utf-8")
     paths = {k: str(v) for k, v in paths.items()}
     refs = {paths["top"]: [paths["a"], paths["b"]],
             paths["a"]: [paths["x1"]], paths["b"]: [paths["x2"]]}
@@ -746,12 +746,12 @@ def test_pack_copies_the_namesake_that_exists(namesakes):
                                        "x.SLDPRT"]
     assert report["missing"] == [paths["x1"]]
     assert app.refs[str(out / "b.SLDASM")] == [str(out / "x.SLDPRT")]
-    assert open(out / "x.SLDPRT").read() == "x.SLDPRT"
+    assert open(out / "x.SLDPRT", encoding="utf-8").read() == "x.SLDPRT"
 
 
 def test_namesakes_the_open_source_loads_both_of_are_refused(namesakes):
     tmp_path, paths, refs = namesakes
-    with open(paths["x1"], "w") as f:
+    with open(paths["x1"], "w", encoding="utf-8") as f:
         f.write("another part")
     # SolidWorks holds one document per name, so this should not happen;
     # if the components still show two different files, refuse
@@ -785,7 +785,7 @@ def two_units(tmp_path, monkeypatch):
              "ub": db / "U.SLDASM", "pb": db / "U_3.SLDPRT",
              "only_b": db / "only_b.SLDPRT"}
     for key, f in paths.items():
-        f.write_text(f"{key} {f.name}")
+        f.write_text(f"{key} {f.name}", encoding="utf-8")
     paths = {k: str(v) for k, v in paths.items()}
     refs = {paths["top"]: [paths["ua"], paths["ub"]],
             paths["ua"]: [paths["pa"]],
@@ -803,8 +803,8 @@ def test_namesakes_follow_the_file_the_open_source_loads(two_units):
     # the part only the stood-in assembly uses comes along all the same
     assert _documents(out) == ["U.SLDASM", "U_3.SLDPRT",
                                        "only_b.SLDPRT", "top.SLDASM"]
-    assert open(out / "U.SLDASM").read() == "ua U.SLDASM"
-    assert open(out / "U_3.SLDPRT").read() == "pa U_3.SLDPRT"
+    assert open(out / "U.SLDASM", encoding="utf-8").read() == "ua U.SLDASM"
+    assert open(out / "U_3.SLDPRT", encoding="utf-8").read() == "pa U_3.SLDPRT"
     assert report["stood_in"] == {paths["ub"]: paths["ua"],
                                   paths["pb"]: paths["pa"]}
     assert report["below_stood_in"] == [paths["only_b"]]
@@ -815,7 +815,7 @@ def test_namesakes_follow_the_file_the_open_source_loads(two_units):
     assert report["unresolved"] == [] and report["missing_components"] == 0
     assert any(f"{paths['ub']} is stood in for by {paths['ua']}" in line
                for line in lines)
-    assert open(paths["ub"]).read() == "ub U.SLDASM"
+    assert open(paths["ub"], encoding="utf-8").read() == "ub U.SLDASM"
 
 
 def test_namesakes_no_component_loads_keep_the_first_by_path(tmp_path):
@@ -856,7 +856,7 @@ def supplier(tmp_path, monkeypatch):
     top = src / "top.SLDASM"
     part = src / "x_b.sldprt"
     for f in (top, part):
-        f.write_text(f.name)
+        f.write_text(f.name, encoding="utf-8")
     stored = "p:/vendor/tmp/format_0\\x_b.sldprt"
     return tmp_path, str(top), str(part), stored
 
@@ -870,7 +870,7 @@ def test_a_reference_beside_its_referrer_is_copied(supplier):
                     progress=lines.append)
     assert report["missing"] == []
     assert _documents(out) == ["top.SLDASM", "x_b.sldprt"]
-    assert open(out / "x_b.sldprt").read() == "x_b.sldprt"
+    assert open(out / "x_b.sldprt", encoding="utf-8").read() == "x_b.sldprt"
     # the copy refers to its own part, not the supplier's path
     assert app.refs[str(out / "top.SLDASM")] == [str(out / "x_b.sldprt")]
     assert any("beside the document" in line for line in lines)
@@ -882,7 +882,7 @@ def test_a_reference_beside_a_sub_assembly_is_found_there(tmp_path):
     top = tmp_path / "src" / "top.SLDASM"
     sub = sub_dir / "sub.SLDASM"
     for f in (top, sub, sub_dir / "x_b.sldprt"):
-        f.write_text(f.name)
+        f.write_text(f.name, encoding="utf-8")
     stored = "p:/vendor/tmp/format_0\\x_b.sldprt"
     referrers = {}
     refs = P.references(FakeApp({str(top): [str(sub)], str(sub): [stored]}),
@@ -910,13 +910,13 @@ def test_a_reference_beside_its_referrer_follows_the_namesake_rules(
     tmp_path, top, part, stored = supplier
     other = tmp_path / "elsewhere" / "x_b.sldprt"
     other.parent.mkdir()
-    other.write_text("another part")
+    other.write_text("another part", encoding="utf-8")
     refs = {top: [stored, str(other)]}
     # the open source loads the one beside the assembly for both
     report = P.pack(FakeApp(refs), top, str(tmp_path / "out"), check=False,
                     progress=lambda line: None)
     assert report["stood_in"] == {str(other): part}
-    assert open(tmp_path / "out" / "x_b.sldprt").read() == "x_b.sldprt"
+    assert open(tmp_path / "out" / "x_b.sldprt", encoding="utf-8").read() == "x_b.sldprt"
     # and if it loaded both, the two clash
     with pytest.raises(P.PackError, match="different files share a name"):
         P.pack(FakeApp(refs, one_per_name=False), top,
@@ -968,15 +968,15 @@ def test_a_reference_the_listing_leaves_out_is_found_by_the_components(
     report = P.pack(app, top, str(out), check=False, progress=lines.append)
     assert report["missing"] == []
     assert _documents(out) == ["top.SLDASM", "x_b.sldprt"]
-    assert open(out / "x_b.sldprt").read() == "x_b.sldprt"
+    assert open(out / "x_b.sldprt", encoding="utf-8").read() == "x_b.sldprt"
     # the source was opened read-only, left as it was, and closed; the
     # copies were opened read-only too, to read their equation links
     assert app.opened[0] == (top, True)
     assert all(read_only and os.path.dirname(path) == str(out)
                for path, read_only in app.opened[1:])
     assert app.open_docs == []
-    assert open(top).read() == "top.SLDASM"
-    assert open(part).read() == "x_b.sldprt"
+    assert open(top, encoding="utf-8").read() == "top.SLDASM"
+    assert open(part, encoding="utf-8").read() == "x_b.sldprt"
     assert any("dependency listing left out" in line for line in lines)
 
 
@@ -989,7 +989,7 @@ def test_a_part_the_listing_leaves_out_below_a_sub_assembly(tmp_path,
     sub = vendor / "sub.SLDASM"
     part = vendor / "x_b.sldprt"
     for f in (top, sub, part):
-        f.write_text(f.name)
+        f.write_text(f.name, encoding="utf-8")
     app = FakeApp({str(top): [str(sub)],
                    str(sub): ["p:/vendor/tmp/format_0\\x_b.sldprt"]},
                   unlisted=_on_missing_drive)
@@ -1021,7 +1021,7 @@ def test_a_stood_in_part_written_by_copydocument_is_replaced(two_units,
     lines = []
     report = P.pack(app, paths["top"], str(tmp_path / "out"),
                     progress=lines.append)
-    assert open(tmp_path / "out" / "U_3.SLDPRT").read() == "pa U_3.SLDPRT"
+    assert open(tmp_path / "out" / "U_3.SLDPRT", encoding="utf-8").read() == "pa U_3.SLDPRT"
     assert report["unresolved"] == []
     assert any("wrote a stood-in file as U_3.SLDPRT" in line
                for line in lines)
@@ -1062,7 +1062,7 @@ def test_a_stood_in_assembly_copydocument_keeps_writing_is_byte_copied(
     out = tmp_path / "out"
     report = P.pack(app, paths["top"], str(out), progress=lines.append)
     assert calls == ["top.SLDASM", "U.SLDASM"]
-    assert open(out / "U.SLDASM").read() == "ua U.SLDASM"
+    assert open(out / "U.SLDASM", encoding="utf-8").read() == "ua U.SLDASM"
     # the byte copy's own reference is pointed into the folder
     assert app.refs[str(out / "U.SLDASM")] == [str(out / "U_3.SLDPRT")]
     assert report["unresolved"] == []
@@ -1095,7 +1095,7 @@ def other_drive(tmp_path, monkeypatch):
     paths = {"top": here / "top.SLDASM", "link": here / "link0.SLDASM",
              "key": here / "key.sldprt"}
     for key, f in paths.items():
-        f.write_text(f"{key} {f.name}")
+        f.write_text(f"{key} {f.name}", encoding="utf-8")
     paths = {k: str(v) for k, v in paths.items()}
     link_stored = "E:\\共有ドライブ\\D\\link0.SLDASM"
     key_stored = os.path.join(drive_folder(tmp_path, "G:\\共有ドライブ\\D"),
@@ -1196,7 +1196,7 @@ def test_a_document_referring_to_a_stood_in_path_is_rewritten(two_units,
     for doc, kids in app.refs.items():
         if doc.startswith(str(out)):
             assert all(k.startswith(str(out)) for k in kids), (doc, kids)
-    assert open(out / "U_3.SLDPRT").read() == "pa U_3.SLDPRT"
+    assert open(out / "U_3.SLDPRT", encoding="utf-8").read() == "pa U_3.SLDPRT"
 
 
 def test_a_loaded_namesake_is_matched_in_any_drive_folder_form(tmp_path,
@@ -1211,7 +1211,7 @@ def test_a_loaded_namesake_is_matched_in_any_drive_folder_form(tmp_path,
     top = root / "top.SLDASM"
     za, aa = root / "z" / "x.SLDPRT", root / "a" / "x.SLDPRT"
     for f, text in ((top, "top"), (za, "z part"), (aa, "a part")):
-        f.write_text(text)
+        f.write_text(text, encoding="utf-8")
     app = FakeApp({str(top): [str(za), str(aa)]},
                   report=lambda p: p.replace("\\Shared drives\\",
                                              "\\共有ドライブ\\"))
@@ -1219,7 +1219,7 @@ def test_a_loaded_namesake_is_matched_in_any_drive_folder_form(tmp_path,
     report = P.pack(app, str(top), str(out), check=False,
                     progress=lambda line: None)
     assert report["stood_in"] == {str(aa): str(za)}
-    assert open(out / "x.SLDPRT").read() == "z part"
+    assert open(out / "x.SLDPRT", encoding="utf-8").read() == "z part"
 
 
 def test_every_form_is_mapped_on_each_drive_letter_in_use():
@@ -1238,7 +1238,7 @@ def test_namesakes_follow_the_document_held_open(namesakes):
     """Two components of one name report two different files, but
     SolidWorks holds one document of that name; that one is kept."""
     tmp_path, paths, refs = namesakes
-    with open(paths["x1"], "w") as f:
+    with open(paths["x1"], "w", encoding="utf-8") as f:
         f.write("x1 part")
     app = FakeApp(refs, report_referred=True)
     comps = P.component_references(app, paths["top"])
@@ -1247,13 +1247,13 @@ def test_namesakes_follow_the_document_held_open(namesakes):
     report = P.pack(app, paths["top"], str(tmp_path / "out"), check=False,
                     progress=lines.append)
     assert report["stood_in"] == {paths["x2"]: paths["x1"]}
-    assert open(tmp_path / "out" / "x.SLDPRT").read() == "x1 part"
+    assert open(tmp_path / "out" / "x.SLDPRT", encoding="utf-8").read() == "x1 part"
 
 
 def test_namesakes_with_no_document_held_still_clash(namesakes,
                                                      monkeypatch):
     tmp_path, paths, refs = namesakes
-    with open(paths["x1"], "w") as f:
+    with open(paths["x1"], "w", encoding="utf-8") as f:
         f.write("x1 part")
     app = FakeApp(refs, report_referred=True)
     # nothing of that name is open, so which one is loaded is unknown
@@ -1376,7 +1376,7 @@ def derived_part(tmp_path, monkeypatch):
     paths = {"top": here / "top.SLDASM", "k1": here / "K1.sldprt",
              "key": here / "key.sldprt"}
     for key, f in paths.items():
-        f.write_text(f"{key} {f.name}")
+        f.write_text(f"{key} {f.name}", encoding="utf-8")
     paths = {k: str(v) for k, v in paths.items()}
     key_stored = os.path.join(drive_folder(tmp_path, "G:\\共有ドライブ\\D"),
                               "key.sldprt")
@@ -1399,7 +1399,7 @@ def test_a_part_reference_in_the_other_spelling_is_fetched(derived_part):
     out = tmp_path / "out"
     lines = []
     report = P.pack(app, paths["top"], str(out), progress=lines.append)
-    assert open(out / "key.sldprt").read() == "key key.sldprt"
+    assert open(out / "key.sldprt", encoding="utf-8").read() == "key key.sldprt"
     assert report["fetched"] == [paths["key"]]
     assert report["unresolved"] == []
     assert any("copied 1 more file(s)" in line for line in lines)
@@ -1419,7 +1419,7 @@ def test_a_reference_not_loaded_on_open_is_listed_not_refused(
     does not load it, so pack lists it and goes on."""
     tmp_path, paths, app, key_stored = derived_part
     outside = drive_folder(tmp_path, "G:\\Shared drives\\D") / name
-    outside.write_text(name)
+    outside.write_text(name, encoding="utf-8")
     stored = os.path.join(drive_folder(tmp_path, "G:\\共有ドライブ\\D"), name)
     app.refs[paths["k1"]] = [key_stored, stored]
     fetched_only = app.unlisted
@@ -1544,7 +1544,7 @@ def test_documents_titled_alike_are_all_closed(project, monkeypatch):
     source assembly stayed open with what it brought in."""
     tmp_path, paths, refs = project
     unit_part = os.path.join(os.path.dirname(paths["top"]), "top.SLDPRT")
-    open(unit_part, "w").write("top part")
+    open(unit_part, "w", encoding="utf-8").write("top part")
     refs[paths["sub"]].append(unit_part)
     monkeypatch.setattr(FakeDoc, "GetTitle", lambda doc: os.path.splitext(
         os.path.basename(doc.path))[0])
@@ -1592,7 +1592,7 @@ def test_a_linked_equation_file_is_copied_into_the_folder(project,
     tmp_path, paths, refs = project
     here = drive_folder(tmp_path, "G:\\Shared drives\\D")
     here.mkdir(parents=True)
-    (here / "params.txt").write_text("width = 10")
+    (here / "params.txt").write_text("width = 10", encoding="utf-8")
     stored = os.path.join(drive_folder(tmp_path, "G:\\共有ドライブ\\D"),
                           "params.txt")
     _link_equations(monkeypatch, {"leg.SLDPRT": stored, "sub.SLDASM": stored})
@@ -1600,7 +1600,7 @@ def test_a_linked_equation_file_is_copied_into_the_folder(project,
     out = tmp_path / "out"
     report = P.pack(FakeApp(refs), paths["top"], str(out), check=False,
                     progress=lines.append)
-    assert (out / "params.txt").read_text() == "width = 10"
+    assert (out / "params.txt").read_text(encoding="utf-8") == "width = 10"
     assert report["linked"] == [str(here / "params.txt")]
     assert any("copied 1 file(s) the equations of 2 document(s) are linked"
                in line for line in lines)
@@ -1610,7 +1610,7 @@ def test_a_linked_equation_file_beside_its_source_is_copied(project,
                                                            monkeypatch):
     tmp_path, paths, refs = project
     beside = os.path.join(os.path.dirname(paths["leg"]), "params.txt")
-    open(beside, "w").write("width = 10")
+    open(beside, "w", encoding="utf-8").write("width = 10")
     _link_equations(monkeypatch, {
         "leg.SLDPRT": str(tmp_path / "gone" / "params.txt")})
     out = tmp_path / "out"

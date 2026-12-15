@@ -194,7 +194,7 @@ def _devtools_page(proc, profile, log):
     start = time.monotonic()
     while time.monotonic() - start < STARTUP_S and proc.poll() is None:
         try:
-            port = int(active.read_text().split()[0])
+            port = int(active.read_text(encoding="utf-8").split()[0])
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=5) as r:
                 return next(t for t in json.load(r) if t["type"] == "page")
         except (OSError, ValueError, IndexError, StopIteration):

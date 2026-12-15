@@ -37,8 +37,8 @@ def _build(tmp_path, extra=None, variant=None):
     shutil.copytree(ROVER, pkg)
     path = pkg / "rover.joints.yaml"
     if extra:
-        cfg = yaml.safe_load(path.read_text())
-        path.write_text(yaml.safe_dump({**cfg, **extra}, sort_keys=False))
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+        path.write_text(yaml.safe_dump({**cfg, **extra}, sort_keys=False), encoding="utf-8")
     build(str(pkg), config_path=str(path), check_geometry=False,
           variant=variant)
     name = "rover" if variant is None else f"rover_{variant}"

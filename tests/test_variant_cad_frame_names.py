@@ -39,7 +39,7 @@ def _graph_and_config(tmp_path):
     path = tmp_path / "graph.json"
     path.write_text(json.dumps(raw), encoding="utf-8")
     shutil.copy(EXAMPLE / "jefy.joints.yaml", tmp_path / "jefy.joints.yaml")
-    cfg = yaml.safe_load((tmp_path / "jefy.joints.yaml").read_text())
+    cfg = yaml.safe_load((tmp_path / "jefy.joints.yaml").read_text(encoding="utf-8"))
     cfg["gazebo_sensors"] = [dict(SENSOR)]
     return GraphState.load(str(path)), cfg
 

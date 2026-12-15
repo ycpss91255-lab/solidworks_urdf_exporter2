@@ -48,6 +48,11 @@ except ImportError:  # pragma: no cover - non-Windows / no pywin32
     pythoncom = win32com = gencache = None
     _HAVE_WIN32 = False
 
+# Dispatch can fail at the COM boundary or during Python argument conversion.
+COM_ERRORS = (OSError, AttributeError, TypeError, ValueError, RuntimeError)
+if _HAVE_WIN32:
+    COM_ERRORS += (pythoncom.com_error,)
+
 # SolidWorks type libraries (stable LIBIDs; generated via makepy).  Loading
 # them is what makes Dispatch return *typed* objects so methods with [out]
 # parameters (GetRemainingDOFs) and overloads (SaveAs4) marshal correctly --
@@ -732,7 +737,7 @@ def ensure_alive(sw, step):
                 f"SLDWORKS.exe pid {pid} is no longer running"))
     try:
         _ = sw.app.Visible      # the COM round trip is the probe
-    except Exception as e:
+    except COM_ERRORS as e:
         raise_if_dead(e, step)
 
 
@@ -1208,7 +1213,7 @@ class SolidWorks:
         try:
             # (document, Traverseflag=whole tree, SearchSubfolders=off, AddReadOnlyInfo=off)
             deps = self.app.GetDocumentDependencies2(src_path, True, False, False)
-        except Exception as e:
+        except COM_ERRORS as e:
             print(f"      WARN: GetDocumentDependencies2 failed ({e!r}); "
                   f"distant part references may not resolve")
             return []
@@ -1308,7 +1313,7 @@ class SolidWorks:
                         p = os.path.join(parent, d)
                         if os.path.isdir(p) and p != src_dir:
                             cand.append(p)
-                except Exception:
+                except OSError:
                     pass
                 # the real folders of every referenced part, wherever they
                 # live -- this is what lets a DISTANT shared library resolve

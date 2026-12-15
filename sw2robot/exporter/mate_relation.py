@@ -90,6 +90,9 @@ def _row_rot(u):
     return np.concatenate([u, np.zeros(3)])
 
 
+_GEOMETRY_ERRORS = (LookupError, AttributeError, TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError)
+
+
 def _dedup_geo(mates):
     """Drop the duplicate mate records from per-component GetMates iteration."""
     seen = {}
@@ -489,7 +492,7 @@ def _auto_joint(rec):
                         return jt, ax, f"{note}; small boss, but {why}"
             if out is not None:
                 return out
-        except Exception as e:
+        except _GEOMETRY_ERRORS as e:
             _report.note("inferred", f"geometric classify failed ({e!r}); "
                   f"using mate-type heuristic")
     jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
@@ -551,7 +554,7 @@ def _concentric_axis_of(rec, *, locked=False):
     """(point, unit dir) of an edge's concentric/cylinder axis, or None."""
     try:
         recs = _dedup_geo(rec.get("mates") or [])
-    except Exception:
+    except _GEOMETRY_ERRORS:
         return None
     for m in recs:
         if bool(m.get("lock_rotation")) != locked:
@@ -705,7 +708,7 @@ class MateRelation:
             return None
         try:
             return _classify_geometry(self.geometry)[1]
-        except Exception:
+        except _GEOMETRY_ERRORS:
             return None
 
     @property
@@ -846,6 +849,6 @@ def mate_relation(rec):
     if mates:
         try:
             geometry = _geometry(mates)
-        except Exception:
+        except _GEOMETRY_ERRORS:
             geometry = None
     return MateRelation(rec=rec, geometry=geometry)

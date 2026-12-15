@@ -7797,7 +7797,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                                   cls.pkg_dir, live)
                         except _UnsavedJointEdit as e:
                             unsaved.append(str(e))
-                except Exception as e:
+                except (ValueError, KeyError, OSError) as e:
                     return self._send_json(
                         {"error": f"flip failed: {e}"}, 500)
                 if unsaved:

@@ -120,7 +120,7 @@ from .sw2urdf_import import (
     reconstruct_sw2urdf_config_geometric,
 )
 from .sw2urdf_import._common import _axis_line, frame_link_key
-from .swcom import as_iface, raise_if_dead, safe_call, safe_prop
+from .swcom import COM_ERRORS, as_iface, raise_if_dead, safe_call, safe_prop
 
 MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
               3: "PARALLEL", 4: "TANGENT", 5: "DISTANCE", 6: "ANGLE",
@@ -2189,7 +2189,7 @@ def extract_components(doc, exclude=None, progress=None,
                 # the shared doc happens to show
                 _show_config(md, config)
                 props = _read_part_props(md, is_assembly=is_asm)
-        except Exception as e:
+        except COM_ERRORS as e:
             raise_if_dead(e, "reading mass properties", path)
         # Walking a part's feature tree is by far the most expensive thing in an
         # extraction: measured 121 s of a 410 s run on a 62-part assembly (4514
@@ -6939,7 +6939,7 @@ def _axis_meets_own_part(comp, point, direction, radius, pkg_dir, cache):
 
     try:
         mesh = _load_mesh(pkg_dir, comp.mesh_file, cache)
-    except Exception as e:
+    except (OSError, ValueError, RuntimeError, IndexError) as e:
         print(f"      WARN: could not read {comp.mesh_file!r} to check "
               f"'{comp.name}' against its mate axis ({e!r})")
         cache[comp.mesh_file] = None

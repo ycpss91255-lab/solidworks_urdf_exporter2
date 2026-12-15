@@ -268,3 +268,22 @@ def test_a_joint_taking_the_mate_axis_is_not_said_to_default_to_z(capsys):
     _slider_joint(_config(axis_dir=None, exclude=False))
     out = capsys.readouterr().out
     assert "defaulting to world +Z" not in out
+
+
+@pytest.mark.parametrize("normals, expected", [
+    pytest.param(("Y", "Z"), "prismatic", id="positive-parallel"),
+    pytest.param(("X", "Y"), "prismatic", id="negative-perpendicular"),
+    pytest.param((), "fixed", id="abnormal-missing-mates"),
+])
+def test_auto_carry_with_reversed_edge_order(normals, expected):
+    import test_classify_geo as geo
+
+    own = [geo.coinc_planes([0, 0.2, 0.1], getattr(geo, axis)) for axis in normals]
+    graph = _auto_graph(own or None)
+    graph.edges.reverse()
+    joint = _joint_of(build_model(graph, config={"exclude": ["guide"]}), "slider")
+    assert (joint.parent, joint.jtype) == ("frame", expected)
+    if normals == ("Y", "Z"):
+        assert joint.upper == pytest.approx(TRAVEL, abs=1e-12)
+    else:
+        assert joint.upper != pytest.approx(TRAVEL)

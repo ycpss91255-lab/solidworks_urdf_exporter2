@@ -171,7 +171,7 @@ def _ros_setup():
     for setup in sorted(glob.glob("/opt/ros/*/setup.bash")):
         hook = os.path.join(os.path.dirname(setup), "share", "ros_environment",
                             "environment", "1.ros_version.sh")
-        if os.path.exists(hook) and "ROS_VERSION=2" in open(hook).read():
+        if os.path.exists(hook) and "ROS_VERSION=2" in open(hook, encoding="utf-8").read():
             return setup
     return None
 
@@ -313,7 +313,7 @@ def _mesh_problems(urdf_path, packages, cache):
             loaded = trimesh.load(path, force="mesh")
             if len(getattr(loaded, "faces", [])) == 0:
                 why = "trimesh reads no faces"
-        except Exception as e:      # the reader's refusal is the finding
+        except (OSError, ValueError, RuntimeError, IndexError) as e:      # the reader's refusal is the finding
             why = f"trimesh cannot read it: {e!r}"
         cache[path] = why
         if why:
@@ -367,7 +367,7 @@ def _ament_prefix(out_root, packages, tmp):
     for name, d in packages.items():
         if not os.path.exists(os.path.join(d, "package.xml")):
             continue
-        open(os.path.join(index, name), "w").close()
+        open(os.path.join(index, name), "w", encoding="utf-8").close()
         link = os.path.join(prefix, "share", name)
         if not os.path.exists(link):
             os.symlink(os.path.abspath(d), link)
@@ -412,7 +412,7 @@ def _ros_problems(pkg_dir, packages, tmp):
     if c.catkin_pkg is not None:
         try:
             c.catkin_pkg.parse_package(manifest)
-        except Exception as e:
+        except (c.catkin_pkg.InvalidPackage, OSError, ValueError) as e:
             problems.append(f"catkin_pkg refuses {manifest}: {e}")
     xacros = sorted(glob.glob(os.path.join(pkg_dir, "**", "*.xacro"),
                               recursive=True))

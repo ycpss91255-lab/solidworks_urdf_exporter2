@@ -45,10 +45,12 @@ def _load_cfg(yml_txt):
     -------
     dict or None
     """
+    import yaml
+
     from . import jointcfg
     try:
         cfg = jointcfg.loads(yml_txt) or {}
-    except Exception:
+    except (jointcfg.ConfigError, yaml.YAMLError):
         return None
     return cfg if isinstance(cfg, dict) else {}
 
@@ -455,7 +457,7 @@ def joint_ids_by_child(pkg_dir, urdf_rel, yml_txt):
         return {}
     try:
         root = ET.parse(path).getroot()
-    except Exception:
+    except (ET.ParseError, OSError, ValueError):
         return {}
     names = package_names(yml_txt)
     index = names.joint_index

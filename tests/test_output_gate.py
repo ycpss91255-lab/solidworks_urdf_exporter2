@@ -128,12 +128,12 @@ def test_an_mjcf_mujoco_refuses_is_named(tmp_path):
     pytest.importorskip("mujoco")
     good = tmp_path / "good.xml"
     good.write_text('<mujoco><worldbody><body name="b"><geom size="0.1"/>'
-                    '</body></worldbody></mujoco>')
+                    '</body></worldbody></mujoco>', encoding="utf-8")
     assert output_gate.require_loadable_mjcf(str(good))
     bad = tmp_path / "bad.xml"
     bad.write_text('<mujoco><worldbody><body name="b">'
                    '<geom type="mesh" mesh="gone"/></body></worldbody>'
-                   '</mujoco>')
+                   '</mujoco>', encoding="utf-8")
     with pytest.raises(OutputInvalid) as e:
         output_gate.require_loadable_mjcf(str(bad), what="p/mjcf/r.xml")
     assert "p/mjcf/r.xml is not a valid MJCF" in str(e.value)

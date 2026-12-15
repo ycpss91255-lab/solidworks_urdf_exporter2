@@ -797,7 +797,7 @@ class Urdf:
         """Drive mimic followers by the joints.yaml ``poly`` where it has one."""
         import yaml
 
-        with open(joints_yaml) as f:
+        with open(joints_yaml, encoding="utf-8") as f:
             doc = yaml.safe_load(f) or {}
         # joints.yaml names links before the root becomes base_link; the
         # joint keeps the ``<parent>__<child>`` name of those

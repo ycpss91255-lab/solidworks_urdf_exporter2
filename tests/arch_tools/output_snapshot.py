@@ -100,7 +100,7 @@ def _store(dst_root, rel, data, pkg):
             dst.write_text(txt, encoding="utf-8")
             return
     h = hashlib.sha256(_norm_bytes(rel, data)).hexdigest()
-    Path(str(dst) + ".sha256").write_text(f"{h} {len(data)}\n")
+    Path(str(dst) + ".sha256").write_text(f"{h} {len(data)}\n", encoding="utf-8")
 
 
 def _store_tree(src, dst, pkg, skip=()):
@@ -160,7 +160,7 @@ def _build_stage(src, work, dst, stage, variant=None):
         build(str(pkg), config_path=str(cfg) if cfg else None,
               check_geometry=False, ros_pkg=True, ros_version=2,
               mujoco=True, variant=variant)
-    except Exception as exc:          # the refusal is the output
+    except (OSError, ValueError, RuntimeError) as exc:          # the refusal is the output
         _record_error(dst, stage, exc)
     _store_tree(pkg, Path(dst) / stage, pkg, skip=("meshes",))
     return pkg
@@ -247,14 +247,14 @@ def _edits_stage(base, dst, pkg):
     out.mkdir(parents=True, exist_ok=True)
     targets = _pick_targets(_served_urdf(cls.pkg_dir, cls.urdf_rel))
     if targets is None:
-        (out / "SKIPPED.txt").write_text("no movable joint\n")
+        (out / "SKIPPED.txt").write_text("no movable joint\n", encoding="utf-8")
         return
-    (out / "targets.json").write_text(json.dumps(targets, indent=1) + "\n")
+    (out / "targets.json").write_text(json.dumps(targets, indent=1) + "\n", encoding="utf-8")
     for i, (label, path, body) in enumerate(_edit_script(targets)):
         _, status, payload = _call(base, path, body)
         (out / f"{i:02d}-{label}.json").write_text(
             json.dumps({"status": status, "response": payload}, indent=1,
-                       sort_keys=True) + "\n")
+                       sort_keys=True) + "\n", encoding="utf-8")
         _store(out, f"{i:02d}-{label}.urdf",
                Path(cls.pkg_dir, cls.urdf_rel).read_bytes(), pkg)
     cfg = _config(pkg)
