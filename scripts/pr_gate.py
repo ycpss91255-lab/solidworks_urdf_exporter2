@@ -196,3 +196,75 @@ def encoding_errors(path, tree, lines):
                 row = value.lineno + call.lineno - 1
                 if not lines.isdisjoint(range(row, value.lineno + call.end_lineno)):
                     yield f"{path}:{row}: {name} needs encoding="
+
+
+DECISION = re.compile(r"classif|exclu(?:de|sion)|fallback|fastener", re.I)
+
+
+def decision_changed(path, tree, lines):
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if DECISION.search(node.name) and touched(node, lines):
+                return True
+        if isinstance(node, (ast.Name, ast.Attribute)) and node.lineno in lines:
+            if DECISION.search(ast.unparse(node)):
+                return True
+    return bool(DECISION.search(path.stem))
+
+
+def test_ids(node):
+    yield node.name
+    for decorator in node.decorator_list:
+        if not isinstance(decorator, ast.Call) or not ast.unparse(decorator.func).endswith(".parametrize"):
+            continue
+        for call in ast.walk(decorator):
+            if isinstance(call, ast.keyword) and call.arg in {"id", "ids"}:
+                for v in ast.walk(call.value):
+                    if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                        yield v.value
+
+
+def check(base, body, bug):
+    errors = list(record(body, bug))
+    tests = {}
+    kinds = set()
+    decisions = []
+    for path, lines, source in changes(base):
+        errors.extend(exceptions(path, lines, source))
+        if path.suffix != ".py":
+            continue
+        tree = ast.parse(source, filename=str(path))
+        errors.extend(encoding_errors(path, tree, lines))
+        if is_test(path):
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test") and touched(node, lines):
+                    tests.setdefault(path.as_posix(), []).append(node.name)
+                    for label in test_ids(node):
+                        kinds.update(re.split("[^a-z]+", label.lower()))
+        elif "tests" not in path.parts and decision_changed(path, tree, lines):
+            decisions.append(str(path))
+    missing = [kind.lower() for kind in KINDS if kind.lower() not in kinds]
+    if decisions and missing:
+        errors.append(f"{', '.join(decisions)}: changed tests need names or ids for {', '.join(missing)}")
+    if bug:
+        errors.extend(red_on_base(base, tests))
+    for error in errors:
+        print(error, file=sys.stderr)
+    return int(bool(errors))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", default="origin/main")
+    parser.add_argument("--body", type=Path, required=True)
+    parser.add_argument("--bug", action="store_true")
+    args = parser.parse_args()
+    base = git("merge-base", args.base, "HEAD").strip()
+    return check(base, args.body.read_text(encoding="utf-8-sig"), args.bug)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(run_tests() if sys.argv[1:] == ["--run-tests"] else main())
+    except (OSError, ValueError, SyntaxError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"PR gate: {exc}")
