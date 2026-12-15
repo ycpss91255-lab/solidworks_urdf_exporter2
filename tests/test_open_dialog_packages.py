@@ -165,6 +165,8 @@ def test_folder_limits_nested_probes_across_groups(tmp_path, monkeypatch):
     for group in ("a", "b"):
         for index in range(201):
             (tmp_path / group / f"folder-{index:03}").mkdir(parents=True)
+    (tmp_path / "description").mkdir()
+    (tmp_path / "description" / "robot.xacro").touch()
     reads = []
     probe = webserver._open_dialog_probe
 
@@ -176,8 +178,9 @@ def test_folder_limits_nested_probes_across_groups(tmp_path, monkeypatch):
     with _open_dialog_server(tmp_path, monkeypatch) as base:
         folder = _browse(base, tmp_path)
     assert folder["packages_truncated"]
-    assert len(reads) == 402  # two groups and 400 nested probes
-    assert reads[-1] == tmp_path / "b" / "folder-198"
+    assert len(reads) == 403  # three direct folders and 400 nested probes
+    assert reads[-2] == tmp_path / "b" / "folder-198"
+    assert folder["dirs"][-1]["reason"] == "xacro_only"
 
 
 def test_same_name_packages_have_distinct_relative_paths(tmp_path):

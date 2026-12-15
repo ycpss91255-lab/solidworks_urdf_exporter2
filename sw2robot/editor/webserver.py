@@ -6902,23 +6902,24 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                 full, include_unavailable=True,
                             )
                             entry = {"name": e, "path": full, "package": package}
-                            has_nested = False
+                            xacro_only = xacro
                             if package:
                                 packages.append({"relative_path": e, "path": full})
                             elif _open_dialog_can_descend(child):
                                 for sub in _open_dialog_child_dirs(children):
                                     if not remaining:
                                         truncated = True
+                                        xacro_only = False  # incomplete group scan
                                         break
                                     remaining -= 1
                                     found, _, _ = _open_dialog_probe(
                                         sub.path, include_unavailable=False,
                                     )
                                     if found:
-                                        has_nested = True
+                                        xacro_only = False
                                         packages.append({"relative_path": f"{e}/{sub.name}",
                                                          "path": sub.path})
-                            if xacro and not has_nested and not truncated:
+                            if xacro_only:
                                 entry["reason"] = "xacro_only"
                             dirs.append(entry)
                         elif e.lower().endswith((".sldasm", ".sldprt", ".urdf")):
