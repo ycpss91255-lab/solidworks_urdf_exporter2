@@ -35,6 +35,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  review:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-suffix: ${{ github.job }}
+      - name: Identify the PR and read its review record
+        id: pr
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/review_event.py
+      - name: Exercise passing and failing PR samples
+        run: |
+          uv pip install --system ruff==0.15.17 pytest
+          python -m pytest -q scripts/test_pr_gate.py
+      - name: Install dependencies for bug reproduction
+        if: steps.pr.outputs.flag == '--bug'
+        run: uv pip install --system ".[ui,test,coacd,mcp,sim,step]" usd-core
+      - name: Check the individual PR against its base
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          BASE_SHA: ${{ steps.pr.outputs.base }}
+          BUG: ${{ steps.pr.outputs.flag }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/pr" "$HEAD_SHA"
+          cd "$RUNNER_TEMP/pr"
+          python "$GITHUB_WORKSPACE/scripts/pr_gate.py" --base "$BASE_SHA" --body "$RUNNER_TEMP/body.md" $BUG
+
   lint:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: ruff
@@ -989,7 +1031,7 @@ jobs:
   ci-summary:
     name: ci-summary
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [lint, test, test-skrobot-minimum, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    needs: [review, lint, test, test-skrobot-minimum, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

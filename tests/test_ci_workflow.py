@@ -433,3 +433,30 @@ def test_queue_runs_are_not_cancelled(wf):
         assert "pull_request" in cancel, (
             f"cancel-in-progress {cancel!r} is not limited to pull_request events"
         )
+
+
+def test_review_is_required(wf):
+    assert "review" in _summary(wf)["needs"]
+    steps = wf["jobs"]["review"]["steps"]
+    assert not any(step.get("continue-on-error") for step in steps)
+    gate = next(step for step in steps if "scripts/pr_gate.py" in step.get("run", ""))
+    assert gate["if"] == "github.event_name != 'workflow_dispatch'"
+    assert all(arg in gate["run"] for arg in ("--base", "--body", "$BUG"))
+
+
+def test_review_metadata(monkeypatch):
+    import runpy
+
+    metadata = runpy.run_path(str(CI_YML.parents[1] / "scripts/review_event.py"))["metadata"]
+    pr = {"body": "sample"}
+
+    def api(args):
+        assert args == ["gh", "api", "repos/owner/repo/pulls/23"]
+        return b'{"body":"sample"}'
+
+    monkeypatch.setattr(subprocess, "check_output", api)
+    assert metadata({"pull_request": {"body": "old"}, "number": 23}, "owner/repo") == pr
+    queue = {"head_ref": "refs/heads/gh-readonly-queue/main/pr-23-abc123"}
+    assert metadata({"merge_group": queue}, "owner/repo") == pr
+    with pytest.raises(ValueError, match="queued PR"):
+        metadata({"merge_group": {"head_ref": "unknown"}}, "owner/repo")
