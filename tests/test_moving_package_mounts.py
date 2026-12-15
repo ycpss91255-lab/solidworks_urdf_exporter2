@@ -9,6 +9,7 @@ from xacro import process_file, substitution_args
 
 from sw2robot.exporter.geometry import urdf_origin_matrix
 from sw2robot.exporter.model import build_model
+from sw2robot.exporter.package_mounts import check_package_loop_closures, extract_package_mounts
 from sw2robot.exporter.ros_export import build_ros_description
 from sw2robot.exporter.state import GraphState
 from sw2robot.exporter.urdf_writer import write_urdf
@@ -50,7 +51,8 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind):
         mate.lower, mate.upper = -0.04, 0.12
         mate.axis_point = [0.01, -0.03, 0.08]
     for component in graph.components:
-        component.mesh_file = "meshes/tip.stl" if component == tip else None
+        if component is not tip:
+            component.mesh_file = None
     graph.save(tmp_path / "graph.json")
     config = {"base": "Arm_base-1", "sw2urdf_config": "off", "no_expand": ["Arm_link"]}
     model = build_model(graph, config=config)
@@ -96,3 +98,21 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind):
         angle = Rotation.from_matrix(delta[:3, :3]).magnitude()
         print(f"{kind} q={q:.8g}: {distance:.4g} m, {angle:.4g} rad")
         assert distance < 2e-6 and angle < 2e-6
+
+
+def test_moving_pivot_stays_parent_owned(tmp_path):
+    graph = GraphState.load(Path(__file__).parent / "fixtures/ros_examples/ORIGINAL_3_DOF_ARM/graph.json")
+    graph.save(tmp_path / "graph.json")
+    root = etree.fromstring(
+        '<robot><link name="support"/><link name="Arm_link_3__base_link"/>'
+        '<joint name="Arm_link_3__mount_joint" type="revolute">'
+        '<parent link="support"/><child link="Arm_link_3__base_link"/></joint></robot>')
+    mapping = {"Arm_link-3": {"package": "module_description", "prefix": "Arm_link_3__"}}
+    with pytest.raises(ValueError, match="collides with a parent link"):
+        extract_package_mounts(root, tmp_path, "parent", mapping)
+    mapping["Arm_link-3"]["prefix"] = "end_"
+    mounts = extract_package_mounts(root, tmp_path, "parent", mapping)
+    check_package_loop_closures({
+        "independent": ["Arm_link_3__mount_joint"],
+        "closures": [{"link_a": "support", "link_b": "Arm_link_3__base_link"}],
+    }, mounts)

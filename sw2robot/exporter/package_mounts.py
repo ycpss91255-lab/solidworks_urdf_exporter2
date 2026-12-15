@@ -432,23 +432,23 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
                     occurrence_links, config or {}, entries.get(package))
             references[child] = prefix + (base or "base_link")
         installed_targets = set(references.values()) | {prefix + link for link, _ in outgoing.values()}
-        if installed_targets & (links.keys() - members):
+        moving = attachment.get("type") != "fixed"
+        retained = links.keys() - members
+        if moving:
+            retained.add(child)
+        if installed_targets & retained:
             raise ValueError(f"packages: prefix {prefix!r} collides with a parent link")
         internal_joints = {
             joint.get("name"): joint for joint in joints
             if _joint_link(joint, "child") in members and joint is not attachment
         }
         moving_origin = None
-        if attachment.get("type") != "fixed":
+        if moving:
             # Keep the parent joint and its pivot frame. The occurrence mesh
             # origin locates the package in that frame, after joint motion.
             origin = links[child].find("visual/origin")
             moving_origin = dict(origin.attrib) if origin is not None else {}
             references.pop(child)
-            # Outgoing origins were measured from the pivot, not the package.
-            package_from_pivot = np.linalg.inv(urdf_origin_matrix(origin))
-            outgoing = {name: (target, transform @ package_from_pivot)
-                        for name, (target, transform) in outgoing.items()}
         references.update({name: prefix + name.removeprefix(namespace)
                            for name in internal_joints})
         for name in members:
@@ -471,7 +471,11 @@ def check_package_loop_closures(closures, mounts):
     referenced = set(closures.get("independent", ())) | set(closures.get("dependent", ()))
     for closure in closures["closures"]:
         referenced.update((closure.get("link_a"), closure.get("link_b")))
-    imported = set().union(*(mount.links | mount.joints | {mount.boundary} for mount in mounts))
+    imported = set()
+    for mount in mounts:
+        imported.update(mount.references)
+        if mount.moving_origin is None:
+            imported.add(mount.boundary)
     conflicts = sorted(referenced & imported)
     if conflicts:
         names = ", ".join(conflicts)
@@ -494,6 +498,12 @@ def retarget_package_mates(xacro_root, mounts, up_axis=None, cad_root=None):
         mount_axis = _mount_up_axis(joints[_PREFIX + mount.boundary], up_axis, cad_root)
         correction = (package_axis_correction(mount.native_axis, mount_axis)
                       if mount.native_axis and mount_axis != "native" else np.eye(4))
+        # Outgoing origins start in the pivot frame. Undo the package
+        # placement before converting to the installed package's axes.
+        package_from_parent = correction.T
+        if mount.moving_origin is not None:
+            offset = urdf_origin_matrix(ET.Element("origin", mount.moving_origin))
+            package_from_parent = correction.T @ np.linalg.inv(offset)
         for name, (target, transform) in mount.outgoing.items():
             joint = joints[_PREFIX + name]
             joint.find("parent").set("link", _PREFIX + mount.prefix + target)
@@ -501,7 +511,7 @@ def retarget_package_mates(xacro_root, mounts, up_axis=None, cad_root=None):
             if origin is None:
                 origin = etree.Element("origin")
                 joint.insert(0, origin)
-            set_urdf_origin(joint, transform @ correction.T @ urdf_origin_matrix(origin))
+            set_urdf_origin(joint, transform @ package_from_parent @ urdf_origin_matrix(origin))
 
 
 def compose_package_mounts(xacro_root, mounts, up_axis=None, cad_root=None):
