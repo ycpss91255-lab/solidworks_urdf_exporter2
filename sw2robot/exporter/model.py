@@ -1049,6 +1049,13 @@ class RobotModel:
     # a key naming a reversed row's pair is moved to the row's id
     joint_names: dict = field(default_factory=dict)
 
+    @property
+    def has_mount_datum(self):
+        """An expanded parent attaches directly to this configured base."""
+        return self.authored_root or any(
+            c.link_name == self.base_link and c.name in self.configured_components
+            for c in self.components)
+
 
 _NOTED_SHADOWED_LEGACY_KEYS = set()
 

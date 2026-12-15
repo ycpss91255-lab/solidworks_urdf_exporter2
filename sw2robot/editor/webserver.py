@@ -949,7 +949,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                 loop_closures=None, gazebo_sensors=None, combine_link_meshes=False,
                 ros_pkg_dir=None, colcon_ignore=None,
                 root_axis=None, occurrence_links=None, cad_from_root=None, description_only=False,
-                allow_incomplete_meshes=False, diagnostic=None):
+                allow_incomplete_meshes=False, diagnostic=None, authored_root=None):
     """ZIP a portable ROS package (package:// URLs), named ``pkg_name`` if given
     else ``<robot_name>_description``; the URDF inside is named ``urdf_name`` if
     given, else the package name, and its ``<robot name>`` is ``robot_tag`` if
@@ -1028,6 +1028,7 @@ def _export_zip(pkg_dir, robot_name, visual_fmt="dae", collision_fmt="stl",
                                   urdf_text=urdf_text, mass_only=mass_only,
                                   loop_closures=loop_closures,
                                   gazebo_sensors=gazebo_sensors, root_axis=root_axis,
+                                  authored_root=authored_root,
                                   occurrence_links=occurrence_links, cad_from_root=cad_from_root,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes)
@@ -1349,6 +1350,8 @@ def _variant_export_params(pkg_dir, urdf_rel, robot_name, params):
     if out.get("target") != "mujoco":
         out["gazebo_sensors"] = preview["sensors"]
         out["root_axis"] = preview["root_axis"]
+        if preview["model"].has_mount_datum and preview["root_axis"]:
+            out["authored_root"] = preview["root_axis"][1]
         out["cad_from_root"] = preview["model"].cad_from_root
         out["occurrence_links"] = preview.get("occurrence_links")
     return variant_robot, out
