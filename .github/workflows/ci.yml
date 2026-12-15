@@ -591,6 +591,12 @@ jobs:
           sh tests/e2e/verify_fixture.sh examples/quadruped 8107 verify_type_change_pose.mjs
           sh tests/e2e/verify_fixture.sh examples/quadruped 8108 verify_mimic_type_pose.mjs
 
+      - name: Verify instance colours on a rebuilt hook_robot
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+        run: node tests/e2e/verify_instance_color.mjs
+
       - name: Verify translucent overlays from the underside
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
