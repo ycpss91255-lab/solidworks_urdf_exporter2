@@ -338,6 +338,39 @@ def test_fork_frame_edits_invalidate_only_committed_previews(server, monkeypatch
     assert web._coll["key"] == (None if changed else "previous")
 
 
+def test_enabling_embedded_frames_discards_previous_preview(tmp_path, monkeypatch):
+    from test_expand import _server
+    from test_sw2urdf_config import _payload_graph, _payload_xml_full
+
+    from sw2robot.editor import webserver as web
+    from sw2robot.exporter.export import build
+
+    graph = _payload_graph(_payload_xml_full())
+    graph.robot_name = "t"
+    # Keep the link name fixed across modes, but move the embedded joint
+    # frame along its axis so the old GLB would sit 30 mm off the part.
+    graph.components[1].link_name = "hip_link"
+    graph.components[1].mesh_file = "meshes/hip.stl"
+    graph.coordinate_systems[1].document_from_frame[3] = 0.03
+    with _server(tmp_path, graph, "sw2urdf_config: off\n") as (base, config):
+        pkg = config.parent
+        (pkg / "meshes").mkdir()
+        trimesh.creation.box().export(pkg / "meshes/hip.stl")
+        build(str(pkg), config_path=str(config), check_geometry=False)
+        urdf = pkg / "urdf/t.urdf"
+
+        def hip_origin():
+            return ET.parse(urdf).find("./link[@name='hip_link']/collision/origin").attrib
+
+        before = hip_origin()
+        job = dict(web._coll_preview_job, running=False, parts={"hip_link": "/pkg/old.glb"})
+        monkeypatch.setattr(web, "_coll_preview_job", job)
+        status, result = _post(base, "/api/set_sw2urdf_mode", {"mode": "sw2urdf_compat"})
+        assert status == 200, result
+        assert hip_origin() != before
+        assert job["parts"] == {}
+
+
 def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
     """An already running decomposition may finish after the edit."""
     from sw2robot.editor import webserver as web
