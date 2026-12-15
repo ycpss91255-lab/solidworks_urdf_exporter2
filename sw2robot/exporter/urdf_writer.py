@@ -823,6 +823,8 @@ def write_urdf(model, urdf_path, **kwargs):
     axis_path.parent.mkdir(parents=True, exist_ok=True)
     with open_lf(axis_path) as f:
         json.dump({"root_axis": root_axis,
+                   "cad_from_root": (model.cad_from_root.tolist()
+                                     if getattr(model, "cad_from_root", None) is not None else None),
                    "occurrence_links": emitted_occurrence_links(model, emitted)}, f)
         f.write("\n")
     path = cad_axes_path(urdf_path)

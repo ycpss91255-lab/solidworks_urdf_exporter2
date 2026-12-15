@@ -554,7 +554,9 @@ def test_loop_point_follows_a_moved_base_frame():
                             xyz=[-0.1, 0, 0])
     plan = plan_variant(model, graph, variant_spec(cfg, "v", graph), cfg)
     assert plan.ok, plan.issues
-    closure = variant_model(model, plan).loop_closures["closures"][0]
+    built = variant_model(model, plan)
+    np.testing.assert_allclose(built.cad_from_root[:3, 3], [0.1, 0, 0.02], atol=1e-9)
+    closure = built.loop_closures["closures"][0]
     # the root link's frame moved 20 mm up onto the horn: the hinge point,
     # fixed in the world, is 20 mm lower in it
     assert closure["link_a"] == "base_link"
