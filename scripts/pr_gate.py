@@ -83,3 +83,64 @@ def record(body, bug):
         yield from fields("Failing case", ("Base SHA", "Public fixture", "Command", "Expected", "Actual"))
     yield from fields("Test record", KINDS)
     yield from fields("Review", REVIEW, numbered=True)
+
+
+def is_test(path):
+    return path.suffix == ".py" and (path.name.startswith("test_") or path.name.endswith("_test.py"))
+
+
+class ChangedTests:
+    """Count only call-phase failures from changed test functions."""
+
+    def __init__(self, selected):
+        self.selected = selected
+        self.failed = False
+        self.error = False
+
+    def pytest_collection_modifyitems(self, items):
+        items[:] = [item for item in items if
+                    (item.path.relative_to(Path.cwd()).as_posix(), item.originalname)
+                    in self.selected]
+
+    def pytest_runtest_logreport(self, report):
+        if report.failed:
+            if report.when == "call":
+                self.failed = True
+            else:
+                self.error = True
+
+
+def red_on_base(base, tests):
+    if not tests:
+        yield "bug: no changed tests"
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "base"
+        git("worktree", "add", "--quiet", "--detach", str(root), base)
+        try:
+            for name in tests:
+                dest = root / name
+                if not dest.resolve().is_relative_to(root.resolve()):
+                    raise ValueError(f"unsafe test path: {name}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(subprocess.check_output(["git", "show", f"HEAD:{name}"]))
+            # A fresh interpreter prevents imports from the head checkout.
+            run = subprocess.run(
+                [sys.executable, "-I", str(Path(__file__).resolve()), "--run-tests"],
+                cwd=root, input=json.dumps(tests), encoding="utf-8",
+                env={k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+            )
+            if run.returncode:
+                yield "base pytest: no failing changed test or collection/setup error"
+        finally:
+            git("worktree", "remove", "--force", str(root))
+
+
+def run_tests():
+    import pytest
+
+    tests = json.load(sys.stdin)
+    sys.path.insert(0, os.getcwd())
+    plugin = ChangedTests({(path, name) for path, names in tests.items() for name in names})
+    status = pytest.main(["-q", "--tb=short", "--", *tests], plugins=[plugin])
+    return int(status != pytest.ExitCode.TESTS_FAILED or not plugin.failed or plugin.error)
