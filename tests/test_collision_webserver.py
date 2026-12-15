@@ -308,6 +308,36 @@ def test_fit_multi_box_keeps_frame_open_and_merges_leftover(server):
         [0.039, 0.039, 0.10, 0.10], abs=1e-6)
 
 
+@pytest.mark.parametrize("edit", ["reset", "configuration", "noop", "invalid"])
+def test_fork_frame_edits_invalidate_only_committed_previews(server, monkeypatch, edit):
+    from sw2robot.editor import webserver as web
+
+    base, pkg = server
+    if edit == "reset":
+        assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
+    before = (pkg / "urdf/fingertip.urdf").read_bytes()
+    parts = {"base_link": "/pkg/old.glb"}
+    job = dict(web._coll_preview_job, running=True, parts=parts.copy(),
+               cancel=False, invalidated=False)
+    monkeypatch.setattr(web, "_coll_preview_job", job)
+    monkeypatch.setattr(web, "_coll", dict(web._coll, key="previous"))
+    if edit == "configuration":
+        config = _get(base, "/api/joint_config")
+        status, result = _post(base, "/api/joint_config", {
+            "scope": "shared", "configuration": config["configuration"],
+            "yaml": yaml.safe_dump({**config["shared"], "root_xyz": [0.02, 0, 0]}),
+        })
+    else:
+        section = {"reset": "root_pose", "noop": "collision", "invalid": "unknown"}[edit]
+        status, result = _post(base, "/api/reset_overrides", {"section": section})
+    assert status == (400 if edit == "invalid" else 200), result
+    changed = edit in ("reset", "configuration")
+    assert ((pkg / "urdf/fingertip.urdf").read_bytes() != before) == changed
+    assert job["parts"] == ({} if changed else parts)
+    assert job["running"] and job["cancel"] == job["invalidated"] == changed
+    assert web._coll["key"] == (None if changed else "previous")
+
+
 def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
     """An already running decomposition may finish after the edit."""
     from sw2robot.editor import webserver as web
