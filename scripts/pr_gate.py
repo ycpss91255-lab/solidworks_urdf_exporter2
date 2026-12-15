@@ -144,3 +144,55 @@ def run_tests():
     plugin = ChangedTests({(path, name) for path, names in tests.items() for name in names})
     status = pytest.main(["-q", "--tb=short", "--", *tests], plugins=[plugin])
     return int(status != pytest.ExitCode.TESTS_FAILED or not plugin.failed or plugin.error)
+
+
+def touched(node, lines):
+    first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+    return not lines.isdisjoint(range(first, node.end_lineno + 1))
+
+
+def text_io(call):
+    func = call.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+    if name not in {"open", "read_text", "write_text"}:
+        return False
+    keywords = {arg.arg: arg.value for arg in call.keywords}
+    if name == "open":
+        # Path.open(mode) vs open(file, mode) and io.open(file, mode).
+        index = int(isinstance(func, ast.Name) or ast.unparse(func.value) in {"io", "builtins"})
+        mode = keywords.get("mode", call.args[index] if len(call.args) > index else None)
+        if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value:
+            return False
+    encoding = keywords.get("encoding")
+    return encoding is None or isinstance(encoding, ast.Constant) and not encoding.value
+
+
+def encoding_errors(path, tree, lines):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and touched(node, lines) and text_io(node):
+            yield f"{path}:{node.lineno}: text I/O needs encoding="
+        if not isinstance(node, ast.Assign) or not touched(node, lines):
+            continue
+        value = node.value
+        if not isinstance(value, (ast.Constant, ast.JoinedStr)):
+            continue
+        name = ast.unparse(node.targets[0])
+        if not re.search(r"(?i)(?:^|_)(?:py|python|launch)(?:_|$)", name):
+            continue
+        if isinstance(value, ast.JoinedStr):
+            source = "".join(v.value if isinstance(v, ast.Constant) else "placeholder"
+                             for v in value.values)
+        else:
+            source = value.value
+        if not isinstance(source, str) or not re.search(r"\b(open|read_text|write_text)\s*\(", source):
+            continue
+        try:
+            template = ast.parse(textwrap.dedent(source))
+        except SyntaxError as exc:
+            yield f"{path}:{value.lineno}: cannot parse {name}: {exc.msg}"
+            continue
+        for call in ast.walk(template):
+            if isinstance(call, ast.Call) and text_io(call):
+                row = value.lineno + call.lineno - 1
+                if not lines.isdisjoint(range(row, value.lineno + call.end_lineno)):
+                    yield f"{path}:{row}: {name} needs encoding="
