@@ -39,7 +39,7 @@ try {
       document.querySelector('#fslist [data-fsname]'));
   }
   await folder();
-  if (process.argv[3]) await (await page.$('#fsmodal > div')).screenshot({ path: process.argv[3] });
+  if (process.argv[3]) await (await page.$('#fsmodal')).screenshot({ path: process.argv[3] });
   const names = await page.$$eval('#fslist [data-fsname]', rows => rows.map(r => r.dataset.fsname));
   assert.deepEqual(names, [...packages, 'arms', 'deep', 'empty', 'hands']);
   assert.equal(await page.$eval('#fslist', el => el.firstElementChild.textContent), 'Packages here');
