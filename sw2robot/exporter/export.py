@@ -1270,6 +1270,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         except Exception as _e:
             print(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
+    from .ros_export import _atomic_write
+
     if not config_path and index:
         # A generated tree for one assembly can reference absent components in
         # another. Leave inference enabled until the user authors a layer.
@@ -1281,8 +1283,6 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     elif not config_path:
         jointcfg.write_template(model, tmpl)
     elif not os.path.exists(tmpl):
-        from .ros_export import _atomic_write
-
         _atomic_write(tmpl, config_bytes)
     elif not os.path.samefile(config_path, tmpl):
         # The package's copy may hold edits (the editor saves there), so an
