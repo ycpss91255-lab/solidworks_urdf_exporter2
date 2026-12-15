@@ -45,8 +45,8 @@ def exceptions(path, lines, source):
         return
 
     # Skip quoted examples and comments before matching an empty handler.
-    tokens = r"""//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60(?:\\.|[^\x60\\])*\x60"""
-    handler = r"\bcatch\s*(?:\([^)]*\)\s*)?\{(?P<body>(?:\s|//[^\n]*|/\*.*?\*/)*)\}"
+    tokens = r"""//[^\n]*|/\*.*?\*/|/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n[])+/[a-z]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60(?:\\.|[^\x60\\])*\x60"""
+    handler = r"\bcatch\s*(?:\([^)]*\)\s*)?\{(?P<body>(?:\s|//[^\n]*|/\*(?:(?!\*/).)*\*/)*)\}"
     for match in re.finditer(tokens + "|" + handler, source, re.S):
         body = match["body"]
         if body is None or body.strip(" \t\r\n/*"):
