@@ -4,6 +4,7 @@ import { clearMeshCacheAndReextract } from './lists.js';
 // ---- 📁 server-side file browser (the OS dialog can't give us a path) ---
 const fsmodal = document.getElementById('fsmodal');
 let fsCur = '';
+let fsRequest = 0;
 
 const FS_LAST_DIR_KEY = 'sw2robot.fsdir';
 
@@ -40,8 +41,10 @@ const FS_ICON = {
 };
 
 async function fsShow(path) {
+  const request = ++fsRequest;
   const r = await (await fetch(
     '/api/fs?path=' + encodeURIComponent(path ?? ''))).json();
+  if (request !== fsRequest) { return; }
   if (r.error) { log(t('fs.error', { e: r.error }), 'err'); return; }
   fsCur = r.path;
   try { localStorage.setItem(FS_LAST_DIR_KEY, r.path || ''); } catch { /**/ }
@@ -81,9 +84,10 @@ async function fsShow(path) {
     const [recent, pkgs] = await Promise.all([
       fetch('/api/recent').then(x => x.json()).catch(() => []),
       fetch('/api/list?include_unavailable=1').then(x => x.json()).catch(() => [])]);
+    if (request !== fsRequest) { return; }
     for (const p of (recent || []).slice(0, 10)) {
       const nm = p.split(/[\\/]/).pop();
-      tagCad(row('⭐', nm, () => { fsmodal.style.display = 'none'; openAny(p); },
+      tagCad(row('⭐', nm, () => { closeFsBrowser(); openAny(p); },
                  t('fs.recentHint')), nm);
     }
     for (const pk of pkgs || []) {
@@ -92,7 +96,7 @@ async function fsShow(path) {
         row('📁', label, () => fsShow(pk.path), t('fs.xacroOnlyHint'));
         continue;
       }
-      row('⭐📦', label, () => { fsmodal.style.display = 'none';
+      row('⭐📦', label, () => { closeFsBrowser();
                                   openServerPath(pk.path); },
           t('fs.pkgRecentHint'));
     }
@@ -103,10 +107,15 @@ async function fsShow(path) {
     list.append(heading);
     for (const pk of r.packages) {
       row('📦', pk.relative_path, () => {
-        fsmodal.style.display = 'none';
+        closeFsBrowser();
         openServerPath(pk.path);
       }, t('fs.packageHint')).dataset.package = '';
     }
+  }
+  if (r.packages_truncated) {
+    const note = document.createElement('p');
+    note.textContent = t('fs.partial');
+    list.append(note);
   }
   for (const dir of r.dirs) {
     if (!dir.package) {
@@ -119,7 +128,7 @@ async function fsShow(path) {
     const icon = lc.endsWith('.sldasm') ? FS_ICON.sldasm
                : lc.endsWith('.sldprt') ? FS_ICON.sldprt : FS_ICON.urdf;
     tagCad(row(icon, f.name,
-               () => { fsmodal.style.display = 'none'; openAny(f.path); }),
+               () => { closeFsBrowser(); openAny(f.path); }),
            f.name);
   }
   if (!r.dirs.length && !r.files.length) {
@@ -158,7 +167,7 @@ function fsFilter() {
 // Windows "Copy as path" wraps the path in quotes -- strip them.
 function fsGo() {
   const p = document.getElementById('fspath').value.trim().replace(/^"+|"+$/g, '');
-  if (/\.(sldasm|sldprt|urdf)$/i.test(p)) { fsmodal.style.display = 'none'; openAny(p); }
+  if (/\.(sldasm|sldprt|urdf)$/i.test(p)) { closeFsBrowser(); openAny(p); }
   else { fsShow(p); }
 }
 
@@ -169,7 +178,10 @@ function openFsBrowser() {
   fsShow(start);
   setTimeout(() => document.getElementById('fspath').focus(), 50);
 }
-function closeFsBrowser() { fsmodal.style.display = 'none'; }
+function closeFsBrowser() {
+  ++fsRequest;
+  fsmodal.style.display = 'none';
+}
 document.getElementById('fsbrowse').addEventListener('click', openFsBrowser);
 document.getElementById('clearmesh')
   .addEventListener('click', clearMeshCacheAndReextract);
@@ -208,8 +220,7 @@ document.getElementById('fsfilter').addEventListener('keydown', e => {
   if (vis.length === 1) { vis[0].click(); }
 });
 
-document.getElementById('fsclose').addEventListener('click',
-  () => { fsmodal.style.display = 'none'; });
+document.getElementById('fsclose').addEventListener('click', closeFsBrowser);
 document.getElementById('fsup').addEventListener('click', ev =>
   fsShow(ev.target.dataset.parent || ''));
 

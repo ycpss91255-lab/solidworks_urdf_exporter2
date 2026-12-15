@@ -161,6 +161,25 @@ def test_open_dialog_fs_bounds_directory_reads(tmp_path, monkeypatch):
     assert set(reads) <= {tmp_path, *folders[:400]}
 
 
+def test_folder_limits_nested_probes_across_groups(tmp_path, monkeypatch):
+    for group in ("a", "b"):
+        for index in range(201):
+            (tmp_path / group / f"folder-{index:03}").mkdir(parents=True)
+    reads = []
+    probe = webserver._open_dialog_probe
+
+    def count(path, **kwargs):
+        reads.append(Path(path))
+        return probe(path, **kwargs)
+
+    monkeypatch.setattr(webserver, "_open_dialog_probe", count)
+    with _open_dialog_server(tmp_path, monkeypatch) as base:
+        folder = _browse(base, tmp_path)
+    assert folder["packages_truncated"]
+    assert len(reads) == 402  # two groups and 400 nested probes
+    assert reads[-1] == tmp_path / "b" / "folder-198"
+
+
 def test_same_name_packages_have_distinct_relative_paths(tmp_path):
     for group in ("left", "right"):
         _package(tmp_path / group / "robot_description")

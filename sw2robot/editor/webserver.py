@@ -4587,18 +4587,14 @@ def _list_packages(root, *, include_unavailable=False):
     return scan(_open_dialog_entries(root))
 
 
-def _open_dialog_child_packages(entries, parent):
+def _open_dialog_child_dirs(entries):
     """Reuse the folder probe, checking only its immediate subdirectories."""
     for entry in sorted(entries, key=lambda item: item.name.lower()):
         if entry.name.startswith((".", "~$")):
             continue
         try:
             if entry.is_dir():
-                package, _, _ = _open_dialog_probe(
-                    entry.path, include_unavailable=False,
-                )
-                if package:
-                    yield {"relative_path": f"{parent}/{entry.name}", "path": entry.path}
+                yield entry
         except OSError:
             continue
 
@@ -6882,6 +6878,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return self._send_json({"error": f"not a dir: {p}"},
                                            400)
                 dirs, files, packages = [], [], []
+                remaining = 400  # total nested directory probes across all groups
+                truncated = False
                 try:
                     with os.scandir(p) as entries:
                         ordered = sorted(entries, key=lambda entry: entry.name.lower())
@@ -6898,18 +6896,29 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                             continue
                         if is_dir:
                             if len(dirs) >= 400:
+                                truncated = True
                                 continue
                             package, xacro, children = _open_dialog_probe(
                                 full, include_unavailable=True,
                             )
                             entry = {"name": e, "path": full, "package": package}
-                            nested = []
+                            has_nested = False
                             if package:
                                 packages.append({"relative_path": e, "path": full})
                             elif _open_dialog_can_descend(child):
-                                nested = list(_open_dialog_child_packages(children, e))
-                                packages.extend(nested)
-                            if xacro and not nested:
+                                for sub in _open_dialog_child_dirs(children):
+                                    if not remaining:
+                                        truncated = True
+                                        break
+                                    remaining -= 1
+                                    found, _, _ = _open_dialog_probe(
+                                        sub.path, include_unavailable=False,
+                                    )
+                                    if found:
+                                        has_nested = True
+                                        packages.append({"relative_path": f"{e}/{sub.name}",
+                                                         "path": sub.path})
+                            if xacro and not has_nested and not truncated:
                                 entry["reason"] = "xacro_only"
                             dirs.append(entry)
                         elif e.lower().endswith((".sldasm", ".sldprt", ".urdf")):
@@ -6920,7 +6929,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(
                     {"path": p,
                      "parent": parent if parent != p else None,
-                     "dirs": dirs[:400], "files": files[:400], "packages": packages})
+                     "dirs": dirs, "files": files[:400], "packages": packages,
+                     "packages_truncated": truncated})
             if path == "/api/history":
                 cls = type(self)
                 if cls.pkg_dir and not _cad_mode(cls.pkg_dir):   # URDF-mode stack

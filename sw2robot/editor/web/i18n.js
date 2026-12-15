@@ -981,6 +981,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     // file browser
     'fs.error': { en: a => `📁 ${a.e}`, ja: a => `📁 ${a.e}` },
     'fs.home': { en: 'Home', ja: 'ホーム' },
+    'fs.partial': { en: 'Package scan limit reached. Open a subfolder to see more.',
+                    ja: '検索上限に達しました。サブフォルダーを開いて他のパッケージを確認してください。' },
     'fs.packagesHere': { en: 'Packages here', ja: 'このフォルダー内のパッケージ' },
     'fs.packageHint': { en: '(package — click to open)', ja: '(パッケージ — クリックで開く)' },
     'fs.recentHint': { en: '(recent — click to extract)', ja: '(最近のファイル — クリックで抽出)' },

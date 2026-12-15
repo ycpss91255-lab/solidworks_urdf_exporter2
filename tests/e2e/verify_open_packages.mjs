@@ -45,9 +45,38 @@ try {
   assert.equal(await page.$eval('#fslist', el => el.firstElementChild.textContent), 'Packages here');
   await enter('');
   await home();
+  for (const [lang, button, heading] of [
+    ['ja', 'ホーム', 'このフォルダー内のパッケージ'],
+    ['zh-TW', '首頁', '此資料夾中的套件'],
+    ['zh-CN', '主页', '此文件夹中的功能包'],
+    ['en', 'Home', 'Packages here'],
+  ]) {
+    await page.select('#langbar', lang);
+    await folder();
+    assert.equal(await page.$eval('#fshome', el => el.textContent), button);
+    assert.equal(await page.$eval('#fslist strong', el => el.textContent), heading);
+    await page.click('#fshome');
+    await home();
+  }
+  // Hold a real folder response until after Home has rendered.
   await folder();
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      if (!String(args[0]).startsWith('/api/fs?')) return original(...args);
+      window.fetch = original;
+      const response = await original(...args);
+      const data = await response.json();
+      return { json: () => new Promise(resolve => { window.releaseFolder = () => resolve(data); }) };
+    };
+  });
+  await page.click('#fslist [data-fsname="empty"]');
+  await page.waitForFunction(() => !!window.releaseFolder);
   await page.click('#fshome');
   await home();
+  await page.evaluate(() => window.releaseFolder());
+  assert.equal(await page.$eval('#fspath', el => el.value), '');
+  console.log('PASS four locales and Home during a pending folder request');
   await folder();
   const target = 'hands/fingertip';
   const opened = page.waitForResponse(r => new URL(r.url()).pathname === '/api/open');
