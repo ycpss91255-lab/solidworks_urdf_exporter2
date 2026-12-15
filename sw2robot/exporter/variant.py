@@ -1801,6 +1801,7 @@ def variant_model(model, plan, name=None, joint_names=None):
         base_link=plan.base_link, detected_edges=[], ports=ports,
         root_link_name=root_link_name, loop_closures=closures,
         lumped_links=lumped, up_axis=model.up_axis,
+        cad_from_root=plan.frames[plan.base_link],
         configured_components=model.configured_components,
         reference_axes=reference_axes, dropped_hidden=model.dropped_hidden,
         joint_names=dict(joint_names or {}))

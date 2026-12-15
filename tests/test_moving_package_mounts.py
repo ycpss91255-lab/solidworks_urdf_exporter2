@@ -44,7 +44,8 @@ def _pose(robot, link, name, q):
 
 
 @pytest.mark.parametrize("kind", ["revolute", "prismatic"])
-def test_arm_moving_package(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("with_root_pose", [False, True])
+def test_arm_moving_package(tmp_path, monkeypatch, kind, with_root_pose):
     graph = GraphState.load(Path(__file__).parent / "fixtures/ros_examples/ORIGINAL_3_DOF_ARM/graph.json")
     tip = next(c for c in graph.components if c.name == "Arm_link-3")
     mate = next(m for m in graph.limit_joints if tip.name in (m.a, m.b))
@@ -74,6 +75,16 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind):
         '<joint name="tip" type="fixed"><parent link="base_link"/><child link="probe"/>'
         '<origin xyz="0.13 0.02 -0.04"/></joint></robot>', encoding="utf-8")
     _install(child, "module", zero_origins=False)
+    if with_root_pose:
+        # A child base away from the occurrence must follow the moving pivot.
+        path = child / "module_description/urdf/module_description.urdf.xacro"
+        tree = etree.parse(str(path))
+        macro = tree.find("{*}macro")
+        pose = etree.Element("origin", xyz="0.03 -0.07 0.05", rpy="0.2 0.1 -0.3")
+        etree.SubElement(macro, "{http://ros.org/wiki/xacro}property",
+                         name="sw2robot_package_root_pose", value=pose.get("xyz") + " " + pose.get("rpy"))
+        tree.write(str(path))
+        offset = offset @ urdf_origin_matrix(pose)
     marker = child / "ament_index/resource_index/packages/module_description"
     marker.parent.mkdir(parents=True)
     marker.touch()

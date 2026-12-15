@@ -569,7 +569,7 @@ def _set_macro_origin_defaults(xacro_root, xyz, rpy):
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                         gz_sensors=(), gz_placements=None, actuator_profile=None,
                         subassembly_instances=(), package_mounts=(),
-                        up_axis=None, cad_root=None):
+                        up_axis=None, cad_root=None, cad_from_root=None):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -637,7 +637,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             package_root=root_link if up_axis is not None else None)
     if package_mounts:
         module_files.extend(compose_package_mounts(xacro_root, package_mounts, up_axis, cad_root))
-    enable_package_mounts(xacro_root, pkg, root_link, up_axis)
+    enable_package_mounts(xacro_root, pkg, root_link, up_axis,
+                          cad_from_root if root_link == cad_root and root_origin is None else None)
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
@@ -2266,7 +2267,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           gazebo_sensors=None, mass_only=None, urdf_text=None,
                           packages=None,
                           combine_link_meshes=False, root_axis=None, occurrence_links=None,
-                          existing_package=None, allow_incomplete_meshes=False):
+                          existing_package=None, allow_incomplete_meshes=False, cad_from_root=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2456,6 +2457,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         if isinstance(metadata, dict):
             if root_axis is None:
                 root_axis = metadata.get("root_axis")
+            if cad_from_root is None:
+                cad_from_root = metadata.get("cad_from_root")
             if occurrence_links is None:
                 names = metadata.get("occurrence_links")
                 if isinstance(names, dict) and all(isinstance(v, str) for v in names.values()):
@@ -3168,7 +3171,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                          actuator_profile=actuator_profile,
                                          subassembly_instances=subassembly_instances,
                                          package_mounts=package_mounts,
-                                         up_axis=up_axis, cad_root=cad_root))
+                                         up_axis=up_axis, cad_root=cad_root,
+                                         cad_from_root=cad_from_root))
         if coupled:
             files.append((f"{pkg}/config/loop_closures.yaml",
                           _loop_closures_yaml(loop_closures).encode("utf-8")))

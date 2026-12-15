@@ -20,6 +20,7 @@ from .sw2urdf_import.payload import parse_sw2urdf_payload
 _XACRO = "{http://ros.org/wiki/xacro}"
 _PREFIX = "${prefix}"
 PACKAGE_MOUNT_MARKER = "sw2robot_package_mount_interface"
+PACKAGE_ROOT_POSE = "sw2robot_package_root_pose"
 _LOG = logging.getLogger(__name__)
 _RESERVED = {"arg", "attribute", "call", "element", "if", "include",
              "insert_block", "macro", "property", "unless"}
@@ -100,7 +101,7 @@ def _reframe_package_root(macro, package_name, root_link, up_axis):
         value="${up_axis == '" + other_axis + "'}", lazy_eval="false"))
 
 
-def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None):
+def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None, cad_from_root=None):
     """Add mount options to the main robot macro without changing its defaults."""
     macro = robot_xacro.find(_XACRO + "macro")
     etree.SubElement(robot_xacro, _XACRO + "property", name=PACKAGE_MOUNT_MARKER, value="true")
@@ -113,6 +114,12 @@ def enable_package_mounts(robot_xacro, package_name, root_link, up_axis=None):
         raise ValueError("ROS 2 robot xacro is missing its root connector")
     if up_axis is not None:
         _reframe_package_root(macro, package_name, _PREFIX + root_link, up_axis)
+        if cad_from_root is not None:
+            # The importing assembly needs the CAD pose even when the
+            # standalone macro's connector defaults to the identity.
+            xyz, rpy = matrix_to_xyz_rpy(cad_from_root)
+            etree.SubElement(macro, _XACRO + "property", name=PACKAGE_ROOT_POSE,
+                             value=fmt_urdf_vec([*xyz, *rpy]))
     joint_names = {joint.get("name") for joint in joints}
     name = "mount_joint"
     suffix = 2

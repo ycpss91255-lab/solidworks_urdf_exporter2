@@ -37,6 +37,27 @@ try {
     assert.ok(actual.font.includes(font), actual.font);
     assert.equal(actual.saved, lang);
     console.log('PASS', locale, actual);
+    if (locale === 'zh-HK') {
+      const languages = [
+        ['en', 'English'], ['ja', '日本語'], ['zh-TW', '繁體中文'], ['zh-CN', '简体中文'],
+      ];
+      for (const [code, name] of languages) {
+        await page.select('#langbar', code);
+        const state = await page.$eval('#langbar', bar => ({
+          options: Array.from(bar.options, o => [o.value, o.label]),
+          selected: bar.selectedOptions[0].label,
+          lang: document.documentElement.lang,
+          saved: localStorage.getItem('sw2robot.lang'),
+          query: new URL(location.href).searchParams.get('lang'),
+        }));
+        if (code === 'en' && process.env.LANGUAGE_SCREENSHOT) {
+          await page.screenshot({ path: process.env.LANGUAGE_SCREENSHOT });
+        }
+        assert.deepEqual(state, { options: languages, selected: name, lang: code,
+          saved: code, query: locale });
+        console.log('PASS language menu', code, name);
+      }
+    }
     await context.close();
   }
 } finally {
