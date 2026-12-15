@@ -8,6 +8,7 @@ appear there under its URDF name, as the joint lists already do.
 import xml.etree.ElementTree as ET
 
 import numpy as np
+import pytest
 from test_loop_mimic import _parallelogram
 
 from sw2robot.exporter.export import _loop_closures_cfg
@@ -55,3 +56,8 @@ def test_a_closure_on_the_renamed_root_names_the_root_link():
     cfg = _loop_closures_cfg(model, {}, {"arm": "forearm"})
     (closure,) = cfg["closures"]
     assert (closure["link_a"], closure["link_b"]) == ("torso", "forearm")
+
+    # A stale endpoint must not silently refer to another emitted link.
+    model.loop_closures["closures"][0]["link_b"] = "missing"
+    with pytest.raises(ValueError, match="closed loop names link 'missing'"):
+        _loop_closures_cfg(model, {}, {"arm": "forearm"})

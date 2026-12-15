@@ -199,7 +199,7 @@ def _number(value, where):
         raise VariantError(f"{where} must be a number")
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise VariantError(f"{where} must be a number") from None
     if not np.isfinite(number):
         raise VariantError(f"{where} must be a finite number")
@@ -245,7 +245,13 @@ def _parse_joint(raw, where):
         if not isinstance(axis, (list, tuple)) or len(axis) != 3:
             raise VariantError(f"{where}.axis must be [x, y, z]")
         axis = [_number(v, f"{where}.axis") for v in axis]
-        if float(np.linalg.norm(axis)) <= _MIN_NORM:
+        if any(v is None for v in axis):
+            raise VariantError(f"{where}.axis must contain three numbers")
+        with np.errstate(over="ignore"):
+            norm = float(np.linalg.norm(axis))
+        if not np.isfinite(norm):
+            raise VariantError(f"{where}.axis must have a finite length")
+        if norm <= _MIN_NORM:
             raise VariantError(f"{where}.axis has no direction")
     if axis is not None and raw.get("axis_reference"):
         raise VariantError(f"{where}: set axis or axis_reference, not both")
@@ -1582,6 +1588,12 @@ def _plan_joints(plan, model, graph, joints):
                 continue
             direction = np.asarray(ref.document_direction, float)
             line = np.asarray(ref.document_point, float)
+            if (line.shape != (3,) or direction.shape != (3,)
+                    or not np.isfinite(line).all() or not np.isfinite(direction).all()):
+                _issue(plan, "error", "unresolved_reference_axis",
+                       f"{g}: reference axis {js.axis_reference!r} needs a finite "
+                       "point and direction", link=g, axis_name=js.axis_reference)
+                continue
             out["axis_source"] = ("reference_axis", js.axis_reference)
         elif js.axis is not None:
             direction = F[:3, :3] @ np.asarray(js.axis, float)
@@ -1596,8 +1608,9 @@ def _plan_joints(plan, model, graph, joints):
                    f"{name!r} needs axis_reference or axis",
                    link=g, joint=name)
             continue
-        norm = float(np.linalg.norm(direction))
-        if norm <= _MIN_NORM:
+        with np.errstate(over="ignore", invalid="ignore"):
+            norm = float(np.linalg.norm(direction))
+        if not np.isfinite(norm) or norm <= _MIN_NORM:
             _issue(plan, "error", "unresolved_reference_axis",
                    f"{g}: the joint axis has no direction", link=g)
             continue
