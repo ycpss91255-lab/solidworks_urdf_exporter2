@@ -8783,6 +8783,9 @@ weld_fasteners
             children[-1].color = occurrence_color(
                 inst.color, getattr(policy.graph, "deep_colors", {}), gname, cs)
             children[-1].solving = policy.solving.get(gname, cs.solving)
+        # Explicit expansion exposes parts, but cannot unlock a rigid ancestor.
+        if rigid and cs.is_subassembly:
+            children[-1].solving = "rigid"
         children[-1].instance_links = {**inst.instance_links,
                                        inst.name: inst.link_name}
         if children[-1].sub_anchor:
