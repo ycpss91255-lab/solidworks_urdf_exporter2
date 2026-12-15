@@ -676,8 +676,10 @@ packages:
 The default prefix is the sanitized instance name followed by `_`. The mapped
 instance must have one attachment in the parent. Fixed is the default. For a
 prismatic or revolute attachment, the parent keeps the joint, its mate axis
-and limits, and its controller. The child mounts at the occurrence's visual
-origin in the moving frame (identity if absent). Leave `--merge-fixed` off.
+and limits, and its controller. The child uses the authored mount frame or,
+for a collapsed instance, its visual origin in the moving frame. Without
+an occurrence visual, the exporter warns and uses the joint frame.
+Leave `--merge-fixed` off.
 The attachment places
 the child package's exported root frame relative to the parent link. ROS 2
 composition adjusts the child's root contents for the parent attachment's

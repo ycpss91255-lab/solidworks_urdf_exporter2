@@ -104,7 +104,8 @@ def test_moving_pivot_stays_parent_owned(tmp_path):
     graph = GraphState.load(Path(__file__).parent / "fixtures/ros_examples/ORIGINAL_3_DOF_ARM/graph.json")
     graph.save(tmp_path / "graph.json")
     root = etree.fromstring(
-        '<robot><link name="support"/><link name="Arm_link_3__base_link"/>'
+        '<robot><link name="support"/><link name="Arm_link_3__base_link">'
+        '<visual><origin xyz="0.1 0.2 0.3"/></visual></link>'
         '<joint name="Arm_link_3__mount_joint" type="revolute">'
         '<parent link="support"/><child link="Arm_link_3__base_link"/></joint></robot>')
     mapping = {"Arm_link-3": {"package": "module_description", "prefix": "Arm_link_3__"}}
@@ -112,6 +113,7 @@ def test_moving_pivot_stays_parent_owned(tmp_path):
         extract_package_mounts(root, tmp_path, "parent", mapping)
     mapping["Arm_link-3"]["prefix"] = "end_"
     mounts = extract_package_mounts(root, tmp_path, "parent", mapping)
+    assert mounts[0].moving_origin == {}  # The inner part is offset from the authored datum.
     check_package_loop_closures({
         "independent": ["Arm_link_3__mount_joint"],
         "closures": [{"link_a": "support", "link_b": "Arm_link_3__base_link"}],

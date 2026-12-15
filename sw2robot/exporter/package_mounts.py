@@ -444,10 +444,17 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
         }
         moving_origin = None
         if moving:
-            # Keep the parent joint and its pivot frame. The occurrence mesh
-            # origin locates the package in that frame, after joint motion.
-            origin = links[child].find("visual/origin")
-            moving_origin = dict(origin.attrib) if origin is not None else {}
+            # A collapsed occurrence's mesh is in the assembly frame. An
+            # expanded root's mesh belongs to an inner part instead, so keep
+            # its authored mount frame just as for a fixed attachment.
+            moving_origin = {}
+            if child == stem and attachment.get("name") != namespace + "mount_joint":
+                visual = links[child].find("visual")
+                if visual is None:
+                    _LOG.warning("packages: no occurrence visual for %r; mounting at the joint frame",
+                                 instance)
+                elif (origin := visual.find("origin")) is not None:
+                    moving_origin = dict(origin.attrib)
             references.pop(child)
         references.update({name: prefix + name.removeprefix(namespace)
                            for name in internal_joints})
