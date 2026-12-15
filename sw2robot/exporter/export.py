@@ -307,18 +307,26 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         active = str(md.ConfigurationManager.ActiveConfiguration.Name)
         used_cfg = configuration or active
         if len(cfgs) > 1:
-            if str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
-                raise ValueError("Close the open assembly to extract configurations from a copy")
-            if used_cfg not in cfgs or (active != used_cfg and not md.ShowConfiguration2(used_cfg)):
-                raise ValueError(f"cannot activate configuration {used_cfg!r}")
-            if not md.EditRebuild3():
-                raise ValueError(f"cannot rebuild configuration {used_cfg!r}")
-        if str(md.ConfigurationManager.ActiveConfiguration.Name) != used_cfg:
+            _activate_configuration(sw, doc, md, cfgs, used_cfg)
+        elif active != used_cfg:
             raise ValueError(f"SolidWorks did not activate configuration {used_cfg!r}")
         return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                                  _say, _part, scan_part_frames, doc, cfgs, used_cfg, manifest_root)
     finally:
         sw.close_doc(doc)
+
+
+def _activate_configuration(sw, doc, md, names, name):
+    """Only switch a disposable copy. Verify the rebuild before reading CAD."""
+    if str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
+        raise ValueError("Close the open assembly to extract configurations from a copy")
+    active = str(md.ConfigurationManager.ActiveConfiguration.Name)
+    if name not in names or (active != name and not md.ShowConfiguration2(name)):
+        raise ValueError(f"cannot activate configuration {name!r}")
+    if not md.EditRebuild3():
+        raise ValueError(f"cannot rebuild configuration {name!r}")
+    if str(md.ConfigurationManager.ActiveConfiguration.Name) != name:
+        raise ValueError(f"SolidWorks did not activate configuration {name!r}")
 
 
 def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
@@ -636,8 +644,8 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
     ``target`` is either the extracted package dir (the one holding
     ``graph.json``) or the source assembly path (the package dir is then
     derived exactly like :func:`extract` does from ``out_dir``/``robot_name``).
-    The frames are read from whatever configuration the document opens with
-    (in attach mode: the one on the user's screen).  Requires a prior full
+    Snapshot packages refresh only the selected configuration from a copy.
+    Other packages follow the opened document. Requires a prior full
     extract -- there is deliberately NO fallback to one."""
     _tolerant_console()
     import time as _time
@@ -660,7 +668,12 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
         raise FileNotFoundError(
             f"{graph_path} not found -- '--refresh frames' only updates an "
             f"existing extraction; run a full extract once first")
+    from . import snapshots
+
     graph = GraphState.load(graph_path)
+    index = snapshots.read(pkg_dir)
+    if index and index["active"] != graph.configuration:
+        raise ValueError("Build the selected configuration before refreshing its frames")
     if assembly_path is None:
         assembly_path = graph.source_assembly
     if not os.path.exists(assembly_path):
@@ -672,6 +685,10 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
              f"already open in an attached SolidWorks) ...")
         doc = sw_sess.open_copy(assembly_path)
         try:
+            if index:
+                md = as_iface(doc, "IModelDoc2")
+                _activate_configuration(sw_sess, doc, md, md.GetConfigurationNames() or [],
+                                        graph.configuration)
             _say("re-reading coordinate systems + reference axes ...")
             graph.coordinate_systems = extract_coordinate_systems(
                 doc, owners=True)
@@ -770,10 +787,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 _refresh_into(sw_own)
 
     graph.save(graph_path)
-    from . import snapshots
-
-    index = snapshots.read(pkg_dir)
-    if index and graph.configuration in index["snapshots"]:
+    if index:
         graph.save(Path(pkg_dir, index["snapshots"][graph.configuration], GRAPH_FILE))
     n_sub = sum(len(s.coordinate_systems)
                 for s in graph.subassemblies.values())
