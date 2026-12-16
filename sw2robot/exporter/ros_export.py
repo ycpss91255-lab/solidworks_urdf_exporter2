@@ -2485,7 +2485,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           packages=None,
                           combine_link_meshes=False, root_axis=None, occurrence_links=None,
                           existing_package=None, allow_incomplete_meshes=False,
-                          cad_from_root=None, authored_root=None):
+                          cad_from_root=None, authored_root=None, keep_cad_case=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2500,6 +2500,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     URDF's ``package://<pkg>/...`` refs point at (validated, see
     :func:`ros_mesh_dir`); it defaults to ``meshes`` but may be set to match a
     robot whose mesh layout differs (e.g. ``urdf/mesh``).
+
+    ``keep_cad_case`` preserves pre-conversion ROS 2 names. If omitted, use
+    the joint config's boolean setting (default false). ROS 1 ignores it.
 
     ``ctx_fmt`` maps each URDF context to a mesh format; the default emits
     ``<visual>`` as colour ``.dae`` and ``<collision>`` as plain ``.stl`` (the
@@ -2601,6 +2604,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if glb_up not in GLB_UP_AXES:
         raise ValueError(f"unsupported glb_up: {glb_up!r} "
                          f"(use one of {GLB_UP_AXES})")
+    lowercase = False
     previous_layout = {}
     if existing_package is not None:
         existing_package = Path(existing_package)
@@ -2715,7 +2719,12 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
 
         with package_joint_config_errors(pkg, f"{robot_name}.joints.yaml"):
             package_config = (read_package_config(pkg_dir, robot_name)
-                              if packages is None or packages else {})
+                              if packages is None or packages or keep_cad_case is None else {})
+        if keep_cad_case is None:
+            keep_cad_case = package_config.get("keep_cad_case", False)
+        if not isinstance(keep_cad_case, bool):
+            raise ValueError("keep_cad_case: expected true or false")
+        lowercase = not keep_cad_case
         if packages is None:
             packages = package_config.get("packages")
         if packages and merge_fixed:
@@ -2830,11 +2839,19 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     used_names = set()
     errors = []
 
+    mesh_spellings = {}
+
     def _allocate_name(base, fmt):
+        original = base
+        if lowercase:
+            base = base.lower()
         name, i = f"{base}.{fmt}", 1
         while any(n.casefold() in used_names for n in _output_names(name, fmt)):
             i += 1
             name = f"{base}_{i}.{fmt}"
+        if lowercase and mesh_spellings.setdefault((base, fmt), original) != original:
+            logging.getLogger(__name__).warning(
+                "ROS 2 mesh %r collides after lowercasing; using %r", original, name)
         used_names.update(n.casefold() for n in _output_names(name, fmt))
         return name
 
@@ -3347,6 +3364,19 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         files.append((f"{pkg}/{_MESH_LAYOUT_FILE}",
                       (json.dumps(layout, sort_keys=True) + "\n").encode("utf-8")))
 
+    if lowercase:
+        from .ros_names import lowercase_closures, lowercase_tree
+
+        links, joints = lowercase_tree(root, package_mounts, ROS2_CONTROL_WORLD_LINK)
+        cad_root = links.get(cad_root, cad_root)
+        gz_sensors = [dataclasses.replace(s, link=links.get(s.link, s.link)) for s in gz_sensors]
+        if actuator_profile is not None:
+            actuator_profile = {joints.get(k, k): v for k, v in actuator_profile.items()}
+        loop_closures = lowercase_closures(loop_closures, links, joints)
+        subassembly_instances = [
+            (path, prefix.lower(), {links.get(link, link.lower()) for link in members})
+            for path, prefix, members in subassembly_instances
+        ]
     new_urdf = '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")
     if not new_urdf.endswith("\n"):
         new_urdf += "\n"
@@ -3511,6 +3541,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   gazebo_sensors=gazebo_sensors,
                                   mass_only=mass_only, urdf_text=urdf_text,
                                   packages=package_config.get("packages", {}) if package_config is not None else None,
+                                  keep_cad_case=package_config.get("keep_cad_case", False)
+                                  if package_config is not None else None,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes,
                                   combine_link_meshes=combine_link_meshes)

@@ -413,6 +413,7 @@ LEGACY_VARIANT_KEYS = (
 # knows -- a typo, a key in the wrong place -- would otherwise be ignored
 # without a word.
 TOP_LEVEL_KEYS = {
+    "keep_cad_case": "preserve case in ROS 2 description packages",
     "package_revision": "record the exported package revision",
     "packages": "mounted description packages",
     "world_link_name": "world link name",
