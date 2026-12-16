@@ -271,7 +271,7 @@ def models_of(out_root, tmp):
     return found
 
 
-def _check(models, what, reference=None):
+def _check(models, what, reference=None, ros2=False):
     assert models, f"{what}: no model written"
     ref_name = reference or sorted(models)[0]
     ref = models[ref_name]
@@ -279,7 +279,12 @@ def _check(models, what, reference=None):
     for name, model in sorted(models.items()):
         if name == ref_name:
             continue
-        problems += compare(ref_name, ref, name, model,
+        expected = ref
+        if ros2 and "_description" in name:
+            joints = {key.lower(): value for key, value in ref["joints"].items()}
+            assert len(joints) == len(ref["joints"])
+            expected = dict(ref, joints=joints)
+        problems += compare(ref_name, expected, name, model,
                             with_drive="mjcf" not in name)
     assert not problems, (f"{what}: {len(problems)} disagreement(s) with "
                           f"{ref_name}:\n  " + "\n  ".join(problems))
@@ -296,7 +301,7 @@ def test_build_formats_agree(target, row, tmp_path):
     assert len(work) == 1, work
     _check(models_of(out_root, str(tmp_path)),
            f"build {_target_id(target)} {_row_id(row)}",
-           reference=os.path.relpath(work[0], out_root))
+           reference=os.path.relpath(work[0], out_root), ros2=row.get("ros_version") == 2)
 
 
 @pytest.mark.parametrize(("target", "params"),
@@ -315,4 +320,4 @@ def test_editor_zip_agrees_with_the_working_urdf(target, params, tmp_path):
     models = models_of(zip_root, str(tmp_path))
     models["working URDF"] = urdf_model(_read(work[0]))
     _check(models, f"editor export {_target_id(target)} {_row_id(params)}",
-           reference="working URDF")
+           reference="working URDF", ros2=params.get("ros_version") == 2)

@@ -65,8 +65,36 @@ def test_negative_lowercase_unchanged(tmp_path):
     source, text = arm(tmp_path)
     for path in (source / "meshes").glob("*.3dxml"):
         path.rename(path.with_name(path.name.lower()))
-    lower = text.replace("Arm_", "arm_")
+    lower = (text.replace("Arm_", "arm_").replace("Joint_Origin", "joint_origin")
+             .replace("Origin_", "origin_"))
     assert export(source, lower) == export(source, lower, keep_cad_case=True)
+
+
+def test_abnormal_joint_and_mesh_collision(tmp_path, caplog):
+    source, text = arm(tmp_path)
+    root = ET.fromstring(text)
+    driver, follower = [j for j in root.findall("joint") if j.get("type") != "fixed"][:2]
+    driver.set("name", "Bend")
+    follower.set("name", "bend")
+    ET.SubElement(follower, "mimic", joint="Bend")
+    # Separate directories let the two source files coexist on Windows.
+    for link, stem in zip(root.findall("link[visual]"), ("Part", "part")):
+        mesh = link.find("visual/geometry/mesh")
+        src = source / "urdf" / mesh.get("filename")
+        dest = source / "meshes" / link.get("name") / (stem + ".3dxml")
+        dest.parent.mkdir()
+        shutil.copyfile(src, dest)
+        mesh.set("filename", "../" + dest.relative_to(source).as_posix())
+    files = export(source, ET.tostring(root, encoding="unicode"))
+    result = robot(files)
+    assert result.find("joint[@name='bend']/mimic").get("joint") == "bend_2"
+    assert result.find("joint[@name='bend_2']") is not None
+    for stem in ("part", "part_2"):
+        assert f"arm_description/meshes/{stem}.mtl" in files
+        assert f"mtllib {stem}.mtl".encode() in files[f"arm_description/meshes/{stem}.obj"]
+    assert "part_2.obj" in caplog.text and "bend_2" in caplog.text
+    with pytest.raises(ValueError, match="keep_cad_case"):
+        export(source, text, keep_cad_case="false")
 
 
 def test_positive_mounted_arm(tmp_path, monkeypatch):
@@ -120,10 +148,12 @@ def test_abnormal_case_collision(tmp_path, caplog, reverse):
         root[:] = reversed(root[:])
     files = export(source, ET.tostring(root, encoding="unicode"))
     result = robot(files)
-    assert {link.get("name") for link in result.findall("link")} == {"ärm", "ärm_2", "ärm_3", "手"}
+    expected = {link.get("name").lower() for link in root.findall("link")} | {"ärm_3"}
+    assert len(expected) == len(root.findall("link"))
+    assert {link.get("name") for link in result.findall("link")} == expected
     assert "Ärm" in caplog.text and "ärm_3" in caplog.text
     for joint in root.findall("joint"):
         out = result.find(f"joint[@name='{joint.get('name').lower()}']")
         for end in ("parent", "child"):
             old = joint.find(end).get("link")
-            assert out.find(end).get("link") == ("ärm_3" if old == "Ärm" else old)
+            assert out.find(end).get("link") == ("ärm_3" if old == "Ärm" else old.lower())

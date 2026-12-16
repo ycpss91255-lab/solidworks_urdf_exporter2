@@ -891,7 +891,7 @@ def test_ros2_package_mount_uses_exported_non_ascii_instance_name(tmp_path):
     baseline = _ros2_package(tmp_path, graph)
     urdf = etree.fromstring(baseline[_ROS_URDF_DIR + "line_description.urdf"])
     exported_name = urdf.find("joint[@name='module_attachment']/child").get("link")
-    assert exported_name == "CeShi_1"
+    assert exported_name == "ceshi_1"
 
     files = dict(build_ros_description(
         tmp_path, "line", ros_version=2, packages={instance: "installed_description"}))
