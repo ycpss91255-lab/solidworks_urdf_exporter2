@@ -5532,8 +5532,8 @@ def _set_collision_pose(joints, angles):
                     j.joint_angle(q)
             else:
                 j.joint_angle(float(0.0 if value is None else value))
-        except Exception:
-            pass
+        except (TypeError, ValueError, OverflowError):
+            continue
 
 
 def _link_poses(robot, names):

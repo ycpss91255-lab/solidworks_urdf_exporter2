@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import puppeteer from 'puppeteer-core';
+import {waitForEditor} from './wait-for-editor.mjs';
 
 const [base = 'http://localhost:8090', screenshots] = process.argv.slice(2);
 const name = 'fingertip_front_2__fingertip_back_1';
@@ -14,12 +15,11 @@ try {
   await page.setViewport({width: 1440, height: 900});
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(base + '/?lang=en', {waitUntil: 'domcontentloaded'});
-  await page.waitForFunction(async name => {
+  await waitForEditor(page, base + '/?lang=en', async name => {
     const {rows} = await import('./joint-rows.js');
     const {collisionState} = await import('./state.js');
     return rows.has(name) && collisionState.colReady;
-  }, {timeout: 60000}, name);
+  }, {args: [name], stage: 'fingertip joint and collision model'});
   await page.evaluate(async name => {
     const {rows} = await import('./joint-rows.js');
     const {selectLink} = await import('./link-info.js');
@@ -158,7 +158,7 @@ try {
   await recovered;
   assert.equal(await page.evaluate(() => window.staleCollisionSeen), false);
   assert.deepEqual(errors, []);
-  console.log('PASS multi-DOF positions, rotations, collision warning, and scalar recovery');
+  console.log('PASS multi-DOF positions, rotations, collision poses, and scalar recovery');
 } finally {
   await browser.close();
 }

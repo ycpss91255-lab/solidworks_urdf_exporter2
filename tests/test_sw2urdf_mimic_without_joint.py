@@ -67,7 +67,7 @@ def _build(joint_value, tmp_path):
                         config={"sw2urdf_config": "require", "up_axis": "y"})
     urdf = tmp_path / "unit.urdf"
     write_urdf(model, str(urdf))
-    return model, urdf.read_text()
+    return model, urdf.read_text(encoding="utf-8")
 
 
 def test_a_mimic_with_an_empty_joint_is_not_written(tmp_path, capsys):

@@ -172,3 +172,16 @@ def test_collision_pose_follows_the_shared_coordinate_conventions(server):
     assert free[:3, :3] == pytest.approx(
         _rot([1, 0, 0], rx) @ _rot([0, 1, 0], ry) @ _rot([0, 0, 1], rz),
         abs=1e-9)
+
+
+@pytest.mark.parametrize("value,contact", [
+    pytest.param([REACH, 0, 0], True, id="positive"),
+    pytest.param([0, REACH, 0], False, id="negative"),
+    pytest.param(["invalid", 0, 0], False, id="abnormal"),
+])
+def test_collision_coordinate_input(server, value, contact):
+    _ready(server)
+    assert not _query(server, {})["pairs"]
+    result = _query(server, {"slide": value})
+    assert result["ready"]
+    assert (["slider", "slider_post"] in result["pairs"]) is contact

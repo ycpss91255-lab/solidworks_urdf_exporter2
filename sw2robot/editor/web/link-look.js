@@ -173,13 +173,6 @@ function applyCollision(links, pairs) {
   }
 }
 
-function showCollisionUnavailable() {
-  collisionState.colReady = false;
-  applyCollision(new Set(), []);
-  colstatEl.textContent = t('col.multiDof');
-  colstatEl.style.display = 'block';
-}
-
 async function collisionCheck() {
   const robot = viewer.robot;
   if (!collisionState.colReady || !robot) { return; }
