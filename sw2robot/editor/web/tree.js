@@ -627,7 +627,7 @@ function renderJointRows(robot) {
     };
     const shown = q ? new Set(Object.keys(robot.links).filter(match)) : null;
     const visible = link => (shown ? shown.has(link) : true);
-    const has = g => groupLinks(g).some(visible);
+    const has = g => !q || groupLinks(g).some(visible);
     if (countEl) {
       countEl.textContent = q
         ? t('jfilter.count', { n: shown.size, total: Object.keys(robot.joints).length })
@@ -692,6 +692,13 @@ function renderJointRows(robot) {
         if (!open) { return; }
       }
       for (const k of g.kids) { renderGroup(k); }
+      if (g.omitted && !q) {
+        const marker = document.createElement('div');
+        marker.className = 'notice-omitted';
+        marker.style.paddingLeft = (8 + depth * 14) + 'px';
+        marker.textContent = g.omitted + ' — ' + t('notice.omitted');
+        jointsEl.append(marker);
+      }
       linkRows(g.links, g.key, depth);
       const frames = g.frames.filter(visible);
       if (!frames.length || (hide && !q)) { return; }

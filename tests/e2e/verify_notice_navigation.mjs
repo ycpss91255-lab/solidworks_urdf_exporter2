@@ -48,7 +48,7 @@ try {
   assert.match(await page.$eval('#joints .notice-omitted', el => el.innerText),
     /screwlock_male_hard_jointbase_v4-1.*not exported/is);
   assert.equal(await page.$eval('#treemode', el => el.value), 'cad');
-  await framed('fingertip_back_1');
+  await framed('base_link');
   assert.notDeepEqual(await camera(), before);
   await page.type('#jfilter', 'no matches');
   await open();
@@ -59,6 +59,22 @@ try {
   assert.match(await page.$eval('#joints .selrow', el => el.innerText), /fingertip_front_2/);
   await framed('fingertip_front_2');
   await shot('joint');
+  // Same leaf under two CAD instances. Only the full path identifies the parent.
+  await page.evaluate(async () => {
+    const { packageState } = await import('/state.js');
+    const { showExportDiagnostics } = await import('/notices.js');
+    packageState.compMeta.base_link.cad_path = ['腕-1'];
+    packageState.compMeta.fingertip_front_2.cad_path = ['腕-2'];
+    packageState.hiddenPaths = ['腕-1/cover', '腕-2/cover'];
+    showExportDiagnostics({dropped_hidden_components: ['腕-1', '腕-2'].map(
+      subassembly_path => ({name: 'cover', subassembly_path}))});
+  });
+  await open();
+  await page.click(hidden + ' li:first-child button');
+  await page.waitForSelector('#joints .notice-omitted', {visible: true});
+  assert.equal(await page.$eval('#joints .notice-omitted', el =>
+    el.previousElementSibling.dataset.groupKey), '腕-1');
+  await framed('base_link');
   for (const [selector, name, count] of [
     [hidden, 'removed', 1], [limits, 'renamed', 1],
     [hidden, 'screwlock_male_hard_jointbase_v4-1', 2],

@@ -56,7 +56,7 @@ function savePrefs() {
 
 // whether the open package reports any link inside a sub-assembly
 export function hasCadGroups() {
-  return Object.values(packageState.compMeta || {})
+  return !!packageState.omittedPart || Object.values(packageState.compMeta || {})
     .some(m => Array.isArray(m?.cad_path) && m.cad_path.length > 1);
 }
 
@@ -151,6 +151,8 @@ export function cadLayout(robot) {
     return g;
   }
   const top = ensure('');
+  const omitted = packageState.omittedPart;
+  if (omitted) ensure(omitted.parent).omitted = omitted.name;
   const roots = Object.keys(robot.links).filter(n => !parentOf.has(n)).sort(cmp);
   const order = [];
   const stack = roots.slice().reverse();

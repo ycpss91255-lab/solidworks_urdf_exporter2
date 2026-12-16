@@ -291,6 +291,8 @@ document.getElementById('clearview').addEventListener('click', clearViewer);
 let exportDiagnosticsRequest = 0;
 
 function renderExportDiagnostics(info) {
+  packageState.omittedPart = null;
+  packageState.hiddenPaths = [];
   const request = ++exportDiagnosticsRequest;
 
   showExportDiagnostics(info);

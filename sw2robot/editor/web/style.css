@@ -498,6 +498,8 @@
   #notices button { background: transparent; border: 0; color: #9fceff;
     white-space: nowrap; padding: 4px 0 4px 5px; margin: 0; }
   #notices button:hover { text-decoration: underline; }
+  .notice-omitted { padding: 6px 8px; background: #493921; color: #ffca6d;
+    overflow-wrap: anywhere; font-size: var(--text-compact); }
   #notices small, #cad-source-status, #notices li span {
     color: #b5c2d4; font-size: var(--text-compact);
   }
