@@ -6060,10 +6060,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 active = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
                 if not known:
                     known = link in _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
-                stored = {}
+                index = config_link_index(cls.pkg_dir, cls.urdf_rel, graph.components)
+                stored = index.resolve_map(overrides, "inertial", report=None).get(key, {})
                 for alias in list(overrides):
-                    if canonical.get(alias, alias) == key:
-                        stored = overrides.pop(alias)
+                    if (index.match(str(alias)).key or canonical.get(alias, alias)) == key:
+                        stored = stored or overrides[alias]
+                        del overrides[alias]
                 if (link not in active or not known) and not (clear and stored):
                     raise ValueError("choose an editable CAD link with an inertial")
                 fields = {k: v for k, v in body.items() if k not in ("link", "clear")}
@@ -6895,10 +6897,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 current_inertials = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
                 urdf_masses = {link: row["mass"] for link, row in current_inertials.items()}
                 canonical = _cad_inertial_aliases(gs)
-                inertial_overrides = {
-                    canonical.get(key, key): value
-                    for key, value in (ycfg.get("inertial") or {}).items()
-                }
+                inertial_overrides = link_index.resolve_map(
+                    ycfg.get("inertial"), "inertial", report=None)
                 mesh_bytes, mesh_missing = _urdf_link_mesh_bytes(
                     cls.pkg_dir, cls.urdf_rel)
                 joint_types = _urdf_child_joint_types(cls.pkg_dir, cls.urdf_rel)

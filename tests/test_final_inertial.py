@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
 import yaml
-from test_config_invariants import ROOT, _build, _copy_example, _ok, _serve
+from test_config_invariants import ROOT, _build, _copy_example, _get, _ok, _serve
 from test_make_root_sensor_pose import MOVED, POSE, _config, _make_root, _package
 
 from sw2robot.exporter.inertia import INERTIA_KEYS, InertialOverrideError
@@ -100,8 +100,11 @@ def test_weight_edit_preserves_measurements(tmp_path):
     old = _item(ET.parse(path), "front")
     other = ET.tostring(_item(ET.parse(path), "fingertip_back_1"))
     with _serve(pkg) as base:
+        assert _get(base, "/api/components")["links"]["front"]["inertial"] == {"com": POSE[:3]}
         _ok(base, "/api/set_masses", {"link": "front", "mass": 0.42})
-    assert _config(pkg)["inertial"]["front"] == {"com": POSE[:3], "mass": 0.42}
+        assert _config(pkg)["inertial"]["front"] == {"com": POSE[:3], "mass": 0.42}
+        _ok(base, "/api/set_inertial", {"link": "front", "rpy": POSE[3:]})
+    assert _config(pkg)["inertial"] == {FRONT: {"com": POSE[:3], "mass": 0.42, "rpy": POSE[3:]}}
     updated = _item(ET.parse(path), "front")
     assert float(updated.find("mass").get("value")) == 0.42
     assert updated.find("inertia").attrib == old.find("inertia").attrib
@@ -130,4 +133,3 @@ def test_rotated_body(tmp_path, angle, rpy):
         np.testing.assert_allclose(pose, expected, rtol=0, atol=1e-9)
     assert all(moved[k] == v for k, v in TENSOR.items())
     assert saved["shin_1"] == {"mass": 0.42}
-
