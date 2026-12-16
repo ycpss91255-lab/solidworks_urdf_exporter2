@@ -1228,6 +1228,8 @@ class RobotModel:
     # their own (RepresentationPolicy's ``hold``): a build variant keeps
     # them whole as the normal build does
     sw2urdf_hold: frozenset = frozenset()
+    # Instances whose links came from their own document's annotation.
+    composed_instances: frozenset = frozenset()
 
     @property
     def has_mount_datum(self):
@@ -10368,6 +10370,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     sw2_unplaced = []
     # instances expanded to expose a part an SW2URDF link names
     sw2_opened = set()
+    composed_instances = frozenset()
     sw2_route = None
     if sw2_compat and not sw2_payload_xml:
         raise RuntimeError(
@@ -10407,6 +10410,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"
+                composed_instances = frozenset(payload.get("composed_instances", ()))
             elif sw2_compat:
                 raise RuntimeError(
                     "sw2urdf_config=sw2urdf_compat but the embedded SW2URDF "
@@ -10922,6 +10926,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        loop_closures=closures_out[0] if closures_out else None,
                        excluded=excluded,
                        sw2urdf_hold=frozenset(sw2_force_no_expand or ()),
+                       composed_instances=composed_instances,
                        lumped_links=lumped, up_axis=up_axis, root_frame=root_frame,
                        authored_root=authored_name is not None,
                        cad_from_root=anchors[base.name], root_frame_name=authored_name,

@@ -1117,7 +1117,14 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         ``plan.issues`` so an editor can show them.  Malformed names in the
         settings are issues too.
     """
-    rows = subassembly_rows(graph, spec, config, hold=model.sw2urdf_hold)
+    # A parent payload that reaches inside an instance needs those links.
+    # Links composed from the instance's own annotation can instead fold
+    # together when the user explicitly collapses that particular copy.
+    collapsed = {name for name in model.composed_instances
+                 if spec.subassemblies.get(name) == representation.MODE_NO_EXPAND}
+    hold = {path for path in model.sw2urdf_hold
+            if not any(below(path, name) for name in collapsed)}
+    rows = subassembly_rows(graph, spec, config, hold=hold)
     links = [c.link_name for c in model.components]
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}

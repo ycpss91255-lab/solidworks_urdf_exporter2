@@ -322,4 +322,5 @@ def compose_nested_payloads(payload, components, subassemblies=None,
                       for p in cover(str(_field(comp, "name")))]
         out["root"]["components"] = root_comps
         out["root"]["main_component"] = root_comps[0] if root_comps else None
+    out["composed_instances"] = tuple(expanded)
     return out
