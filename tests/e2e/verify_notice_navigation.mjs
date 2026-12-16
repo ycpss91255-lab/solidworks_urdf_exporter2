@@ -48,7 +48,7 @@ try {
   assert.match(await page.$eval('#joints .notice-omitted', el => el.innerText),
     /screwlock_male_hard_jointbase_v4-1.*not exported/is);
   assert.equal(await page.$eval('#treemode', el => el.value), 'cad');
-  await framed('fingertip_front_2');
+  await framed('fingertip_back_1');
   assert.notDeepEqual(await camera(), before);
   await page.type('#jfilter', 'no matches');
   await open();
@@ -56,13 +56,13 @@ try {
     /10 N·m.*3\.14 rad\/s.*placeholder.*real/i);
   await page.click(limits + ' button');
   await page.waitForSelector('.jp-physics[open] .jp-phys[data-key="effort"]', {visible: true});
-  assert.match(await page.$eval('#joints .selrow', el => el.innerText), /fingertip_back_1/);
-  await framed('fingertip_back_1');
+  assert.match(await page.$eval('#joints .selrow', el => el.innerText), /fingertip_front_2/);
+  await framed('fingertip_front_2');
   await shot('joint');
   for (const [selector, name, count] of [
     [hidden, 'removed', 1], [limits, 'renamed', 1],
     [hidden, 'screwlock_male_hard_jointbase_v4-1', 2],
-    [limits, 'fingertip_front_2__fingertip_back_1', 2],
+    [limits, 'fingertip_back_1__fingertip_front_2', 2],
   ]) {
     await page.evaluate(async (part, name, count) => {
       const { showExportDiagnostics } = await import('/notices.js');
