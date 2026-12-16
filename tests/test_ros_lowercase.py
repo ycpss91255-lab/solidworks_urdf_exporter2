@@ -49,9 +49,38 @@ ports: [{parent: Arm_link_3, name: Probe, joint_name: Attach}]
     assert bend.encode() in next(data for path, data in files.items() if path.endswith("controllers.yaml"))
 
 
+@pytest.mark.parametrize("example", [ARM.name, "3_DOF_ARM", "4_WHEELER"])
+def test_ros2_material_names(tmp_path, example):
+    if example == ARM.name:
+        source, text = arm(tmp_path)
+    else:
+        source = shutil.copytree(ARM.parent / example, tmp_path / example)
+        config = source / "test.yaml"
+        config.write_text("sw2urdf_config: off\n", encoding="utf-8")
+        text = Path(build(str(source), config_path=str(config))).read_text(encoding="utf-8")
+    files = dict(build_ros_description(
+        source, example, ros_version=2, urdf_text=text,
+        ctx_fmt=(("visual", "obj"), ("collision", "stl"))))
+    objects = {Path(p).with_suffix("") for p in files if p.endswith(".obj")}
+    assert objects and objects == {Path(p).with_suffix("") for p in files if p.endswith(".mtl")}
+    seen = set()
+    for stem in sorted(objects):
+        assert stem.as_posix() == stem.as_posix().lower()
+        obj = files[stem.with_suffix(".obj").as_posix()].decode("utf-8").splitlines()
+        mtl = files[stem.with_suffix(".mtl").as_posix()].decode("utf-8").splitlines()
+        assert [s for s in obj if s.startswith("mtllib ")] == [f"mtllib {stem.name}.mtl"]
+        names = [s.split(maxsplit=1)[1] for s in mtl if s.startswith("newmtl ")]
+        assert names and names == [s.split(maxsplit=1)[1] for s in obj if s.startswith("usemtl ")]
+        for name in names:
+            assert name == name.lower()
+            assert name not in seen
+            seen.add(name)
+
+
 def test_negative_keep_cad_case(tmp_path):
     source, text = arm(tmp_path)
     old = export(source, text, keep_cad_case=True)
+    assert b"_0000FF_a49" in old["arm_description/meshes/Arm_base_1.mtl"]
     assert robot(old).find("link[@name='Arm_link_3']") is not None
     lower = export(source, text)
     assert robot(lower).find("link[@name='arm_link_3']") is not None
@@ -67,7 +96,13 @@ def test_negative_lowercase_unchanged(tmp_path):
         path.rename(path.with_name(path.name.lower()))
     lower = (text.replace("Arm_", "arm_").replace("Joint_Origin", "joint_origin")
              .replace("Origin_", "origin_"))
-    assert export(source, lower) == export(source, lower, keep_cad_case=True)
+    expected = export(source, lower, keep_cad_case=True)
+    for path, data in expected.items():
+        if path.endswith((".obj", ".mtl")):
+            expected[path] = b"".join(
+                line.lower() if line.startswith((b"newmtl ", b"usemtl ")) else line
+                for line in data.splitlines(keepends=True))
+    assert export(source, lower) == expected
 
 
 def test_abnormal_joint_and_mesh_collision(tmp_path, caplog):
