@@ -105,7 +105,7 @@ def test_mounted_world_link_preserves_arm_geometry(tmp_path, monkeypatch, base, 
 
     poses = urdf_link_world_poses(mounted)
     common = flat_poses.keys() & poses.keys()
-    assert any(name.startswith("Arm_link_3__") for name in common)
+    assert any(name.startswith("arm_link_3__") for name in common)
     drift = max(np.linalg.norm(poses[n][:3, 3] - flat_poses[n][:3, 3]) for n in common) * 1000
     print(f"Maximum parent link displacement: {drift:.9f} mm")
     assert drift <= 0.001

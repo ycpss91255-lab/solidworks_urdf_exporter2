@@ -78,6 +78,17 @@ def test_two_colour_mesh_round_trips_through_obj_and_mtl(tmp_path):
     assert again == obj and mtl_again == mtl
 
 
+def test_lowercase_materials_disambiguate_rounded_alpha():
+    from sw2robot.exporter.ros_export import _mesh_to_obj_files
+
+    box = _two_colour_box()
+    box.visual.face_colors[:4] = (*_BLUE[:3], 127)
+    obj, mtl = _mesh_to_obj_files(None, mesh=box, stem="part", lowercase=True)
+    expected = [b"part_1919e6_a50", b"part_1919e6_a50_2"]
+    assert re.findall(rb"^usemtl (\S+)$", obj, re.M) == expected
+    assert re.findall(rb"^newmtl (\S+)$", mtl, re.M) == expected
+
+
 def test_same_basename_meshes_keep_separate_mtl_files(tmp_path):
     from sw2robot.exporter.ros_export import OBJ_CTX_FMT, build_ros_description
 

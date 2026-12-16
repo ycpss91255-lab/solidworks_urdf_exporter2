@@ -21,6 +21,7 @@ from .geometry import (
     urdf_origin_matrix,
 )
 from .jointcfg import ConfigError, loads
+from .linkref import link_key
 from .model import (
     _subassembly_instances,
     _up_axis_matrix,
@@ -277,7 +278,7 @@ def _installed_link_frames(package, mapped_entry, *, need_links):
             values = prop.get("value", "").split()
             root_pose = urdf_origin_matrix(etree.Element(
                 "origin", xyz=" ".join(values[:3]), rpy=" ".join(values[3:])))
-        root_only = base, {}, {}, native_axis, root_pose
+        root_only = base, {}, {}, native_axis, root_pose, {}
         if not need_links:
             return root_only
         candidates = sorted(directory.glob("*.urdf"))
@@ -309,7 +310,8 @@ def _installed_link_frames(package, mapped_entry, *, need_links):
                 name = part_identity(block).get("part")
                 if name:
                     folded.setdefault(name, set()).add(link.get("name"))
-    return base, poses, folded, native_axis, root_pose
+    outputs = {link_key(link): link.get("name") for link in robot.findall("link")}
+    return base, poses, folded, native_axis, root_pose, outputs
 
 
 def _installed_composed_robot(path, parser):
@@ -348,7 +350,7 @@ def _annotation_assignments(sub, base):
     return assignments
 
 
-def _owning_link(graph, owner, instance, base, poses, folded, assignments):
+def _owning_link(graph, owner, instance, base, poses, folded, assignments, outputs=None):
     local = owner.removeprefix(instance + "/")
     ancestor = local
     while ancestor and ancestor not in assignments:
@@ -361,10 +363,15 @@ def _owning_link(graph, owner, instance, base, poses, folded, assignments):
         namespace = _component_link(graph, instance)
         target = native.removeprefix(namespace + "__") if native and namespace else None
         is_folded = False
+    # A child can rename a CAD member, including a case-only collision.
+    # Its stamped key identifies the actual installed link unambiguously.
+    target = (outputs or {}).get(target, target)
     if target not in poses:
         containing = folded.get(target, set())
         if len(containing) == 1:
             target, = containing
+        elif not containing and target and target.lower() in poses:
+            return target.lower(), is_folded
         elif len(poses) == 1:
             target = base
         else:
@@ -402,7 +409,7 @@ def _outgoing_package_mates(graph, path, instance, package, joints, names, confi
             _LOG.warning("packages: cannot match outgoing child %r to a CAD mate for %r; "
                          "using the package root", child, instance)
     frames = _installed_link_frames(package, entry, need_links=bool(mates))
-    base, poses, folded, native_axis, root_pose = frames or (None, {}, {}, None, None)
+    base, poses, folded, native_axis, root_pose, outputs = frames or (None, {}, {}, None, None, {})
     if not poses:
         if mates:
             _LOG.warning("packages: cannot read link frames for %r; using its root for mates to %r",
@@ -413,7 +420,7 @@ def _outgoing_package_mates(graph, path, instance, package, joints, names, confi
     flat_parents = None
     for joint, endpoints in mates:
         owners = set().union(*(targets[endpoint] for endpoint in endpoints))
-        resolved = {owner: _owning_link(graph, owner, instance, base, poses, folded, assignments)
+        resolved = {owner: _owning_link(graph, owner, instance, base, poses, folded, assignments, outputs)
                     for owner in sorted(owners)}
         links = {target for target, _ in resolved.values()}
         if len(links) != 1:

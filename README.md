@@ -580,6 +580,20 @@ For a ROS package with OBJ meshes and companion MTL colour files, use
 OBJ for consumers such as MuJoCo or Drake that read OBJ, DAE for the usual
 ROS visual workflow, or GLB when the consumer supports glTF PBR materials.
 
+**ROS 2 names.** By default, ROS 2 packages use lowercase links, joints,
+frames, ports, mesh and material filenames, and OBJ/MTL material identifiers
+(including the colour hex digits). Keep using the original
+keys in `link_names:`, `colors:` and other per-link settings. The exporter
+resolves these before converting names. For example, if both `Arm` and
+`arm` exist, `arm` keeps its name and `Arm` becomes `arm_2` (or the next
+free suffix). The exporter reports the collision.
+
+To preserve the previous spelling, set `keep_cad_case: true` at the top
+of the joint YAML. Use the same setting for parent and child packages,
+then fully export and install children before rebuilding their parent.
+After changing the setting, do a full mesh export. ROS 1 and the working
+URDF retain their original spelling.
+
 **Updating the model description with existing meshes.** Run
 `python -m sw2robot.exporter.build <source> --description-only` to update
 the ROS package beside the source directory. Add `--ros2` for ROS 2. Use the

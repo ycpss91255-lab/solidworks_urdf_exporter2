@@ -101,4 +101,4 @@ def test_mounted_arm_matches_flat_geometry(tmp_path, monkeypatch, config):
     # of base inside the imported package.
     mounted_poses = urdf_link_world_poses(mounted)
     for name in ("Arm_link_2_Joint_Origin", "Arm_link_3__Arm_link_tube_1"):
-        np.testing.assert_allclose(mounted_poses[name], flat_poses[name], atol=1e-6, rtol=0)
+        np.testing.assert_allclose(mounted_poses[name.lower()], flat_poses[name], atol=1e-6, rtol=0)

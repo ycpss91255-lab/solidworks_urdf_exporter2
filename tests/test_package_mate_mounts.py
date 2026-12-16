@@ -344,7 +344,7 @@ def test_installed_mate_matches_flat_export(
     composed = etree.fromstring(process_file(str(display)).toxml())
     child_name = "Attachment_Bracket" if rename else arm.name
     expected = next(j for j in flat.findall("joint") if j.find("child").get("link") == child_name)
-    actual = next(j for j in composed.findall("joint") if j.find("child").get("link") == child_name)
+    actual = next(j for j in composed.findall("joint") if j.find("child").get("link") == child_name.lower())
     owner = expected.find("parent").get("link")
     if rename == "missing-metadata":
         assert actual.find("parent").get("link") == prefix + "base_link"
@@ -358,4 +358,4 @@ def test_installed_mate_matches_flat_export(
     flat_poses = urdf_link_world_poses(flat)
     composed_poses = urdf_link_world_poses(composed)
     for name in (owner, child_name):
-        np.testing.assert_allclose(composed_poses[name], flat_poses[name], atol=2e-6)
+        np.testing.assert_allclose(composed_poses[name.lower()], flat_poses[name], atol=2e-6)

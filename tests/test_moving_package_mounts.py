@@ -109,7 +109,7 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind, frame):
     _install(tmp_path, "parent", packages={tip.name: {"package": "module_description", "prefix": "end_"}})
     entry = tmp_path / "parent_description/urdf/parent_description_control.urdf.xacro"
     robot = etree.fromstring(process_file(str(entry)).toxml())
-    name = source.get("name")
+    name = source.get("name").lower()
     actual = robot.find(f"joint[@name='{name}']")
     assert actual.get("type") == kind
     assert actual.find("axis").attrib == source.find("axis").attrib
@@ -122,7 +122,7 @@ def test_arm_moving_package(tmp_path, monkeypatch, kind, frame):
     lo, hi = (float(source.find("limit").get(key)) for key in ("lower", "upper"))
     assert hi - lo == pytest.approx(mate.upper - mate.lower)
     for q in (lo, lo / 2, 0, hi / 2, hi):
-        expected = _pose(flat, tip.link_name, name, q) @ offset @ probe
+        expected = _pose(flat, tip.link_name, source.get("name"), q) @ offset @ probe
         measured = _pose(robot, "end_probe", name, q)
         delta = np.linalg.solve(expected, measured)
         distance = np.linalg.norm(delta[:3, 3])
