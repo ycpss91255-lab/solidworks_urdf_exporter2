@@ -2103,7 +2103,7 @@ def test_combined_link_meshes_on_fingertip(tmp_path, fmt, zero_origins):
                 ref = block.find("geometry/mesh").get("filename").removeprefix("package://")
                 mtl = ref[:-4] + ".mtl"
                 assert f"mtllib {Path(mtl).name}\n".encode() in combined[ref]
-                for color in ("FF0000", "0000FF"):
+                for color in ("ff0000", "0000ff"):
                     material = f"{Path(mtl).stem}_{color}\n".encode()
                     assert b"usemtl " + material in combined[ref]
                     assert b"newmtl " + material in combined[mtl]
@@ -2189,10 +2189,10 @@ def test_combining_meshes_keeps_scale_named_material_and_contact_collision(tmp_p
                          if line.startswith("v ")], dtype=float)
     np.testing.assert_allclose(vertices.min(0), [-1, -2, -3], atol=1e-8)
     np.testing.assert_allclose(vertices.max(0), [11, 2, 3], atol=1e-8)
-    assert "usemtl base_00FF00" in obj
-    blue_faces = obj.split("usemtl base_0000FF\n")[1].split("usemtl")[0]
+    assert "usemtl base_00ff00" in obj
+    blue_faces = obj.split("usemtl base_0000ff\n")[1].split("usemtl")[0]
     assert sum(line.startswith("f ") for line in blue_faces.splitlines()) == 24
-    assert b"newmtl base_00FF00" in files["fixture_description/meshes/base.mtl"]
+    assert b"newmtl base_00ff00" in files["fixture_description/meshes/base.mtl"]
     assert root.find("link/collision[@name='instrumented']/geometry/mesh") is not None
     assert root.find("link/collision/geometry/box").get("size") == "0.1 0.2 0.3"
     assert len(root.findall("link/collision/geometry/mesh")) == 2

@@ -1307,7 +1307,7 @@ def _obj_material_name(stem, rgba):
 
 
 def _mesh_to_obj_files(src, color=None, transform=None, mesh=None, pbr=None,
-                       stem="mesh"):
+                       stem="mesh", lowercase=False):
     """``(obj_bytes, mtl_bytes)`` in metres: one MTL material per face colour.
 
     The OBJ starts with ``mtllib <stem>.mtl`` and lists its faces grouped by
@@ -1339,10 +1339,13 @@ def _mesh_to_obj_files(src, color=None, transform=None, mesh=None, pbr=None,
     mtl = []
     names = set()
     for i, colour in enumerate(colours):
-        name, n = _obj_material_name(stem, colour), 1
+        base = _obj_material_name(stem, colour)
+        if lowercase:
+            base = base.lower()
+        name, n = base, 1
         while name in names:           # two alphas rounding to one percent
             n += 1
-            name = f"{_obj_material_name(stem, colour)}_{n}"
+            name = f"{base}_{n}"
         names.add(name)
         obj.append(f"usemtl {name}")
         for face in m.faces[inverse == i]:
@@ -1358,7 +1361,7 @@ _CONVERT = {"dae": _mesh_to_dae_bytes, "stl": _mesh_to_stl_bytes,
             "glb": _mesh_to_glb_bytes, "obj": _mesh_to_obj_files}
 
 
-def _convert_link_mesh(cache, parts, fmt, stem, check_cancel):
+def _convert_link_mesh(cache, parts, fmt, stem, check_cancel, *, lowercase=False):
     """Put the placed parts into one file while keeping their mesh colours."""
     import trimesh
 
@@ -1382,7 +1385,7 @@ def _convert_link_mesh(cache, parts, fmt, stem, check_cancel):
             meshes.append(mesh)
     if scene is not None:
         return scene.export(file_type="glb")
-    kwargs = {"stem": stem} if fmt == "obj" else {}
+    kwargs = {"stem": stem, "lowercase": lowercase} if fmt == "obj" else {}
     return _CONVERT[fmt](None, mesh=trimesh.util.concatenate(meshes), **kwargs)
 
 
@@ -1560,7 +1563,7 @@ class _MeshCache:
             pass
         return size, centroid
 
-    def convert(self, src, fmt, color, transform, pbr=None, stem=None):
+    def convert(self, src, fmt, color, transform, pbr=None, stem=None, *, lowercase=False):
         """Converted mesh bytes (``_CONVERT[fmt]``), disk-cached by source content
         + conversion params so a re-export skips the trimesh re-conversion.
 
@@ -1573,7 +1576,7 @@ class _MeshCache:
                                      pbr.get("preset")]
         h = hashlib.sha1(self.sha(src).encode())
         h.update(json.dumps([fmt, color, tkey, pkey, _MESH_CACHE_VERSION]
-                            + ([stem] if fmt == "obj" else []),
+                            + ([stem, lowercase] if fmt == "obj" else []),
                             sort_keys=True).encode())
         base = os.path.join(self._cache_dir, h.hexdigest()[:16])
         exts = (".obj", ".mtl") if fmt == "obj" else (f".{fmt}",)
@@ -1585,7 +1588,7 @@ class _MeshCache:
             return tuple(parts) if fmt == "obj" else parts[0]
         except OSError:
             pass
-        kwargs = {"stem": stem} if fmt == "obj" else {}
+        kwargs = {"stem": stem, "lowercase": lowercase} if fmt == "obj" else {}
         data = _CONVERT[fmt](src, color=color, transform=transform,
                              mesh=self.copy(src), pbr=pbr, **kwargs)
         try:
@@ -3332,7 +3335,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         stem = job["name"].rsplit(".", 1)[0]
         try:
             if "parts" in job:
-                data = _convert_link_mesh(cache, job["parts"], fmt, stem, _ckcancel)
+                data = _convert_link_mesh(cache, job["parts"], fmt, stem, _ckcancel,
+                                          lowercase=lowercase)
             elif _verbatim(job):
                 src = job["src"]
                 # ship the mesh verbatim + any sidecar textures a .dae references
@@ -3350,7 +3354,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                             mesh_plans[rel] = [_source_rel(img)]
             else:
                 data = cache.convert(job["src"], fmt, job["color"], job["transform"],
-                                     pbr=job.get("pbr"), stem=stem)
+                                     pbr=job.get("pbr"), stem=stem, lowercase=lowercase)
         except ExportCancelled:
             raise
         except Exception as e:

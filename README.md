@@ -581,7 +581,8 @@ OBJ for consumers such as MuJoCo or Drake that read OBJ, DAE for the usual
 ROS visual workflow, or GLB when the consumer supports glTF PBR materials.
 
 **ROS 2 names.** By default, ROS 2 packages use lowercase links, joints,
-frames, ports and mesh and material filenames. Keep using the original
+frames, ports, mesh and material filenames, and OBJ/MTL material identifiers
+(including the colour hex digits). Keep using the original
 keys in `link_names:`, `colors:` and other per-link settings. The exporter
 resolves these before converting names. For example, if both `Arm` and
 `arm` exist, `arm` keeps its name and `Arm` becomes `arm_2` (or the next
