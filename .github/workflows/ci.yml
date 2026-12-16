@@ -454,6 +454,7 @@ jobs:
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: |
+          node verify_tree_groups.mjs http://localhost:8093 "$RUNNER_TEMP/jefy/jefy.joints.yaml"
           node verify_bulk_density.mjs http://localhost:8093
           node verify_cad_source_groups.mjs http://localhost:8093
           node verify_option_labels.mjs http://localhost:8093
@@ -555,6 +556,7 @@ jobs:
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: |
+          node verify_tree_groups.mjs http://localhost:8090
           node verify_editor_font.mjs http://localhost:8090
           node verify_editor_locale.mjs http://localhost:8090
           node verify_notices.mjs http://localhost:8090

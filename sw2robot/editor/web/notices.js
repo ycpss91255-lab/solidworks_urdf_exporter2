@@ -139,7 +139,7 @@ function navigate(link, part = null) {
     const path = part.parent.split('/');
     for (let i = 1; i <= path.length; i++) openGroup(path.slice(0, i).join('/'), true);
   }
-  setTreeViewMode(part ? 'cad' : 'expanded');
+  setTreeViewMode(part ? 'subassembly' : 'expanded');
   const filter = document.getElementById('jfilter');
   filter.value = '';
   filter.dispatchEvent(new Event('input'));

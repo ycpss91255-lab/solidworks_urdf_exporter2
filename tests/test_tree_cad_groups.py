@@ -2,7 +2,7 @@
 
 The side panel used to nest rows only by kinematic parent.  On a model whose
 parts are mostly fixed to the base, nearly every row then sits flat under the
-root and there is nothing to fold.  The "CAD assembly" tree mode shows one
+root and there is nothing to fold.  The "subassembly" tree mode shows one
 collapsible header row per sub-assembly instance, nested as in the
 FeatureManager tree, with the link rows inside.  It changes only the view.
 
@@ -104,7 +104,7 @@ _ROWS_JS = r"""
 
 _WAIT_LOADED = ("[...document.querySelectorAll('#log div')]"
                 ".some(d => d.textContent.includes('camera fitted'))")
-_CAD_OPTION_ENABLED = """!!document.querySelector('#treemode option[value="cad"]:enabled')"""
+_CAD_OPTION_ENABLED = """!!document.querySelector('#treemode option[value="subassembly"]:enabled')"""
 
 
 async def _load(cdp, base):
@@ -133,7 +133,7 @@ def test_load_waits_for_cad_metadata_after_camera_fit(monkeypatch):
         async def eval(self, expr):
             if expr == _WAIT_LOADED or expr == "document.querySelectorAll('#joints .joint').length > 0":
                 return True
-            if "option" in expr and "cad" in expr:
+            if expr == _CAD_OPTION_ENABLED:
                 return elapsed >= metadata_arrives_at
             raise AssertionError(f"unexpected browser query: {expr}")
 
@@ -201,7 +201,7 @@ async def _drive(base, browser):
                 "document.getElementById('treemode').value")
             out["initial"] = await cdp.eval(_ROWS_JS)
 
-            out["mode_ok"] = await _set_mode(cdp, "cad")
+            out["mode_ok"] = await _set_mode(cdp, "subassembly")
             await _click(cdp, "#treeexpandall")
             await asyncio.sleep(0.3)
             out["expanded"] = await cdp.eval(_ROWS_JS)
@@ -329,13 +329,13 @@ def test_components_carry_the_cad_path(tree):
 
 def test_large_model_opens_grouped_and_folded(tree):
     assert len(tree["cad_paths"]) > 50
-    assert tree["initial_mode"] == "cad"
+    assert tree["initial_mode"] == "subassembly"
     groups = [r for r in tree["initial"] if r["group"]]
     assert groups and all(not r["open"] and r["depth"] == 0 for r in groups), groups
 
 
 def test_group_rows_are_present_and_nested(tree):
-    assert tree["mode_ok"], "the tree mode select has no 'cad' option"
+    assert tree["mode_ok"], "the tree mode select has no 'subassembly' option"
     groups = [r for r in tree["expanded"] if r["group"]]
     keys = {r["key"] for r in groups}
     assert {"body_servo_krs-1", "leg_left_krs-1", "leg_right_krs-1"} <= keys, keys
@@ -358,7 +358,7 @@ def test_collapse_all_leaves_only_top_level_rows(tree):
 
 def test_fold_state_survives_a_reload(tree):
     assert tree["opened_key"] == "leg_left_krs-1"
-    assert tree["after_reload_mode"] == "cad"
+    assert tree["after_reload_mode"] == "subassembly"
     rows = tree["after_reload"]
     state = {r["key"]: r["open"] for r in rows if r["group"]}
     assert state.get("leg_left_krs-1") is True, state
