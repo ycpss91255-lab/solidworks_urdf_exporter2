@@ -891,7 +891,7 @@ def _warn_dropped_geometry_on_export(pkg_dir, diagnostic=None):
         import glob as _glob
         import json as _json
 
-        from sw2robot.exporter.export import config_exclude, dropped_geometry_exempt
+        from sw2robot.exporter.export import dropped_geometry_exempt
         from sw2robot.exporter.model import build_model
         from sw2robot.exporter.state import GraphState
         from sw2robot.exporter.validate import warn_dropped_geometry
@@ -915,8 +915,7 @@ def _warn_dropped_geometry_on_export(pkg_dir, diagnostic=None):
             raw = _json.load(f)
         dropped = warn_dropped_geometry(
             pkg_dir, urdf[0], raw,
-            skip_components=dropped_geometry_exempt(
-                model, raw, config_exclude(config)))
+            skip_components=dropped_geometry_exempt(model, raw))
         if dropped:
             if diagnostic:
                 diagnostic("missing", "Geometry missing from export: " + ", ".join(dropped))
@@ -5487,7 +5486,11 @@ def _run_extract(sldasm, configuration=None):
 # allowed baseline -- only NEW colliding pairs are reported.
 _coll_lock = threading.Lock()
 _coll = {"key": None, "ctx": None, "building": False, "error": None,
-         "unsupported_joints": []}
+         "multi_dof": {}}
+
+# How many coordinates scikit-robot (>=0.5.4) gives a URDF planar / floating
+# joint (PlanarJoint [u, v, theta], FloatingJoint [x, y, z, rx, ry, rz]).
+_MULTI_DOF_JOINT_DOF = {"planar": 3, "floating": 6}
 
 
 def _collision_key(pkg_dir, urdf_rel):
@@ -5497,24 +5500,52 @@ def _collision_key(pkg_dir, urdf_rel):
 
 
 def _select_collision_model(key):
-    """Refresh capability and invalidate any previous pose context under _coll_lock."""
+    """Invalidate any previous pose context under _coll_lock when the URDF
+    changed, and note its planar and floating joints for the build to check."""
     import xml.etree.ElementTree as ET
-
-    from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES
 
     if _coll["key"] == key:
         return
-    _coll.update(key=key, ctx=None, building=False, error=None, unsupported_joints=[])
+    _coll.update(key=key, ctx=None, building=False, error=None, multi_dof={})
     try:
         joints = ET.parse(key[0]).getroot().findall("joint")
-        _coll["unsupported_joints"] = sorted(
-            j.get("name", "") for j in joints
-            if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES)
+        _coll["multi_dof"] = {j.get("name", ""): j.get("type") for j in joints
+                              if j.get("type") in _MULTI_DOF_JOINT_DOF}
     except (OSError, ET.ParseError) as e:
         _coll["error"] = str(e)
 
 
-def _build_collision(urdf_path, key, pkg_dir=None):
+def _set_collision_pose(joints, angles):
+    """Pose the collision model: ``angles`` maps a joint name to its value, a
+    list of coordinates for a planar or floating joint (scikit-robot's order).
+    A joint missing from ``angles`` goes to zero; a value that does not fit
+    the joint leaves it where it was."""
+    import numpy as np
+
+    for name, j in joints.items():
+        value = angles.get(name)
+        try:
+            if j.joint_dof > 1:
+                q = (np.zeros(j.joint_dof) if value is None
+                     else np.asarray(value, dtype=float))
+                if q.shape == (j.joint_dof,) and np.all(np.isfinite(q)):
+                    j.joint_angle(q)
+            else:
+                j.joint_angle(float(0.0 if value is None else value))
+        except Exception:
+            pass
+
+
+def _link_poses(robot, names):
+    """``{link: 4x4 list}``: each named link's pose in the root link's frame."""
+    links = {link.name: link for link in robot.link_list}
+    root_inv = robot.root_link.copy_worldcoords().inverse_transformation()
+    return {n: root_inv.copy_worldcoords().transform(
+                links[n].copy_worldcoords()).T().tolist()
+            for n in names if n in links}
+
+
+def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
     try:
         import numpy as np
         from skrobot.models.urdf import RobotModelFromURDF
@@ -5524,6 +5555,16 @@ def _build_collision(urdf_path, key, pkg_dir=None):
         # the sourced ROS env), so the URDF loads directly -- no pre-resolved
         # temp copy needed.
         robot = RobotModelFromURDF(urdf_file=urdf_path)
+        loaded = {j.name: j for j in robot.joint_list}
+        for name, jtype in (multi_dof or {}).items():
+            # scikit-robot >=0.5.4 loads both types as joints; one that did
+            # not load with all its coordinates is an error, not a
+            # model whose pose would quietly differ from the editor's
+            dof = getattr(loaded.get(name), "joint_dof", None)
+            if dof != _MULTI_DOF_JOINT_DOF[jtype]:
+                raise RuntimeError(
+                    f"scikit-robot loaded {jtype} joint {name!r} with "
+                    f"{dof} coordinates, not {_MULTI_DOF_JOINT_DOF[jtype]}")
         meshes = autoinit.link_meshes(robot)
         # prefer the CoACD convex parts (generated via the export panel) when
         # present: accurate AND convex-fast, so no exact-mesh confirm is needed.
@@ -5551,9 +5592,11 @@ def _build_collision(urdf_path, key, pkg_dir=None):
                 except Exception:
                     pass
                 joints[j.name] = j
+            elif j.name in (multi_dof or {}):
+                joints[j.name] = j
         with _coll_lock:
             if _coll["key"] == key:      # not re-targeted meanwhile
-                _coll.update(ctx={"sc": sc, "joints": joints},
+                _coll.update(ctx={"sc": sc, "joints": joints, "robot": robot},
                              building=False, error=None)
         print(f"[sw2robot.web] collision model ready: "
               f"{len(parts)} CoACD-part links + "
@@ -7067,16 +7110,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with _coll_lock:
                     _select_collision_model(key)
                     if (_coll["ctx"] is None and not _coll["building"]
-                            and not _coll["error"] and not _coll["unsupported_joints"]):
+                            and not _coll["error"]):
                         _coll["building"] = True
                         threading.Thread(target=_build_collision,
-                                         args=(key[0], key, cls.pkg_dir),
+                                         args=(key[0], key, cls.pkg_dir,
+                                               dict(_coll["multi_dof"])),
                                          daemon=True).start()
                     ready = _coll["ctx"] is not None
                     return self._send_json({
                         "ready": ready, "building": _coll["building"],
                         "error": _coll["error"],
-                        "unsupported_joints": _coll["unsupported_joints"],
                         "baseline": (len(_coll["ctx"]["sc"].baseline)
                                      if ready else None)})
             if path == "/api/auto_limits":
@@ -7704,27 +7747,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _t1 = time.time()
                 with _coll_lock:
                     _select_collision_model(key)
-                    if _coll["unsupported_joints"]:
-                        return self._send_json({
-                            "ready": False, "unsupported_joints": _coll["unsupported_joints"],
-                        })
                     ctx = _coll["ctx"]
                     if ctx is None:
                         return self._send_json({"ready": False})
-                    for name, j in ctx["joints"].items():
-                        try:
-                            j.joint_angle(float(angles.get(name, 0.0)))
-                        except Exception:
-                            pass
+                    _set_collision_pose(ctx["joints"], angles)
                     pairs = sorted(tuple(sorted(p))
                                    for p in ctx["sc"].new_pairs())
+                    # the posed links in the root link's frame, for a
+                    # caller checking that its pose is the one collided
+                    poses = _link_poses(ctx["robot"],
+                                        body.get("link_poses") or ())
                 _t2 = time.time()
                 links = sorted({l for p in pairs for l in p})
                 if os.environ.get("SW2ROBOT_TIME_COLLISION"):
                     print(f"[sw2robot.web] /api/collision read={_t1-_t0:.3f}s "
                           f"compute={_t2-_t1:.3f}s", flush=True)
                 return self._send_json({"ready": True, "pairs": pairs,
-                                        "links": links})
+                                        "links": links, "link_poses": poses})
             if parsed.path == "/api/set_limits":
                 # CAD mode: the range goes into joints.yaml, the package is
                 # rebuilt, and a joint counts as applied when the rebuilt URDF
