@@ -38,7 +38,8 @@ def _stamp(xml):
     ("Steel", "metal/steel", "Steel"),
     ("鋼-->A--B", "metal", "鋼->A-B"),
     ("", "metal", None),
-])
+], ids=["positive-material", "positive-appearance", "negative-ascii",
+        "abnormal-delimiters", "abnormal-empty"])
 def test_xacro_provenance(tmp_path, material, appearance, clean):
     built, files = _package(tmp_path, material, appearance)
     stamp = _stamp(built)

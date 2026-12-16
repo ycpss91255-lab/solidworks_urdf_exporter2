@@ -804,6 +804,15 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             tmp, root_link, no_prefix=False, macro_name=macro)
     finally:
         os.remove(tmp)
+    # XML never expands character references inside comments. Keep the full
+    # finish in the UTF-8 URDF, but omit non-ASCII finish fields from both
+    # link and folded-part stamps before splitting out included macros.
+    for comment in xacro_root.iter(etree.Comment):
+        text = comment.text or ""
+        if text.lstrip().startswith("sw2robot ") and not text.isascii():
+            comment.text = re.sub(
+                r' (?:material|appearance)="[^"]*"',
+                lambda field: field[0] if field[0].isascii() else "", text)
     if world_joint is not None:
         # An omitted pose means the assembly pose for standalone use and
         # identity for a mount. Resolve it inside the selected connector.
@@ -929,8 +938,7 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
          .encode("utf-8")),
     ]
     # xacro opens entry points and includes with the locale's default encoding.
-    # Character references preserve Unicode in XML attributes and text while
-    # keeping diagnostic comments readable as ASCII.
+    # Character references preserve Unicode in XML attributes and text.
     return [
         (name, data.decode("utf-8").encode("ascii", "xmlcharrefreplace")
          if name.endswith(".xacro") else data)
