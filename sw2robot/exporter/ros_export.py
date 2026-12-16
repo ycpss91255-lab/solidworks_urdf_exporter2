@@ -1925,7 +1925,8 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=(),
     * RE-CENTRE each FIXED link's frame on its visual geometry, so a sub-assembly
       whose CAD origin sits far from its parts (the frame floating ~1 m away)
       gets its frame moved onto the mesh -- the parent joint, child joints and
-      inertial origin absorb the shift, so every world pose is unchanged.
+      computed inertial origin absorb the shift. An explicit COM is already
+      given in the final frame and keeps its entered coordinates.
 
     Returns ``(bake, tf_scale)`` where ``bake`` is ``{id(mesh_el): 4x4}`` so the
     mesh converter bakes the matching transform into each mesh's vertices, and
@@ -1981,7 +1982,7 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=(),
             for cj in child_lists.get(name, []):
                 set_urdf_origin(cj, t_neg @ urdf_origin_matrix(cj.find("origin")))
             inel = link.find("inertial")
-            if inel is not None:
+            if inel is not None and _pbr.provenance(link).get("com_frame") != "final":
                 set_urdf_origin(inel, t_neg @ urdf_origin_matrix(inel.find("origin")))
         for ctx in ("visual", "collision"):
             for block in link.findall(ctx):

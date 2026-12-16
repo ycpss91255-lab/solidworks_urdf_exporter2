@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
 import yaml
-from test_config_invariants import ROOT, _build, _copy_example
+from test_config_invariants import ROOT, _build, _copy_example, _ok, _serve
 from test_make_root_sensor_pose import MOVED, POSE, _config, _make_root, _package
 
 from sw2robot.exporter.inertia import INERTIA_KEYS, InertialOverrideError
@@ -27,7 +27,7 @@ def _check(item, com):
 
 
 @pytest.mark.parametrize("key", ["base_link", "body_1"])
-def test_root_inertial(tmp_path, key):
+def test_positive_root_inertial(tmp_path, key):
     fields = dict(TENSOR, com=POSE[:3], rpy=POSE[3:])
     pkg = _package(tmp_path, yaml.safe_dump({"inertial": {key: fields}}))
     _make_root(pkg)
@@ -47,7 +47,7 @@ def _finger(tmp_path, **settings):
 def test_final_mirror(tmp_path):
     overrides = {name: dict(TENSOR, com=com, rpy=POSE[3:]) for name, com in
                  [(FRONT, POSE[:3]), ("copy_" + FRONT, [-0.04, 0.05, -0.06])]}
-    pkg = _finger(tmp_path, mirror_limbs=[dict(root=FRONT, plane="xz", prefix="copy_")],
+    pkg = _finger(tmp_path, mirror_limbs=[{"root": FRONT, "plane": "xz", "prefix": "copy_"}],
                   inertial=overrides)
     _build(pkg)
     plain = ET.parse(pkg / "urdf/fingertip.urdf")
@@ -74,7 +74,60 @@ def test_ignore_mass(tmp_path, extra):
 
 @pytest.mark.parametrize("bad", [{"mass": 0}, {"com": [0, np.nan, 0]},
                                  {"ixx": -1}, {"rpy": [1]}])
-def test_invalid(tmp_path, bad):
+def test_abnormal_invalid(tmp_path, bad):
     with pytest.raises(InertialOverrideError):
         _build(_finger(tmp_path, inertial={FRONT: bad}))
+
+
+def test_negative_no_override(tmp_path):
+    pkg = _finger(tmp_path, masses={FRONT: 0.81})
+    path = pkg / "urdf/fingertip.urdf"
+    _build(pkg)
+    before = path.read_bytes()
+    with (pkg / "fingertip.joints.yaml").open("a", encoding="utf-8") as stream:
+        stream.write(f"inertial: {{{FRONT}: {{}}}}\n")
+    assert "ignored because" not in _build(pkg)
+    assert path.read_bytes() == before
+    assert float(_item(ET.parse(path), FRONT).find("mass").get("value")) == 0.81
+
+
+def test_weight_edit_preserves_measurements(tmp_path):
+    pkg = _finger(tmp_path, link_names={FRONT: "front"}, inertial={"front": {"com": POSE[:3]}},
+                  masses={FRONT: 0.81})
+    log = _build(pkg)
+    assert "ignored because" in log
+    path = pkg / "urdf/fingertip.urdf"
+    old = _item(ET.parse(path), "front")
+    other = ET.tostring(_item(ET.parse(path), "fingertip_back_1"))
+    with _serve(pkg) as base:
+        _ok(base, "/api/set_masses", {"link": "front", "mass": 0.42})
+    assert _config(pkg)["inertial"]["front"] == {"com": POSE[:3], "mass": 0.42}
+    updated = _item(ET.parse(path), "front")
+    assert float(updated.find("mass").get("value")) == 0.42
+    assert updated.find("inertia").attrib == old.find("inertia").attrib
+    assert ET.tostring(_item(ET.parse(path), "fingertip_back_1")) == other
+
+
+@pytest.mark.parametrize("angle", [-0.72, 0.72])
+@pytest.mark.parametrize("rpy", [POSE[3:], None])
+def test_rotated_body(tmp_path, angle, rpy):
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+    from sw2robot.exporter.variant import _pose_matrix
+
+    fields = dict(TENSOR, com=POSE[:3])
+    if rpy:
+        fields["rpy"] = rpy
+    rotation = [angle, -0.3, 0.4]
+    pkg = _package(tmp_path, yaml.safe_dump({"root_rpy": rotation, "inertial": {
+        "body_1": fields, "shin_1": {"mass": 0.42}}}))
+    _make_root(pkg)
+    saved = _config(pkg)["inertial"]
+    moved = saved["body_1"]
+    change = _pose_matrix([-0.085, -0.06, 0], rotation)
+    expected = change @ _pose_matrix(POSE[:3], rpy or [0, 0, 0])
+    item = _item(ET.parse(pkg / "urdf/quadruped.urdf"), "body_1")
+    for pose in (_pose_matrix(moved["com"], moved["rpy"]), urdf_origin_matrix(item.find("origin"))):
+        np.testing.assert_allclose(pose, expected, rtol=0, atol=1e-9)
+    assert all(moved[k] == v for k, v in TENSOR.items())
+    assert saved["shin_1"] == {"mass": 0.42}
 

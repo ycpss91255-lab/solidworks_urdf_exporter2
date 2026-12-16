@@ -131,6 +131,8 @@ def _provenance_comment(comp, method):
         fields.append(f'density="{float(density):g}"')  # kg/m^3
     if method:
         fields.append(f'inertia="{method}"')
+    if "com" in (getattr(comp, "cad_inertial", None) or {}):
+        fields.append('com_frame="final"')
     return f'    <!-- sw2robot {" ".join(fields)} -->'
 
 
