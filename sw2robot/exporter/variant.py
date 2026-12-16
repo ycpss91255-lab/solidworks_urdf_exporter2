@@ -623,6 +623,7 @@ _ROW_REASONS = {
     representation.NO_INTERNALS: "one link (no parts extracted)",
     representation.NO_LOADED_PARTS: "one link (no loaded parts)",
     representation.HELD: "one link (SW2URDF link)",
+    representation.HELD_PART_INSIDE: "expanded (SW2URDF link inside)",
 }
 
 
@@ -869,6 +870,64 @@ def subassembly_member_links(model, name):
             and getattr(c, "mirrored_from", None) is None]
 
 
+def _folds_opened(row):
+    """Whether the variant folds the riders of a sub-assembly it opened.
+
+    An instance opened for an SW2URDF link inside it (``held_part_inside``)
+    is expanded whatever its mode.  Its parts no SW2URDF link lists ride
+    the links on fixed rows; the variant folds them into those links when
+    its mode would have kept the instance whole: ``no_expand``, or
+    ``auto`` with nothing moving inside it.
+    """
+    if row["reason"] != _ROW_REASONS[representation.HELD_PART_INSIDE]:
+        return False
+    if row["mode"] == representation.MODE_NO_EXPAND:
+        return True
+    return row["mode"] == representation.MODE_AUTO and not row["movable"]
+
+
+def _opened_riders(model, name):
+    """The links of sub-assembly ``name`` that ride an SW2URDF link.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The expanded model.
+    name : str
+        A sub-assembly instance opened for an SW2URDF link inside it.
+
+    Returns
+    -------
+    dict
+        Link -> the SW2URDF link it rides: a link of a part no SW2URDF link
+        holds, joined to a link inside ``name`` that one holds by fixed
+        joints through such parts alone.
+    """
+    hold = [str(path).lower() for path in model.sw2urdf_hold]
+    members = set(subassembly_member_links(model, name))
+    comp_by_link = {c.link_name: c for c in model.components}
+    parent_joint = {j.child: j for j in model.joints}
+
+    def held(link):
+        path = comp_by_link[link].name.lower()
+        return any(within(path, h) for h in hold)
+
+    out = {}
+    for m in sorted(members):
+        if held(m):
+            continue
+        link = m
+        while True:
+            j = parent_joint.get(link)
+            if j is None or j.jtype in MOVABLE or j.parent not in members:
+                break
+            if held(j.parent):
+                out[m] = j.parent
+                break
+            link = j.parent
+    return out
+
+
 def normal_link_parts(expanded, normal, link):
     """The components of ``expanded`` that the normal build's ``link`` is.
 
@@ -1058,7 +1117,14 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         ``plan.issues`` so an editor can show them.  Malformed names in the
         settings are issues too.
     """
-    rows = subassembly_rows(graph, spec, config, hold=model.sw2urdf_hold)
+    # A parent payload that reaches inside an instance needs those links.
+    # Links composed from the instance's own annotation can instead fold
+    # together when the user explicitly collapses that particular copy.
+    collapsed = {name for name in model.composed_instances
+                 if spec.subassemblies.get(name) == representation.MODE_NO_EXPAND}
+    hold = {path for path in model.sw2urdf_hold
+            if not any(below(path, name) for name in collapsed)}
+    rows = subassembly_rows(graph, spec, config, hold=hold)
     links = [c.link_name for c in model.components]
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}
@@ -1080,12 +1146,33 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     for link in links:
         if group_of[link] == link:
             groups[link] = {"subassembly": None, "members": [link]}
+    for row in rows:
+        if not _folds_opened(row):
+            continue
+        riding = _opened_riders(model, row["name"])
+        for m, carrier in riding.items():
+            if group_of[m] != m or group_of[carrier] != carrier:
+                continue
+            del groups[m]
+            group_of[m] = carrier
+            groups[carrier]["members"].append(m)
     plan = VariantPlan(spec=spec, base_link=group_of[model.base_link],
                        group_of=group_of, groups=groups, rows=rows)
     for name in unknown_subassemblies(graph, spec):
         _issue(plan, "error", "unknown_subassembly",
                f"{_where(spec.name, 'subassemblies')} names {name!r}, which "
                "is no CAD sub-assembly of the top assembly", subassembly=name)
+    for row in rows:
+        # only a mode the variant saves for the instance: its default
+        # no_expand names no instance in particular
+        if (row["reason"] == _ROW_REASONS[representation.HELD_PART_INSIDE]
+                and row["mode"] == representation.MODE_NO_EXPAND
+                and row["mode_source"] == "saved"):
+            _issue(plan, "warning", "no_expand_overridden",
+                   f"{_where(spec.name, 'subassemblies', row['name'])} is "
+                   "no_expand, but an SW2URDF link names a part inside it; "
+                   "it is expanded so that link keeps its part",
+                   subassembly=row["name"])
     _check_link_settings(plan, model, graph, config, normal_model)
 
     joints = {j.name: j for j in model.joints}
@@ -1986,7 +2073,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         cad_from_root=plan.frames[plan.base_link],
         configured_components=model.configured_components,
         reference_axes=reference_axes, dropped_hidden=model.dropped_hidden,
-        joint_names=dict(joint_names or {}))
+        joint_names=dict(joint_names or {}),
+        excluded=list(model.excluded))
 
 
 def _variant_loop_closures(model, plan, movable):

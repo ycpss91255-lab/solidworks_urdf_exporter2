@@ -366,6 +366,11 @@
     'jointType.revolute': { en: 'revolute', ja: '回転 (revolute)' },
     'jointType.continuous': { en: 'continuous', ja: '連続回転 (continuous)' },
     'jointType.prismatic': { en: 'prismatic', ja: '直動 (prismatic)' },
+    'jointDof.rx': { en: 'rx (rad)', ja: 'rx (rad)' },
+    'jointDof.ry': { en: 'ry (rad)', ja: 'ry (rad)' },
+    'jointDof.rz': { en: 'rz (rad)', ja: 'rz (rad)' },
+    'jointDof.floatingOrder': { en: 'Translation in the joint frame, then turns about the moved x, y, then z axes',
+                                ja: '関節座標系で並進し、その後に移動後の x、y、z 軸の順に回転します' },
     'subasm.modeDefault': { en: 'default', ja: '初期値' },
     'subasm.setOk': { en: a => `${a.name}: ${a.mode} ✓`,
                       ja: a => `${a.name}: ${a.mode} ✓` },
@@ -627,10 +632,6 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
                   ja: 'orbit: ドラッグで視点回転（関節はパネルのスライダーで）' },
     'pose.restored': { en: a => `pose restored (${a.n} joints)`, ja: a => `姿勢を復元しました（${a.n} 関節）` },
     // collision
-    'col.multiDof': {
-      en: 'Collision preview unavailable for models with planar or floating joints.',
-      ja: '平面関節または浮動関節を含むモデルでは干渉プレビューを利用できません。',
-    },
     'col.modelErr': { en: a => `collision model: ${a.e}`, ja: a => `干渉モデル: ${a.e}` },
     'col.ready': { en: a => `collision model ready — ${a.n} rest-pose contact pairs form the ignored baseline`,
                    ja: a => `干渉モデル準備完了 — 初期姿勢の接触ペア ${a.n} 件をベースラインとして無視` },

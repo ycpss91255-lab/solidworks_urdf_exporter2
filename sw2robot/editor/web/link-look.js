@@ -173,13 +173,6 @@ function applyCollision(links, pairs) {
   }
 }
 
-function showCollisionUnavailable() {
-  collisionState.colReady = false;
-  applyCollision(new Set(), []);
-  colstatEl.textContent = t('col.multiDof');
-  colstatEl.style.display = 'block';
-}
-
 async function collisionCheck() {
   const robot = viewer.robot;
   if (!collisionState.colReady || !robot) { return; }
@@ -188,16 +181,17 @@ async function collisionCheck() {
   try {
     const angles = {};
     for (const [n, j] of Object.entries(robot.joints)) {
-      if (j.jointType !== 'fixed') { angles[n] = Number(j.angle); }
+      // a planar / floating joint sends all its coordinates, in the order
+      // the viewer and scikit-robot share (three-setup.js)
+      if (isMultiDof(j.jointType)) { angles[n] = j.jointValue.slice(); }
+      else if (j.jointType !== 'fixed') { angles[n] = Number(j.angle); }
     }
     const r = await (await fetch('/api/collision', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ angles }) })).json();
     if (viewer.robot !== robot || !collisionState.colReady) { return; }
-    if (r.unsupported_joints?.length) {
-      showCollisionUnavailable();
-    } else if (r.ready) {
+    if (r.ready) {
       applyCollision(new Set(r.links), r.pairs);
     } else if (r.ready === false) {
       initCollision();
@@ -228,15 +222,10 @@ export async function initCollision() {
   clearTimeout(collisionState.colPoll);
   applyCollision(new Set(), []);
   const robot = viewer.robot;
-  if (Object.values(robot?.joints ?? {}).some(j => isMultiDof(j.jointType))) {
-    showCollisionUnavailable();
-    return;
-  }
   if (packageState.dropMode) { return; }       // server has no matching model to query
   try {
     const r = await (await fetch('/api/collision/init')).json();
     if (viewer.robot !== robot) { return; }
-    if (r.unsupported_joints?.length) { showCollisionUnavailable(); return; }
     if (r.error) { log(t('col.modelErr', { e: r.error }), 'wrn'); return; }
     if (!r.ready) { collisionState.colPoll = setTimeout(initCollision, 2000); return; }
     collisionState.colReady = true;

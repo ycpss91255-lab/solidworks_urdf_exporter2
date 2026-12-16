@@ -1459,35 +1459,6 @@ def test_colcon_ignore_works_without_hard_links(tmp_path, monkeypatch):
     assert marker.is_file()
 
 
-@pytest.mark.parametrize("kind", ["planar", "floating"])
-def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
-    import time
-
-    base, _ = server
-    deadline = time.monotonic() + 15
-    while True:
-        ready = _get_json(base, "/api/collision/init")
-        if ready["ready"]:
-            break
-        assert not ready["error"] and time.monotonic() < deadline, ready
-        time.sleep(0.05)
-
-    code, result = _post(
-        base, "/api/set_types",
-        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
-    )
-    assert code == 200 and result["applied"] == [REV_JOINT], result
-
-    # A caller can query immediately after the edit, while a previous scalar
-    # collision context is still cached. The same limit applies after init.
-    for initialize in (False, True):
-        if initialize:
-            init = _get_json(base, "/api/collision/init")
-            assert init["ready"] is False and init["building"] is False
-            assert init["unsupported_joints"] == [REV_JOINT]
-        code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
-        assert code == 200
-        assert result == {"ready": False, "unsupported_joints": [REV_JOINT]}
 def test_set_limits_of_a_small_range_is_reported_applied(server):
     """Fork edits preserve the full binary64 value in YAML and the served URDF."""
     import math
@@ -1514,3 +1485,36 @@ def test_components_carry_the_build_report(server):
     notes = _get_json(base, "/api/components")["build_report"]
     assert any(n["subject"] == SCREW_LINK and n["kind"] == "inferred"
                for n in notes), notes
+
+
+def _wait_collision_ready(base):
+    import time
+
+    deadline = time.monotonic() + 30
+    while True:
+        ready = _get_json(base, "/api/collision/init")
+        if ready["ready"]:
+            return ready
+        assert not ready["error"], ready
+        assert time.monotonic() < deadline, ready
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("kind,dof", [("planar", 3), ("floating", 6)])
+def test_live_collision_moves_multi_dof_after_type_edit(server, kind, dof):
+    base, _ = server
+    _wait_collision_ready(base)
+    code, result = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
+    )
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+    # the scalar model of the old URDF is not used for the new one
+    code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
+    assert code == 200 and result == {"ready": False}, result
+    _wait_collision_ready(base)
+    pose = [0.001 * (i + 1) for i in range(dof)]
+    code, result = _post(base, "/api/collision", {
+        "angles": {REV_JOINT: pose}, "link_poses": [TIP_LINK]})
+    assert code == 200 and result["ready"] is True, result
+    assert TIP_LINK in result["link_poses"]
