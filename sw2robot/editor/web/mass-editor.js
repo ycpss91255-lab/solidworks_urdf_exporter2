@@ -141,7 +141,7 @@ function inertialEditor(meta) {
   const vector = (key, axes) => axes.map((axis, i) =>
     input(`${key}${i}`, active[key]?.[i], current[key]?.[i], axis)).join('');
   return '<details class="mass-inertial">'
-    + `<summary>${t('mass.inertial')} · ${t(meta.inertial ? 'li.override' : 'mass.inertialCad')}</summary>`
+    + `<summary title="${t('mass.inertialHelp')}">${t('mass.inertial')} · ${t(meta.inertial ? 'li.override' : 'mass.inertialCad')}</summary>`
     + '<form>'
     + `<p class="mass-note">${t('mass.inertialHelp')}</p>`
     + `<label>${t('li.editMass')}${input('mass', active.mass, current.mass, 'kg')}</label>`
@@ -203,11 +203,13 @@ function _renderMassList(data) {
     const fixed = m.parent_joint === 'fixed' || massOnly.has(ln);
     // per-link source: a target mass OR a material/density -- a checkbox picks
     // which, and the value cell shows only that control (no disabled elements)
-    const byMass = m.mass != null;
+    const target = m.inertial && Object.keys(m.inertial).some(k => k !== 'mass')
+      ? m.inertial.mass : m.mass;
+    const byMass = target != null;
     const valueCell = byMass
       ? `<input class="rn-input mass-num mt" type="number" step="any" min="0" `
         + `placeholder="${cur != null ? cur.toFixed(3) : ''}" `
-        + `value="${m.mass ?? ''}"> kg`
+        + `value="${target}"> kg`
       : matSelectHtml('md', { style: 'width:9em;', selected: m.override ?? m.density })
         + (m.override ? `<div class="mass-note">${m.override.toFixed(0)} kg/m³ `
           + `${t('li.override')}</div>` : '');

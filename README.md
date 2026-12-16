@@ -1278,6 +1278,40 @@ masses:
   cabinet_body: 0.84    # kg; the inertia is rescaled to match
 ```
 
+## Measured mass, centre of mass and inertia
+
+Open **Inertial properties** in the editor's mass list or set `inertial:`
+in the joint config. Each entry belongs to one link. Enter the COM in metres
+and the orientation of the inertial axes as fixed-axis roll, pitch and yaw
+in radians, relative to the **final link frame**. Make root moves an existing
+COM and its axes with the part. A generated mirror takes its own entry.
+ROS origin re-centring leaves explicit COM coordinates as entered in the
+resulting frame. A computed COM follows the geometry.
+
+The tensor is about the COM in those inertial axes, in kg·m². Use the URDF
+sign convention for products of inertia (`Ixy = −∫xy dm`, likewise for
+`Ixz` and `Iyz`). The exporter preserves those signs.
+
+```yaml
+inertial:
+  fingertip_front_2:
+    mass: 0.42
+    com: [0.01, 0.02, 0.03]
+    rpy: [0, 0, 0.25]
+    ixx: 0.002
+    ixy: 0.0001
+    ixz: -0.0002
+    iyy: 0.003
+    iyz: 0.0003
+    izz: 0.004
+```
+
+Omitted fields use computed values (zero RPY by default). Even a COM-only
+entry suppresses the same link's `masses:` rescale with a build warning.
+When other measured fields are present, a direct weight edit updates
+`inertial.mass` in kg and leaves the tensor unchanged. Clear the override
+to resume normal mass scaling.
+
 ## Layout
 
 ```
