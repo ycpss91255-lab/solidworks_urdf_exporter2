@@ -13,7 +13,8 @@ def fingertip(tmp_path, extra=""):
     source = shutil.copytree("examples/fingertip", tmp_path / "fingertip")
     with (source / "fingertip.joints.yaml").open("a", encoding="utf-8", newline="\n") as stream:
         stream.write("\n" + extra)
-    return source, Path(build(str(source))).read_text(encoding="utf-8")
+    urdf = build(str(source), config_path=str(source / "fingertip.joints.yaml"))
+    return source, Path(urdf).read_text(encoding="utf-8")
 
 
 def export(source, text, **options):
