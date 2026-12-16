@@ -30,7 +30,7 @@ def robot(files):
 def test_positive_ros2_names(tmp_path):
     source, text = fingertip(tmp_path, """
 link_names: {fingertip_back_1: FingerTip}
-joint_names: {fingertip_back_1: Bend}
+joint_names: {fingertip_front_2__fingertip_back_1: Bend}
 ports: [{parent: fingertip_back_1, name: Probe, joint_name: Attach}]
 """)
     assert 'name="FingerTip"' in text and 'name="Probe"' in text
