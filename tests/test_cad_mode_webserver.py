@@ -1150,6 +1150,21 @@ def test_skipped_export_check_without_log(server, monkeypatch):
     }]
 
 
+@pytest.mark.parametrize("change", ["positive", "negative_visible", "abnormal_renamed"])
+def test_notice_hidden_occurrences(server, change):
+    base, pkg = server
+    path = pkg / "graph.json"
+    graph = json.loads(path.read_text(encoding="utf-8"))
+    part = graph["components"][0]
+    name = part["name"]
+    graph["hidden"] = [] if change == "negative_visible" else [name]
+    if change == "abnormal_renamed":
+        part["name"] = "腕-1"
+    path.write_text(json.dumps(graph), encoding="utf-8")
+    assert _get_json(base, "/api/components")["hidden_paths"] == (
+        [name] if change == "positive" else [])
+
+
 def test_hidden_component_export_diagnostics(server, capsys):
     from sw2robot.exporter.export import build
 
