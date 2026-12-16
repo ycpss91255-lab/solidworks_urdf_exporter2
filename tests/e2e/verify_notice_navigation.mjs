@@ -47,7 +47,7 @@ try {
   await page.waitForSelector('#joints .notice-omitted', {visible: true});
   assert.match(await page.$eval('#joints .notice-omitted', el => el.innerText),
     /screwlock_male_hard_jointbase_v4-1.*not exported/is);
-  assert.equal(await page.$eval('#treemode', el => el.value), 'cad');
+  assert.equal(await page.$eval('#treemode', el => el.value), 'subassembly');
   await framed('base_link');
   assert.notDeepEqual(await camera(), before);
   await page.type('#jfilter', 'no matches');
