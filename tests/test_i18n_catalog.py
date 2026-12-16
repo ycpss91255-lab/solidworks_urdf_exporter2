@@ -34,7 +34,7 @@ const leaf = new Proxy(function () {}, {
 });
 function shape(v) {
   if (typeof v !== 'function') {
-    return { fn: false, ok: typeof v === 'string' && v.length > 0, args: [] };
+    return { fn: false, ok: typeof v === 'string' && v.length > 0, args: [], text: v };
   }
   const seen = new Set();
   const args = new Proxy({}, {
@@ -45,8 +45,11 @@ function shape(v) {
   return { fn: true, ok, args: [...seen].sort() };
 }
 
-const out = { en: {}, langs: {} };
-for (const [k, e] of Object.entries(base)) { out.en[k] = shape(e.en); }
+const out = { en: {}, langs: {ja: {}} };
+for (const [k, e] of Object.entries(base)) {
+  out.en[k] = shape(e.en);
+  out.langs.ja[k] = shape(e.ja);
+}
 for (const code of codes) {
   const ctx = { window: {} };
   vm.runInNewContext(fs.readFileSync(`${web}/i18n.${code}.js`, 'utf8'), ctx);
@@ -79,6 +82,15 @@ def catalog():
 
 def test_there_is_a_language_beyond_en_ja():
     assert _extra_langs(), "LANGS lists no language file to check"
+
+
+@pytest.mark.parametrize("code", ["ja", *_extra_langs()])
+def test_option_keywords(catalog, code):
+    for key, entry in catalog["en"].items():
+        if key.startswith(("jointType.", "subasm.override")) or key in {
+            "ui.btMassOnly", "subasm.parentAuto", "subasm.driverJointAuto", "subasm.cycleBreakAuto",
+        }:
+            assert catalog["langs"][code][key]["text"].endswith(f" ({entry['text']})"), key
 
 
 @pytest.mark.parametrize("code", _extra_langs())
