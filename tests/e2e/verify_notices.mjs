@@ -97,7 +97,8 @@ try {
   await page.waitForSelector('#cad-source-status summary', {visible: true});
   await page.click('#hidden-export-diagnostics button');
   await page.waitForSelector('#hidden-export-diagnostics small', {visible: true});
-  assert.equal(await page.$eval('#hidden-export-diagnostics small', el => el.innerText), '腕/<cover>');
+  assert.match(await page.$eval('#hidden-export-diagnostics li', el => el.innerText), /腕\/<cover>.*keep_hidden/s);
+  assert.match(await page.$eval('#hidden-export-diagnostics small', el => el.innerText), /改名或移除/);
   await page.click('#notice-checks button');
   await page.waitForSelector('#notice-checks small', {visible: true});
   await page.evaluate(async () => {
@@ -121,7 +122,7 @@ try {
   });
   await page.click('#default-actuator-diagnostics button');
   await page.waitForSelector('#default-actuator-diagnostics small', {visible: true});
-  assert.equal(await page.$eval('#default-actuator-diagnostics small', el => el.innerText), '此視圖無此關節');
+  assert.match(await page.$eval('#default-actuator-diagnostics small', el => el.innerText), /此視圖無此關節.*改名或移除/);
   await page.evaluate(async () => {
     const { showCadSource } = await import('/cad-source.js');
     const { showExportDiagnostics, resetExportChecks } = await import('/notices.js');

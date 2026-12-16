@@ -20,8 +20,12 @@ try {
   await page.waitForSelector(panel + ' li');
   await page.click('#notice-pill');
   await page.waitForSelector(panel, { visible: true });
-  assert.equal(await page.$eval(panel + ' li span', row => row.textContent),
-    joint + ': effort=10, velocity=3.14');
+  async function checkLimits(name) {
+    await page.waitForFunction((selector, expected) =>
+      document.querySelector(selector)?.textContent === expected, {}, panel + ' li span',
+      name + ': effort 10 N·m, velocity 3.14 rad/s — Placeholder values. Set the joint’s real limits.');
+  }
+  await checkLimits(joint);
   console.log('PASS  editor shows the joint and both placeholder values');
 
   await page.click('#notice-pill');
@@ -59,8 +63,7 @@ try {
   await page.waitForSelector(panel + ' li');
   await page.click('#notice-pill');
   await page.waitForSelector(panel, { visible: true });
-  assert.equal(await page.$eval(panel + ' li span', row => row.textContent),
-    joint + ': effort=10, velocity=3.14');
+  await checkLimits(joint);
   console.log('PASS  applying only damping preserves both placeholder warnings');
 
   async function edit(route, payload) {
@@ -80,8 +83,7 @@ try {
   await page.waitForSelector(panel + ' li');
   await page.click('#notice-pill');
   await page.waitForSelector(panel, { visible: true });
-  assert.equal(await page.$eval(panel + ' li span', row => row.textContent),
-    'tip_hinge: effort=10, velocity=3.14');
+  await checkLimits('tip_hinge');
   console.log('PASS  editor shows the new joint name');
 
   await edit('/api/set_physics', {

@@ -74,6 +74,7 @@ export async function refreshCompMeta() {
     if (gen !== compMetaGen) { return; }   // a later call superseded this one
     if (!r.error) {
       packageState.compMeta = r.links ?? {};
+      packageState.hiddenPaths = r.hidden_paths ?? [];
       packageState.linkColors = r.colors ?? {};   // keyed by viewer link name (composed too)
       applyPersistedColors();     // meta may arrive after geometry-loaded
       packageState.excludedList = r.excluded ?? [];

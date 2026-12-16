@@ -1,5 +1,11 @@
 import { openMassList } from './mass-editor.js';
-import { rows } from './joint-rows.js';
+import { ownLinkBox } from './axis-markers.js';
+import { setOpen as openGroup, setTreeViewMode } from './cad-tree.js';
+import { setViewDir } from './camera-reroot.js';
+import { viewer } from './dom.js';
+import { jointLinkOf } from './joint-rows.js';
+import { packageState, treeState } from './state.js';
+import { THREE } from './three-setup.js';
 import { selectLink } from './link-info.js';
 
 const pill = document.getElementById('notice-pill');
@@ -11,6 +17,7 @@ const hidden = document.getElementById('hidden-export-diagnostics');
 const limits = document.getElementById('default-actuator-diagnostics');
 
 function setOpen(open) {
+  if (open) refreshLimitLabels();
   popover.hidden = !open;
   pill.setAttribute('aria-expanded', String(open));
 }
@@ -75,23 +82,33 @@ export function showMassNotice(count) {
   updateCounts();
 }
 
-function entry(label, detail, action) {
+function entry(label, detail, action, hint) {
   const item = document.createElement('li');
   const row = document.createElement('div');
   row.className = 'notice-row';
   const text = document.createElement('span');
   text.textContent = label;
   const button = document.createElement('button');
-  button.dataset.i18n = 'notice.go';
-  button.textContent = t('notice.go');
+  button.dataset.i18n = action ? 'notice.go' : 'notice.details';
+  button.textContent = t(button.dataset.i18n);
+  if (hint) {
+    const advice = document.createElement('span');
+    advice.dataset.i18n = hint;
+    advice.textContent = t(hint);
+    text.append(' — ', advice);
+  }
   const more = document.createElement('small');
   more.hidden = true;
   more.textContent = detail;
-  if (action) more.dataset.i18n = 'notice.unavailable';
-  else button.setAttribute('aria-expanded', 'false');
+  button.setAttribute('aria-expanded', 'false');
   button.addEventListener('click', () => {
-    if (action?.()) return;
-    more.hidden = !more.hidden;
+    if (action) {
+      const reason = action();
+      if (!reason) { setOpen(false); return; }
+      more.dataset.i18n = reason;
+      more.textContent = t(reason);
+      more.hidden = false;
+    } else more.hidden = !more.hidden;
     button.setAttribute('aria-expanded', String(!more.hidden));
   });
   row.append(text, button);
@@ -107,26 +124,100 @@ function replaceRows(panel, items) {
 const array = value => Array.isArray(value) ? value : [];
 const named = value => typeof value === 'string' && value.trim();
 
+function navigate(link, part = null) {
+  const robot = viewer.robot;
+  if (!robot?.links[link] || treeState.robotViewMode === 'collapsed_preview') {
+    return 'notice.noParent';
+  }
+  robot.updateMatrixWorld(true);
+  const box = ownLinkBox(robot.links[link], new THREE.Box3());
+  if (box.isEmpty()) box.expandByPoint(robot.links[link].getWorldPosition(new THREE.Vector3()));
+  if (![...box.min, ...box.max].every(Number.isFinite)) return 'notice.noParent';
+  if (treeState.playMode) document.getElementById('playmode').click();
+  packageState.omittedPart = part;
+  if (part?.parent) {
+    const path = part.parent.split('/');
+    for (let i = 1; i <= path.length; i++) openGroup(path.slice(0, i).join('/'), true);
+  }
+  setTreeViewMode(part ? 'cad' : 'expanded');
+  const filter = document.getElementById('jfilter');
+  filter.value = '';
+  filter.dispatchEvent(new Event('input'));
+  selectLink(link);
+  const target = document.querySelector(part ? '#joints .notice-omitted' : '.jp-physics');
+  if (!part && target) target.open = true;
+  target?.scrollIntoView({block: 'nearest'});
+  const { camera, controls } = viewer;
+  setViewDir(camera.position.clone().sub(controls.target), camera.up, box);
+}
+
+function goPart(name, parent, path) {
+  const matches = packageState.hiddenPaths.filter(p => p === path);
+  if (!matches.length) return 'notice.partMissing';
+  if (matches.length > 1) return 'notice.duplicate';
+  const robot = viewer.robot;
+  if (!robot) return 'notice.noParent';
+  // A top-level omission belongs to the root. For an expanded assembly,
+  // take only the unique link whose kinematic parent is outside that instance.
+  const paths = link => packageState.compMeta[link]?.cad_path?.join('/');
+  const links = Object.keys(robot.links);
+  if (links.some(link => paths(link) === path)) return 'notice.partMissing';
+  const exact = links.filter(link => parent && paths(link) === parent);
+  const members = new Set(links.filter(link => !parent || paths(link)?.startsWith(parent + '/')));
+  const roots = exact.length ? exact : [...members].filter(link =>
+    !members.has(jointLinkOf(robot.links[link].parent, 'parent')));
+  if (roots.length !== 1) return 'notice.noParent';
+  return navigate(roots[0], {name, parent});
+}
+
+let refreshLimitLabels = () => {};
+viewer.addEventListener('urdf-processed', () => refreshLimitLabels());
+
 export function showExportDiagnostics(data) {
-  replaceRows(hidden, array(data?.dropped_hidden_components)
-    .filter(part => named(part?.name))
-    .map(({name, subassembly_path: path}) => entry(name, path ? path + '/' + name : name)));
+  const parts = array(data?.dropped_hidden_components).filter(p => named(p?.name));
+  const pathOf = p => named(p.subassembly_path) ? p.subassembly_path + '/' + p.name : p.name;
+  replaceRows(hidden, parts.map(part => {
+    const path = pathOf(part);
+    return entry(path, '', () => {
+      if (parts.filter(p => pathOf(p) === path).length > 1) return 'notice.duplicate';
+      if (typeof part.subassembly_path !== 'string' || part.name.includes('/')) return 'notice.partMissing';
+      return goPart(part.name, part.subassembly_path, path);
+    }, 'notice.hiddenFix');
+  }));
   const joints = [];
-  for (const item of array(data?.default_actuator_limits)) {
+  const labels = [];
+  const defaults = array(data?.default_actuator_limits);
+  for (const item of defaults) {
     if (!named(item?.joint)) continue;
     const values = Object.entries(item.limits ?? {})
-      .filter(([key, value]) => ['effort', 'velocity'].includes(key) && Number.isFinite(value))
-      .map(([key, value]) => key + '=' + value);
+      .filter(([key, value]) => ['effort', 'velocity'].includes(key) && Number.isFinite(value));
     if (!values.length) continue;
     const joint = item.joint;
-    joints.push(entry(joint + ': ' + values.join(', '), t('notice.unavailable'), () => {
-      const child = rows.get(joint)?.child;
-      if (!child) return false;
-      setOpen(false);
-      selectLink(child);
-      return true;
-    }));
+    const row = entry(joint, '', () => {
+      if (defaults.filter(d => d?.joint === joint).length > 1) return 'notice.duplicate';
+      const j = viewer.robot?.joints[joint];
+      const child = jointLinkOf(j, 'child');
+      if (!child || j.name !== joint || viewer.robot.links[child]?.parent !== j) return 'notice.unavailable';
+      const siblings = j.urdfNode.parentNode.children;
+      if ([...siblings].filter(el => el.tagName === 'joint' && el.getAttribute('name') === joint).length > 1) {
+        return 'notice.duplicate';
+      }
+      if (j.mimicJoint || !['prismatic', 'revolute', 'continuous'].includes(j.jointType)) {
+        return 'notice.noFields';
+      }
+      return navigate(child);
+    }, 'notice.limitFix');
+    labels.push(() => {
+      const type = viewer.robot?.joints[joint]?.jointType;
+      const units = type === 'prismatic' ? {effort: ' N', velocity: ' m/s'}
+        : {effort: ' N·m', velocity: ' rad/s'};
+      const fields = values.map(([k, v]) => k + ' ' + v + (type ? units[k] : ''));
+      row.querySelector('span').firstChild.data = joint + ': ' + fields.join(', ');
+    });
+    joints.push(row);
   }
+  refreshLimitLabels = () => labels.forEach(update => update());
+  refreshLimitLabels();
   replaceRows(limits, joints);
   updateCounts();
 }

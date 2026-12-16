@@ -30,6 +30,8 @@ export const packageState = {
   dropMode: false,          // meshes come from dropped blobs, not /pkg/
   currentInfo: null,        // {name, urdf} of the open server package
   compMeta: {},             // link -> {material, density, name, override}
+  hiddenPaths: [],
+  omittedPart: null,
   linkColors: {},           // URDF/viewer link name -> '#rrggbb' override
   excludedList: [],         // component names excluded from the URDF
   massOnlyLinks: new Set(), // links flagged mass-only (weight kept, no mesh)

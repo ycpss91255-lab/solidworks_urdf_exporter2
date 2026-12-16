@@ -57,8 +57,7 @@ export function setView(name) {
   setViewDir(U2T(VIEWS[name]), up);
 }
 
-export function setViewDir(dirThree, upThree) {
-  const box = robotBox();
+export function setViewDir(dirThree, upThree, box = robotBox()) {
   if (!box) { return; }
   const center = box.getCenter(new THREE.Vector3());
   const diag = box.getSize(new THREE.Vector3()).length();

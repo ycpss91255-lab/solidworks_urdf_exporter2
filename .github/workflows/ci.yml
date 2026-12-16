@@ -541,6 +541,12 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
         run: python tests/e2e/frame_link_picker.py
 
+      - name: Verify notice navigation on a hidden fingertip component
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
+        run: python tests/e2e/notice_navigation.py
+
       - name: Run the focused e2e scripts run.mjs does not cover
         working-directory: tests/e2e
         env:
