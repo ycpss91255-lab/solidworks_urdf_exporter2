@@ -1089,7 +1089,7 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'ui.btRevolute': { en: 'revolute', ja: '回転' },
     'ui.btContinuous': { en: 'continuous', ja: '連続回転' },
     'ui.btPrismatic': { en: 'prismatic', ja: '直動' },
-    'ui.btMassOnly': { en: 'mass-only', ja: '質量のみ' },
+    'ui.btMassOnly': { en: 'mass-only', ja: '質量のみ (mass-only)' },
     'ui.playmode': { en: '▶ play', ja: '▶ 動かす' },
     'ui.mimicapply': { en: 'Apply (Enter)', ja: '適用 (Enter)' },
     'ui.fsbrowse': { en: '🗄 Open…', ja: '🗄 開く…' },

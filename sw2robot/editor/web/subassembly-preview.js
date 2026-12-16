@@ -144,9 +144,9 @@ function variantPickerHtml(r) {
     `${n === r.variant ? ' selected' : ''}>${htmlEsc(n)}</option>`).join('');
   return `<div style="display:flex;gap:6px;align-items:center;` +
     `margin-bottom:8px;font-size:12px">` +
-    `<span style="color:#cfe3ff">${htmlEsc(t('subasm.variantLabel'))}</span>` +
+    `<span style="color:#cfe3ff" data-i18n="subasm.variantLabel">${htmlEsc(t('subasm.variantLabel'))}</span>` +
     `<select class="subasm-variant">${opts}</select>` +
-    `<button class="subasm-variant-new">${htmlEsc(t('subasm.variantNew'))}` +
+    `<button class="subasm-variant-new" data-i18n="subasm.variantNew">${htmlEsc(t('subasm.variantNew'))}` +
     `</button></div>`;
 }
 
@@ -182,10 +182,15 @@ function pathBase(p) {
   return s.split(/[\\/]/).pop() || s;
 }
 
-function subasmOverrideLabel(v) {
-  if (v === 'expand') { return t('subasm.overrideExpand'); }
-  if (v === 'no_expand') { return t('subasm.overrideNoExpand'); }
-  return t('subasm.overrideAuto');
+function subasmOverrideKey(v) {
+  if (v === 'expand') { return 'subasm.overrideExpand'; }
+  if (v === 'no_expand') { return 'subasm.overrideNoExpand'; }
+  return 'subasm.overrideAuto';
+}
+
+// setLang updates these nodes in place, leaving pending form edits intact.
+function translatedLabel(key) {
+  return `<span data-i18n="${key}">${htmlEsc(t(key))}</span>`;
 }
 
 async function setSubassemblyMode(name, mode, ov) {
@@ -228,29 +233,29 @@ export async function openSubassemblyList(ov) {
     card.dataset.subasmView = 'list';
     let html =
       '<div style="font-size:14px;margin-bottom:2px;color:#9fe0a8">' +
-      t('subasm.title') + '</div>' +
+      translatedLabel('subasm.title') + '</div>' +
       '<div style="font-size:11px;color:#8a93a3;margin-bottom:8px">' +
-      t('subasm.help') + '</div>' + variantPickerHtml(r);
+      translatedLabel('subasm.help') + '</div>' + variantPickerHtml(r);
     const rows = r.subassemblies || [];
     if (r.mode === 'urdf') {
       html += '<div style="color:#d6b36b">' + t('subasm.urdfMode') + '</div>';
     } else if (!rows.length) {
       html += '<div style="color:#8a93a3">' + t('subasm.none') + '</div>';
     } else {
-      html += '<table class="rntable"><thead><tr><th>' +
-        t('subasm.thName') + '</th><th>' + t('subasm.thLink') +
-        '</th><th>' + t('subasm.thChildren') + '</th><th>' +
-        t('subasm.thEdges') + '</th><th>' + t('subasm.thState') +
-        '</th><th>' + t('subasm.thMode') +
-        '</th><th>' + t('subasm.thPath') + '</th></tr></thead><tbody>';
+      const headers = ['thName', 'thLink', 'thChildren', 'thEdges', 'thState', 'thMode', 'thPath'];
+      html += '<table class="rntable"><thead><tr>' +
+        headers.map(key => `<th>${translatedLabel('subasm.' + key)}</th>`).join('') +
+        '</tr></thead><tbody>';
       for (const s of rows) {
-        const state = s.expanded ? t('subasm.stateExpanded')
-                                 : t('subasm.stateKept');
+        const state = translatedLabel(s.expanded ? 'subasm.stateExpanded' : 'subasm.stateKept');
         const col = s.expanded ? '#9fe0a8' : '#d6b36b';
         const modeSource = s.mode_source === 'default'
-          ? `, ${t('subasm.modeDefault')}` : '';
-        const opt = v => `<option value="${v}"${s.override === v ? ' selected' : ''}>` +
-          `${subasmOverrideLabel(v)}</option>`;
+          ? `, ${translatedLabel('subasm.modeDefault')}` : '';
+        const opt = v => {
+          const key = subasmOverrideKey(v);
+          return `<option value="${v}" data-i18n="${key}"${s.override === v ? ' selected' : ''}>` +
+            `${htmlEsc(t(key))}</option>`;
+        };
         html += `<tr title="${htmlEsc(s.reason)}">` +
           `<td>${htmlEsc(s.name)}</td>` +
           `<td style="color:#cfe3ff">${htmlEsc(s.link_name)}</td>` +
@@ -258,7 +263,7 @@ export async function openSubassemblyList(ov) {
           `<td>${s.internal_edges ?? 0}</td>` +
           `<td><span style="color:${col}">${state}</span>` +
           ` <span style="color:#8a93a3">` +
-          `(${subasmOverrideLabel(s.override)}${htmlEsc(modeSource)})</span></td>` +
+          `(${translatedLabel(subasmOverrideKey(s.override))}${modeSource})</span></td>` +
           `<td><select class="subasm-mode" data-name="${htmlEsc(s.name)}" ` +
           `data-prev="${htmlEsc(s.override)}" data-children="${s.children ?? 0}" ` +
           `data-edges="${s.internal_edges ?? 0}">` +
@@ -277,10 +282,12 @@ export async function openSubassemblyList(ov) {
     const bar = document.createElement('div');
     bar.style.cssText = 'display:flex;gap:8px;margin-top:10px';
     const preview = document.createElement('button');
-    preview.textContent = t('subasm.previewBtn');
+    preview.dataset.i18n = 'subasm.previewBtn';
+    preview.textContent = t(preview.dataset.i18n);
     preview.addEventListener('click', () => openSubassemblyPreview(owned));
     const close = document.createElement('button');
-    close.textContent = t('common.close');
+    close.dataset.i18n = 'common.close';
+    close.textContent = t(close.dataset.i18n);
     close.addEventListener('click', () => owned.remove());
     bar.append(preview, close);
     card.appendChild(bar);
@@ -368,7 +375,7 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
           `<td style="color:#cfe3ff">${nameHtml(nm, s.link_name)}</td>` +
           `<td>${s.member_links?.length ?? 0}</td>` +
           `<td>${s.internal_joints?.length ?? 0}</td>` +
-          `<td>${subasmOverrideLabel(s.override)}</td></tr>`;
+          `<td>${translatedLabel(subasmOverrideKey(s.override))}</td></tr>`;
       }
       html += '</tbody></table>';
     }

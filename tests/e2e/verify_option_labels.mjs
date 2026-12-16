@@ -56,17 +56,22 @@ try {
     if (lang === 'zh-TW') {
       // Stage an unsaved choice without firing change (which immediately saves).
       const menu = await page.$('.subasm-mode');
-      await menu.evaluate(el => { el.value = 'no_expand'; });
+      const pending = await menu.evaluate(el => {
+        el.value = el.value === 'expand' ? 'auto' : 'expand';
+        return el.value;
+      });
       await page.select('#langbar', 'ja');
       if (process.argv[3]) {
         await page.screenshot({ path: `${process.argv[3]}-modes.png` });
       }
-      assert.equal(await menu.evaluate(el => el.isConnected && el.value), 'no_expand');
+      assert.equal(await menu.evaluate(el => el.isConnected && el.value), pending);
+      const switched = await options('.subasm-mode');
       for (const [i, value] of modes.entries()) {
         const expected = `${translations.ja[1][i]} (${value})`;
-        const actual = (await options('.subasm-mode'))[value];
+        const actual = switched[value];
         if (actual !== expected) failures.push(`live switch: got ${actual}, expected ${expected}`);
       }
+      await menu.evaluate(el => { el.value = 'no_expand'; });
       await page.evaluate(() => { delete window.SW2_I18N['zh-CN']['subasm.overrideNoExpand']; });
       await page.select('#langbar', 'zh-CN');
       const fallback = await menu.evaluate(el => el.selectedOptions[0].textContent);
