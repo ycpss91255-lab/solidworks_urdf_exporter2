@@ -13,6 +13,12 @@ const GIZMO_AXES = {
 const wrap = document.getElementById('viewwrap');
 const menu = document.getElementById('viewmenu');
 const gizmo = document.getElementById('navgizmo');
+const isoButton = document.querySelector('#views button[data-v="iso"]');
+// Let the current camera gesture finish before accepting a preset.
+viewer.controls.addEventListener('start', () => { isoButton.disabled = true; });
+viewer.controls.addEventListener('end', () => { isoButton.disabled = false; });
+isoButton.addEventListener('click', () => setView('iso'));
+
 if (menu) { setupMenu(); }
 if (gizmo) { setupGizmo(); }
 
@@ -54,24 +60,6 @@ function setupMenu() {
       wrap.clientHeight - menu.offsetHeight)) + 'px';
     menu.querySelector('button').focus({ preventScroll: true });
   }
-
-  // The secondary button also pans the camera. Open the menu on a click only.
-  let rightClick = null;
-  viewer.addEventListener('pointerdown', ev => {
-    if (ev.button === 2) { rightClick = { id: ev.pointerId, x: ev.clientX, y: ev.clientY }; }
-  });
-  viewer.addEventListener('pointermove', ev => {
-    if (rightClick?.id === ev.pointerId &&
-        Math.hypot(ev.clientX - rightClick.x, ev.clientY - rightClick.y) >= 4) {
-      rightClick = null;
-    }
-  });
-  viewer.addEventListener('pointercancel', () => { rightClick = null; });
-  viewer.addEventListener('pointerup', ev => {
-    if (ev.button !== 2 || rightClick?.id !== ev.pointerId) { return; }
-    rightClick = null;
-    if (!hasVisibleOverlay()) { openMenu({ x: ev.clientX, y: ev.clientY }); }
-  });
 
   window.addEventListener('keydown', ev => {
     if (ev.key === 'Escape' && !menu.hidden) {
