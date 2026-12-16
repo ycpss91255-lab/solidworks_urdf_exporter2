@@ -1896,7 +1896,7 @@ def _urdf_link_names(pkg_dir, urdf_rel):
     return [ln.get("name") for ln in root.findall("link") if ln.get("name")]
 
 
-def _link_cad_paths(graph, names, inv):
+def _link_cad_paths(graph, names, inv, *, hidden_paths=None):
     """The CAD instance path of every built link, for the editor's tree view.
 
     The side panel groups link rows by the sub-assembly they come from, as in
@@ -1925,11 +1925,15 @@ def _link_cad_paths(graph, names, inv):
     from sw2robot.exporter.model import safe_name
 
     by_link, by_name = {}, {}
+    hidden = set(graph.hidden)
     subs = graph.subassemblies or {}
 
     def walk(comps, prefix, link_prefix, depth):
         for c in comps:
             path = [*prefix, c.name]
+            if hidden_paths is not None and "/".join(path) in hidden:
+                # Preserve duplicate occurrences so navigation can reject ambiguity.
+                hidden_paths.append("/".join(path))
             # the build names an expanded child "<instance link>__<child link>"
             # (model._expand_one), so the same rule finds it here
             link = (safe_name(f"{link_prefix}__{c.link_name}")
@@ -6880,7 +6884,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # metadata that drives its own checkbox
                 names = _urdf_link_names(cls.pkg_dir, cls.urdf_rel) \
                     or list(urdf_masses) or [c.link_name for c in gs.components]
-                cad_paths = _link_cad_paths(gs, names, inv)
+                hidden_paths = []
+                cad_paths = _link_cad_paths(gs, names, inv, hidden_paths=hidden_paths)
                 links = {}
                 for dl in names:
                     key = inertial_keys.get(dl, inv.get(dl, dl))
@@ -6952,6 +6957,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 from sw2robot.exporter.report import read_report
                 from sw2robot.exporter.ros_export import _read_mass_only
                 return self._send_json({"links": links,
+                                        "hidden_paths": hidden_paths,
                                         "excluded": excluded,
                                         "colors": colors,
                                         "default_mass_links": sorted(default_links),
