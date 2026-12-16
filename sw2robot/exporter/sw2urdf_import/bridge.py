@@ -546,7 +546,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         def line_of(axis):
             line = _axis_line(axis)
             if line is None:
-                raise ValueError(axis_name)
+                raise ValueError(_direction_problem(_field(axis, "document_direction")))
             return line
 
         axis = axis_by_name.get(axis_name)
@@ -845,9 +845,9 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         if axis_name:
             try:
                 line = resolve_axis_line(axis_name)
-            except ValueError:
+            except ValueError as problem:
                 _warn("payload step 3 failed: reference axis "
-                      f"{axis_name!r} has degenerate direction")
+                      f"{axis_name!r} has a {problem}")
                 return None
             if line is not None:
                 axis_point = np.array(line[0], float)
