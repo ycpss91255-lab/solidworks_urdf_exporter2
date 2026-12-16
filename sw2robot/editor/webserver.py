@@ -1825,13 +1825,15 @@ def _default_mass_links(pkg_dir, urdf_rel):
                       for name in _urdf_link_inertials(pkg_dir, urdf_rel)}
     inertial = cfg.get("inertial") or {}
     # override / acknowledgement keys name a link as any per-link key does
-    settled = config_link_keys(
-        config_link_index(pkg_dir, urdf_rel, gs.components), cfg,
-        ("densities", "masses", "mass_reviewed"))
+    settled = config_link_keys(index, cfg, ("densities", "mass_reviewed"))
+    targets = config_link_keys(index, cfg, ("masses",))
     if isinstance(inertial, dict):
-        settled.update(key for key, fields in index.resolve_map(
-            inertial, "inertial", report=None).items()
-            if isinstance(fields, dict) and fields.get("mass") is not None)
+        for key, fields in index.resolve_map(inertial, "inertial", report=None).items():
+            if isinstance(fields, dict) and fields:
+                targets.discard(key)
+                if fields.get("mass") is not None:
+                    settled.add(key)
+    settled.update(targets)
 
     def _resolved(c):
         if c.link_name not in inertial_links or c.link_name in settled:
@@ -3388,10 +3390,32 @@ def _drop_root_variant_settings(doc, graph):
     return dropped
 
 
+def _move_inertial(fields, transform):
+    """Keep the measured axes on the part, with the tensor in those axes."""
+    import numpy as np
+
+    from sw2robot.exporter.geometry import matrix_to_xyz_rpy
+    from sw2robot.exporter.inertia import INERTIA_KEYS
+    from sw2robot.exporter.variant import _pose_matrix
+
+    result = dict(fields)
+    zero = (0, 0, 0)
+    pose = _pose_matrix(fields.get("com", zero), fields.get("rpy", zero))
+    com, rpy = matrix_to_xyz_rpy(transform @ pose)
+    if "com" in fields:
+        result["com"] = com
+    # A tensor without RPY was expressed along the old link axes. Leave
+    # computed fields absent so CAD can still supply them on the next build.
+    if ("rpy" in fields or fields.keys() & set(INERTIA_KEYS)) and not np.allclose(
+            transform[:3, :3], np.eye(3), rtol=0, atol=1e-12):
+        result["rpy"] = rpy
+    return result
+
+
 def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     """Re-express the poses joints.yaml gives in a link's frame after a
     re-root (``/api/set_base``) moved that frame: each ``collision:``
-    primitive, each ``ports:`` entry and each ``gazebo_sensors:`` pose.
+    primitive, measured inertial, port and sensor pose.
 
     A link's frame sits at the joint above it, so the links between the new
     root and the old one get new frames while their parts stay where they
@@ -3433,7 +3457,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
 
     after = doc.data or {}
     if not any(after.get(k) for k in (C.COLLISION_KEY, "ports",
-                                      "gazebo_sensors")):
+                                      "gazebo_sensors", "inertial")):
         return []
     with contextlib.redirect_stdout(io.StringIO()):  # model log
         mb = build_model(graph, config=before, meshes_dir=meshes_dir)
@@ -3450,6 +3474,21 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
         return None if np.allclose(T, np.eye(4), atol=1e-12) else T
 
     out = []
+    measured = after.get("inertial") or {}
+    entries = {}
+    for key, fields in measured.items():
+        link = ib.match(str(key)).key
+        new_key = key if link not in fb or ia.match(str(key)).key == link else link
+        T = moved(link)
+        if T is not None:
+            fields = _move_inertial(fields, T)
+        if new_key != key or fields != measured[key]:
+            out.append(f"inertial {key}")
+        if new_key not in entries or key == new_key:
+            entries[new_key] = fields
+    if out:
+        doc.set_section("inertial", entries)
+
     raw = after.get(C.COLLISION_KEY)
     if isinstance(raw, dict):
         entries, changed = {}, False
@@ -6021,10 +6060,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 active = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
                 if not known:
                     known = link in _link_mirror_sources(cls.pkg_dir, cls.urdf_rel)
-                stored = {}
+                index = config_link_index(cls.pkg_dir, cls.urdf_rel, graph.components)
+                stored = index.resolve_map(overrides, "inertial", report=None).get(key, {})
                 for alias in list(overrides):
-                    if canonical.get(alias, alias) == key:
-                        stored = overrides.pop(alias)
+                    if (index.match(str(alias)).key or canonical.get(alias, alias)) == key:
+                        stored = stored or overrides[alias]
+                        del overrides[alias]
                 if (link not in active or not known) and not (clear and stored):
                     raise ValueError("choose an editable CAD link with an inertial")
                 fields = {k: v for k, v in body.items() if k not in ("link", "clear")}
@@ -6856,10 +6897,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 current_inertials = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
                 urdf_masses = {link: row["mass"] for link, row in current_inertials.items()}
                 canonical = _cad_inertial_aliases(gs)
-                inertial_overrides = {
-                    canonical.get(key, key): value
-                    for key, value in (ycfg.get("inertial") or {}).items()
-                }
+                inertial_overrides = link_index.resolve_map(
+                    ycfg.get("inertial"), "inertial", report=None)
                 mesh_bytes, mesh_missing = _urdf_link_mesh_bytes(
                     cls.pkg_dir, cls.urdf_rel)
                 joint_types = _urdf_child_joint_types(cls.pkg_dir, cls.urdf_rel)
@@ -8616,9 +8655,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt = f.read()
                 link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
                 doc = _parse_doc(txt)
-                if mass is not None:
-                    doc = _parse_doc(_release_cad_inertial_mass(txt, cls.pkg_dir, link))
-                _set_number_override(doc, "masses", link, mass)
+                # A deliberate weight edit must still take effect when a COM
+                # or tensor is present. Store it alongside those measurements
+                # instead of creating a rescale the build would ignore.
+                overrides = (doc.data or {}).get("inertial") or {}
+                ref = link
+                if overrides:
+                    index = config_link_index(cls.pkg_dir, cls.urdf_rel, [])
+                    ref = index.resolve_map({k: k for k in overrides}, "inertial",
+                                            report=None).get(link, link)
+                measured = overrides.get(ref)
+                if measured and measured.keys() - {"mass"}:
+                    updated = dict(measured)
+                    if mass is None:
+                        updated.pop("mass", None)
+                    else:
+                        updated["mass"] = mass
+                    doc.set_map_entry("inertial", ref, updated)
+                    _set_number_override(doc, "masses", link, None)
+                else:
+                    if mass is not None:
+                        doc = _parse_doc(_release_cad_inertial_mass(txt, cls.pkg_dir, link))
+                    _set_number_override(doc, "masses", link, mass)
                 if mass is not None:
                     _set_number_override(doc, "densities", link, None)
                 txt = doc.text

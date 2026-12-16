@@ -34,7 +34,14 @@ try {
       toggle.parentElement.open = true;
       return true;
     }, {}, summary);
-    await openDetails();
+    await page.hover(summary);
+    const help = await page.$eval(summary, el => el.title);
+    for (const term of ['final link frame', 'Make root', 'mirroring', 'ROS re-centring',
+                        'RPY', 'about the COM', 'Ixy = −∫xy dm', 'Ixz', 'Iyz']) {
+      assert.ok(help.includes(term), help);
+    }
+    await page.click(summary);
+    assert.equal(await page.$eval(`${row} .mass-inertial[open] p`, el => el.textContent), help);
     const initial = await page.$eval(`${row} input[name="mass"]`, field =>
       [field.value, Number(field.placeholder)]);
     assert.deepEqual(initial, ['', original.current_mass]);

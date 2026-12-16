@@ -9183,6 +9183,17 @@ def apply_link_overrides(comps, config, warn=True, index=None):
         # material (see urdf_writer._inertial_xml)
         c.density_override = True
 
+    if config and "inertial" in config:
+        if not isinstance(config["inertial"], dict):
+            raise InertialOverrideError("inertial must map link names to overrides")
+        validated = {key: normalize_inertial_override(fields)
+                     for key, fields in config["inertial"].items()}
+        for key, values in index.resolve_map(validated, "inertial", report=report).items():
+            if key in by_ln and values:
+                by_ln[key].cad_inertial = values
+                # Generated mirrors may already carry their source's target.
+                by_ln[key].mass_target = None
+
     # per-link target mass (kg) -- the web editor's direct-weight setting.
     # Mutually exclusive with a density override: a target mass rescales the
     # inertial to an exact weight, so clear any density override on the same
@@ -9190,6 +9201,11 @@ def apply_link_overrides(comps, config, warn=True, index=None):
     # skrobot.utils.inertia.rescale_inertial_to_mass.
     for key, v in section_map("masses").items():
         c = by_ln[key]
+        if c.cad_inertial:
+            # Each pass owns disjoint components, including generated links.
+            print(f"      WARN: masses: '{key}' ({v!r} kg) ignored because "
+                  "inertial: supplies measured properties")
+            continue
         try:
             m = float(v)
         except (TypeError, ValueError):
@@ -9199,15 +9215,6 @@ def apply_link_overrides(comps, config, warn=True, index=None):
             raise _config_error(f"masses: '{key}' -> {m} is not positive")
         c.mass_target = m
         c.density_override = False   # mass wins over any density override
-
-    if config and "inertial" in config:
-        if not isinstance(config["inertial"], dict):
-            raise InertialOverrideError("inertial must map link names to overrides")
-        validated = {key: normalize_inertial_override(fields)
-                     for key, fields in config["inertial"].items()}
-        for key, values in index.resolve_map(validated, "inertial", report=report).items():
-            if key in by_ln:
-                by_ln[key].cad_inertial = values
 
     # mass-only links: keep the weight, drop the geometry.  The only-fixed
     # check happens in build_model, once the tree (and so each part's joint)
