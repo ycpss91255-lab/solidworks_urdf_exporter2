@@ -492,7 +492,7 @@
   #langbar { font-size: var(--text-compact); padding: 1px 4px; }
   label[for="langbar"] { font-size: var(--text-compact); color: #999; }
 
-  #langbar button.active, #textsize.active { background: #3d6fb4; border-color: #7db8ff;
+  #textsize.active { background: #3d6fb4; border-color: #7db8ff;
                            color: #fff; }
   #hint { color: #666; font-size: var(--text-compact); margin: 8px 0; }
   #log { height: 150px; overflow-y: auto; background: #15171a;
