@@ -7507,7 +7507,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 from sw2robot.exporter.ros_export import ros_pkg_name
                 pkg_name = (query.get("name") or [""])[0].strip() or None
                 pkg = ros_pkg_name(cls.robot_name, pkg_name)
-                host = self.headers.get("Host") or "%s:%d" % self.connection.getsockname()[:2]
+                host = self.headers.get("Host")
+                if not host:
+                    ip, port = self.connection.getsockname()[:2]
+                    host = f"{ip}:{port}"
                 # ack=1: the one-liner is fire-and-forget and can't act on the
                 # default-mass gate's 409, so it always bypasses it
                 zip_q = "ros=2&meshes=dae&ack=1"
