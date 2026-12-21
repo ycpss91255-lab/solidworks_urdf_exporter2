@@ -4805,6 +4805,26 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
     rank = int((s > tol).sum())
     N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
+    ordinary = N
+    datum_rows = []
+    for (part, frame), mates in getattr(adjacency, "assembly_mates", {}).items():
+        if part not in idx or (frame is not None and frame not in idx):
+            continue
+        axes, flags = [], set()
+        for mate in mates:
+            for row in _assembly_mate_rows(mate, axes, flags):
+                datum_rows.append((frame, part, row))
+    if datum_rows:
+        datum_rows.extend((frame, part, row)
+                          for part, frame in adjacency.fixed_to_frame.items()
+                          if part in idx and (frame is None or frame in idx)
+                          for row in np.eye(6))
+        extra = np.zeros((len(datum_rows), 6 * n_body))
+        for row, (frame, part, constraint) in zip(extra, datum_rows):
+            row[6 * idx[part]:6 * idx[part] + 6] = constraint
+            if frame is not None:
+                row[6 * idx[frame]:6 * idx[frame] + 6] -= constraint
+        N = ordinary @ _twist_nullspace(extra @ ordinary)
     candidates = {}
     for key in keys:
         a, b = tuple(key)
@@ -4813,6 +4833,17 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
             continue                # authoritative: a limit mate or an
                                     # author-drawn reference axis
         rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
+        if datum_rows:
+            before = ordinary[6 * idx[b]:6 * idx[b] + 6] - ordinary[6 * idx[a]:6 * idx[a] + 6]
+            if np.linalg.norm(before) >= 1e-6:
+                if np.linalg.norm(rel) < 1e-6:
+                    rigid.add(key)
+                    if edge[key][0] in _MOVABLE_TYPES:
+                        edge[key] = ("fixed", None, "globally locked by assembly datum mates")
+                        count["demoted"] += 1
+                else:
+                    edge[key] = _restrict_joint_motion(edge[key], rel, before)
+                continue
         if np.linalg.norm(rel) < 1e-6:
             if edge[key][0] in _MOVABLE_TYPES:
                 candidates[key] = (idx[a], idx[b])
@@ -4885,7 +4916,12 @@ def _demote_globally_locked(comps, adjacency, edge):
     every edge contributing rows on the RELATIVE twist of its pair -- and
     keep a movable edge only if the system's nullspace contains a motion in
     which that pair actually moves relative to each other."""
-    names = sorted({n for key in edge for n in key})
+    names = {n for key in edge for n in key}
+    if getattr(adjacency, "assembly_mates", None):
+        names.update(n for pair in adjacency.assembly_mates for n in pair if n is not None)
+        names.update(adjacency.frames)
+        names.update(adjacency.fixed_to_frame)
+    names = sorted(names)
     if not names:
         return
     idx = {n: i for i, n in enumerate(names)}
@@ -4949,7 +4985,7 @@ def _demote_globally_locked(comps, adjacency, edge):
             for r6, form in _mate_constraints(m, axes, flags):
                 (out_forms if left_out else forms).setdefault(
                     key, []).append((r6, form))
-    if not forms:
+    if not forms and not getattr(adjacency, "assembly_mates", None):
         return
     # (part -> number, edges to judge) of each system solved by itself
     systems = [(idx, list(edge))]

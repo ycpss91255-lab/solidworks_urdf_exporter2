@@ -1,5 +1,6 @@
 """Synthetic checks for SolidWorks solving and concentric lock rotation."""
 import hashlib
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import pytest
@@ -172,11 +173,21 @@ def test_expanded_rigid_unit_can_rotate_at_its_external_mate():
     }
 
 
-def test_legacy_urdf_matches_main_bytes(tmp_path):
+def test_legacy_urdf_only_drops_bodiless_case_inertia(tmp_path):
     legacy_json = make_graph().model_dump_json(exclude_none=True, exclude={"deep_solving"})
     graph = GraphState.model_validate_json(legacy_json)
     model = build_model(graph, config={"base": "plate-1"})
     path = tmp_path / "legacy.urdf"
+    write_urdf(model, str(path))
+    urdf = path.read_bytes()
+    # Upstream now keeps a fixed, empty child as a frame. Restore its former
+    # placeholder in a control export to check every other byte against main.
+    root = ET.fromstring(urdf)
+    case = root.find("link[@name='servo_1__case_1']")
+    assert case is not None and case.find("inertial") is None
+    child = next(c for c in model.components if c.link_name == "servo_1__case_1")
+    assert child.bodiless and child.frame_only
+    child.frame_only = False
     write_urdf(model, str(path))
     urdf = path.read_bytes()
     assert hashlib.sha256(without_link_key_stamps(urdf)).hexdigest() == (
