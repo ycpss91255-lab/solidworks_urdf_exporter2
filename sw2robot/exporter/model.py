@@ -716,10 +716,22 @@ def keep_actuated_joints(joints, comps, adjacency, extra=None, keep=None,
     joints those are.  Returns the names of the joints made fixed."""
     decisions, n_motors, n_lines = _actuated_decisions(
         joints, comps, adjacency, extra=extra, keep=keep, authored=authored)
+    undriven = {n for n, (cls, _) in decisions.items() if cls in UNDRIVEN}
+    # a <mimic> follower of a joint that stays (a four-bar's other hinges,
+    # moved by the crank's motor through the linkage) is driven too
+    by_name = {j.name: j for j in joints}
+    changed = True
+    while changed:
+        changed = False
+        for n in sorted(undriven):
+            master = (by_name[n].mimic or {}).get("joint")
+            if master in by_name and master not in undriven:
+                undriven.discard(n)
+                changed = True
     fixed = []
     for j in joints:
         cls, why = decisions.get(j.name, (None, None))
-        if cls in UNDRIVEN:
+        if j.name in undriven:
             _fix_joint(j)
             fixed.append((j.name, why))
     kept = sum(j.jtype in ("revolute", "continuous", "prismatic")
@@ -1092,6 +1104,10 @@ class Component:
     # sub-assembly, and each enclosing one whose frame-fixed child was the
     # sub-assembly this child came from -- see _lock_mate_less_children
     frame_anchor_of: tuple = ()
+    # the expanded sub-assemblies this part is Fixed in (SolidWorks' own
+    # flag, not a mate to the origin), innermost first: parts that share one
+    # cannot move against each other
+    fixed_in: tuple = ()
     # the CAD world frame of each of those instances (path -> 4x4), the
     # frame a build keeping the instance whole gives its link
     frame_anchor_worlds: dict = field(default_factory=dict)
@@ -3800,6 +3816,18 @@ _LOCK_PROBE_STILL = 1e-7
 # and the Gauss-Newton iterations allowed to reach it.
 _LOCK_PROBE_RESIDUAL = 1e-10
 _LOCK_PROBE_ITERS = 30
+# Times a careful Gauss-Newton update is halved when it does not lower the
+# residual.
+# Near a pose where the mates' Jacobian loses rank, the full update can throw
+# the parts far off; whether it does then hangs on the last bits of the
+# least-squares solution, which differ between machines.
+_LOCK_PROBE_HALVINGS = 20
+# How a step is tried, in turn, until the mates are put back together: the
+# fraction of _LOCK_PROBE_STEP, and whether each update must lower the
+# residual.  Plain Gauss-Newton first: it may pass through a larger residual
+# on its way to the mates, which a careful update would stop short of.
+_LOCK_PROBE_TRIES = ((1.0, False), (1.0, True), (0.5, True), (0.25, True),
+                     (0.125, True))
 # More first-order motions than this and the probe is not run (cost bound).
 # Welded fasteners ride their holder in the probe, so a screw spinning in its
 # hole is not one of them.
@@ -4139,25 +4167,49 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
         mag = max(max(float(np.linalg.norm(d[6 * i:6 * i + 3])),
                       float(np.linalg.norm(d[6 * i + 3:6 * i + 6])) / size)
                   for i in range(m))
-        step = sign * _LOCK_PROBE_STEP * d / mag
-        rots, trans = list(eye), list(zero)
-        _lock_probe_apply(rots, trans, step)
-        solved = False
-        for _ in range(_LOCK_PROBE_ITERS):
+        # a step the mates cannot be put back from (Gauss-Newton stalls
+        # short of them where the loop is near a singular pose) is taken
+        # again, smaller; what the pair moves then is scaled up as the
+        # square of the step, the order of a motion the first-order
+        # solve does not see
+        for scale, careful in _LOCK_PROBE_TRIES:
+            step = scale * sign * _LOCK_PROBE_STEP * d / mag
+            rots, trans = list(eye), list(zero)
+            _lock_probe_apply(rots, trans, step)
+            solved = False
             g, jac = _lock_probe_residual(local, rots, trans, size)
-            if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
-                solved = True
+            for _ in range(_LOCK_PROBE_ITERS):
+                if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
+                    solved = True
+                    break
+                if spent + factor_cost > _LOCK_PROBE_MAX_COST:
+                    over_budget = True
+                    break
+                spent += factor_cost
+                try:
+                    dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
+                except np.linalg.LinAlgError as e:
+                    failed.append(str(e))
+                    break
+                if not careful:
+                    _lock_probe_apply(rots, trans, dx)
+                    g, jac = _lock_probe_residual(local, rots, trans, size)
+                    continue
+                # take the update, or the largest half of it that lowers
+                # the residual; none does only where Gauss-Newton stalls
+                before = float(g @ g)
+                for _half in range(_LOCK_PROBE_HALVINGS + 1):
+                    r2, t2 = list(rots), list(trans)
+                    _lock_probe_apply(r2, t2, dx)
+                    g2, jac2 = _lock_probe_residual(local, r2, t2, size)
+                    if float(g2 @ g2) < before:
+                        break
+                    dx = 0.5 * dx
+                else:
+                    break
+                rots, trans, g, jac = r2, t2, g2, jac2
+            if solved or over_budget or failed:
                 break
-            if spent + factor_cost > _LOCK_PROBE_MAX_COST:
-                over_budget = True
-                break
-            spent += factor_cost
-            try:
-                dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
-            except np.linalg.LinAlgError as e:
-                failed.append(str(e))
-                break
-            _lock_probe_apply(rots, trans, dx)
         if over_budget:
             break
         if not solved:
@@ -4174,7 +4226,8 @@ def _lock_probe_steps(n, cons, pairs, own_pts):
             p = pair_pt[key]
             shift = float(np.linalg.norm(
                 (rots[jb] @ p + trans[jb]) - (rots[ja] @ p + trans[ja])))
-            moved[key] = max(moved[key], turn, shift / size)
+            moved[key] = max(moved[key], turn / scale ** 2,
+                             shift / size / scale ** 2)
     out = {}
     moves_at = _LOCK_PROBE_MOVES * _LOCK_PROBE_STEP ** 2
     for key in pairs:
@@ -5724,6 +5777,15 @@ def _auto_parent_map(comps, adjacency, base):
                    key=lambda name: host_key(name, root), default=None)
         return host if host in visited else None
 
+    def _fixed_host(root):
+        """The placed part the CAD fixes in the same sub-assembly as ``root``
+        (the innermost such one, the nearest part in it), or None."""
+        for unit in by_name[root].fixed_in:
+            there = [n for n in visited if unit in by_name[n].fixed_in]
+            if there:
+                return min(there, key=lambda name: host_key(name, root))
+        return None
+
     def _depth(name):
         d = 0
         while name in parent_of and d <= len(comps):
@@ -5784,9 +5846,18 @@ def _auto_parent_map(comps, adjacency, base):
         # first lets a whole mirrored limb cascade in tree order -- shoulder
         # before elbow before wrist -- instead of a child being reached before
         # its parent and welding to whatever sits closest.
-        mirrorable = [(r, _twin_host(r)) for r in rem]
+        # A part fixed in its sub-assembly comes before that: the CAD itself
+        # says what it stays still against.
+        held = [(r, _fixed_host(r)) for r in rem]
+        held = [(r, h) for r, h in held if h is not None]
+        mirrorable = [(r, _twin_host(r)) for r in rem] if not held else []
         mirrorable = [(r, h) for r, h in mirrorable if h is not None]
-        if mirrorable:
+        if held:
+            root, host = min(held, key=lambda rh: (dist2(rh[0]), rh[0]))
+            print(f"      note: '{root}' has no usable mates; it is fixed in "
+                  f"its sub-assembly, so attaching it to '{host}', fixed "
+                  "there too")
+        elif mirrorable:
             root, host = min(mirrorable, key=lambda rh: (dist2(rh[0]), rh[0]))
             print(f"      note: '{root}' has no mates; mirroring its mated "
                   f"twin's connection -> '{host}'")
@@ -6745,6 +6816,11 @@ def _row_axis(rec, jtype, child, parent):
         # falls back to the world +Z default), oriented parent -> child
         ax, _lo, _hi = _oriented_limit(lj, child, parent)
         return ax
+    ra = rec.get("reference_axis")
+    if ra and jtype in ("revolute", "continuous"):
+        # a CAD reference axis assigned via axis_joints says where the hinge
+        # is; the mates' first concentric may be a screw hole off that line
+        return ra["axis"]
     # No CONCENTRIC mate axis -- e.g. a MIRRORED part whose hinge is
     # constrained by an ANGLE + coincident-plane mate set rather than a
     # concentric cylinder: the rotation axis the full mate geometry leaves
@@ -7950,9 +8026,13 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
                 # an axis the pair's own edge would not give back (a
                 # closed-loop slide, a sign the inference flipped): the
                 # joints.yaml template must carry it, or reading it back
-                # loses or turns the joint
+                # loses or turns the joint.  A CAD reference axis counts
+                # only through axis_joints:, which the template does not
+                # write, so the row is judged without it
+                mates_rec = {k: v for k, v in rec.items()
+                             if k != "reference_axis"}
                 axis_for_config = not _same_axis(
-                    _row_axis(rec, jtype, ch, pa), info["axis"], jtype)
+                    _row_axis(mates_rec, jtype, ch, pa), info["axis"], jtype)
                 pt, d = info["axis"]
                 d = np.asarray(d, float)
                 sw_dir = [round(float(x), 8) for x in d]
@@ -11245,6 +11325,8 @@ weld_fasteners
             children[-1].frame_anchor_worlds = {
                 inst.name: np.asarray(T, float).copy(),
                 **(inst.frame_anchor_worlds if inst.sub_anchor else {})}
+        if cs.fixed:
+            children[-1].fixed_in = (inst.name, *inst.fixed_in)
         name_map[cs.name] = gname
         local_of[cs.name] = local
         world_of[cs.name] = world
@@ -11413,6 +11495,12 @@ weld_fasteners
                 target = child_of_owner(o)
                 if target:
                     break
+            if target is None and g.get("type") == "LOCK" \
+                    and not g.get("owners"):
+                # a lock the build put on the whole unit holds the child
+                # that is fixed in it, not one that moves inside
+                target = min((c.name for c in children if c.fixed_in),
+                             default=None)
             (groups.setdefault(target, []) if target else leftovers) \
                 .append(g)
         if leftovers:
@@ -11440,7 +11528,27 @@ weld_fasteners
                     if np.linalg.norm(d) > 1e-9:
                         rec2["axis"] = (np.asarray(g["points"][0], float), d)
 
+    # Two parts FIXED in the sub-assembly document (`ground` lists only those
+    # mated to its origin) cannot move against each other whatever else joins
+    # them: the lock goes on top of their mates, which alone may make them a
+    # hinge.  Done once the outside mates are on the children, which may be
+    # the only ones a fixed part has.  One without any mate stays out: it
+    # only makes the global solve larger, and the tree hangs it from the
+    # others (see _fixed_host).
     comps = [c for c in comps if c.name != inst.name] + children
+    mated = {n for key in adjacency for n in key}
+    for unit in (inst.name, *inst.fixed_in):
+        fixed = sorted(c.name for c in comps
+                       if unit in c.fixed_in and c.name in mated)
+        for other in fixed[1:]:
+            rec = adjacency.setdefault(frozenset((fixed[0], other)),
+                                       _lock_record())
+            if "LOCK" not in rec["types"] and not (
+                    rec.get("limit_joint") or rec.get("reference_axis")):
+                lock = _lock_record()
+                rec["types"] = [*rec["types"], *lock["types"]]
+                rec["mates"] = [*(rec.get("mates") or []), *lock["mates"]]
+
     if inst.name in ground:
         # the instance was grounded as a whole; what stays put inside it is
         # the child fixed to its frame, which need not be the nearest one
@@ -12550,10 +12658,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                         keep=(config or {}).get("not_actuator"),
                         authored=authored)
     if config and config.get("actuated_joints_only"):
-        keep_actuated_joints(joints, comps, adjacency,
-                             extra=config.get("actuators"),
-                             keep=config.get("not_actuator"),
-                             authored=authored)
+        made_fixed = set(keep_actuated_joints(
+            joints, comps, adjacency, extra=config.get("actuators"),
+            keep=config.get("not_actuator"), authored=authored))
+        # the relay can move no fixed joint: name none in the closures
+        for lc in closures_out:
+            for side in ("dependent", "independent"):
+                lc[side] = [n for n in lc[side] if n not in made_fixed]
 
     print(f"      joint types: {_joint_type_summary(joints)}")
 
