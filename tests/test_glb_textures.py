@@ -188,11 +188,11 @@ def _loadable_archive(path, plain_rgb=(132, 92, 61)):
 
 
 def _has_colour(mesh, rgb=(132, 92, 61)):
-    """Whether any face is ``rgb`` (+-1: trimesh truncates the 0..1 floats)."""
+    """Whether any face has exactly this RGB."""
     if mesh.visual.kind != "face":
         return False
     fc = np.asarray(mesh.visual.face_colors)[:, :3].astype(int)
-    return bool((np.abs(fc - rgb) <= 1).all(axis=1).any())
+    return bool((fc == rgb).all(axis=1).any())
 
 
 def test_plain_faces_keep_their_colour_next_to_a_textured_rep(tmp_path):
@@ -204,7 +204,7 @@ def test_plain_faces_keep_their_colour_next_to_a_textured_rep(tmp_path):
     # plain face's colour is gone (the case this guards against)
     raw = trimesh.load(str(src))
     raw = raw.to_geometry() if hasattr(raw, "to_geometry") else raw.dump(concatenate=True)
-    assert not _has_colour(raw)
+    assert raw.visual.kind == "texture"
 
     mesh = _load_mesh_metres(str(src))
     assert _has_colour(mesh)
@@ -213,10 +213,9 @@ def test_plain_faces_keep_their_colour_next_to_a_textured_rep(tmp_path):
     assert len(textures.read_3dxml_textures(str(src))) == 1
 
 
-def test_colour_only_copy_is_skipped_without_textures(tmp_path):
+def test_untextured_archive_keeps_exact_colours(tmp_path):
     src = tmp_path / "part.3dxml"
     _loadable_archive(src)
-    assert textures.colour_only_3dxml(str(src)) is not None
     with zipfile.ZipFile(src) as z, zipfile.ZipFile(tmp_path / "plain.3dxml", "w") as out:
         for n in z.namelist():
             data = z.read(n)
@@ -224,7 +223,8 @@ def test_colour_only_copy_is_skipped_without_textures(tmp_path):
                 data = data.replace(b'<Attr Name="TextureImage" Type="external" '
                                     b'Value="urn:3DXML:CATRepImage.3dxml#1"/>', b"")
             out.writestr(n, data)
-    assert textures.colour_only_3dxml(str(tmp_path / "plain.3dxml")) is None
+    from sw2robot.exporter.ros_export import _load_mesh_metres
+    assert _has_colour(_load_mesh_metres(str(tmp_path / "plain.3dxml")))
 
 
 def test_same_image_is_written_once():
