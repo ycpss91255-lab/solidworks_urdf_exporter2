@@ -910,8 +910,7 @@ variants:
     settings: {joint_names: {...}}       # joints.yaml keys for this variant only
 ```
 
-`configuration` and `settings` are described under **Every SolidWorks
-configuration, switched without SolidWorks** below. Names are the expanded model's link and joint names; `link_names:` /
+`configuration` and `settings` are described under **Switching assembly configurations offline** below. Names are the expanded model's link and joint names; `link_names:` /
 `joint_names:` renames apply to the variant's output as they do to the normal
 build's. A `gazebo_sensors:` entry on a part the variant folds into a bigger
 link moves onto that link with its name, at the same place (its `pose` is
@@ -978,9 +977,10 @@ too; list its parts under `actuators:` to keep it.
 
 **SolidWorks' Solve as Rigid and Lock rotation.** The extraction records how
 SolidWorks solves each sub-assembly (Solve as Rigid / Flexible) and whether a
-concentric mate has Lock rotation ticked. This fork applies recorded settings
-by default. Set either key to `false` to ignore that setting. Explicit
-`true` also checks that the graph records the requested setting.
+concentric mate has Lock rotation ticked. Both settings are off by default. Enable them in
+`joints.yaml` to apply the recorded values. The fork's explicit `solving:`
+and `lock_rotation:` overrides still take priority for individual occurrences
+and mates, even when the corresponding switch is off.
 
 ```yaml
 honor_solve_as_rigid: true   # a rigid sub-assembly stays one link in auto
@@ -1102,21 +1102,19 @@ py -3 -m sw2robot.exporter.extract output/<robot> --refresh frames --attach
 
 ### Switching assembly configurations offline
 
-Extract a closed assembly once. For a multi-configuration assembly the exporter
-opens disposable copies, rebuilds each top-level configuration and reports its
-elapsed time. It keeps the saved-active selection unless you pass
-`--configuration NAME`. A failed switch or rebuild stops publication and names
-the configuration. Close an already-open assembly before extraction so the
-exporter can work on copies.
+By default, extraction reads the saved-active configuration or the one named
+by `--configuration NAME`. A successful single extraction removes any previous
+offline index. The fork's `--single-configuration` and `single_configuration=True`
+still select this mode. `SW2ROBOT_SINGLE_CONFIGURATION=1` is no longer needed.
+An explicit selection may change the active configuration in an attached document.
+If the selection fails, check the warning for the configuration actually used.
 
-For faster extraction, use `--single-configuration` on either extraction CLI,
-set `SW2ROBOT_SINGLE_CONFIGURATION=1` in the environment, or pass
-`single_configuration=True` to Python's `extract` or `export`. This captures
-only the active configuration or the one named by `--configuration NAME`
-and removes any previous offline index. `--attach` always uses this mode.
-An explicit selection can change the active configuration in the open document.
-On a single-configuration assembly an unknown name warns and keeps the active
-configuration. On a multi-configuration assembly an unknown name fails.
+To save all configurations, close the assembly and pass `--all-configurations`
+to either extraction CLI or `all_configurations=True` to `extract` or `export`.
+This mode cannot be combined with `--attach` or `--single-configuration`.
+For multiple configurations the exporter rebuilds disposable copies, records
+each snapshot and starts on the selected or saved-active configuration.
+A failed switch or rebuild stops publication.
 
 Keep `configurations.yaml` and `.sw2robot-configurations/` with the package.
 The YAML maps exact CAD names to snapshot folders. Edit only `active` and
@@ -1133,8 +1131,6 @@ New multi-configuration packages start with empty named layers so a wheel
 missing in one configuration cannot inherit an invented joint from another.
 Use **Joint configuration** to author configuration-specific joint rows.
 Single-configuration assemblies keep the original package layout.
-
-Use `--all-configurations` to request multi-configuration capture explicitly.
 
 A build variant can be built from one of these configurations and carry joint
 settings of its own, so one package writes the robot of every configuration

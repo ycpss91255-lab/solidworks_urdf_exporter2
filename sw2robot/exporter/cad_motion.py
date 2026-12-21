@@ -3,6 +3,8 @@
 import json
 from collections import defaultdict
 
+from .instance_tree import subgraph_key_of
+
 KINDS = ("solving", "lock_rotation")
 TOP_LEVEL = ""
 
@@ -71,13 +73,18 @@ def apply_locks(level, instance, overrides):
                 if mates is None:
                     mates = list(edge.mates)
                 for i in indices:
-                    mates[i] = mates[i].model_copy(update={"lock_rotation": overrides[key]})
+                    mates[i] = mates[i].model_copy()
+                    mates[i]._rotation_override = overrides[key]
         edges.append(edge if mates is None else edge.model_copy(update={"mates": mates}))
     return level.model_copy(update={"edges": edges})
 
 
-def inventory(graph, overrides):
+def inventory(graph, overrides, config=None):
     """List settings and overrides with no target in the extracted configuration."""
+    from .jointcfg import HONOR_LOCK_ROTATION, HONOR_SOLVE_AS_RIGID, honors
+
+    enabled = {"solving": honors(config, HONOR_SOLVE_AS_RIGID),
+               "lock_rotation": honors(config, HONOR_LOCK_ROTATION)}
     result = {kind: [] for kind in KINDS}
     solving = overrides["solving"]
     result["top_level"] = {
@@ -88,8 +95,11 @@ def inventory(graph, overrides):
 
     def add(kind, key, cad, **fields):
         block = overrides[kind]
+        default = "flexible" if kind == "solving" else False
+        effective = cad if enabled[kind] and cad is not None else default
         result[kind].append({
-            "key": key, "cad": cad, "effective": block.get(key, cad),
+            "key": key, "cad": cad, "effective": block.get(key, effective),
+            "honor_cad": enabled[kind],
             "source": "override" if key in block else "cad", **fields,
         })
 
@@ -104,7 +114,7 @@ def inventory(graph, overrides):
             path = f"{instance}/{component.name}" if instance else component.name
             cad = graph.deep_solving.get(path, component.solving) if instance else component.solving
             add("solving", path, cad)
-            part = component.part_path
+            part = subgraph_key_of(graph.subassemblies, component)
             if part in graph.subassemblies and part not in ancestors:
                 walk(graph.subassemblies[part], path, ancestors | {part})
 

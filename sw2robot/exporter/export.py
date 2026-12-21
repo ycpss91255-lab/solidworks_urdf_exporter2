@@ -337,14 +337,12 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None,
 
 def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                   _part=None, configuration=None, scan_part_frames=False, manifest_root=None,
-                  single_configuration=False, snapshot=False):
+                  snapshot=False):
     """Extraction body against an already-running SolidWorks session.  ``_part``
     (optional) reports the part currently being read, for the load indicator.
     ``configuration`` -- extract THIS assembly configuration instead of the
     file's saved-active one (configs can suppress whole components, e.g. a
     bench-mount frame present in one variant only)."""
-    from .snapshots import validate
-
     if doc_type_for(assembly_path) == SW_DOC_PART:
         return _extract_part_into(sw, assembly_path, pkg_dir, meshes_dir,
                                   robot_name, _say)
@@ -353,36 +351,38 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
     doc = sw.open_copy(assembly_path)
     try:
         md = as_iface(doc, "IModelDoc2")
-        cfgs = list(safe_call(md, "GetConfigurationNames") or [])
-        validate(cfgs)
+        cfgs = [str(c) for c in (safe_call(md, "GetConfigurationNames") or [])]
         active = str(md.ConfigurationManager.ActiveConfiguration.Name)
-        used_cfg = configuration or active
-        if snapshot or len(cfgs) > 1:
-            _activate_configuration(sw, doc, md, cfgs, used_cfg, selected_only=single_configuration)
-        elif active != used_cfg:
-            _say(f"WARN: configuration {used_cfg!r} not found; staying on {active!r}")
-            used_cfg = active
+        if snapshot:
+            _activate_configuration(sw, doc, md, cfgs, configuration or active)
+        elif configuration and configuration != active:
+            if configuration not in cfgs or not md.ShowConfiguration2(configuration):
+                _say(f"WARN: configuration {configuration!r} not found; staying on {active!r}")
+        used_cfg = str(md.ConfigurationManager.ActiveConfiguration.Name)
+        if len(cfgs) > 1:
+            _say(f"assembly configurations: {cfgs} (saved-active: {active!r})")
+            _say(f"extracting configuration {used_cfg!r}")
         return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
-                                 _say, _part, scan_part_frames, doc, cfgs, used_cfg, manifest_root)
+                                 _say, _part, scan_part_frames, doc, cfgs, manifest_root, used_cfg)
     finally:
         sw.close_doc(doc)
 
 
-def _activate_configuration(sw, doc, md, names, name, *, selected_only=False):
+def _activate_configuration(sw, doc, md, names, name):
     """Batch capture and refresh must rebuild a disposable copy."""
-    if not selected_only and str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
+    if str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
         raise ValueError("Close the open assembly to extract configurations from a copy")
     active = str(md.ConfigurationManager.ActiveConfiguration.Name)
     if name not in names or (active != name and not md.ShowConfiguration2(name)):
         raise ValueError(f"cannot activate configuration {name!r}")
-    if not selected_only and not md.EditRebuild3():
+    if not md.EditRebuild3():
         raise ValueError(f"cannot rebuild configuration {name!r}")
     if str(md.ConfigurationManager.ActiveConfiguration.Name) != name:
         raise ValueError(f"SolidWorks did not activate configuration {name!r}")
 
 
 def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
-                      _say, _part, scan_part_frames, doc, cfgs, used_cfg, manifest_root):
+                      _say, _part, scan_part_frames, doc, cfgs, manifest_root, used_cfg):
     _say("reading components + mates ...")
     # frames authored INSIDE part files, collected during the per-part
     # mass-property read (no extra document loads).  Seeded from the disk cache
@@ -610,7 +610,7 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
     configuration of the assembly from a disposable copy
     (:mod:`sw2robot.exporter.snapshots`), so the package can switch between
     them, and build variants from them, without SolidWorks; ``configuration``
-    picks the one the package starts on.  On by default unless single_configuration is set. Each configuration
+    picks the one the package starts on.  Off by default. Each configuration
     costs one more extraction.  Not with ``attach``, which reads the user's
     open document."""
     _tolerant_console()
@@ -643,7 +643,8 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
 
     assembly_path = os.path.abspath(assembly_path)
     robot_name, pkg_dir = _pkg_paths(assembly_path, out_dir, robot_name)
-    os.makedirs(os.path.join(pkg_dir, "meshes"), exist_ok=True)
+    meshes_dir = os.path.join(pkg_dir, "meshes")
+    os.makedirs(meshes_dir, exist_ok=True)
 
     # CommandInProgress for the whole extraction: 19x on every COM call, see
     # SolidWorks._begin_api_batch.  Scoped so the user's session never keeps it.
@@ -654,37 +655,26 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
         raise ValueError("cannot attach when capturing all configurations")
     if all_configurations and single_configuration:
         raise ValueError("--all-configurations cannot be combined with --single-configuration")
-    single_configuration = (attach or single_configuration
-                            or (not all_configurations and os.getenv("SW2ROBOT_SINGLE_CONFIGURATION") == "1"))
 
     def run(session):
         from . import snapshots
 
-        def one(dest, name):
-            _extract_into(session, assembly_path, str(dest), str(dest / "meshes"),
-                          robot_name, _say, _part, configuration=name,
-                          scan_part_frames=scan_part_frames, manifest_root=pkg_dir,
-                          single_configuration=single_configuration,
-                          **({"snapshot": True} if len(names) > 1 else {}))
+        if all_configurations and doc_type_for(assembly_path) != SW_DOC_PART:
+            names = _assembly_configurations(session, assembly_path)
+            if len(names) > 1:
+                def one(dest, name):
+                    _extract_into(session, assembly_path, str(dest),
+                                  str(dest / "meshes"), robot_name, _say,
+                                  _part, configuration=name,
+                                  scan_part_frames=scan_part_frames,
+                                  snapshot=True, manifest_root=pkg_dir)
 
-        names = []
-        if not single_configuration and doc_type_for(assembly_path) != SW_DOC_PART:
-            names = list(safe_call(session.app, "GetConfigurationNames", assembly_path) or [])
-            if not names:
-                # Some sessions only expose the list on the opened document.
-                doc = session.open_copy(assembly_path)
-                try:
-                    md = as_iface(doc, "IModelDoc2")
-                    names = list(safe_call(md, "GetConfigurationNames") or [])
-                finally:
-                    session.close_doc(doc)
-            snapshots.validate(names)
-        if len(names) > 1:
-            snapshots.capture(pkg_dir, names, configuration, one, _say)
-        else:
-            one(Path(pkg_dir), configuration)
-            if Path(pkg_dir, snapshots.STORE).is_dir():
-                Path(pkg_dir, snapshots.INDEX).unlink(missing_ok=True)
+                return snapshots.capture(pkg_dir, names, configuration, one, _say)
+        _extract_into(session, assembly_path, pkg_dir, meshes_dir, robot_name,
+                      _say, _part, configuration=configuration,
+                      scan_part_frames=scan_part_frames)
+        # the saved configurations no longer match the package root
+        Path(pkg_dir, snapshots.INDEX).unlink(missing_ok=True)
 
     with solidworks_job_lock(progress=_say):
         if sw is not None:
@@ -1833,7 +1823,7 @@ def main():
     ap.add_argument("--configuration", default=None, metavar="NAME",
                     help="select the initial assembly configuration")
     ap.add_argument("--all-configurations", action="store_true",
-                    help="explicitly capture all assembly configurations (the default)")
+                    help="capture all assembly configurations for offline switching")
     ap.add_argument("--single-configuration", action="store_true",
                     help="capture only the selected or active configuration (implied by --attach)")
     ap.add_argument("--part-frames", action="store_true",

@@ -72,8 +72,8 @@ def _mate_rules(config):
     return {"min_radius": config.get("strict_min_radius"),
             "use_limit_joints": config.get("use_limit_joints", True),
             "fasteners": (config.get("fastener"), config.get("not_fastener")),
-            "solve_as_rigid": HONOR_SOLVE_AS_RIGID not in config or honors(config, HONOR_SOLVE_AS_RIGID),
-            "lock_rotation": HONOR_LOCK_ROTATION not in config or honors(config, HONOR_LOCK_ROTATION)}
+            "solve_as_rigid": honors(config, HONOR_SOLVE_AS_RIGID),
+            "lock_rotation": honors(config, HONOR_LOCK_ROTATION)}
 
 
 @dataclass(frozen=True)
@@ -195,7 +195,7 @@ class RepresentationPolicy:
     _turning: dict | None = field(default=None, repr=False)
 
     required: set = field(default_factory=set)
-    solving: dict = field(default_factory=dict)
+    solving_overrides: dict = field(default_factory=dict)
     locked_graphs: dict = field(default_factory=dict)
 
     def require_payload_parents(self, members, *, auto_only=False):
@@ -210,7 +210,7 @@ class RepresentationPolicy:
         from .cad_motion import apply_locks, locks_by_instance, read_overrides
 
         overrides = read_overrides(config or {})
-        self.solving = {**_field(self.graph, "deep_solving", {}), **overrides["solving"]}
+        self.solving_overrides = overrides["solving"]
         self.locked_graphs = {}
         for path, locks in locks_by_instance(overrides["lock_rotation"]).items():
             node = self.tree.find(path) if path else None
@@ -410,17 +410,18 @@ class RepresentationPolicy:
         -------
         bool
         """
-        if not self.solve_as_rigid:
+        if not self.solve_as_rigid and not self.solving_overrides:
             return False
         if isinstance(node, str):
             node = self.node(node)
         while node is not None:
-            if self.solving_mode(node) == _SOLVE_RIGID:
+            mode = self.solving(node) if self.solve_as_rigid else None
+            if self.solving_overrides.get(node.path, mode) == _SOLVE_RIGID:
                 return True
             node = node.parent
         return False
 
-    def solving_mode(self, node):
+    def solving(self, node):
         """The Solve as mode SolidWorks solves ``node`` with, or None.
 
         A nested instance's mode is the one the graph recorded in the root
@@ -438,7 +439,7 @@ class RepresentationPolicy:
         str or None
             ``"rigid"``, ``"flexible"``, or None when it was not recorded.
         """
-        return (self.solving.get(node.path) or self._deep_solving.get(node.path)
+        return (self._deep_solving.get(node.path)
                 or _field(node.record, "solving"))
 
     def moves_inside(self, node):
@@ -461,7 +462,7 @@ class RepresentationPolicy:
         file_key = self.tree.subgraph_key(node)
         if self.solves_rigid(node):
             return False
-        key = node.path if self.solve_as_rigid or self.locked_graphs else file_key
+        key = node.path if self.solve_as_rigid or self.solving_overrides or self.locked_graphs else file_key
         if key not in self._movable:
             sub = self.subgraph(node)
             if sub is None:
@@ -475,7 +476,8 @@ class RepresentationPolicy:
                     turning=self.turning, part_path=file_key,
                     fasteners=self.fasteners, solving=self.solve_as_rigid,
                     lock_rotation=self.lock_rotation, instance=node.path,
-                    deep_solving=self.solving, instance_subgraphs=self.locked_graphs)
+                    deep_solving=self._deep_solving, instance_subgraphs=self.locked_graphs,
+                    solving_overrides=self.solving_overrides)
         return self._movable[key]
 
     def decide(self, node, frame_only=False):

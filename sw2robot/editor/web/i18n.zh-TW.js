@@ -44,6 +44,7 @@
   'cadMotion.normal': '一般求解',
   'cadMotion.lockAll': '鎖定所有同心結合的旋轉',
   'cadMotion.resetAll': '全部恢復為沿用 CAD',
+  'cadMotion.default': '預設',
   'cadMotion.cad': 'CAD',
   'cadMotion.override': '覆寫',
   'cadMotion.rigid': '剛性',

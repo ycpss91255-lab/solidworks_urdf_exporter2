@@ -36,6 +36,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     field_validator,
     model_serializer,
     model_validator,
@@ -227,6 +228,8 @@ class MateGeo(BaseModel):
     # correct CHILD instead of the collapsed instance
     owners: list[str] = []
     lock_rotation: bool | None = None
+    # Build-local occurrence override, never persisted as a CAD observation.
+    _rotation_override: bool | None = PrivateAttr(default=None)
 
 
 class AssemblyMate(MateGeo):

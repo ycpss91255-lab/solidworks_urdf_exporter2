@@ -2810,13 +2810,6 @@ def build_mate_graph(doc, comps):
             axis = None
             geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
                    "radii": [], "owners": []}
-            if mtype == CONCENTRIC:
-                feature = as_iface(m, "IFeature", query=True)
-                definition = as_iface(safe_call(feature, "GetDefinition"),
-                                      "IConcentricMateFeatureData")
-                locked = _com_int(safe_prop(definition, "LockRotation"))
-                if locked is not None:
-                    geo["lock_rotation"] = bool(locked)
             for i in range(ne):
                 me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
                 entities.append(me)
@@ -2847,8 +2840,15 @@ def build_mate_graph(doc, comps):
             if mtype == CONCENTRIC:
                 locked = locks.get(_mate_key(geo["owners"], geo["points"],
                                              geo["dirs"]))
+                if locked is None:
+                    # Older documents can expose the mate directly but omit
+                    # it from the feature walk.
+                    feature = as_iface(m, "IFeature", query=True)
+                    definition = as_iface(safe_call(feature, "GetDefinition"),
+                                          "IConcentricMateFeatureData")
+                    locked = _com_int(safe_prop(definition, "LockRotation"))
                 if locked is not None:
-                    geo["lock_rotation"] = locked
+                    geo["lock_rotation"] = bool(locked)
             real = list(dict.fromkeys(t for t in tops if t != "__ground__"))
             # An entity's ReferenceComponent can resolve to the ASSEMBLY
             # itself even though the geometry belongs to the component whose
@@ -3719,7 +3719,7 @@ def _assembly_mate_rows(m, axes, flags):
         axes.append((p, d))
         u1, u2 = _perp_basis(d)
         rows = [_row_trans(u1, p), _row_trans(u2, p), _row_rot(u1), _row_rot(u2)]
-        if m.get("lock_rotation"):
+        if m.get("rotation_locked"):
             rows.append(_row_rot(d))
         return rows
     if t in {"COINCIDENT", "DISTANCE"}:
@@ -10718,7 +10718,8 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
                          part_path=None, fasteners=None, *,
-                         solving=False, lock_rotation=False, instance="", deep_solving=None, instance_subgraphs=None):
+                         solving=False, lock_rotation=False, instance="", deep_solving=None,
+                         instance_subgraphs=None, solving_overrides=None):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
     movable joint? Internal edges are judged in strict mode (sub-assembly
     fastener heuristics). Recurse through children whose motion is enabled
@@ -10732,6 +10733,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     _seen = _seen if _seen is not None else {part_path}
     deep_solving = deep_solving or {}
     instance_subgraphs = instance_subgraphs or {}
+    solving_overrides = solving_overrides or {}
     turning = turning or {}
     if use_limit_joints and getattr(sub, "limit_joints", None):
         return True
@@ -10755,14 +10757,16 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     for cs in sub.components:
         p = subgraph_key_of(subs, cs) if instances_subassembly(cs) else None
         child = f"{instance}/{cs.name}" if instance else cs.name
-        if solving and deep_solving.get(child, cs.solving) == "rigid":
+        mode = deep_solving.get(child, cs.solving) if solving else None
+        if solving_overrides.get(child, mode) == "rigid":
             continue
         if p and p in subs and p not in _seen:
             if _subgraph_is_movable(instance_subgraphs.get(child, subs[p]), subs,
                                      _seen | {p}, min_radius, use_limit_joints, turning,
                                      p, fasteners, solving=solving, lock_rotation=lock_rotation,
                                      instance=child, deep_solving=deep_solving,
-                                     instance_subgraphs=instance_subgraphs):
+                                     instance_subgraphs=instance_subgraphs,
+                                     solving_overrides=solving_overrides):
                 return True
     return False
 
@@ -11192,7 +11196,6 @@ weld_fasteners
     """
     sub = policy.subgraph(view.node) if policy else view.subgraph
     T = inst.world
-    rigid = rigid or (inst.solving == "rigid" and (not policy or policy.solve_as_rigid))
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
     names = {cs.name for cs in sub.components}
@@ -11244,7 +11247,7 @@ weld_fasteners
         if policy:
             children[-1].color = occurrence_color(
                 inst.color, getattr(policy.graph, "deep_colors", {}), gname, cs)
-            children[-1].solving = policy.solving.get(gname, cs.solving)
+            children[-1].solving = policy.solving_overrides.get(gname, cs.solving)
         # Explicit expansion exposes parts, but cannot unlock a rigid ancestor.
         if rigid and cs.is_subassembly:
             children[-1].solving = "rigid"
@@ -11969,7 +11972,8 @@ def _check_cad_settings_recorded(graph, config):
         checks.append((HONOR_SOLVE_AS_RIGID, "sub-assembly's Solve as mode",
                        "sub-assemblies", "read as flexible",
                        [cs.solving for level in levels
-                        for cs in level.components if cs.is_subassembly]))
+                        for cs in level.components if cs.is_subassembly]
+                       + list((getattr(graph, "deep_solving", None) or {}).values())))
     if honors(config, HONOR_LOCK_ROTATION):
         checks.append((HONOR_LOCK_ROTATION,
                        "concentric mate's Lock rotation",

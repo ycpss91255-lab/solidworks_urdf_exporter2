@@ -6574,7 +6574,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = original.decode("utf-8").replace("\r\n", "\n")
                 config = _yaml_config(txt) if write else _yaml_config(txt, graph)
                 overrides = read_overrides(config)
-                rows = inventory(graph, overrides)
+                rows = inventory(graph, overrides, config)
                 if not write:
                     return self._send_json(rows)
                 if action:
@@ -6631,11 +6631,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     raise ValueError(f"CAD motion rebuild failed: {error}") from error
                 _invalidate_preview_parts()
                 _remember_snapshot(pkg_dir, label, txt)
+                rows = inventory(graph, overrides, config)
                 if action:
-                    return self._send_json(inventory(graph, overrides))
-                row["source"] = "cad" if value is None else "override"
-                row["effective"] = row["cad"] if value is None else value
-                return self._send_json(row)
+                    return self._send_json(rows)
+                if kind == "solving" and key == TOP_LEVEL:
+                    return self._send_json(rows["top_level"])
+                return self._send_json(next(item for item in rows[kind] if item["key"] == key))
         except PermissionError as error:
             detail = error.strerror or str(error)
             return self._send_json({"error": f"Could not save CAD motion settings: {detail}"}, 500)

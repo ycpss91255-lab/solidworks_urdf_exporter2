@@ -49,7 +49,7 @@ def main():
     ap.add_argument("--configuration", default=None, metavar="NAME",
                     help="select the initial assembly configuration")
     ap.add_argument("--all-configurations", action="store_true",
-                    help="explicitly capture all assembly configurations (the default)")
+                    help="capture all assembly configurations for offline switching")
     ap.add_argument("--single-configuration", action="store_true",
                     help="capture only the selected or active configuration (implied by --attach)")
     args = ap.parse_args()

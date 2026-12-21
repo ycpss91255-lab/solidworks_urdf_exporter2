@@ -44,6 +44,7 @@
   'cadMotion.normal': '常规求解',
   'cadMotion.lockAll': '锁定所有同心配合的旋转',
   'cadMotion.resetAll': '全部恢复为沿用 CAD',
+  'cadMotion.default': '默认',
   'cadMotion.cad': 'CAD',
   'cadMotion.override': '覆盖',
   'cadMotion.rigid': '刚性',

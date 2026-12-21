@@ -50,6 +50,7 @@
     'cadMotion.normal': { en: 'Normal solving', ja: '通常の解決方法' },
     'cadMotion.lockAll': { en: 'Lock all concentric mates', ja: 'すべての同心円合致の回転をロック' },
     'cadMotion.resetAll': { en: 'Reset all to From CAD', ja: 'すべてを CAD の設定に戻す' },
+    'cadMotion.default': { en: 'Default', ja: '既定' },
     'cadMotion.cad': { en: 'CAD', ja: 'CAD' },
     'cadMotion.override': { en: 'Override', ja: '上書き' },
     'cadMotion.rigid': { en: 'Rigid', ja: '剛体' },

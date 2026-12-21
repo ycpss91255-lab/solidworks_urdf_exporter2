@@ -123,7 +123,9 @@ def mate_records(mates, lock_rotation=False):
     for g in mates or ():
         rec = _as_dict(g).copy()
         locked = rec.pop("lock_rotation", None)
-        if lock_rotation and locked and rec.get("type") == "CONCENTRIC":
+        override = getattr(g, "_rotation_override", None)
+        use_lock = override if override is not None else lock_rotation and locked
+        if use_lock and rec.get("type") == "CONCENTRIC":
             rec[ROTATION_LOCKED] = True
         out.append(rec)
     return out
@@ -199,7 +201,7 @@ def _mate_constraints(m, axes_out, flags):
     if t in _COUPLING_MATES:
         flags.add("coupling")
         return []
-    if t == "LOCK" or (t == "CONCENTRIC" and m.get("lock_rotation")):
+    if t == "LOCK":
         eye = np.eye(3)
         return [_con_rot(eye[i], eye[(i + 1) % 3]) for i in range(3)] + \
                [_con_trans(e, np.zeros(3)) for e in eye]
@@ -444,7 +446,7 @@ def _geometry_key(mates):
     """A hashable copy of the parts of ``mates`` the analysis reads."""
     key = []
     for m in mates:
-        key.append((m["type"], bool(m.get("lock_rotation")),
+        key.append((m["type"],
                     tuple(m.get("etypes") or ()),
                     tuple(tuple(float(v) for v in p) for p in m["points"]),
                     tuple(tuple(float(v) for v in d) for d in m["dirs"]),
