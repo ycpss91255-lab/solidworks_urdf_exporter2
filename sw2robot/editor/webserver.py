@@ -9681,6 +9681,13 @@ class _EditorServer(socketserver.ThreadingTCPServer):
 
     request_queue_size = 128
 
+    def server_bind(self):
+        # Winsock otherwise lets a wildcard listener coexist with a service
+        # on 127.0.0.1, which would still answer the editor's localhost URL.
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
 
 def _bind_free_port(handler, port, tries=20, wait_first=0.0):
     """Bind a ThreadingTCPServer on the first free port >= ``port``.
@@ -9704,12 +9711,13 @@ def _bind_free_port(handler, port, tries=20, wait_first=0.0):
             except OSError as e:
                 last = e
                 time.sleep(0.3)
-    for p in range(port, port + tries):
+    stop = min(port + tries, 65536)
+    for p in range(port, stop):
         try:
             return _EditorServer(("", p), handler), p
         except OSError as e:
             last = e
-    raise OSError(f"no free port in {port}..{port + tries - 1}: {last}")
+    raise OSError(f"no free port in {port}..{stop - 1}: {last}")
 
 
 class PortInUse(OSError):
@@ -9728,6 +9736,8 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
 
     A self-update relaunch names the port it is reclaiming and must still
     drift -- the instance it replaces is mid-exit, hence the wait."""
+    if not 1 <= port <= 65535:
+        raise ValueError(f"port must be between 1 and 65535, got {port}")
     if explicit and not reclaim_port:
         try:
             return _EditorServer(("", port), handler), port

@@ -116,5 +116,15 @@ def test_invalid_named_port(port):
         server.server_close()
 
 
+def test_reclaim_at_last_port_does_not_try_an_invalid_port(monkeypatch):
+    def busy(address, handler):
+        assert address[1] == 65535
+        raise OSError("busy")
+
+    monkeypatch.setattr(webserver, "_EditorServer", busy)
+    with pytest.raises(OSError, match=r"65535\.\.65535"):
+        webserver._bind(webserver._Handler, 65535, explicit=True, reclaim_port=True, wait_first=0)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
