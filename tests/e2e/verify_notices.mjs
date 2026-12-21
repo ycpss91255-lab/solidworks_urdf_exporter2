@@ -36,7 +36,8 @@ async function verifyNotices(available) {
   assert.equal(bar > 0, available);
   console.log('update bar (px)', bar);
   const original = await size();
-  assert.deepEqual(original, [1069, 960]);
+  // The release banner occupies a row whose height depends on system fonts.
+  assert.deepEqual(original, [1069, 960 - bar]);
   console.log('fingertip viewer (px)', original);
   const shot = async name => {
     if (prefix) await page.screenshot({path: prefix + (available ? '-update-' : '-') + name + '.png'});
