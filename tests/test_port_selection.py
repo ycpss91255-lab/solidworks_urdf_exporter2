@@ -104,10 +104,9 @@ def test_port_in_use_is_an_oserror():
 @pytest.mark.skipif(sys.platform != "win32", reason="Winsock address reuse")
 def test_editor_owns_its_loopback_port_exclusively():
     with webserver._EditorServer(("127.0.0.1", 0), webserver._Handler) as editor:
-        with socket.socket() as other:
-            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            with pytest.raises(OSError):
-                other.bind(editor.server_address)
+        # Two identical loopback binds already conflict by default. The
+        # wildcard/specific conflict also requires Winsock exclusivity.
+        assert editor.socket.getsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE)
 
 
 @pytest.mark.parametrize("port", [-1, 0, 65536])
