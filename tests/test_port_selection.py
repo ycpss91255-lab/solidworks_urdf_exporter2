@@ -111,7 +111,7 @@ def test_editor_owns_its_loopback_port_exclusively():
 
 @pytest.mark.parametrize("port", [-1, 0, 65536])
 def test_invalid_named_port(port):
-    with pytest.raises(ValueError, match="1.*65535"):
+    with pytest.raises(ValueError, match="between 1 and 65535"):
         server, _ = webserver._bind(webserver._Handler, port, explicit=True, reclaim_port=False)
         server.server_close()
 
