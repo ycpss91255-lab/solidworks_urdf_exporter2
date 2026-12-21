@@ -40,6 +40,23 @@ def _reflection(model, plane):
     return found[0]
 
 
+@pytest.mark.parametrize("rpy", [None, [0.2, -0.3, 0.1]])
+def test_mirror_uses_the_exported_root_axes_on_a_rotated_base(tmp_path, rpy):
+    """Fingertip seed 5 has a rotated base part and an XY reflection."""
+    pkg = ROOT / "examples" / "fingertip"
+    shutil.copytree(pkg / "meshes", tmp_path / "meshes")
+    graph = GraphState.load(str(pkg / "graph.json"))
+    cfg = yaml.safe_load((pkg / "fingertip.joints.yaml").read_text(encoding="utf-8"))
+    cfg["mirror_limbs"] = [{"root": "fingertip_back_1", "plane": "xy",
+                            "prefix": "mirrored_"}]
+    if rpy:
+        cfg["root_rpy"] = rpy
+    model = build_model(graph, config=cfg, meshes_dir=str(tmp_path / "meshes"))
+    root = link_frames(model)[model.base_link]
+    expected = root @ np.diag([1., 1., -1., 1.]) @ np.linalg.inv(root)
+    np.testing.assert_allclose(_reflection(model, "xy"), expected, atol=1e-9)
+
+
 def test_another_base_reflects_through_the_config_plane(tmp_path):
     shutil.copytree(EXAMPLE / "meshes", tmp_path / "meshes")
     graph = GraphState.load(str(EXAMPLE / "graph.json"))
