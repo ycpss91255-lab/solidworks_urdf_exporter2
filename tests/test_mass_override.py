@@ -361,6 +361,29 @@ def test_default_mass_links_judges_expanded_subassembly_parts_as_links(tmp_path)
     gs.save(str(pkg / "graph.json"))
     (pkg / "urdf" / "demo.urdf").write_text(
         '<robot name="demo">' + "".join(
-            f'<link name="{n}">{inertial}</link>' for n in links) + '</robot>')
+            f'<link name="{n}">{inertial}</link>' for n in links) + '</robot>',
+        encoding="utf-8")
     flagged = _default_mass_links(str(pkg), "urdf/demo.urdf")
     assert flagged == {names["screw"]}
+
+
+def test_nested_mass_review_uses_renamed_grandchild_and_skips_empty_frames(tmp_path):
+    from sw2robot.editor.webserver import _default_mass_links
+    from sw2robot.exporter.state import ComponentState, SubGraph
+
+    def component(name, **kwargs):
+        return ComponentState(name=name, link_name=name, world=_eye(), **kwargs)
+
+    outer = component("outer", part_path="outer.SLDASM", is_subassembly=True)
+    inner = component("inner", part_path="inner.SLDASM", is_subassembly=True)
+    subs = {"outer.SLDASM": SubGraph(components=[inner]),
+            "inner.SLDASM": SubGraph(components=[component("pin"), component("frame")])}
+    key = "outer__inner__pin"
+    pkg = _write_pkg(tmp_path, [outer], {"link_names": {key: "hinge"}}, subassemblies=subs)
+    urdf = pkg / "urdf" / "demo.urdf"
+    urdf.write_text('<robot name="demo"><link name="outer__inner__frame"/>'
+                    '<link name="hinge"><inertial><mass value="1"/></inertial></link>'
+                    '</robot>', encoding="utf-8")
+    assert _default_mass_links(str(pkg), "urdf/demo.urdf") == {key}
+    urdf.write_text("<robot>", encoding="utf-8")
+    assert _default_mass_links(str(pkg), "urdf/demo.urdf") == set()
