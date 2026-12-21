@@ -446,7 +446,7 @@ function fitHtml() {
   const ratio = collState.fitVolumeRatio;
   const volumeNote = Number.isFinite(ratio)
     ? t('coll.fitVolumeRatio', { ratio: ratio.toFixed(2) }) : '';
-  return `<div class="cl-fit"><div class="cl-row">${t('coll.fit')} ` +
+  return `<div class="cl-fit" data-session><div class="cl-row">${t('coll.fit')} ` +
     sel('cl-fmethod', [['spheres', t('coll.fitSpheres')],
                        ['capsules', t('coll.fitCapsules')],
                        ['box', t('coll.fitBox')],
