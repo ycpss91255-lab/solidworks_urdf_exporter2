@@ -279,11 +279,12 @@ def test_recorded_motion_is_opt_in_and_overrides_still_apply():
     overrides = read_overrides({})
     rows = inventory(graph, overrides)
     assert rows["solving"][0]["effective"] == "flexible"
-    assert rows["lock_rotation"][0]["effective"] is False
+    lock = next(r for r in rows["lock_rotation"] if r["instance"] == "servo-1")
+    assert lock["cad"] is True and lock["effective"] is False
     assert any(j.jtype == "revolute" for j in build_model(graph, config={"base": "plate-1"}).joints)
     rows = inventory(graph, overrides, HONOR)
     assert rows["solving"][0]["effective"] == "rigid"
-    assert rows["lock_rotation"][0]["effective"] is True
+    assert next(r for r in rows["lock_rotation"] if r["key"] == lock["key"])["effective"] is True
 
 
 def _no_wrap(obj, _iface, **_kw):

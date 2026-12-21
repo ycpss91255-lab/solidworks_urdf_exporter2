@@ -19,7 +19,7 @@ from sw2robot.editor import webserver
 def _busy_port():
     """Bind an ephemeral port and keep it held for the duration of the test."""
     s = socket.socket()
-    s.bind(("", 0))
+    s.bind(("127.0.0.1", 0))
     s.listen(1)
     return s, s.getsockname()[1]
 
