@@ -7788,8 +7788,8 @@ def _up_axis_matrix(up_axis):
     return rpy2homogeneous(-np.pi / 2, 0, 0) if up_axis == "z" else np.eye(4)
 
 
-def _root_turn(up_axis="y", root_rpy=None, root_xyz=None, root_z_offset=0.0):
-    """The root frame in the base component's frame: ``up_axis``, then
+def _root_anchor_at(origin, up_axis="y", root_rpy=None, root_xyz=None, root_z_offset=0.0):
+    """Assembly axes at the base origin, turned by ``up_axis``, then
     ``root_rpy``, then ``root_xyz`` and ``root_z_offset`` in the turned
     frame.
 
@@ -7799,6 +7799,7 @@ def _root_turn(up_axis="y", root_rpy=None, root_xyz=None, root_z_offset=0.0):
         4x4.
     """
     turn = _up_axis_matrix(up_axis)
+    turn[:3, 3] = origin
     if root_rpy:
         turn = turn @ rpy2homogeneous(*root_rpy)
     if root_xyz:
@@ -7817,14 +7818,14 @@ def _root_turn(up_axis="y", root_rpy=None, root_xyz=None, root_z_offset=0.0):
     return turn
 
 
-def _config_root_turn(config):
-    """:func:`_root_turn` of the root keys of joint config ``config``."""
+def _config_root_anchor(origin, config):
+    """Apply the normal build's root settings at its base origin."""
     cfg = config or {}
     up_axis = str(cfg.get("up_axis", "y")).lower()
     if up_axis not in _VALID_UP_AXES:
         raise ValueError(f"up_axis must be 'y' or 'z', got {up_axis!r}")
-    return _root_turn(up_axis, cfg.get("root_rpy"), cfg.get("root_xyz"),
-                      cfg.get("root_z_offset", 0.0))
+    return _root_anchor_at(origin, up_axis, cfg.get("root_rpy"), cfg.get("root_xyz"),
+                           cfg.get("root_z_offset", 0.0))
 
 
 def _mirror_plane_frame(comps, config, base_hint, root_anchor):
@@ -7869,8 +7870,8 @@ def _mirror_plane_frame(comps, config, base_hint, root_anchor):
             f"mirror_limbs: its planes are planes of the root frame of base "
             f"{ref!r}, which this build does not have -- build with that "
             "base, or root the config at a part this build keeps")
-    frame = (np.linalg.inv(root_anchor) @ found[1]
-             @ _config_root_turn(config))
+    # A rotated CAD part supplies the origin, not the exported root axes.
+    frame = np.linalg.inv(root_anchor) @ _config_root_anchor(found[1][:3, 3], config)
     if np.allclose(frame, np.eye(4), atol=1e-9):
         return None
     return frame
@@ -7886,23 +7887,6 @@ def _root_axis_mapping(cad_from_root):
 
     return ", ".join(f"{axis} = CAD {direction(cad_from_root[:3, i])}"
                      for i, axis in enumerate("XYZ"))
-
-
-def _root_anchor(base, up_axis, root_rpy, root_xyz, root_z_offset):
-    """Place the root at the component origin with assembly-aligned axes."""
-    anchor = _up_axis_matrix(up_axis)
-    anchor[:3, 3] = base.world[:3, 3]
-    if root_rpy:
-        anchor = anchor @ rpy2homogeneous(*root_rpy)
-    if root_xyz:
-        shift = np.eye(4)
-        shift[:3, 3] = np.asarray(root_xyz, float)
-        anchor = anchor @ shift
-    if root_z_offset:
-        shift = np.eye(4)
-        shift[2, 3] = root_z_offset
-        anchor = anchor @ shift
-    return anchor
 
 
 def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
@@ -8035,7 +8019,7 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
     anchor_frames = anchor_frames or {}
     base_anchor = anchor_frames.get(base.name)
     if base_anchor is None:
-        base_anchor = _root_anchor(base, up_axis, root_rpy, root_xyz, root_z_offset)
+        base_anchor = _root_anchor_at(base.world[:3, 3], up_axis, root_rpy, root_xyz, root_z_offset)
     if directed:
         parent_of, edge_info = _config_parent_map(comps, adjacency, base,
                                                   directed)
