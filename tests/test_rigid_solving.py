@@ -111,12 +111,13 @@ def _graph(solving=None, locked=None):
 ])
 def test_native_and_variant_auto(solving, locked, movable):
     graph = _graph(solving, locked)
-    model = build_model(graph, config={"base": "plate-1"})
+    switches = {"honor_solve_as_rigid": solving is not None, "honor_lock_rotation": locked is not None}
+    model = build_model(graph, config={"base": "plate-1", **switches})
     assert any(j.jtype == "revolute" for j in model.joints) is movable
     assert any(c.name == "servo-1/horn-1" for c in model.components) is movable
 
     model, _ = build_variant(graph, {
-        "base": "plate-1", "variants": {"v": {"default": "auto"}},
+        "base": "plate-1", **switches, "variants": {"v": {"default": "auto"}},
     }, "v")
     assert any(j.jtype == "revolute" for j in model.joints) is movable
     assert bool(model.lumped_links) is not movable
@@ -125,7 +126,9 @@ def test_native_and_variant_auto(solving, locked, movable):
 @pytest.mark.parametrize(("solving", "locked"), [("rigid", None), ("flexible", True)])
 def test_explicit_expansion_keeps_internal_joint_fixed(solving, locked):
     graph = _graph(solving, locked)
-    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"]})
+    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"],
+                                       "honor_solve_as_rigid": True,
+                                       "honor_lock_rotation": locked is not None})
     assert any(c.name == "servo-1/horn-1" for c in model.components)
     joint, = [j for j in model.joints if j.child == "servo_1__horn_1"]
     assert joint.jtype == "fixed"
@@ -146,7 +149,7 @@ def test_auto_uses_each_nested_occurrences_solving_mode():
         "wrapper-1/servo-1": "rigid",
         "wrapper-2/servo-1": "flexible",
     }
-    model = build_model(graph, config={"base": "plate-1"})
+    model = build_model(graph, config={"base": "plate-1", "honor_solve_as_rigid": True})
     assert {c.name for c in model.components} == {
         "plate-1", "wrapper-1", "wrapper-2/servo-1/case-1", "wrapper-2/servo-1/horn-1",
     }
@@ -166,7 +169,8 @@ def test_expanded_wrapper_constrains_its_flexible_servo(outer, expected):
     graph.components = [plate, wrapper]
     graph.edges = []
     graph.deep_solving = {"wrapper-1/servo-1": "flexible"}
-    model = build_model(graph, config={"base": "plate-1", "expand": ["wrapper-1", "servo-1"]})
+    model = build_model(graph, config={"base": "plate-1", "honor_solve_as_rigid": True,
+                                       "expand": ["wrapper-1", "servo-1"]})
     horn, = [j for j in model.joints if j.child == "wrapper_1__servo_1__horn_1"]
     assert horn.jtype == expected
 
@@ -175,7 +179,8 @@ def test_expanded_rigid_unit_can_rotate_at_its_external_mate():
     graph = _graph(solving="rigid")
     graph.edges = [_edge("plate-1", "servo-1", dup(conc(O, Z), coinc_planes(O, Z)),
                          owners_of={0: "plate-1", 1: "servo-1/case-1"})]
-    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"]})
+    model = build_model(graph, config={"base": "plate-1", "honor_solve_as_rigid": True,
+                                       "expand": ["servo-1"]})
     assert {j.child: j.jtype for j in model.joints} == {
         "servo_1__case_1": "revolute", "servo_1__horn_1": "fixed",
     }
@@ -227,9 +232,9 @@ def test_motion_override_removes_inferred_rotation(block, key, value, tmp_path):
 
 def test_motion_overrides_can_enable_rotation():
     graph = _graph("rigid", True)
-    cfg = {"base": "plate-1", "solving": {"servo-1": "flexible"},
+    cfg = {**HONOR, "base": "plate-1", "solving": {"servo-1": "flexible"},
            "lock_rotation": {'["servo-1","case-1","horn-1",1]': False}}
-    assert not any(j.jtype == "revolute" for j in build_model(graph).joints)
+    assert not any(j.jtype == "revolute" for j in build_model(graph, config=HONOR).joints)
     model, _ = build_variant(graph, {
         **cfg, "variants": {"v": {"default": "auto"}},
     }, "v")
@@ -267,6 +272,18 @@ def test_motion_overrides_are_per_nested_instance(kind):
 
 
 HONOR = {"honor_solve_as_rigid": True, "honor_lock_rotation": True}
+
+
+def test_recorded_motion_is_opt_in_and_overrides_still_apply():
+    graph = _graph("rigid", True)
+    overrides = read_overrides({})
+    rows = inventory(graph, overrides)
+    assert rows["solving"][0]["effective"] == "flexible"
+    assert rows["lock_rotation"][0]["effective"] is False
+    assert any(j.jtype == "revolute" for j in build_model(graph, config={"base": "plate-1"}).joints)
+    rows = inventory(graph, overrides, HONOR)
+    assert rows["solving"][0]["effective"] == "rigid"
+    assert rows["lock_rotation"][0]["effective"] is True
 
 
 def _no_wrap(obj, _iface, **_kw):

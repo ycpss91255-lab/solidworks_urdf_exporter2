@@ -133,6 +133,8 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
         ]}
     elif mate_state == "override-locked":
         config = {"lock_rotation": {'["","base","door",1]': True}}
+    if mate_state in ("locked-first", "all-locked-configured", "cad-locked"):
+        config = {**(config or {}), "honor_lock_rotation": True}
     model = build_model(g, config=config)
     j = next(jj for jj in model.joints if jj.child == "door")
     assert j.jtype == "revolute"

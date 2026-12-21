@@ -34,7 +34,7 @@ def test_positive_extract_indexes_each_configuration(tmp_path, monkeypatch, name
     overrides = out / "demo.joints.yaml"
     original = "configurations:\r\n  三輪: {}  # keep\r\n".encode()
     overrides.write_bytes(original)
-    export.extract("demo.SLDASM", tmp_path, sw=sw)
+    export.extract("demo.SLDASM", tmp_path, sw=sw, all_configurations=True)
     assert sorted(calls) == sorted(names)
     index = yaml.safe_load((out / "configurations.yaml").read_bytes())
     assert index["active"] == "Default"
@@ -49,7 +49,7 @@ def test_positive_extract_indexes_each_configuration(tmp_path, monkeypatch, name
     (out / "meshes/wheel").write_bytes(b"existing")
     monkeypatch.setattr(snapshots, "write", lambda *_: pytest.fail("index write"))
     with pytest.raises(pytest.fail.Exception, match="index write"):
-        export.extract("demo.SLDASM", tmp_path, sw=sw, configuration="三輪")
+        export.extract("demo.SLDASM", tmp_path, sw=sw, configuration="三輪", all_configurations=True)
     assert (out / "configurations.yaml").read_bytes() == before
     assert (out / "meshes/wheel").read_bytes() == b"existing"
     assert (out / index["snapshots"]["Default"] / "meshes/wheel").read_bytes() == b"Default"
@@ -79,7 +79,7 @@ def test_failed_rebuild_closes_copy_without_publishing(tmp_path, monkeypatch):
     monkeypatch.setattr(export, "as_iface", lambda d, _: d)
     with pytest.raises(ValueError, match=r"rebuild.*三輪"):
         export._extract_into(sw, "demo.SLDASM", tmp_path, tmp_path / "meshes",
-                             "demo", print, configuration="三輪")
+                             "demo", print, configuration="三輪", snapshot=True)
     assert closed == [doc]
     assert not list(tmp_path.iterdir())
 
@@ -114,7 +114,14 @@ def test_offline_selection_rebuilds_geometry_and_keeps_layers(tmp_path):
             state["sw2urdf_config_xml"] = None
         (dest / "graph.json").write_text(json.dumps(state), encoding="utf-8")
 
-    snapshots.capture(tmp_path, names, None, capture, print)
+    # Recreate the fork's on-disk package independently of the current writer.
+    folders = {name: f".sw2robot-configurations/{i}" for i, name in enumerate(names)}
+    for name, folder in folders.items():
+        capture(tmp_path / folder, name)
+    index = {"active": "Default", "snapshots": folders}
+    (tmp_path / "configurations.yaml").write_bytes(
+        yaml.safe_dump(index, allow_unicode=True, sort_keys=False).encode("utf-8"))
+    capture(tmp_path, "Default")
     robot = graph["robot_name"]
     cfg = tmp_path / (robot + ".joints.yaml")
     # First build has no user YAML. Generate one editable layer per snapshot.
@@ -156,7 +163,7 @@ def test_selected_only_reads_one_document(monkeypatch, tmp_path, mode):
                          _reused_titles={"demo"} if mode == "attach" else set())
     monkeypatch.setattr(export, "solidworks_job_lock", lambda **kw: contextlib.nullcontext())
     monkeypatch.setattr(export, "as_iface", lambda d, _: d)
-    monkeypatch.setattr(export, "_capture_assembly", lambda *args: captured.append(args[-2]))
+    monkeypatch.setattr(export, "_capture_assembly", lambda *args: captured.append(args[-1]))
     monkeypatch.setenv("SW2ROBOT_SINGLE_CONFIGURATION", "1" if mode == "environment" else "0")
     options = {"single_configuration": True} if mode == "setting" else {}
     selected = {"single": "missing", "setting": "三輪"}.get(mode)
@@ -271,3 +278,37 @@ def test_all_configurations_cli(monkeypatch, module, flag):
     cli.main()
     assert seen["configuration"] == "三輪"
     assert seen["all_configurations"] is bool(flag)
+
+
+@pytest.mark.parametrize("names", [["Default"], ["Default", "三輪"]])
+def test_default_extraction_reads_one_document_and_lists_nothing(monkeypatch, tmp_path, names):
+    """Without the opt-in an extraction is what it always was: the closed
+    file's configuration list is never asked for, one document is opened, and
+    no index or snapshot folder is written."""
+    active = SimpleNamespace(Name=names[-1])
+    doc = SimpleNamespace(GetTitle="demo", GetConfigurationNames=lambda: names,
+                          ShowConfiguration2=pytest.fail,
+                          ConfigurationManager=SimpleNamespace(ActiveConfiguration=active))
+    opened, captured = [], []
+    sw = SimpleNamespace(api_batch=contextlib.nullcontext,
+                         app=SimpleNamespace(GetConfigurationNames=pytest.fail),
+                         open_copy=lambda path: opened.append(path) or doc,
+                         close_doc=lambda doc: None)
+    monkeypatch.setattr(export, "solidworks_job_lock", lambda **kw: contextlib.nullcontext())
+    monkeypatch.setattr(export, "as_iface", lambda d, _: d)
+    monkeypatch.setattr(export, "_capture_assembly", lambda *args: captured.append(args[-1]))
+    pkg = Path(export.extract("demo.SLDASM", tmp_path, sw=sw))
+    assert len(opened) == 1 and captured == [names[-1]]
+    assert sorted(p.name for p in pkg.iterdir()) == ["meshes"]
+
+
+def test_default_extraction_drops_a_stale_index(monkeypatch, tmp_path):
+    """A plain re-extraction replaces the package root, so an index left by an
+    earlier capture no longer describes it."""
+    monkeypatch.setattr(export, "solidworks_job_lock", lambda **kw: contextlib.nullcontext())
+    monkeypatch.setattr(export, "_extract_into", lambda *args, **kw: None)
+    pkg = tmp_path / "demo"
+    pkg.mkdir()
+    (pkg / "configurations.yaml").write_text("active: A\n", encoding="utf-8")
+    export.extract("demo.SLDASM", tmp_path, sw=_session(["A", "B"]))
+    assert not (pkg / "configurations.yaml").exists()
