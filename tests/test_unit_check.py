@@ -166,3 +166,48 @@ def test_abnormal_frame_listed_in_log_and_report(tmp_path, capsys):
     frame, = [r for r in rows if r["link"] == "Origin_joint1"]
     assert frame["status"] == "not_checked"
     assert "Origin_joint1 not checked" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("factor", [1000, 0.001])
+@pytest.mark.parametrize("inertial", [True, False])
+def test_positive_collision_independent_of_inertial(tmp_path, capsys, factor, inertial):
+    root = _robot(tmp_path)
+    link = root.find("link")
+    if not inertial:
+        link.remove(link.find("inertial"))
+    link.append(ET.fromstring(f"""<collision><geometry>
+        <mesh filename="../part.stl" scale="{factor} {factor} {factor}"/>
+        </geometry></collision>"""))
+    row, notes = _check(root, tmp_path)
+    assert row["status"] == ("checked" if inertial else "not_checked")
+    note, = notes
+    assert note.subject == "軸" and note.kind == "physics"
+    assert "collision" in note.message and f"{factor:g}x" in note.message
+    assert note.message in capsys.readouterr().out
+    check = row["collision"]
+    assert check["status"] == "warning"
+    assert check["ratio"] == pytest.approx(factor)
+    assert check["collision_h_m"] == pytest.approx(math.sqrt(3)*factor/2)
+    assert check["h_m"] == pytest.approx(math.sqrt(3)/2)
+    assert note.unit_check == check
+
+
+def test_negative_collision_union(tmp_path):
+    root = _robot(tmp_path)
+    link = root.find("link")
+    for x in (-0.25, 0.25):
+        link.append(ET.fromstring(f"""<collision><origin xyz="{x} 0 0" rpy="0 0 {math.pi/2}"/>
+            <geometry><mesh filename="../part.stl" scale="1 0.5 1"/></geometry></collision>"""))
+    row, notes = _check(root, tmp_path)
+    assert not notes and row["collision"]["status"] == "checked"
+    assert row["collision"]["ratio"] == pytest.approx(1)
+
+
+@pytest.mark.parametrize("geometry", ['<box size="1 1 1"/>', '<mesh filename="../lost.stl"/>',
+                                      '<mesh filename="../part.stl" scale="0 1 1"/>'])
+def test_abnormal_collision_keeps_visual_check(tmp_path, geometry):
+    root = _robot(tmp_path)
+    root.find("link").append(ET.fromstring(f"<collision><geometry>{geometry}</geometry></collision>"))
+    row, notes = _check(root, tmp_path)
+    assert not notes and row["status"] == "checked"
+    assert row["collision"]["status"] == "not_checked"
