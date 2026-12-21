@@ -71,9 +71,17 @@ function captureAnglesByChild(robot) {
   const byChild = {};
   for (const j of Object.values(robot?.joints ?? {})) {
     const c = childLinkOf(j);
-    if (c && j.jointType !== 'fixed' && !j.mimicJoint) { byChild[c] = { type: j.jointType, values: j.jointValue.slice() }; }
+    if (c && j.jointType !== 'fixed' && !j.mimicJoint) {
+      byChild[c] = { type: j.jointType, values: j.jointValue.slice() };
+    }
   }
   return byChild;
+}
+
+// a captured pose fits a joint of the same type, or one scalar joint another
+function poseFits(j, pose) {
+  return j.jointType !== 'fixed' && !j.mimicJoint && (j.jointType === pose.type
+    || (!isMultiDof(j.jointType) && !isMultiDof(pose.type)));
 }
 
 function removeLoadCover() {
@@ -148,10 +156,17 @@ function setUpLoadedRobot(restore) {
     // joint edit reload: keep the camera, put the pose back
     let n = 0;
     withJointOpSuppressed(() => {
-      for (const [name, joint] of Object.entries(viewer.robot.joints)) {
-        const pose = restore.angles[name] ?? restore.byChild?.[childLinkOf(joint)];
-        if (pose && joint.jointType !== 'fixed' && !joint.mimicJoint &&
-            (joint.jointType === pose.type || (!isMultiDof(joint.jointType) && !isMultiDof(pose.type)))) {
+      for (const [name, pose] of Object.entries(restore.angles)) {
+        const j = viewer.robot.joints[name];
+        if (j && poseFits(j, pose)) {
+          viewer.setJointValue(name, ...pose.values);
+          n += 1;
+        }
+      }
+      // joints the names above missed (renamed): find them by child link
+      for (const [name, j] of Object.entries(viewer.robot.joints)) {
+        const pose = restore.byChild?.[childLinkOf(j)];
+        if (!(name in restore.angles) && pose !== undefined && poseFits(j, pose)) {
           viewer.setJointValue(name, ...pose.values);
           n += 1;
         }
@@ -287,6 +302,42 @@ function clearViewer() {
 }
 document.getElementById('clearview').addEventListener('click', clearViewer);
 
+// ---- saved configurations -----------------------------------------------
+// A package extracted with --all-configurations lists its saved
+// configurations; picking one rebuilds the package from that snapshot on the
+// server (no SolidWorks) and reloads the robot.
+function syncOfflineConfigurations(info) {
+  const picker = document.getElementById('offline-config');
+  const names = info.offline_configurations || [];
+  picker.hidden = names.length < 2;
+  const warning = document.getElementById('configuration-warning');
+  warning.textContent = info.configuration_warning || '';
+  warning.hidden = !info.configuration_warning;
+  picker.title = t('cfg.offline');
+  picker.setAttribute('aria-label', picker.title);
+  picker.replaceChildren(...names.map(name => new Option(name, name)));
+  picker.value = info.configuration || '';
+  picker.onchange = async () => {
+    picker.disabled = true;
+    try {
+      const response = await fetch('/api/configuration', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ configuration: picker.value }),
+      });
+      const updated = await response.json();
+      if (!response.ok || updated.error) { throw new Error(updated.error || response.status); }
+      log(t('cfg.switched', { c: updated.configuration }), 'ok');
+      loadRobot(updated);
+    } catch (err) {
+      picker.value = info.configuration || '';
+      log(String(err.message || err), 'err');
+      statusEl.textContent = String(err.message || err);
+    } finally {
+      picker.disabled = false;
+    }
+  };
+}
+
 // ---- loading entry points -----------------------------------------------
 let exportDiagnosticsRequest = 0;
 
@@ -395,33 +446,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
   document.getElementById('selbar').style.display = 'none';
   document.getElementById('linkinfo').style.display = 'none';
   document.getElementById('title').textContent = info.name;
-  const picker = document.getElementById('offline-config');
-  const names = info.offline_configurations || [];
-  picker.hidden = names.length < 2;
-  const warning = document.getElementById('configuration-warning');
-  warning.textContent = info.configuration_warning || '';
-  warning.hidden = !info.configuration_warning;
-  picker.title = t('cfg.title');
-  picker.setAttribute('aria-label', picker.title);
-  picker.replaceChildren(...names.map(name => new Option(name, name)));
-  picker.value = info.configuration || '';
-  picker.onchange = async () => {
-    picker.disabled = true;
-    try {
-      const response = await fetch('/api/configuration', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ configuration: picker.value }),
-      });
-      const updated = await response.json();
-      if (!response.ok || updated.error) { throw new Error(updated.error || response.status); }
-      loadRobot(updated);
-    } catch (err) {
-      picker.value = info.configuration;
-      log(String(err), 'err');
-    } finally {
-      picker.disabled = false;
-    }
-  };
+  syncOfflineConfigurations(info);
   document.title = `${info.name} — sw2robot`;
   if (!drop) {
     refreshRootBox({ resetBaseline: true });

@@ -12,6 +12,16 @@ const failures = [];
 
 try {
   const page = await browser.newPage();
+  const bodySize = () => page.evaluate(() => getComputedStyle(document.body).fontSize);
+  await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+  assert.equal(await bodySize(), '13px');
+  await page.click('#textsize');
+  assert.equal(await bodySize(), '14px');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  assert.equal(await bodySize(), '14px');
+  await page.click('#textsize');
+  assert.equal(await bodySize(), '13px');
+  url.searchParams.set('textsize', 'large');
   for (const viewport of [
     { width: 1366, height: 768 },
     { width: 1024, height: 768 },

@@ -370,7 +370,11 @@ def _ament_prefix(out_root, packages, tmp):
         open(os.path.join(index, name), "w", encoding="utf-8").close()
         link = os.path.join(prefix, "share", name)
         if not os.path.exists(link):
-            os.symlink(os.path.abspath(d), link)
+            if os.name == "nt":
+                # A regular install works without directory symlink privileges.
+                shutil.copytree(d, link)
+            else:
+                os.symlink(os.path.abspath(d), link)
     return prefix
 
 

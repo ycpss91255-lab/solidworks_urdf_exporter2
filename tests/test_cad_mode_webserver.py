@@ -1459,35 +1459,6 @@ def test_colcon_ignore_works_without_hard_links(tmp_path, monkeypatch):
     assert marker.is_file()
 
 
-@pytest.mark.parametrize("kind", ["planar", "floating"])
-def test_live_collision_rejects_multi_dof_after_type_edit(server, kind):
-    import time
-
-    base, _ = server
-    deadline = time.monotonic() + 15
-    while True:
-        ready = _get_json(base, "/api/collision/init")
-        if ready["ready"]:
-            break
-        assert not ready["error"] and time.monotonic() < deadline, ready
-        time.sleep(0.05)
-
-    code, result = _post(
-        base, "/api/set_types",
-        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
-    )
-    assert code == 200 and result["applied"] == [REV_JOINT], result
-
-    # A caller can query immediately after the edit, while a previous scalar
-    # collision context is still cached. The same limit applies after init.
-    for initialize in (False, True):
-        if initialize:
-            init = _get_json(base, "/api/collision/init")
-            assert init["ready"] is False and init["building"] is False
-            assert init["unsupported_joints"] == [REV_JOINT]
-        code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
-        assert code == 200
-        assert result == {"ready": False, "unsupported_joints": [REV_JOINT]}
 def test_set_limits_of_a_small_range_is_reported_applied(server):
     """Fork edits preserve the full binary64 value in YAML and the served URDF."""
     import math
@@ -1514,3 +1485,187 @@ def test_components_carry_the_build_report(server):
     notes = _get_json(base, "/api/components")["build_report"]
     assert any(n["subject"] == SCREW_LINK and n["kind"] == "inferred"
                for n in notes), notes
+
+
+def _wait_collision_ready(base):
+    import time
+
+    deadline = time.monotonic() + 30
+    while True:
+        ready = _get_json(base, "/api/collision/init")
+        if ready["ready"]:
+            return ready
+        assert not ready["error"], ready
+        assert time.monotonic() < deadline, ready
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("kind,dof", [("planar", 3), ("floating", 6)])
+def test_live_collision_moves_multi_dof_after_type_edit(server, kind, dof):
+    base, _ = server
+    _wait_collision_ready(base)
+    code, result = _post(
+        base, "/api/set_types",
+        {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
+    )
+    assert code == 200 and result["applied"] == [REV_JOINT], result
+    # the scalar model of the old URDF is not used for the new one
+    code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
+    assert code == 200 and result == {"ready": False}, result
+    _wait_collision_ready(base)
+    pose = [0.001 * (i + 1) for i in range(dof)]
+    code, result = _post(base, "/api/collision", {
+        "angles": {REV_JOINT: pose}, "link_poses": [TIP_LINK]})
+    assert code == 200 and result["ready"] is True, result
+    assert TIP_LINK in result["link_poses"]
+
+
+def test_package_without_saved_configurations_offers_no_switch(server):
+    base, _pkg = server
+    info = _get_json(base, "/api/info")
+    assert info["offline_configurations"] == []
+    assert info["configuration_warning"] is None
+    status, result = _post(base, "/api/configuration", {"configuration": "Default"})
+    assert status == 400 and "unknown offline configuration" in result["error"]
+
+
+def _two_snapshots(pkg):
+    """Save the package's graph as two configurations, the second without
+    the last component."""
+    from sw2robot.exporter import snapshots
+
+    graph = json.loads((pkg / "graph.json").read_bytes())
+    for component in graph["components"]:
+        if component.get("mesh_file"):
+            component["mesh_file"] = component["mesh_file"].replace("\\", "/")
+    paths = {"Default": f"{snapshots.STORE}/0", "三輪": f"{snapshots.STORE}/1"}
+    for name, rel in paths.items():
+        shutil.copytree(pkg / "meshes", pkg / rel / "meshes")
+        state = dict(graph, configuration=name, configurations=list(paths))
+        if name == "三輪":
+            state["components"] = graph["components"][:-1]
+        (pkg / rel / "graph.json").write_text(json.dumps(state), encoding="utf-8")
+    index = {"active": "Default", "snapshots": paths}
+    snapshots.write(pkg, index)
+    snapshots.activate(pkg, index)
+    return index, paths, len(graph["components"])
+
+
+def _manifest_snapshots(pkg):
+    from sw2robot.exporter import cad_source
+
+    index, paths, _ = _two_snapshots(pkg)
+    assembly = pkg.parent / "demo.SLDASM"
+    assembly.write_bytes(b"original")
+    for name, rel in paths.items():
+        manifest = cad_source.make_manifest(pkg, assembly, name, [], "test", "test")
+        cad_source.save_manifest(pkg / rel, manifest)
+    assembly.write_bytes(b"changed")
+    return index, paths
+
+
+@pytest.mark.parametrize("editor", [False, True], ids=["exporter", "editor"])
+def test_positive_snapshot_manifest_follows_configuration(server, editor):
+    from sw2robot.exporter import cad_source, export, snapshots
+
+    base, pkg = server
+    index, paths = _manifest_snapshots(pkg)
+    root = pkg / cad_source.MANIFEST_FILE
+    root.write_bytes(b"stale")
+    for name in ("三輪", "Default", "三輪"):
+        if editor:
+            status, info = _post(base, "/api/configuration", {"configuration": name})
+            assert status == 200 and info["configuration"] == name
+        else:
+            snapshots.write(pkg, {**index, "active": name})
+            export.build(str(pkg), check_geometry=False)
+        assert root.read_bytes() == (pkg / paths[name] / root.name).read_bytes()
+        changes = cad_source.check_package(pkg)["changes"]
+        assert [(c["status"], c["configurations"]) for c in changes] == [("changed", [name])]
+
+
+@pytest.mark.parametrize("editor", [False, True], ids=["exporter", "editor"])
+@pytest.mark.parametrize("contents,expected", [
+    pytest.param(None, "no_manifest", id="negative-legacy"),
+    pytest.param(b"{broken", "invalid_manifest", id="abnormal-malformed"),
+])
+def test_snapshot_manifest_never_reuses_previous_source(server, editor, contents, expected):
+    from sw2robot.exporter import cad_source, export, snapshots
+
+    base, pkg = server
+    index, paths = _manifest_snapshots(pkg)
+    root = pkg / cad_source.MANIFEST_FILE
+    shutil.copy2(pkg / paths["Default"] / root.name, root)
+    other = pkg / paths["三輪"] / root.name
+    if contents is None:
+        other.unlink()
+    else:
+        other.write_bytes(contents)
+    if editor:
+        assert _post(base, "/api/configuration", {"configuration": "三輪"})[0] == 200
+    else:
+        snapshots.write(pkg, {**index, "active": "三輪"})
+        export.build(str(pkg), check_geometry=False)
+    assert (root.read_bytes() if root.exists() else None) == contents
+    assert cad_source.check_package(pkg)["status"] == expected
+
+
+@pytest.mark.parametrize("editor", [False, True], ids=["exporter", "editor"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_abnormal_snapshot_manifest_rollback(server, monkeypatch, editor, legacy):
+    from sw2robot.exporter import cad_source, export, snapshots
+
+    base, pkg = server
+    index, paths = _manifest_snapshots(pkg)
+    root = pkg / cad_source.MANIFEST_FILE
+    original = (pkg / paths["Default"] / root.name).read_bytes()
+    root.write_bytes(original)
+    other = pkg / paths["三輪"] / root.name
+    if legacy:
+        other.unlink()
+    observed = []
+    write = snapshots._atomic_write
+
+    def fail_graph(path, data):
+        if path == pkg / "graph.json" and json.loads(data)["configuration"] == "三輪":
+            observed.append(root.read_bytes() if root.exists() else None)
+            raise OSError("failed graph publication")
+        write(path, data)
+
+    monkeypatch.setattr(snapshots, "_atomic_write", fail_graph)
+    if editor:
+        status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
+        assert status == 500 and "failed graph publication" in result["error"]
+        assert snapshots.read(pkg) == index
+    else:
+        snapshots.write(pkg, {**index, "active": "三輪"})
+        with pytest.raises(OSError, match="failed graph publication"):
+            export.build(str(pkg), check_geometry=False)
+    assert observed == [None if legacy else other.read_bytes()]
+    assert json.loads((pkg / "graph.json").read_bytes())["configuration"] == "Default"
+    assert root.read_bytes() == original
+
+
+def test_offline_switch_rebuilds_from_the_saved_snapshot(server):
+    base, pkg = server
+    _index, _paths, n = _two_snapshots(pkg)
+    info = _get_json(base, "/api/info")
+    assert info["offline_configurations"] == ["Default", "三輪"]
+    links = len(_served_urdf(base).findall("link"))
+    status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
+    assert status == 200 and result["configuration"] == "三輪"
+    assert len(_served_urdf(base).findall("link")) == links - 1
+    status, result = _post(base, "/api/configuration", {"configuration": "Default"})
+    assert status == 200 and result["configuration"] == "Default"
+    assert len(_served_urdf(base).findall("link")) == links
+
+
+def test_offline_switch_rejects_malformed_json(server):
+    base, _pkg = server
+    req = urllib.request.Request(base + "/api/configuration", data=b"{",
+                                 headers={"Content-Type": "application/json"},
+                                 method="POST")
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(req)
+    assert err.value.code == 400
+    assert "Invalid JSON" in json.loads(err.value.read())["error"]

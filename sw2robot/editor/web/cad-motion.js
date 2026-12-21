@@ -72,7 +72,8 @@ function addControl(container, fieldset, kind, row, info, error) {
   input.dataset.kind = kind;
   if (topLevel) { input.dataset.topLevel = ''; }
   input.setAttribute('aria-label', t('cadMotion.' + kind) + ' · ' + name.textContent);
-  input.add(new Option(t(topLevel ? 'cadMotion.normal' : 'cadMotion.fromCad'), ''));
+  const fallback = row.honor_cad === false ? 'cadMotion.default' : 'cadMotion.fromCad';
+  input.add(new Option(t(topLevel ? 'cadMotion.normal' : fallback), ''));
   for (const value of topLevel ? ['rigid'] : controls[kind]) {
     input.add(new Option(t('cadMotion.' + valueLabel[value]), value));
   }
@@ -83,9 +84,11 @@ function addControl(container, fieldset, kind, row, info, error) {
     const normal = topLevel && current.effective !== 'rigid';
     input.value = current.source === 'override' && !normal ? String(current.effective) : '';
     const effective = valueLabel[current.effective] ?? 'unknown';
+    const labelKey = current.source === 'cad' && current.honor_cad === false
+      ? 'default' : current.source;
     source.textContent = normal
       ? t('cadMotion.normal')
-      : t('cadMotion.' + current.source) + ' · ' + t('cadMotion.' + effective);
+      : t('cadMotion.' + labelKey) + ' · ' + t('cadMotion.' + effective);
   };
   show(row);
   input.addEventListener('change', async () => {

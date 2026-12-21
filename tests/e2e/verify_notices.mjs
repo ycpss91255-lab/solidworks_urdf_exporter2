@@ -8,8 +8,21 @@ const browser = await puppeteer.launch({
   executablePath: process.env.CHROME_PATH,
   args: (process.env.CHROME_ARGS ?? '').split(',').filter(Boolean),
 });
-try {
+async function verifyNotices(available) {
   const page = await browser.newPage();
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    if (new URL(request.url()).pathname !== '/api/version') return request.continue();
+    return request.respond({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        current: '0.5.18', latest: available ? '0.5.19' : '0.5.18',
+        update_available: available, frozen: false, html_url: base + '/release-notes',
+      }),
+    });
+  });
+  const versionReady = () => page.waitForFunction(() =>
+    document.querySelector('#verChip').textContent.includes('0.5.18'));
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setViewport({width: 1440, height: 960});
@@ -18,11 +31,16 @@ try {
     && document.querySelector('#default-actuator-diagnostics li')
     && document.querySelector('#masschip').offsetWidth > 0);
   const size = () => page.$eval('#viewer', el => [el.offsetWidth, el.offsetHeight]);
+  await versionReady();
+  const bar = await page.$eval('#updateBar', el => el.offsetHeight);
+  assert.equal(bar > 0, available);
+  console.log('update bar (px)', bar);
   const original = await size();
-  assert.deepEqual(original, [1069, 960]);
+  // The release banner occupies a row whose height depends on system fonts.
+  assert.deepEqual(original, [1069, 960 - bar]);
   console.log('fingertip viewer (px)', original);
   const shot = async name => {
-    if (prefix) await page.screenshot({path: prefix + '-' + name + '.png'});
+    if (prefix) await page.screenshot({path: prefix + (available ? '-update-' : '-') + name + '.png'});
   };
   await shot('closed');
   const pill = '#notice-pill';
@@ -63,6 +81,7 @@ try {
   await closed();
   await page.waitForSelector('#masslist', {visible: true});
   await page.reload({waitUntil: 'domcontentloaded'});
+  await versionReady();
   await page.waitForFunction(() => window.sw2robot?.dump().links
     && !window.sw2robot.dump().coverPresent && document.querySelector('#default-actuator-diagnostics li')
     && document.querySelector('#masschip').offsetWidth > 0);
@@ -158,6 +177,12 @@ try {
   assert.equal(await page.$eval(pill, el => el.hidden), true);
   assert.deepEqual(errors, []);
   console.log('PASS notices, four languages, actions, malformed data, dismissal, empty state, 0 px resize');
+  await page.close();
+}
+
+try {
+  await verifyNotices(false);
+  await verifyNotices(true);
 } finally {
   await browser.close();
 }

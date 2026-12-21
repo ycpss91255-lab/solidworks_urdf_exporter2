@@ -92,6 +92,9 @@ def test_meshless_ros_package_installs_existing_directories(
   </link>"""
     if coupled:
         options["loop_closures"] = _CLOSURES
+        visual += ('<link name="c"/><link name="d"/>'
+                   '<joint name="base__c" type="fixed"><parent link="base_link"/><child link="c"/></joint>'
+                   '<joint name="c__d" type="continuous"><parent link="c"/><child link="d"/></joint>')
     urdf = f'<robot name="parent"><link name="base_link"/>{visual}</robot>'
     files = dict(build_ros_description(pkg_dir, "parent", ros_version=ros_version,
                                        urdf_text=urdf, **options))
@@ -1146,7 +1149,7 @@ def test_build_ros2_description_layout(tmp_path):
 
     rviz = files["fing_description/rviz/fing_description.rviz"].decode()
     assert "RobotModel" in rviz
-    assert "Fixed Frame: base_link" in rviz   # the urdf's first link
+    assert "Fixed Frame: base_link" in rviz   # the urdf's root link
 
 
 @pytest.fixture
@@ -1196,7 +1199,8 @@ def test_ros2_display_launch_nodes(tmp_path, display_launch_stubs, coupled, mova
             'type="fixed"', 'type="continuous"'), encoding="utf-8")
     files = dict(build_ros_description(
         pkg_dir, "arm", ros_version=2,
-        loop_closures={"closures": [{}]} if coupled else None,
+        loop_closures={"closures": [dict(_CLOSURES["closures"][0], link_a="a", link_b="b")]}
+        if coupled else None,
     ))
     for filename, content in files.items():
         output = tmp_path / filename
@@ -1248,12 +1252,28 @@ _CLOSURES = {
 }
 
 
+def _add_closure_links(pkg_dir, robot, parent="base_link"):
+    """Hang the links ``_CLOSURES`` names (``c``, ``d``) off ``parent``."""
+    path = os.path.join(pkg_dir, "urdf", f"{robot}.urdf")
+    with open(path, encoding="utf-8") as f:
+        urdf = f.read()
+    extra = "".join(
+        f'  <link name="{child}"/>\n'
+        f'  <joint name="{up}__{child}" type="continuous">'
+        f'<parent link="{up}"/><child link="{child}"/>'
+        '<axis xyz="0 0 1"/></joint>\n'
+        for up, child in ((parent, "c"), ("c", "d")))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(urdf.replace("</robot>", extra + "</robot>"))
+
+
 def test_ros2_loop_closures_ship_ik_relay_and_config(tmp_path):
     # a detected closed loop ships the skrobot IK relay + closure config + a
     # launch wired GUI -> relay -> robot_state_publisher so the loop tracks
     from sw2robot.exporter.ros_export import build_ros_description
 
     pkg_dir = _make_pkg(tmp_path, robot="fb")
+    _add_closure_links(pkg_dir, "fb")
     files = dict(build_ros_description(pkg_dir, "fb", ros_version=2,
                                        loop_closures=_CLOSURES))
     arcs = set(files)
@@ -1290,6 +1310,7 @@ def test_ros2_loop_closures_autoload_from_sidecar(tmp_path):
     from sw2robot.exporter.ros_export import build_ros_description
 
     pkg_dir = _make_pkg(tmp_path, robot="sc")
+    _add_closure_links(pkg_dir, "sc")
     import yaml
     (tmp_path / "loop_closures.yaml").write_text(
         yaml.safe_dump(_CLOSURES), encoding="utf-8")
@@ -1306,6 +1327,7 @@ def test_ros2_regeneration_removes_obsolete_generated_files(tmp_path):
     from sw2robot.exporter.ros_export import write_ros_description_package
 
     source = _make_pkg(tmp_path, robot="fb")
+    _add_closure_links(source, "fb")
     dest = tmp_path / "output"
     package = Path(write_ros_description_package(
         source, "fb", dest, ros_version=2, loop_closures=_CLOSURES))
@@ -2380,6 +2402,8 @@ def test_ros2_generated_files_load_on_any_locale(tmp_path, loop_closures):
             '<link name="base_link">',
             f'<!-- CAD instance {name} --><link name="{name}">'),
         encoding="utf-8")
+    if loop_closures:
+        _add_closure_links(pkg_dir, "lc", parent=name)
     files = dict(build_ros_description(pkg_dir, "lc", ros_version=2,
                                        loop_closures=loop_closures))
 
@@ -2397,3 +2421,26 @@ def test_ros2_generated_files_load_on_any_locale(tmp_path, loop_closures):
         assert "lc_description/scripts/loop_closure_relay.py" in sources
     for arc in sources:
         assert _opens_without_encoding(files[arc].decode("utf-8")) == [], arc
+
+
+def test_rviz_fixed_frame_is_the_root_not_the_first_link(tmp_path):
+    """Links are written in part-name order, so the first one can sit behind
+    a joint; RViz must still be fixed to the root."""
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    pkg_dir = _make_pkg(tmp_path, robot="arm")
+    urdf = (
+        '<?xml version="1.0"?>\n<robot name="arm">\n'
+        '  <link name="arm_1"/>\n'
+        '  <link name="base_link"><visual><geometry>'
+        '<mesh filename="../meshes/part.3dxml"/></geometry></visual></link>\n'
+        '  <joint name="base_link__arm_1" type="revolute">\n'
+        '    <parent link="base_link"/><child link="arm_1"/>\n'
+        '    <axis xyz="0 0 1"/>\n'
+        '    <limit lower="-1" upper="1" effort="1" velocity="1"/>\n'
+        '  </joint>\n</robot>\n')
+    (tmp_path / "urdf" / "arm.urdf").write_text(urdf, encoding="utf-8")
+    files = dict(build_ros_description(pkg_dir, "arm", ros_version=2))
+    rviz = files["arm_description/rviz/arm_description.rviz"].decode()
+    assert "Fixed Frame: base_link" in rviz
+    assert "Fixed Frame: arm_1" not in rviz

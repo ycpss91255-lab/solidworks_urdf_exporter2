@@ -5,7 +5,8 @@ A sub-assembly instance becomes one link (kept whole) or one link per part
 ``no_expand:``, a build variant's per-instance modes), on the links an
 embedded SW2URDF configuration holds, on what the graph holds of the
 instance's file, and, when nothing names the instance, on whether anything
-inside it moves.
+inside it moves (and, when the joint config asks for it, on whether
+SolidWorks solves it as rigid).
 
 :class:`RepresentationPolicy` gives that answer for an
 :class:`~.instance_tree.InstanceNode`, with the rule that decided it, as a
@@ -19,11 +20,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from .instance_tree import InstanceTree, _field
-from .name_index import rule_matches
+from .instance_tree import InstanceTree, _field, find_subgraph
+from .jointcfg import HONOR_LOCK_ROTATION, HONOR_SOLVE_AS_RIGID, honors
+from .name_index import rule_matches, within
 
 # the rule that decided a representation (Representation.reason)
 FRAME_ONLY = "frame_only"
+HELD_PART_INSIDE = "held_part_inside"
 NO_EXPAND = "no_expand"
 HELD = "held"
 NO_INTERNALS = "no_internals"
@@ -31,8 +34,12 @@ NO_LOADED_PARTS = "no_loaded_parts"
 EXPAND = "expand"
 MOVES = "moves"
 RIGID = "rigid"
-REASONS = (FRAME_ONLY, NO_EXPAND, HELD, NO_INTERNALS, NO_LOADED_PARTS,
-           EXPAND, MOVES, RIGID)
+SOLVED_RIGID = "solved_rigid"
+REASONS = (FRAME_ONLY, HELD_PART_INSIDE, NO_EXPAND, HELD, NO_INTERNALS,
+           NO_LOADED_PARTS, EXPAND, SOLVED_RIGID, MOVES, RIGID)
+
+# IComponent2.Solving as the graph records it (state.SolvingMode)
+_SOLVE_RIGID = "rigid"
 
 # the modes a build variant gives an instance (variant.MODES)
 MODE_AUTO = "auto"
@@ -51,13 +58,22 @@ def _mate_rules(config):
     Returns
     -------
     dict
-        ``min_radius``, ``use_limit_joints`` and ``fasteners`` for
+        ``min_radius``, ``use_limit_joints``, ``fasteners``,
+        ``solve_as_rigid`` and ``lock_rotation`` for
         :class:`RepresentationPolicy`.
+
+    Raises
+    ------
+    ConfigError
+        When ``honor_solve_as_rigid:`` or ``honor_lock_rotation:`` is not
+        true or false.
     """
     config = config if isinstance(config, Mapping) else {}
     return {"min_radius": config.get("strict_min_radius"),
             "use_limit_joints": config.get("use_limit_joints", True),
-            "fasteners": (config.get("fastener"), config.get("not_fastener"))}
+            "fasteners": (config.get("fastener"), config.get("not_fastener")),
+            "solve_as_rigid": honors(config, HONOR_SOLVE_AS_RIGID),
+            "lock_rotation": honors(config, HONOR_LOCK_ROTATION)}
 
 
 @dataclass(frozen=True)
@@ -73,12 +89,19 @@ class Representation:
 
         - ``frame_only``: the instance is a frame-only link (a hidden
           instance kept as a joint anchor);
+        - ``held_part_inside``: an embedded SW2URDF configuration holds a
+          part inside it as a link of its own, so it is expanded to expose
+          that part, whatever ``no_expand`` says;
         - ``no_expand``: the config keeps it whole;
         - ``held``: an embedded SW2URDF configuration holds it as a link of
           its own, and no ``expand:`` names it;
         - ``no_internals``: the graph has no sub-graph for its file;
         - ``no_loaded_parts``: every part of it is suppressed or missing;
         - ``expand``: the config expands it;
+        - ``solved_rigid``: nothing names it, the joint config sets
+          ``honor_solve_as_rigid: true`` and SolidWorks solves it, or an
+          instance above it, as rigid (:meth:`RepresentationPolicy.
+          solves_rigid`);
         - ``moves``: nothing names it and a mate inside it moves;
         - ``rigid``: nothing names it and nothing inside it moves.
     """
@@ -99,14 +122,19 @@ class RepresentationPolicy:
     The rules are tried in this order, and the first that applies decides:
 
     1. a frame-only instance is kept whole;
-    2. an instance ``no_expand`` names, or whose mode is ``no_expand``, is
+    2. an instance with a sub-graph that holds, at any depth, an instance
+       ``hold`` lists is expanded, so the held instance can be a link of its
+       own (:meth:`no_expand_overridden` lists where this overrides rule 3);
+    3. an instance ``no_expand`` names, or whose mode is ``no_expand``, is
        kept whole;
-    3. an instance ``hold`` lists is kept whole unless ``expand`` names it;
-    4. an instance whose file has no sub-graph is kept whole;
-    5. an instance whose parts are all hidden is kept whole;
-    6. an instance ``expand`` names, or whose mode is ``expand``, is
+    4. an instance ``hold`` lists is kept whole unless ``expand`` names it;
+    5. an instance whose file has no sub-graph is kept whole;
+    6. an instance whose parts are all hidden is kept whole;
+    7. an instance ``expand`` names, or whose mode is ``expand``, is
        expanded;
-    7. otherwise the instance is expanded when a mate inside it moves
+    8. with ``solve_as_rigid``, an instance SolidWorks solves as rigid
+       (:meth:`solves_rigid`) is kept whole;
+    9. otherwise the instance is expanded when a mate inside it moves
        (:meth:`moves_inside`), and kept whole when none does.
 
     Parameters
@@ -117,9 +145,10 @@ class RepresentationPolicy:
         Case-insensitive substrings of an instance's full nested path: the
         joint config's ``expand:`` / ``no_expand:``.
     hold : iterable of str
-        Exact instance names (case-insensitive) kept whole unless
+        Exact instance paths (case-insensitive) kept whole unless
         ``expand`` names them: the links of an embedded SW2URDF
-        configuration.
+        configuration.  A path inside a sub-assembly also expands every
+        instance above it (rule 2).
     min_radius : float or None
         The joint config's ``strict_min_radius:`` (see
         :func:`~.mate_relation.strict_min_radius`).
@@ -128,6 +157,19 @@ class RepresentationPolicy:
     fasteners : tuple or None
         The ``(fastener, not_fastener)`` rule (None: off).  It decides which
         small bosses inside an instance count as bearings.
+    solve_as_rigid : bool
+        Apply SolidWorks' Solve as Rigid (the joint config's
+        ``honor_solve_as_rigid:``): an instance SolidWorks solves as rigid
+        is kept whole unless something names it, nothing inside a nested
+        rigid one moves, and an expanded rigid one is welded (see
+        :meth:`solves_rigid`).  Off by default: sub-assemblies are rigid by
+        default in SolidWorks, and many keep a mechanism inside one that
+        was never made flexible.
+    lock_rotation : bool
+        Apply the Lock rotation of concentric mates (the joint config's
+        ``honor_lock_rotation:``, see
+        :func:`~.mate_relation.mate_records`).  Off by default: the option
+        is often ticked only to hold a part's displayed angle.
     tree : InstanceTree, optional
         The graph's instance tree; built when not given.
     modes : Mapping of str to str
@@ -144,6 +186,8 @@ class RepresentationPolicy:
     min_radius: float | None = None
     use_limit_joints: bool = True
     fasteners: tuple | None = (None, None)
+    solve_as_rigid: bool = False
+    lock_rotation: bool = False
     tree: InstanceTree | None = None
     modes: Mapping = field(default_factory=dict)
     default: str = MODE_AUTO
@@ -151,7 +195,7 @@ class RepresentationPolicy:
     _turning: dict | None = field(default=None, repr=False)
 
     required: set = field(default_factory=set)
-    solving: dict = field(default_factory=dict)
+    solving_overrides: dict = field(default_factory=dict)
     locked_graphs: dict = field(default_factory=dict)
 
     def require_payload_parents(self, members, *, auto_only=False):
@@ -166,21 +210,23 @@ class RepresentationPolicy:
         from .cad_motion import apply_locks, locks_by_instance, read_overrides
 
         overrides = read_overrides(config or {})
-        self.solving = {**_field(self.graph, "deep_solving", {}), **overrides["solving"]}
+        self.solving_overrides = overrides["solving"]
         self.locked_graphs = {}
         for path, locks in locks_by_instance(overrides["lock_rotation"]).items():
             node = self.tree.find(path) if path else None
-            if node and node.part_path in self._subs:
-                self.locked_graphs[path] = apply_locks(self._subs[node.part_path], path, locks)
+            if node and (sub := find_subgraph(self._subs, node)) is not None:
+                self.locked_graphs[path] = apply_locks(sub, path, locks)
         self._movable.clear()
 
     def __post_init__(self):
         self.expand = tuple(str(s).lower() for s in self.expand or ())
         self.no_expand = tuple(str(s).lower() for s in self.no_expand or ())
-        self.hold = frozenset(str(s).lower() for s in self.hold or ())
         if self.tree is None:
             self.tree = InstanceTree(self.graph)
+        self._ancestors = held_part_ancestors(self.tree, self.hold or ())
+        self.hold = frozenset(str(s).lower() for s in self.hold or ())
         self._subs = _field(self.graph, "subassemblies", {})
+        self._deep_solving = _field(self.graph, "deep_solving", None) or {}
         self._hidden = set(_field(self.graph, "hidden", ()))
 
     @classmethod
@@ -193,8 +239,9 @@ class RepresentationPolicy:
             The extracted graph.
         config : dict or None
             The joint config: its ``expand:``, ``no_expand:``,
-            ``strict_min_radius:``, ``use_limit_joints:``, ``fastener:`` and
-            ``not_fastener:``.
+            ``strict_min_radius:``, ``use_limit_joints:``, ``fastener:``,
+            ``not_fastener:``, ``honor_solve_as_rigid:`` and
+            ``honor_lock_rotation:``.
         hold : iterable of str, optional
             As for the class.
         tree : InstanceTree, optional
@@ -226,7 +273,8 @@ class RepresentationPolicy:
             The extracted graph.
         config : dict or None
             The joint config: its ``strict_min_radius:``,
-            ``use_limit_joints:``, ``fastener:`` and ``not_fastener:``.
+            ``use_limit_joints:``, ``fastener:``, ``not_fastener:``,
+            ``honor_solve_as_rigid:`` and ``honor_lock_rotation:``.
         modes : Mapping of str to str
             The variant's mode per instance.
         default : str
@@ -317,11 +365,24 @@ class RepresentationPolicy:
         return (rule_matches("sw2urdf_hold", self.hold, path)
                 and not self.names_expand(path))
 
+    def no_expand_overridden(self):
+        """Instances ``no_expand`` keeps whole that rule 2 expands instead.
+
+        Returns
+        -------
+        list of str
+            Full nested paths, sorted: each names an instance ``no_expand``
+            (or a ``no_expand`` mode) asks to keep whole, while a part inside
+            it is held as a link of its own.
+        """
+        return sorted(path for path in self._ancestors
+                      if self.names_no_expand(path)
+                      and self.subgraph(self.node(path)) is not None)
+
     def subgraph(self, node):
         """The sub-graph of ``node``'s file, or None when the graph has
         none."""
-        part_path = node.part_path
-        return self.locked_graphs.get(node.path, self._subs.get(part_path)) if part_path else None
+        return self.locked_graphs.get(node.path) or find_subgraph(self._subs, node)
 
     def loaded_parts(self, node):
         """bool : Some part of ``node``'s sub-graph is neither suppressed
@@ -331,23 +392,77 @@ class RepresentationPolicy:
             f"{node.path}/{_field(cs, 'name', '')}" in self._hidden
             for cs in _field(sub, "components", ()))
 
+    def solves_rigid(self, node):
+        """Whether the build applies SolidWorks' Solve as Rigid to ``node``.
+
+        True only with :attr:`solve_as_rigid`, when SolidWorks solves the
+        instance, or an instance above it, as rigid: nothing inside a rigid
+        sub-assembly moves in its parent assembly, whatever its mates say.
+        An instance whose mode was not recorded (an older extract, a part)
+        is not rigid.
+
+        Parameters
+        ----------
+        node : InstanceNode or str
+            The instance, or its full nested path.
+
+        Returns
+        -------
+        bool
+        """
+        if not self.solve_as_rigid and not self.solving_overrides:
+            return False
+        if isinstance(node, str):
+            node = self.node(node)
+        while node is not None:
+            mode = self.solving(node) if self.solve_as_rigid else None
+            if self.solving_overrides.get(node.path, mode) == _SOLVE_RIGID:
+                return True
+            node = node.parent
+        return False
+
+    def solving(self, node):
+        """The Solve as mode SolidWorks solves ``node`` with, or None.
+
+        A nested instance's mode is the one the graph recorded in the root
+        assembly (``deep_solving``): the assembly that places an instance
+        can set it apart from the default its parent document saves.  Else
+        it is the mode its own record holds.
+
+        Parameters
+        ----------
+        node : InstanceNode
+            The instance.
+
+        Returns
+        -------
+        str or None
+            ``"rigid"``, ``"flexible"``, or None when it was not recorded.
+        """
+        return (self._deep_solving.get(node.path)
+                or _field(node.record, "solving"))
+
     def moves_inside(self, node):
         """Whether a mate inside ``node``'s file, at any depth, moves.
 
         The mates are judged as the build judges the mates of an expanded
         instance (:func:`~.model._subgraph_is_movable`): in strict mode, with
-        this policy's radius cut-off, limit mates and fastener rule.  The
-        answer is kept per file.
+        this policy's radius cut-off, limit mates and fastener rule, and
+        with :attr:`lock_rotation` the CAD's Lock rotation.  With
+        :attr:`solve_as_rigid`, a sub-assembly inside it that SolidWorks
+        solves as rigid moves nothing, and the answer is kept per instance
+        (the root assembly can set a nested instance's mode); otherwise it
+        is kept per file and configuration.
 
         Returns
         -------
         bool
             False when the graph has no sub-graph for the file.
         """
-        part_path = node.part_path
-        if self.solving.get(node.path, _field(node.record, "solving")) == "rigid":
+        file_key = self.tree.subgraph_key(node)
+        if self.solves_rigid(node):
             return False
-        key = node.path if self.solving or self.locked_graphs else part_path
+        key = node.path if self.solve_as_rigid or self.solving_overrides or self.locked_graphs else file_key
         if key not in self._movable:
             sub = self.subgraph(node)
             if sub is None:
@@ -358,9 +473,11 @@ class RepresentationPolicy:
                 self._movable[key] = _subgraph_is_movable(
                     sub, self._subs, min_radius=self.min_radius,
                     use_limit_joints=self.use_limit_joints,
-                    turning=self.turning, part_path=part_path,
-                    fasteners=self.fasteners, instance=node.path,
-                    deep_solving=self.solving, instance_subgraphs=self.locked_graphs)
+                    turning=self.turning, part_path=file_key,
+                    fasteners=self.fasteners, solving=self.solve_as_rigid,
+                    lock_rotation=self.lock_rotation, instance=node.path,
+                    deep_solving=self._deep_solving, instance_subgraphs=self.locked_graphs,
+                    solving_overrides=self.solving_overrides)
         return self._movable[key]
 
     def decide(self, node, frame_only=False):
@@ -382,6 +499,8 @@ class RepresentationPolicy:
             return Representation(False, FRAME_ONLY)
         if isinstance(node, str):
             node = self.node(node)
+        if node.path in self._ancestors and self.subgraph(node) is not None:
+            return Representation(True, HELD_PART_INSIDE)
         if node.path in self.required and self.subgraph(node) is not None:
             return Representation(True, EXPAND)
         if self.names_no_expand(node.path):
@@ -394,6 +513,66 @@ class RepresentationPolicy:
             return Representation(False, NO_LOADED_PARTS)
         if self.names_expand(node.path):
             return Representation(True, EXPAND)
+        if self.solves_rigid(node):
+            return Representation(False, SOLVED_RIGID)
         if self.moves_inside(node):
             return Representation(True, MOVES)
         return Representation(False, RIGID)
+
+
+def held_part_ancestors(tree, hold):
+    """The instances above each held instance.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree.
+    hold : iterable of str
+        Exact instance paths held as links of their own (the SW2URDF links).
+        A path the tree has no node for has no ancestors.
+
+    Returns
+    -------
+    set of str
+        The full nested path of every instance that holds a held instance
+        at any depth below it.
+    """
+    out = set()
+    for path in hold:
+        node = tree.find(str(path))
+        parent = node.parent if node is not None else None
+        while parent is not None:
+            out.add(parent.path)
+            parent = parent.parent
+    return out
+
+
+def parts_exposed_by_hold(tree, hold):
+    """Parts that expanding the ancestors of held instances turns into links.
+
+    Expanding an instance to expose a held part inside it (rule 2 of
+    :class:`RepresentationPolicy`) also splices in that part's siblings.
+    The ones no held path covers get links of their own, named by the
+    build and joined by inferred joints.
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree.
+    hold : iterable of str
+        Exact instance paths held as links of their own.
+
+    Returns
+    -------
+    list of InstanceNode
+        The visible children of every expanded ancestor that are neither
+        held, inside a held instance, nor themselves an ancestor of one, in
+        tree order.
+    """
+    hold = [str(path) for path in hold]
+    opened = held_part_ancestors(tree, hold)
+    return [child for node in tree
+            if node.path in opened and node.subgraph is not None
+            for child in node.children
+            if not child.effective_hidden and child.path not in opened
+            and not any(within(child.path, path) for path in hold)]

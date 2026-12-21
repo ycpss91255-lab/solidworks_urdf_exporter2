@@ -58,6 +58,7 @@ class _Comp:
 @pytest.fixture(autouse=True)
 def _no_com(monkeypatch):
     monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    monkeypatch.setattr("sw2robot.exporter.mesh.as_iface", lambda obj, _name: obj)
     monkeypatch.setattr(model, "extract_components", lambda *a, **k: [])
     monkeypatch.setattr(model, "build_mate_graph", lambda *a, **k: ([], []))
     monkeypatch.setattr(model, "resolve_sw2urdf_pids",
