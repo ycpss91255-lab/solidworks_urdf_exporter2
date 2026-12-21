@@ -30,7 +30,7 @@ def assembly():
     return graph
 
 
-def test_parent_package_keeps_rigid_module(tmp_path, assembly):
+def test_positive_parent_package_keeps_rigid_module(tmp_path, assembly):
     folder = tmp_path / "parent"
     (folder / "meshes").mkdir(parents=True)
     sub, = assembly.subassemblies.values()
@@ -51,7 +51,10 @@ def test_parent_package_keeps_rigid_module(tmp_path, assembly):
                for f in files)
 
 
-@pytest.mark.parametrize("override, expected", [(True, RIGID), (False, LOOSE)])
+@pytest.mark.parametrize("override, expected", [
+    pytest.param(True, RIGID, id="positive-lock"),
+    pytest.param(False, LOOSE, id="negative-unlock"),
+])
 def test_mount_override_controls_axial_freedom(assembly, override, expected):
     # The assembly solver consumes the free-motion basis even when the local
     # joint classifier calls an axial slide along a fastener fixed.

@@ -146,9 +146,7 @@ def test_revolute_limit_joint_pivots_on_concentric_axis(mate_state):
 
 
 
-def test_locked_pin_listed_first_keeps_its_pivot_by_default():
-    # without honor_lock_rotation the CAD option is not read: the first
-    # concentric mate gives the pivot, as before it was recorded
+def test_locked_pin_listed_first_keeps_its_pivot_when_disabled():
     base = _comp("base"); base.fixed = True
     door = _comp("door", (0.2, 0, 0))
     hinge = MateGeo(type="CONCENTRIC", etypes=[4, 4],
@@ -166,7 +164,8 @@ def test_locked_pin_listed_first_keeps_its_pivot_by_default():
         g = GraphState(robot_name="t", source_assembly="t.SLDASM",
                        components=[base, door], edges=[edge],
                        ground=["base"], limit_joints=[lj])
-        j = next(jj for jj in build_model(g).joints if jj.child == "door")
+        j = next(jj for jj in build_model(g, config={"honor_lock_rotation": False}).joints
+                 if jj.child == "door")
         return list(j.sw_axis_point[:2])
 
     unrecorded = pin.model_copy(update={"lock_rotation": None})
