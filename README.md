@@ -97,12 +97,22 @@ wget -qO- https://jsk-ros-pkg.github.io/solidworks_urdf_exporter2/install.sh | s
 powershell -ExecutionPolicy ByPass -c "irm https://jsk-ros-pkg.github.io/solidworks_urdf_exporter2/install.ps1 | iex"
 ```
 
-Then launch the editor (it opens `http://localhost:8090` in your browser —
+Then launch the editor (it opens `http://127.0.0.1:8090` in your browser —
 `xdg-open` on Linux, the default browser elsewhere):
 
 ```bash
 sw2robot-web
 ```
+
+By default only this computer can reach the editor. If you previously opened it
+from another machine, start it with `sw2robot-web --host 192.0.2.10` (replace
+the example with the server's LAN IPv4 address) and use the printed URL.
+For Docker, use `--host 0.0.0.0 --no-browser` inside the container and publish
+`-p 127.0.0.1:8090:8090` for access from the Docker host only. The wildcard
+listens on every IPv4 interface. With browser launch enabled, the editor opens
+the loopback URL locally.
+Only allow trusted clients to connect. The editor has no authentication and
+can read and write local files.
 
 The installer picks the matching `sw2robot-web-<os>-<arch>` asset from the
 [latest release](https://github.com/jsk-ros-pkg/solidworks_urdf_exporter2/releases/latest),
@@ -152,7 +162,7 @@ Python or clone this repo. Grab the prebuilt editor and run it:
    It's a single self-contained file — nothing to install.
 2. **Run it.** Double-click the `.exe`. A console window opens, a local server
    starts, and your default browser opens the editor at
-   `http://localhost:8090` automatically.
+   `http://127.0.0.1:8090` automatically.
    - Windows SmartScreen may warn that the publisher is unknown (the binary is
      unsigned). Click **More info → Run anyway**.
    - To pick a different port or skip auto-opening the browser, run it from a
@@ -193,7 +203,7 @@ your OS from the [latest release](https://github.com/jsk-ros-pkg/solidworks_urdf
 
 **macOS (Apple Silicon)** — `sw2robot-web-macos-arm64-v<version>.zip`. Unzip it
 to get `sw2robot-web.app`; double-click to launch (it opens the editor in your
-browser at `http://localhost:8090`).
+browser at `http://127.0.0.1:8090`).
 
 ```bash
 # Gatekeeper blocks unsigned apps on first launch — clear the quarantine once,
@@ -206,7 +216,7 @@ xattr -dr com.apple.quarantine sw2robot-web.app
 
 ```bash
 chmod +x sw2robot-web-linux-x64-v<version>          # mark it executable once
-./sw2robot-web-linux-x64-v<version>                 # opens http://localhost:8090
+./sw2robot-web-linux-x64-v<version>                 # opens http://127.0.0.1:8090
 ```
 
 The binary is frozen against GLIBC 2.35, so it runs on **Ubuntu 22.04 or newer**
@@ -364,7 +374,7 @@ py -3 -m sw2robot.exporter.build examples/fingertip
 py -3 -m sw2robot.editor.webserver examples/fingertip
 ```
 
-Open http://localhost:8090 after the server starts.
+Open http://127.0.0.1:8090 after the server starts.
 
 For the other source examples on Windows, replace `python` with `py -3`
 and `pip` with `py -3 -m pip`. If you need a specific interpreter or use
@@ -460,7 +470,7 @@ needed — a sample is included):
 ```bash
 python -m sw2robot.exporter.build examples/fingertip
 python -m sw2robot.editor.webserver examples/fingertip
-# then open http://localhost:8090
+# then open http://127.0.0.1:8090
 ```
 
 From the editor you can also extract a fresh package: open a `.sldasm` with the

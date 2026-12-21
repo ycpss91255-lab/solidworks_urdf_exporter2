@@ -317,14 +317,14 @@ jobs:
           Remove-Item Env:HTTP_PROXY, Env:HTTPS_PROXY, Env:NO_PROXY
           $up = $false
           for ($i = 0; $i -lt 90 -and -not $up; $i++) {
-            try { Invoke-WebRequest -UseBasicParsing http://localhost:8090/api/info | Out-Null; $up = $true } catch { Start-Sleep 1 }
+            try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8090/api/info | Out-Null; $up = $true } catch { Start-Sleep 1 }
           }
           if (-not $up) { Write-Error "the frozen .exe did not come up"; exit 1 }
-          python .github/scripts/check_vendor_served.py http://localhost:8090
+          python .github/scripts/check_vendor_served.py http://127.0.0.1:8090
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Push-Location tests\e2e
           $env:NODE_OPTIONS = '--import ./diag.mjs'
-          node run.mjs http://localhost:8090
+          node run.mjs http://127.0.0.1:8090
           $code = $LASTEXITCODE
           Pop-Location
           exit $code
@@ -384,7 +384,7 @@ jobs:
           nohup python -m sw2robot.editor.webserver examples/fingertip --port 8090 \
             --no-browser > server.log 2>&1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8090/api/info >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:8090/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
             fi
             sleep 1
@@ -409,7 +409,7 @@ jobs:
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
           E2E_SMOKE: '1'
-        run: node run.mjs http://localhost:8090
+        run: node run.mjs http://127.0.0.1:8090
 
       # The focused scripts run.mjs does not cover are in the e2e-focused job,
       # in parallel with this one.
@@ -439,7 +439,7 @@ jobs:
           AMENT_PREFIX_PATH="$prefix" nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/jefy" \
             --port 8093 --no-browser > server-jefy.log 2>&1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8093/api/info >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:8093/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
             fi
             sleep 1
@@ -454,12 +454,12 @@ jobs:
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: |
-          node verify_bulk_density.mjs http://localhost:8093
-          node verify_cad_source_groups.mjs http://localhost:8093
-          node verify_option_labels.mjs http://localhost:8093
-          node verify_subassembly_ui.mjs http://localhost:8093
-          node verify_cad_motion.mjs http://localhost:8093
-          node verify_package_import.mjs http://localhost:8093 jefy_module_description
+          node verify_bulk_density.mjs http://127.0.0.1:8093
+          node verify_cad_source_groups.mjs http://127.0.0.1:8093
+          node verify_option_labels.mjs http://127.0.0.1:8093
+          node verify_subassembly_ui.mjs http://127.0.0.1:8093
+          node verify_cad_motion.mjs http://127.0.0.1:8093
+          node verify_package_import.mjs http://127.0.0.1:8093 jefy_module_description
 
       - name: Server log (on failure)
         if: failure()
@@ -522,7 +522,7 @@ jobs:
           nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/fingertip" --port 8090 --no-browser \
             > server.log 2>&1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8090/api/info >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:8090/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
             fi
             sleep 1
@@ -555,40 +555,40 @@ jobs:
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: |
-          node verify_editor_locale.mjs http://localhost:8090
-          node verify_notices.mjs http://localhost:8090
-          node verify_model_description.mjs http://localhost:8090
-          node run.mjs http://localhost:8090 --collision-preview
-          node verify_frameonly.mjs http://localhost:8090
-          node verify_logexport.mjs http://localhost:8090
-          node verify_record.mjs    http://localhost:8090
-          node verify_replay.mjs    http://localhost:8090
-          node verify_jointrec.mjs  http://localhost:8090
-          node verify_mirrorlimb.mjs http://localhost:8090
-          node verify_variant_export.mjs http://localhost:8090
-          node verify_collision.mjs http://localhost:8090
-          node verify_obj_export.mjs http://localhost:8090
-          node verify_offline.mjs http://localhost:8090
-          node verify_shiftclick.mjs http://localhost:8090
-          node verify_bulk_types.mjs http://localhost:8090
-          node verify_obj_export.mjs http://localhost:8090
-          node verify_obj_materials.mjs http://localhost:8090
-          node verify_editor_font.mjs http://localhost:8090
-          node verify_update_bar.mjs http://localhost:8090
+          node verify_editor_locale.mjs http://127.0.0.1:8090
+          node verify_notices.mjs http://127.0.0.1:8090
+          node verify_model_description.mjs http://127.0.0.1:8090
+          node run.mjs http://127.0.0.1:8090 --collision-preview
+          node verify_frameonly.mjs http://127.0.0.1:8090
+          node verify_logexport.mjs http://127.0.0.1:8090
+          node verify_record.mjs    http://127.0.0.1:8090
+          node verify_replay.mjs    http://127.0.0.1:8090
+          node verify_jointrec.mjs  http://127.0.0.1:8090
+          node verify_mirrorlimb.mjs http://127.0.0.1:8090
+          node verify_variant_export.mjs http://127.0.0.1:8090
+          node verify_collision.mjs http://127.0.0.1:8090
+          node verify_obj_export.mjs http://127.0.0.1:8090
+          node verify_offline.mjs http://127.0.0.1:8090
+          node verify_shiftclick.mjs http://127.0.0.1:8090
+          node verify_bulk_types.mjs http://127.0.0.1:8090
+          node verify_obj_export.mjs http://127.0.0.1:8090
+          node verify_obj_materials.mjs http://127.0.0.1:8090
+          node verify_editor_font.mjs http://127.0.0.1:8090
+          node verify_update_bar.mjs http://127.0.0.1:8090
           # LAST on purpose: proving the bare 'f' shortcut still works POSTs
           # /api/set_axis, which edits the served URDF.  The script flips back
           # when the count is odd, but keeping it after the others means no
           # script above ever observes a mid-flip model.
-          node verify_shortcuts.mjs http://localhost:8090
+          node verify_shortcuts.mjs http://127.0.0.1:8090
           # Run last on this copy: the asset-layout test edits the model and
           # writes a marker in the working folder.
-          node verify_ros_asset_layout.mjs http://localhost:8090
+          node verify_ros_asset_layout.mjs http://127.0.0.1:8090
 
           run_joint_endpoints() (
             fixture=$1
             port=$2
             shift 2
-            url="http://localhost:$port"
+            url="http://127.0.0.1:$port"
             log="joint-endpoints-server-$port.log"
             python -m sw2robot.editor.webserver "$fixture" --port "$port" --no-browser \
               > "$log" 2>&1 &
@@ -671,7 +671,7 @@ jobs:
           nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/configurations" \
             --port 8094 > server-configurations.log 2>&1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8094/api/info >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:8094/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
             fi
             sleep 1
@@ -685,7 +685,7 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
-        run: node verify_configuration.mjs http://localhost:8094
+        run: node verify_configuration.mjs http://127.0.0.1:8094
 
       - name: Server log (on failure)
         if: failure()
@@ -745,7 +745,7 @@ jobs:
           nohup python -m sw2robot.editor.webserver tests/e2e/fixtures/boxbot \
             --port 8099 --no-browser > server.log 2>&1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8099/api/info >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:8099/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
             fi
             sleep 1
@@ -763,7 +763,7 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
-        run: node verify_inertial.mjs http://localhost:8099
+        run: node verify_inertial.mjs http://127.0.0.1:8099
 
       # URDF colours on meshes that load as a Group: the stage script copies
       # the 4_WHEELER wheel into the package and converts it to glb (trimesh,
@@ -774,7 +774,7 @@ jobs:
           nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/mesh_material" \
             --port 8097 > server-mesh-material.log 2>&1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8097/api/info >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:8097/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
             fi
             sleep 1
@@ -788,7 +788,7 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
-        run: node verify_mesh_material.mjs http://localhost:8097
+        run: node verify_mesh_material.mjs http://127.0.0.1:8097
 
       # the joint-endpoint fixture is box geometry too, served on its own port
       - name: Start the web editor on the joint-endpoint URDF fixture
@@ -796,7 +796,7 @@ jobs:
           nohup python -m sw2robot.editor.webserver tests/e2e/fixtures/joint_endpoints \
             --port 8098 --no-browser > server-endpoints.log 2>&1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8098/api/info >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:8098/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
             fi
             sleep 1
@@ -810,7 +810,7 @@ jobs:
           CHROME_ARGS: --no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
-        run: node verify_joint_endpoints.mjs http://localhost:8098
+        run: node verify_joint_endpoints.mjs http://127.0.0.1:8098
 
       - name: Server log (on failure)
         if: failure()

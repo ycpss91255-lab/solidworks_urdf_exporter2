@@ -1,6 +1,6 @@
 """Serve sw2robot.exporter module packages to the urdf-loaders web viewer.
 
-    uv run python -m sw2robot.editor.webserver [package_dir] [--root output] [--port N]
+    uv run python -m sw2robot.editor.webserver [package_dir] [--root output] [--host IPv4] [--port N]
 
 Prototype of the sw2robot.editor web View: a static gkjohnson/urdf-loaders page
 (``sw2robot/editor/web/``) + this tiny stdlib server.
@@ -20,16 +20,18 @@ Routes
                           3DXML), cached next to the source as <rel>.3dxml.glb
 
 Single-user LOCAL tool by design: /api/open accepts arbitrary local paths on
-purpose (that's the file picker), so never expose this server beyond
-localhost.  No third-party server deps; mesh conversion reuses trimesh which
+purpose (that's the file picker). Only use --host outside loopback on a
+trusted network.  No third-party server deps; mesh conversion reuses trimesh which
 sw2robot.exporter already requires.
 """
 import argparse
 import contextlib
 import copy
+import errno
 import hashlib
 import http.server
 import importlib
+import ipaddress
 import json
 import math
 import os
@@ -79,6 +81,7 @@ PACKAGE_ROOT = os.path.dirname(HERE)
 PROJECT_ROOT = os.path.dirname(PACKAGE_ROOT)
 WEB_DIR = os.path.join(HERE, "web")
 
+DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8090
 
 # The port the running server bound (set in serve()).  The self-update relaunch
@@ -7504,7 +7507,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 from sw2robot.exporter.ros_export import ros_pkg_name
                 pkg_name = (query.get("name") or [""])[0].strip() or None
                 pkg = ros_pkg_name(cls.robot_name, pkg_name)
-                host = self.headers.get("Host") or "localhost:8090"
+                host = self.headers.get("Host") or "%s:%d" % self.connection.getsockname()[:2]
                 # ack=1: the one-liner is fire-and-forget and can't act on the
                 # default-mass gate's 409, so it always bypasses it
                 zip_q = "ros=2&meshes=dae&ack=1"
@@ -9689,7 +9692,17 @@ class _EditorServer(socketserver.ThreadingTCPServer):
         super().server_bind()
 
 
-def _bind_free_port(handler, port, tries=20, wait_first=0.0):
+def _listen(handler, host, port):
+    try:
+        return _EditorServer((host, port), handler), port
+    except OSError as exc:
+        # Changing ports cannot fix an address absent from this machine.
+        if exc.errno == errno.EADDRNOTAVAIL or getattr(exc, "winerror", None) == 10049:
+            raise ValueError(f"cannot bind host {host}: {exc}") from exc
+        raise
+
+
+def _bind_free_port(handler, port, tries=20, wait_first=0.0, *, host=DEFAULT_HOST):
     """Bind a ThreadingTCPServer on the first free port >= ``port``.
 
     A second editor instance (or a leftover one) would otherwise collide on the
@@ -9707,14 +9720,14 @@ def _bind_free_port(handler, port, tries=20, wait_first=0.0):
         deadline = time.time() + wait_first
         while time.time() < deadline:
             try:
-                return _EditorServer(("", port), handler), port
+                return _listen(handler, host, port)
             except OSError as e:
                 last = e
                 time.sleep(0.3)
     stop = min(port + tries, 65536)
     for p in range(port, stop):
         try:
-            return _EditorServer(("", p), handler), p
+            return _listen(handler, host, p)
         except OSError as e:
             last = e
     raise OSError(f"no free port in {port}..{stop - 1}: {last}")
@@ -9724,7 +9737,7 @@ class PortInUse(OSError):
     """An explicitly requested port was taken, so nothing was served."""
 
 
-def _bind(handler, port, explicit, reclaim_port, wait_first=None):
+def _bind(handler, port, explicit, reclaim_port, wait_first=None, *, host=DEFAULT_HOST):
     """Bind the server socket.  Returns ``(httpd, bound_port)``.
 
     Drifting to the next free port is what lets a SECOND instance come up
@@ -9740,7 +9753,7 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
         raise ValueError(f"port must be between 1 and 65535, got {port}")
     if explicit and not reclaim_port:
         try:
-            return _EditorServer(("", port), handler), port
+            return _listen(handler, host, port)
         except OSError as e:
             raise PortInUse(
                 f"port {port} is already in use ({e}); nothing was served. "
@@ -9749,7 +9762,7 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
             ) from e
     if wait_first is None:
         wait_first = 8.0 if reclaim_port else 0.0
-    return _bind_free_port(handler, port, wait_first=wait_first)
+    return _bind_free_port(handler, port, wait_first=wait_first, host=host)
 
 
 def _report_missing_vendor():
@@ -9774,7 +9787,7 @@ def _report_missing_vendor():
 
 
 def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
-          reclaim_port=False, variant=None):
+          reclaim_port=False, variant=None, *, host=DEFAULT_HOST):
     """Serve the editor.  ``port=None`` means "pick one": DEFAULT_PORT, walking
     forward if it is busy.  A number means THAT port, or PortInUse.
 
@@ -9782,6 +9795,14 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
     name the package's joint config does not define raises ValueError
     before anything is served."""
     global BOUND_PORT
+    if host == "localhost":
+        host = DEFAULT_HOST
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ipaddress.AddressValueError:
+        raise ValueError(f"invalid host {host!r}: use an IPv4 address or localhost") from None
+    if address.is_multicast or host == "255.255.255.255":
+        raise ValueError(f"invalid host {host!r}: use a local IPv4 address or 0.0.0.0")
     _report_missing_vendor()
     if variant:
         if not package_dir:
@@ -9830,13 +9851,15 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
     else:
         print(f"[sw2robot.web] no package yet -- pick one in the browser "
               f"(root: {_Handler.root_dir})")
-    httpd, bound = _bind(_Handler, port, explicit_port, reclaim_port)
+    httpd, bound = _bind(_Handler, port, explicit_port, reclaim_port, host=host)
     if bound != port:
         print(f"[sw2robot.web] port {port} busy -> using {bound}")
     port = bound
     BOUND_PORT = bound
     httpd.daemon_threads = True
-    url = f"http://localhost:{port}"
+    if address.is_unspecified:
+        print(f"[sw2robot.web] listening on {host}:{port} (all interfaces)")
+    url = f"http://{DEFAULT_HOST if address.is_unspecified else host}:{port}"
     print(f"[sw2robot.web] open {url}")
     # the socket is already bound+listening here, so the page can load the
     # moment the default browser reaches it
@@ -10002,6 +10025,9 @@ def main():
                          "extractions are written (default: ./output in a "
                          "source checkout, %%TEMP%%\\sw2robot\\output for the "
                          "frozen .exe)")
+    ap.add_argument("--host", default=DEFAULT_HOST,
+                    help="IPv4 listen address (default: %(default)s). "
+                         "Use 0.0.0.0 only on trusted networks: clients can read and write files.")
     ap.add_argument("--port", type=int, default=None,
                     help=f"port to serve on.  Omitted, the server takes "
                          f"{DEFAULT_PORT} or the next free port after it, so a "
@@ -10024,7 +10050,7 @@ def main():
                          "variant tree and export)")
     args = ap.parse_args()
     try:
-        serve(args.package_dir, root_dir=args.root, port=args.port,
+        serve(args.package_dir, root_dir=args.root, port=args.port, host=args.host,
               open_browser=not args.no_browser, reclaim_port=args.reclaim_port,
               variant=args.variant)
     except (PortInUse, ValueError) as e:
