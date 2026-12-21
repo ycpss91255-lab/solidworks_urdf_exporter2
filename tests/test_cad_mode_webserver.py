@@ -1551,6 +1551,101 @@ def _two_snapshots(pkg):
     return index, paths, len(graph["components"])
 
 
+def _manifest_snapshots(pkg):
+    from sw2robot.exporter import cad_source
+
+    index, paths, _ = _two_snapshots(pkg)
+    assembly = pkg.parent / "demo.SLDASM"
+    assembly.write_bytes(b"original")
+    for name, rel in paths.items():
+        manifest = cad_source.make_manifest(pkg, assembly, name, [], "test", "test")
+        cad_source.save_manifest(pkg / rel, manifest)
+    assembly.write_bytes(b"changed")
+    return index, paths
+
+
+@pytest.mark.parametrize("editor", [False, True], ids=["exporter", "editor"])
+def test_positive_snapshot_manifest_follows_configuration(server, editor):
+    from sw2robot.exporter import cad_source, export, snapshots
+
+    base, pkg = server
+    index, paths = _manifest_snapshots(pkg)
+    root = pkg / cad_source.MANIFEST_FILE
+    root.write_bytes(b"stale")
+    for name in ("三輪", "Default", "三輪"):
+        if editor:
+            status, info = _post(base, "/api/configuration", {"configuration": name})
+            assert status == 200 and info["configuration"] == name
+        else:
+            snapshots.write(pkg, {**index, "active": name})
+            export.build(str(pkg), check_geometry=False)
+        assert root.read_bytes() == (pkg / paths[name] / root.name).read_bytes()
+        changes = cad_source.check_package(pkg)["changes"]
+        assert [(c["status"], c["configurations"]) for c in changes] == [("changed", [name])]
+
+
+@pytest.mark.parametrize("editor", [False, True], ids=["exporter", "editor"])
+@pytest.mark.parametrize("contents,expected", [
+    pytest.param(None, "no_manifest", id="negative-legacy"),
+    pytest.param(b"{broken", "invalid_manifest", id="abnormal-malformed"),
+])
+def test_snapshot_manifest_never_reuses_previous_source(server, editor, contents, expected):
+    from sw2robot.exporter import cad_source, export, snapshots
+
+    base, pkg = server
+    index, paths = _manifest_snapshots(pkg)
+    root = pkg / cad_source.MANIFEST_FILE
+    shutil.copy2(pkg / paths["Default"] / root.name, root)
+    other = pkg / paths["三輪"] / root.name
+    if contents is None:
+        other.unlink()
+    else:
+        other.write_bytes(contents)
+    if editor:
+        assert _post(base, "/api/configuration", {"configuration": "三輪"})[0] == 200
+    else:
+        snapshots.write(pkg, {**index, "active": "三輪"})
+        export.build(str(pkg), check_geometry=False)
+    assert (root.read_bytes() if root.exists() else None) == contents
+    assert cad_source.check_package(pkg)["status"] == expected
+
+
+@pytest.mark.parametrize("editor", [False, True], ids=["exporter", "editor"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_abnormal_snapshot_manifest_rollback(server, monkeypatch, editor, legacy):
+    from sw2robot.exporter import cad_source, export, snapshots
+
+    base, pkg = server
+    index, paths = _manifest_snapshots(pkg)
+    root = pkg / cad_source.MANIFEST_FILE
+    original = (pkg / paths["Default"] / root.name).read_bytes()
+    root.write_bytes(original)
+    other = pkg / paths["三輪"] / root.name
+    if legacy:
+        other.unlink()
+    observed = []
+    write = snapshots._atomic_write
+
+    def fail_graph(path, data):
+        if path == pkg / "graph.json" and json.loads(data)["configuration"] == "三輪":
+            observed.append(root.read_bytes() if root.exists() else None)
+            raise OSError("failed graph publication")
+        write(path, data)
+
+    monkeypatch.setattr(snapshots, "_atomic_write", fail_graph)
+    if editor:
+        status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
+        assert status == 500 and "failed graph publication" in result["error"]
+        assert snapshots.read(pkg) == index
+    else:
+        snapshots.write(pkg, {**index, "active": "三輪"})
+        with pytest.raises(OSError, match="failed graph publication"):
+            export.build(str(pkg), check_geometry=False)
+    assert observed == [None if legacy else other.read_bytes()]
+    assert json.loads((pkg / "graph.json").read_bytes())["configuration"] == "Default"
+    assert root.read_bytes() == original
+
+
 def test_offline_switch_rebuilds_from_the_saved_snapshot(server):
     base, pkg = server
     _index, _paths, n = _two_snapshots(pkg)
