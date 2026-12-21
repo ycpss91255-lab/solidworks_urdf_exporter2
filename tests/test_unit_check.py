@@ -1,0 +1,150 @@
+"""Compare the exported inertial with the placed visual geometry."""
+import json
+import math
+import shutil
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+import trimesh
+
+from sw2robot.exporter import inertia, report
+from sw2robot.exporter.export import build
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+def test_positive_double_mm_conversion_315(tmp_path, monkeypatch, capsys):
+    # Reintroduce the extra mm conversion for a mesh already tagged as mm.
+    pkg = tmp_path / "fingertip"
+    shutil.copytree(EXAMPLES / pkg.name, pkg)
+    path = str(pkg / "meshes" / "fingertip_back_1.3dxml")
+    assert inertia.declared_units(path) == "mm"
+    correct = inertia.link_inertial(path, [0]*3, [0]*3)
+    monkeypatch.setattr(inertia, "declared_units", lambda _: None)
+    urdf = build(str(pkg), check_geometry=False)
+    link = next(el for el in ET.parse(urdf).findall("link")
+                if any("fingertip_back" in m.get("filename")
+                       for m in el.findall("visual/geometry/mesh")))
+    mass = float(link.find("inertial/mass").get("value"))
+    assert mass / correct["mass"] == pytest.approx(1e-9, rel=1e-5, abs=0)
+    name = link.get("name")
+    log = capsys.readouterr().out
+    assert f"WARN: {name}: unit check" in log
+    notes = report.read_report(str(pkg), urdf)
+    warning, = [n for n in notes if n["kind"] == "physics" and n["subject"] == name
+                and "unit check" in n["message"]]
+    assert warning["message"] in log
+    assert warning["unit_check"]["likely_mesh_factor"] == 1000
+    data = json.loads(Path(report.report_path(str(pkg), urdf)).read_text(encoding="utf-8"))
+    row, = [r for r in data["unit_checks"] if r["link"] == name]
+    assert row["status"] == "warning"
+    assert row["ratio"] < 0.001
+
+
+def _robot(tmp_path, scale="1 1 1", mass=1, size=(1, 1, 1)):
+    trimesh.creation.box(extents=size).export(tmp_path / "part.stl")
+    x, y, z = size
+    return ET.fromstring(f"""
+    <robot name="fixture"><link name="軸">
+      <visual><geometry><mesh filename="../part.stl" scale="{scale}"/></geometry></visual>
+      <inertial><mass value="{mass}"/>
+        <inertia ixx="{mass*(y*y+z*z)/12}" iyy="{mass*(x*x+z*z)/12}"
+                 izz="{mass*(x*x+y*y)/12}" ixy="0" ixz="0" iyz="0"/>
+      </inertial>
+    </link></robot>""")
+
+
+def _check(root, tmp_path):
+    from sw2robot.exporter.unit_check import check_units
+
+    with report.collecting() as notes:
+        row, = check_units(root, str(tmp_path))
+    json.dumps(row, allow_nan=False)
+    return row, notes
+
+
+@pytest.mark.parametrize("scale", [1000, 0.001])
+def test_positive_mesh_factor(tmp_path, scale, capsys):
+    row, notes = _check(_robot(tmp_path, f"{scale} {scale} {scale}"), tmp_path)
+    assert row["status"] == "warning"
+    assert row["k_m"] == pytest.approx(0.5)
+    assert row["h_m"] == pytest.approx(math.sqrt(3)*scale/2)
+    assert row["likely_mesh_factor"] == scale
+    note, = notes
+    assert note.subject == "軸"
+    assert note.message in capsys.readouterr().out
+    for value in ("軸", "k=0.5 m", f"h={row['h_m']:.6g} m", f"{scale:g}x"):
+        assert value in note.message
+
+
+@pytest.mark.parametrize("size", [(1, 1, 0.0001), (10, 0.001, 0.001), (0.002, 0.002, 0.005)])
+@pytest.mark.parametrize("mass", [1, 1e-9, 1e6])
+def test_negative_thin_long_small_mass_override(tmp_path, size, mass):
+    row, notes = _check(_robot(tmp_path, mass=mass, size=size), tmp_path)
+    assert row["status"] == "checked" and not notes
+    assert row["ratio"] == pytest.approx(1/math.sqrt(3), rel=1e-6)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_negative_visual_union(tmp_path, reverse):
+    root = _robot(tmp_path, "-2 1 1")
+    link = root.find("link")
+    other = ET.fromstring(f"""<visual><origin xyz="4 0 0" rpy="0 0 {math.pi/2}"/>
+        <geometry><mesh filename="../part.stl" scale="4 2 1"/></geometry></visual>""")
+    link.insert(0 if reverse else 1, other)
+    row, notes = _check(root, tmp_path)
+    assert not notes
+    assert row["h_m"] == pytest.approx(math.hypot(6, 4, 1)/2)
+
+
+@pytest.mark.parametrize(("ratio", "warning"), [
+    (0.009999, True), (0.010001, False), (9.999, False), (10.001, True),
+])
+def test_unit_warning_limits(tmp_path, ratio, warning):
+    scale = 1 / (math.sqrt(3) * ratio)
+    row, notes = _check(_robot(tmp_path, f"{scale} {scale} {scale}"), tmp_path)
+    assert row["ratio"] == pytest.approx(ratio)
+    assert bool(notes) == warning
+
+
+@pytest.mark.parametrize("pkg_name", sorted(p.name for p in EXAMPLES.iterdir()
+                                            if (p / "graph.json").is_file()))
+def test_negative_examples(tmp_path, pkg_name):
+    pkg = tmp_path / pkg_name
+    shutil.copytree(EXAMPLES / pkg_name, pkg)
+    urdf = build(str(pkg), check_geometry=False)
+    rows = json.loads(Path(report.report_path(str(pkg), urdf)).read_text(
+        encoding="utf-8"))["unit_checks"]
+    links = ET.parse(urdf).findall("link")
+    assert [r["link"] for r in rows] == [link.get("name") for link in links]
+    for row, link in zip(rows, links):
+        if link.find("visual/geometry/mesh") is None or link.find("inertial") is None:
+            assert row["status"] == "not_checked"
+        else:
+            assert row["status"] == "checked" and row["ratio"] > 0
+
+
+@pytest.mark.parametrize("bad", ["mass", "inertia", "mesh", "missing", "corrupt",
+                                 "0 1 1", "nan 1 1", "1e308 1e308 1e308", "inf", "nan"])
+def test_abnormal_not_checked(tmp_path, bad):
+    root = _robot(tmp_path)
+    link = root.find("link")
+    if bad in ("mass", "inertia"):
+        inertial = link.find("inertial")
+        inertial.remove(inertial.find(bad))
+    elif bad == "mesh":
+        link.remove(link.find("visual"))
+    elif bad == "missing":
+        (tmp_path / "part.stl").unlink()
+    elif bad == "corrupt":
+        (tmp_path / "part.stl").write_bytes(b"truncated")
+    elif bad == "inf":
+        link.find("inertial/mass").set("value", bad)
+    elif bad == "nan":
+        link.find("inertial/inertia").set("iyy", bad)
+    else:
+        link.find("visual/geometry/mesh").set("scale", bad)
+    row, notes = _check(root, tmp_path)
+    assert row["status"] == "not_checked" and row["reason"]
+    assert not notes
