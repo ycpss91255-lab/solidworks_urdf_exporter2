@@ -2,7 +2,7 @@
 
 An extraction that captures every top-level configuration of an assembly
 keeps each one's extraction products (``graph.json``, ``meshes/``, the part
-frame cache and the whole-assembly mesh) in a numbered folder under
+frame cache, CAD source manifest and whole-assembly mesh) in a numbered folder under
 :data:`STORE`, and lists them in :data:`INDEX`::
 
     active: Default                       # the one the package root holds
@@ -24,13 +24,14 @@ from pathlib import Path
 
 import yaml
 
+from .cad_source import MANIFEST_FILE
 from .ros_export import _atomic_write
 
 INDEX = "configurations.yaml"
 STORE = ".sw2robot-configurations"
 GRAPH_FILE = "graph.json"
 # the extraction products beside graph.json that belong to one configuration
-_SIDE_FILES = ("part_frames_cache.json",)
+_SIDE_FILES = ("part_frames_cache.json", MANIFEST_FILE)
 
 
 def validate(names):
@@ -116,15 +117,14 @@ def publication(pkg, source):
     publishing it fails."""
     with tempfile.TemporaryDirectory(dir=pkg) as tmp:
         backup = Path(tmp)
-        touched = []
-        for path in source.rglob("*"):
-            if path.is_file():
-                rel = path.relative_to(source)
-                dest = pkg / rel
-                if dest.is_file():
-                    (backup / rel).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(dest, backup / rel)
-                touched.append(rel)
+        touched = {p.relative_to(source) for p in source.rglob("*") if p.is_file()}
+        # Activating a legacy snapshot removes the previous manifest.
+        touched.add(Path(MANIFEST_FILE))
+        for rel in touched:
+            dest = pkg / rel
+            if dest.is_file():
+                (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dest, backup / rel)
         committed = False
         try:
             yield
@@ -183,6 +183,8 @@ def activate(pkg, index):
             shutil.copytree(path, pkg / "meshes", dirs_exist_ok=True)
         elif path.name in _SIDE_FILES or path.name == graph["robot_name"] + "_assembly.3dxml":
             _atomic_write(pkg / path.name, path.read_bytes())
+    if not (source / MANIFEST_FILE).exists():
+        (pkg / MANIFEST_FILE).unlink(missing_ok=True)
     _atomic_write(pkg / GRAPH_FILE, (source / GRAPH_FILE).read_bytes())
 
 
