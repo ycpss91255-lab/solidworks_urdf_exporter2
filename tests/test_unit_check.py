@@ -211,3 +211,35 @@ def test_abnormal_collision_keeps_visual_check(tmp_path, geometry):
     row, notes = _check(root, tmp_path)
     assert not notes and row["status"] == "checked"
     assert row["collision"]["status"] == "not_checked"
+
+
+def test_positive_collision_file_build(tmp_path, capsys):
+    pkg = tmp_path / "fingertip"
+    shutil.copytree(EXAMPLES / pkg.name, pkg)
+    # Save the original millimetre coordinates in a format interpreted as metres.
+    mesh = trimesh.load(str(pkg / "meshes/fingertip_back_1.3dxml"), force="mesh")
+    mesh.export(pkg / "meshes/wrong.stl")
+    config = pkg / "fingertip.joints.yaml"
+    with config.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write("\ncollision:\n  fingertip_back_1: {mode: file, file: meshes/wrong.stl}\n")
+    urdf = build(str(pkg), config_path=str(config), check_geometry=False)
+    link = ET.parse(urdf).find("link[@name='fingertip_back_1']")
+    assert link.find("collision/geometry/mesh").get("filename") == "../meshes/wrong.stl"
+    data = json.loads(Path(report.report_path(str(pkg), urdf)).read_text(encoding="utf-8"))
+    row, = [r for r in data["unit_checks"] if r["link"] == link.get("name")]
+    assert row["status"] == "checked"
+    assert row["collision"]["ratio"] == pytest.approx(1000)
+    warning, = [n for n in data["notes"] if "unit_check" in n]
+    assert warning["unit_check"] == row["collision"]
+    assert warning["message"] in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("scale", "mass_scale"), [(25.4, 1), (1000, 1e9)])
+def test_negative_documented_blind_spots(tmp_path, scale, mass_scale):
+    root = _robot(tmp_path, f"{scale} {scale} {scale}", mass=mass_scale)
+    if mass_scale != 1:
+        tensor = root.find("link/inertial/inertia")
+        for key in ("ixx", "iyy", "izz"):
+            tensor.set(key, str(float(tensor.get(key))*scale**2))
+    row, notes = _check(root, tmp_path)
+    assert row["status"] == "checked" and not notes

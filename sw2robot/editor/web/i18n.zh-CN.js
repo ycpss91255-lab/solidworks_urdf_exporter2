@@ -129,6 +129,7 @@
   'mesh.allLoaded': '所有网格已加载 ✓',
   'excl.chip': a => `🗑 已排除：${a.n} ↩`,
   'build.note': a => `构建 ${a.kind}：${a.message}`,
+  'build.collisionUnits': a => `${a.link} 单位检查（碰撞 h=${a.c} m、视觉 h=${a.h} m）。碰撞网格的尺寸可能是视觉网格的 ${a.factor}x（mm/m）。`,
   'build.unitCheck': a => `${a.link} 单位检查（k=${a.k} m、h=${a.h} m）。相对于惯性，视觉网格的尺寸可能为 ${a.factor}x（mm/m）。`,
   'excl.restoreAll': '（点击恢复）',
   'excl.popTitle': a => `已删除 ${a.n} 个连杆——点击 ↩ 恢复`,

@@ -1292,6 +1292,13 @@ Measured rows contain `k_m`, `h_m`, `ratio` and a status of `checked` or
 `warning`. A warning includes the suspected `likely_mesh_factor` relative to
 the inertial. Missing or unusable inputs produce `not_checked` with a reason.
 
+Each row's `collision` object independently compares the collision meshes'
+combined half-diagonal (`collision_h_m`) to the visual half-diagonal (`h_m`).
+The build warns if this ratio is below 0.01 or above 100. Primitive collisions
+are excluded. Equal scale errors on both sides cancel out. A 25.4-fold error
+can also escape detection, for example when the visual is too large relative
+to the inertial. These checks target metre/millimetre mistakes.
+
 ## Layout
 
 ```
