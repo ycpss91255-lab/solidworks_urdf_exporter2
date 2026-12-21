@@ -129,6 +129,7 @@
   'mesh.allLoaded': '所有網格已載入 ✓',
   'excl.chip': a => `🗑 已排除：${a.n} ↩`,
   'build.note': a => `建置 ${a.kind}：${a.message}`,
+  'build.unitCheck': a => `${a.link} 單位檢查（k=${a.k} m、h=${a.h} m）。相對於慣性，視覺網格的尺寸可能為 ${a.factor}x（mm/m）。`,
   'excl.restoreAll': '（按一下還原）',
   'excl.popTitle': a => `已刪除 ${a.n} 個連桿——按一下 ↩ 還原`,
   'excl.restoreAllBtn': '↩ 全部還原',

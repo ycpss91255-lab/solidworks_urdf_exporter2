@@ -125,7 +125,8 @@ def test_negative_examples(tmp_path, pkg_name):
             assert row["status"] == "checked" and row["ratio"] > 0
 
 
-@pytest.mark.parametrize("bad", ["mass", "inertia", "mesh", "missing", "corrupt",
+@pytest.mark.parametrize("bad", ["mass", "inertia", "mesh", "missing", "corrupt", "ixy",
+                                 "bad_origin", "partial",
                                  "0 1 1", "nan 1 1", "1e308 1e308 1e308", "inf", "nan"])
 def test_abnormal_not_checked(tmp_path, bad):
     root = _robot(tmp_path)
@@ -143,8 +144,25 @@ def test_abnormal_not_checked(tmp_path, bad):
         link.find("inertial/mass").set("value", bad)
     elif bad == "nan":
         link.find("inertial/inertia").set("iyy", bad)
+    elif bad == "ixy":
+        link.find("inertial/inertia").set("ixy", "nan")
+    elif bad == "bad_origin":
+        ET.SubElement(link.find("visual"), "origin", xyz="0 inf 1")
+    elif bad == "partial":
+        link.append(ET.fromstring('<visual><geometry><mesh filename="../lost.obj"/></geometry></visual>'))
     else:
         link.find("visual/geometry/mesh").set("scale", bad)
     row, notes = _check(root, tmp_path)
     assert row["status"] == "not_checked" and row["reason"]
     assert not notes
+
+
+def test_abnormal_frame_listed_in_log_and_report(tmp_path, capsys):
+    pkg = tmp_path / "robot"
+    shutil.copytree(EXAMPLES.parent / "tests/fixtures/ros_examples/ORIGINAL_3_DOF_ARM", pkg)
+    urdf = build(str(pkg), check_geometry=False)
+    rows = json.loads(Path(report.report_path(str(pkg), urdf)).read_text(
+        encoding="utf-8"))["unit_checks"]
+    frame, = [r for r in rows if r["link"] == "Origin_joint1"]
+    assert frame["status"] == "not_checked"
+    assert "Origin_joint1 not checked" in capsys.readouterr().out

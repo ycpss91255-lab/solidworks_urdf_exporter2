@@ -64,7 +64,15 @@ function logBuildReport(notes) {
   const key = JSON.stringify(notes);
   if (key === shownNotes) { return; }
   shownNotes = key;
-  for (const n of notes) { log(t('build.note', n), 'wrn'); }
+  for (const n of notes) {
+    const u = n.unit_check;
+    if (u) {
+      log(t('build.unitCheck', { link: n.subject, k: u.k_m.toPrecision(6),
+        h: u.h_m.toPrecision(6), factor: u.likely_mesh_factor }), 'wrn');
+    } else {
+      log(t('build.note', n), 'wrn');
+    }
+  }
 }
 
 export async function refreshCompMeta() {

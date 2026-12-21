@@ -1278,6 +1278,20 @@ masses:
   cabinet_body: 0.84    # kg; the inertia is rescaled to match
 ```
 
+### Checking mesh and inertia units
+
+Each build compares the radius of gyration `k = sqrt((ixx + iyy + izz) / (2 * mass))`
+with half the diagonal `h` of the bounding box of all visual meshes in the link
+frame. Both lengths are in metres. A ratio below 0.01 or above 10 prints a
+warning about a possible mm/m mismatch. Check both sources before correcting
+either one. The build leaves the URDF unchanged. Scaling mass and inertia
+together preserves the ratio. A shared length error in both sources is invisible.
+
+The adjacent `<name>.build_report.json` lists every link under `unit_checks`.
+Measured rows contain `k_m`, `h_m`, `ratio` and a status of `checked` or
+`warning`. A warning includes the suspected `likely_mesh_factor` relative to
+the inertial. Missing or unusable inputs produce `not_checked` with a reason.
+
 ## Layout
 
 ```
