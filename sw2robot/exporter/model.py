@@ -8946,7 +8946,8 @@ def capture_deep_worlds(doc, colors_out=None, solving_out=None, cad_sources=None
                                    safe_prop(ct, "GetPathName") if md is None else None)
             if colors_out is not None:
                 colors_out[name] = component_appearance_color(ct)
-            if solving_out is not None:
+            path = safe_prop(ct, "GetPathName")
+            if solving_out is not None and (not path or str(path).lower().endswith(".sldasm")):
                 mode = _component_solving(ct)
                 if mode is not None:
                     solving_out[name] = mode

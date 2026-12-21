@@ -337,7 +337,7 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None,
 
 def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
                   _part=None, configuration=None, scan_part_frames=False, manifest_root=None,
-                  single_configuration=False):
+                  single_configuration=False, snapshot=False):
     """Extraction body against an already-running SolidWorks session.  ``_part``
     (optional) reports the part currently being read, for the load indicator.
     ``configuration`` -- extract THIS assembly configuration instead of the
@@ -357,7 +357,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         validate(cfgs)
         active = str(md.ConfigurationManager.ActiveConfiguration.Name)
         used_cfg = configuration or active
-        if len(cfgs) > 1:
+        if snapshot or len(cfgs) > 1:
             _activate_configuration(sw, doc, md, cfgs, used_cfg, selected_only=single_configuration)
         elif active != used_cfg:
             _say(f"WARN: configuration {used_cfg!r} not found; staying on {active!r}")
@@ -650,8 +650,10 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
     # The job lock is taken BEFORE the session starts, so the spawned-or-shared
     # decision SolidWorks() makes cannot race another job (see
     # swcom.SW_JOB_MUTEX_NAME).
-    if all_configurations and (attach or single_configuration):
-        raise ValueError("--all-configurations cannot be combined with --attach or --single-configuration")
+    if all_configurations and attach:
+        raise ValueError("cannot attach when capturing all configurations")
+    if all_configurations and single_configuration:
+        raise ValueError("--all-configurations cannot be combined with --single-configuration")
     single_configuration = (attach or single_configuration
                             or (not all_configurations and os.getenv("SW2ROBOT_SINGLE_CONFIGURATION") == "1"))
 
@@ -662,7 +664,8 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
             _extract_into(session, assembly_path, str(dest), str(dest / "meshes"),
                           robot_name, _say, _part, configuration=name,
                           scan_part_frames=scan_part_frames, manifest_root=pkg_dir,
-                          single_configuration=single_configuration)
+                          single_configuration=single_configuration,
+                          **({"snapshot": True} if len(names) > 1 else {}))
 
         names = []
         if not single_configuration and doc_type_for(assembly_path) != SW_DOC_PART:

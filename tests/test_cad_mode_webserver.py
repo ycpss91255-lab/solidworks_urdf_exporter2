@@ -1518,3 +1518,59 @@ def test_live_collision_moves_multi_dof_after_type_edit(server, kind, dof):
         "angles": {REV_JOINT: pose}, "link_poses": [TIP_LINK]})
     assert code == 200 and result["ready"] is True, result
     assert TIP_LINK in result["link_poses"]
+
+
+def test_package_without_saved_configurations_offers_no_switch(server):
+    base, _pkg = server
+    info = _get_json(base, "/api/info")
+    assert info["offline_configurations"] == []
+    assert info["configuration_warning"] is None
+    status, result = _post(base, "/api/configuration", {"configuration": "Default"})
+    assert status == 400 and "unknown offline configuration" in result["error"]
+
+
+def _two_snapshots(pkg):
+    """Save the package's graph as two configurations, the second without
+    the last component."""
+    from sw2robot.exporter import snapshots
+
+    graph = json.loads((pkg / "graph.json").read_bytes())
+    for component in graph["components"]:
+        if component.get("mesh_file"):
+            component["mesh_file"] = component["mesh_file"].replace("\\", "/")
+    paths = {"Default": f"{snapshots.STORE}/0", "三輪": f"{snapshots.STORE}/1"}
+    for name, rel in paths.items():
+        shutil.copytree(pkg / "meshes", pkg / rel / "meshes")
+        state = dict(graph, configuration=name, configurations=list(paths))
+        if name == "三輪":
+            state["components"] = graph["components"][:-1]
+        (pkg / rel / "graph.json").write_text(json.dumps(state), encoding="utf-8")
+    index = {"active": "Default", "snapshots": paths}
+    snapshots.write(pkg, index)
+    snapshots.activate(pkg, index)
+    return index, paths, len(graph["components"])
+
+
+def test_offline_switch_rebuilds_from_the_saved_snapshot(server):
+    base, pkg = server
+    _index, _paths, n = _two_snapshots(pkg)
+    info = _get_json(base, "/api/info")
+    assert info["offline_configurations"] == ["Default", "三輪"]
+    links = len(_served_urdf(base).findall("link"))
+    status, result = _post(base, "/api/configuration", {"configuration": "三輪"})
+    assert status == 200 and result["configuration"] == "三輪"
+    assert len(_served_urdf(base).findall("link")) == links - 1
+    status, result = _post(base, "/api/configuration", {"configuration": "Default"})
+    assert status == 200 and result["configuration"] == "Default"
+    assert len(_served_urdf(base).findall("link")) == links
+
+
+def test_offline_switch_rejects_malformed_json(server):
+    base, _pkg = server
+    req = urllib.request.Request(base + "/api/configuration", data=b"{",
+                                 headers={"Content-Type": "application/json"},
+                                 method="POST")
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(req)
+    assert err.value.code == 400
+    assert "Invalid JSON" in json.loads(err.value.read())["error"]

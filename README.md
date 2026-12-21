@@ -978,8 +978,9 @@ too; list its parts under `actuators:` to keep it.
 
 **SolidWorks' Solve as Rigid and Lock rotation.** The extraction records how
 SolidWorks solves each sub-assembly (Solve as Rigid / Flexible) and whether a
-concentric mate has Lock rotation ticked, but the build ignores both unless
-`joints.yaml` turns them on:
+concentric mate has Lock rotation ticked. This fork applies recorded settings
+by default. Set either key to `false` to ignore that setting. Explicit
+`true` also checks that the graph records the requested setting.
 
 ```yaml
 honor_solve_as_rigid: true   # a rigid sub-assembly stays one link in auto
@@ -992,11 +993,8 @@ its parts are welded where they sit, and its mates to the parts around it
 still make joints. With `honor_lock_rotation`, a concentric mate with Lock
 rotation holds its pair from turning about the axis, and a limit-angle joint
 takes its pivot from an unlocked concentric mate of the pair when there is
-one. Both are off by default because sub-assemblies are rigid by default in
-SolidWorks, so many keep a mechanism inside one that was never made flexible,
-and Lock rotation is often ticked only to hold a servo horn's displayed angle.
-A `graph.json` extracted before these settings were recorded has nothing to
-apply: the build stops and asks for a re-extraction.
+one. If an older graph lacks the requested setting on every relevant instance
+or mate, explicit `true` stops the build and asks for a fresh extraction.
 
 **Collision geometry per link.** By default a link's `<collision>` is the same
 CAD mesh as its `<visual>`, and simulators reduce that mesh to its convex
@@ -1136,7 +1134,7 @@ missing in one configuration cannot inherit an invented joint from another.
 Use **Joint configuration** to author configuration-specific joint rows.
 Single-configuration assemblies keep the original package layout.
 
-Use --all-configurations to explicitly request the default multi-configuration capture.
+Use `--all-configurations` to request multi-configuration capture explicitly.
 
 A build variant can be built from one of these configurations and carry joint
 settings of its own, so one package writes the robot of every configuration
@@ -1153,7 +1151,7 @@ variants:
 ```
 
 `configuration` reads that configuration's snapshot instead of the active one;
-the package must have been extracted with `--all-configurations`, and an
+the package must contain saved configurations, and an
 unknown name fails with the names the package has. `settings` takes any
 top-level `joints.yaml` key except `variants`, merged over the shared ones:
 a mapping (`joint_names:`, `colors:`) merges key by key, a list (`joints:`)

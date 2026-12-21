@@ -88,8 +88,9 @@ def test_a_configured_axis_point_is_used_as_written(tmp_path):
         tmp_path / "b",
         "    axis_point: [0.0, -0.017, 0.01]\n"
         "    axis_dir: [0.0, -1.0, 0.0]\n")
-    assert slid[1] == pytest.approx(-0.002)
-    assert pinned[1] == pytest.approx(0.0015)
+    # The fork keeps assembly axes. The base component is rotated by pi about X.
+    assert slid[1] == pytest.approx(0.002)
+    assert pinned[1] == pytest.approx(-0.0015)
 
 
 def test_an_axis_point_alone_moves_the_origin_along_the_mates_axis(tmp_path):
