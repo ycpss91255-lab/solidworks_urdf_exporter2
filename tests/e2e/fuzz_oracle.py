@@ -109,7 +109,7 @@ def check(req):
 
 
 def _scratch_copy(src, work):
-    """Copy a package's files into ``work``, linking its directories.
+    """Copy a package into ``work``, linking directories where supported.
 
     Parameters
     ----------
@@ -124,7 +124,11 @@ def _scratch_copy(src, work):
         path = os.path.join(src, name)
         if name == "urdf" or name.endswith("_description"):
             continue
-        if os.path.isdir(path):
+        if os.path.isdir(path) and os.name == "nt":
+            # Directory symlinks require a privilege ordinary Windows users
+            # may not have. Keep the CLI run isolated in its scratch tree.
+            shutil.copytree(path, os.path.join(work, name))
+        elif os.path.isdir(path):
             os.symlink(os.path.abspath(path), os.path.join(work, name))
         else:
             shutil.copy2(path, os.path.join(work, name))
