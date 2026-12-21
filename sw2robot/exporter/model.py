@@ -9088,9 +9088,15 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         if not path:
             continue
         if path in out:
-            if (others_out is not None and cfg and out_cfg.get(path)
-                    and out_cfg[path] != cfg):
-                others_out.append((path, ct, cfg))
+            if cfg and out_cfg.get(path) and out_cfg[path] != cfg:
+                if others_out is not None:
+                    others_out.append((path, ct, cfg))
+                else:
+                    instance_name = safe_prop(ct, "Name2")
+                    print(f"      WARN: sub-assembly instance {instance_name!r} "
+                          f"({os.path.basename(path)}) references configuration "
+                          f"{cfg!r}; it shares the mate/joint structure extracted "
+                          f"from configuration {out_cfg[path]!r}")
             continue
         md = _subgraph_doc(ct, path, sw, opened_docs)
         if md is None:

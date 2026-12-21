@@ -9,6 +9,7 @@ a row of it that sets a value wins over the declared one.
 import json
 import os
 import re
+import shutil
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -165,7 +166,7 @@ def test_graph_without_the_fields_loads_and_builds_the_same(tmp_path):
             j.pop(k, None)
     old_pkg = str(tmp_path / "old" / "hand")
     os.makedirs(old_pkg)
-    os.symlink(os.path.join(pkg, "meshes"), os.path.join(old_pkg, "meshes"))
+    shutil.copytree(os.path.join(pkg, "meshes"), os.path.join(old_pkg, "meshes"))
     with open(os.path.join(old_pkg, "graph.json"), "w",
               encoding="utf-8") as f:
         json.dump(data, f)

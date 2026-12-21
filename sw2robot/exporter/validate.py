@@ -353,14 +353,15 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         for _mesh, vo, fn, component in items:
             # A configured visual names the exact instance, including folded
             # members that share a mesh with other instances on the same link.
-            bound = component in parts_of_file.get(fn, ())
+            keys = _keys_of(fn)
+            bound = component in keys
             key = component if bound else _part_drawn(ln, fn)
             if key is None:
                 continue
             # scene pose of this mesh vs its part's graph world
             W = L[ln].worldcoords().T() @ vo
             T = W @ np.linalg.inv(np.array(dwld[key], float).reshape(4, 4))
-            exact = int(bound or len(parts_of_file[fn]) == 1)
+            exact = int(bound or len(keys) == 1)
             named = _named(_san(ln), key, whole=False)
             for vote in votes:
                 if np.abs(T - vote[0]).max() <= 1e-3:      # 1 mm, at any origin
