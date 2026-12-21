@@ -159,10 +159,9 @@ def test_another_base_with_the_config_base_excluded_is_refused(tmp_path):
                     meshes_dir=str(tmp_path / "meshes"))
 
 
-def test_a_build_expanding_its_own_base_keeps_the_part_frame():
-    """Only a variant's source model has a normal build to agree with; a
-    build whose own ``expand:`` opens the base sub-assembly still roots in
-    the frame of the part it is fixed by."""
+def test_expanded_base_keeps_the_part_origin_and_assembly_axes():
+    """Opening a base sub-assembly moves the origin to its fixed part.
+    The default root axes still follow the assembly."""
     graph = _turned_chassis(np.pi / 2, (0.02, -0.01, 0.0))
     with contextlib.redirect_stdout(io.StringIO()):
         model = build_model(graph, config={"base": "chassis_1",
@@ -170,5 +169,6 @@ def test_a_build_expanding_its_own_base_keeps_the_part_frame():
     assert model.base_link == "chassis_1__plate_1"
     plate = next(c for c in model.components
                  if c.link_name == model.base_link)
-    np.testing.assert_allclose(link_frames(model)[model.base_link],
-                               plate.world, atol=1e-9)
+    expected = np.eye(4)
+    expected[:3, 3] = plate.world[:3, 3]
+    np.testing.assert_allclose(link_frames(model)[model.base_link], expected, atol=1e-9)

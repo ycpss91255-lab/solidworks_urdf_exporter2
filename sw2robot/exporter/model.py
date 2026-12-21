@@ -9072,6 +9072,8 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     ``others_out`` the ``(part_path, component, configuration)`` of each
     instance in another configuration, for
     :func:`extract_other_configurations`."""
+    from .mesh import active_config  # lazy: mesh imports model back
+
     live = {}
     for c in list(safe_call(doc, "GetComponents", True) or []):
         ct = as_iface(c, "IComponent2")
@@ -9101,7 +9103,7 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
         md = _subgraph_doc(ct, path, sw, opened_docs)
         if md is None:
             continue
-        if cfg and _show_subgraph_config(md, path, cfg):
+        if cfg and (active_config(md) == cfg or _show_subgraph_config(md, path, cfg)):
             out_cfg[path] = cfg
         work += _read_subgraph(
             md, path, out, progress=progress, configuration=cfg,
@@ -12654,9 +12656,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if config and config.get("mirror_limbs"):
         from .limb_mirror import mirror_limbs, print_limb_report
 
-        # an SW2URDF configuration roots the robot itself, whatever base:
+        # An authored root also anchors the mirror planes when the SW2URDF
+        # tree is off but a conventional base coordinate system remains.
         planes_of = config if plane_config is None else plane_config
-        plane_frame = None if sw2cfg is not None else _mirror_plane_frame(
+        plane_frame = None if sw2cfg is not None or authored_name else _mirror_plane_frame(
             comps, planes_of, base_hint, anchors[base.name])
         if plane_frame is not None:
             print(f"      mirror_limbs: planes of the normal build's root "

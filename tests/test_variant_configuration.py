@@ -72,7 +72,7 @@ def _urdf(path):
 
 # ----------------------------------------------------- old joints.yaml files
 @pytest.mark.parametrize("path", [JEFY / "jefy.joints.yaml",
-                                  REPO / "tests/fixtures/issue541_cart/cart.joints.yaml"])
+                                  REPO / "tests/fixtures/issue541_rover/rover.joints.yaml"])
 def test_existing_variants_read_as_before(path):
     config = jointcfg.load(path)
     for name, raw in (config.get("variants") or {}).items():

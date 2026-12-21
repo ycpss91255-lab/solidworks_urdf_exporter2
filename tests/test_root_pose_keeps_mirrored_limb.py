@@ -200,9 +200,7 @@ def _package(tmp_path, graph, cfg):
 
 
 def test_an_sw2urdf_mode_change_keeps_a_mirrored_limb(tmp_path):
-    """An embedded SW2URDF configuration roots the robot in the frame it
-    authored for the root link, here turned against the part: turning the
-    mode off roots it in the part's own frame."""
+    """The conventional base_origin remains the root with SW2URDF off."""
     from test_sw2urdf_config import _graph
 
     graph = _graph()
@@ -221,8 +219,8 @@ def test_an_sw2urdf_mode_change_keeps_a_mirrored_limb(tmp_path):
         plane = yaml.safe_load(yml.read_text(encoding="utf-8"))["mirror_limbs"][0]["plane"]
         _ok(base, "/api/set_sw2urdf_mode", {"mode": "auto"})
         back = yaml.safe_load(yml.read_text(encoding="utf-8"))["mirror_limbs"][0]["plane"]
-    assert reply["mirror_planes_renamed"] == ["hip_link-1: xz -> yz"]
-    assert (plane, back) == ("yz", "xz")
+    assert reply["mirror_planes_renamed"] == []
+    assert (plane, back) == ("xz", "xz")
     np.testing.assert_allclose(off, before, atol=1e-9)
 
 
@@ -266,12 +264,14 @@ def test_an_exclusion_that_moves_the_root_keeps_a_mirrored_limb(tmp_path):
     before = _copy_reflection(pkg)
     with _serve(pkg) as base:
         reply = _ok(base, "/api/set_exclude", {"name": "c-1"})
-    assert reply["mirror_planes_renamed"] == ["a_1: xz -> yz"]
+    # The new hub is turned, but both roots use the assembly axes.
+    assert reply["mirror_planes_renamed"] == []
     np.testing.assert_allclose(_copy_reflection(pkg), before, atol=1e-9)
 
 
 def test_an_exclusion_no_plane_survives_is_refused(tmp_path):
-    pkg, yml = _package(tmp_path, _hub_graph((0.2, 0, 0)), HUB_CFG)
+    # A shift normal to the assembly XZ plane cannot preserve the mirror.
+    pkg, yml = _package(tmp_path, _hub_graph((0, 0.2, 0)), HUB_CFG)
     text = yml.read_bytes()
     with _serve(pkg) as base:
         code, reply = _post(base, "/api/set_exclude", {"name": "c-1"})

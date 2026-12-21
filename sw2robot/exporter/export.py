@@ -812,6 +812,13 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                 several = {split_subgraph_key(key)[0]
                            for key in graph.subassemblies
                            if split_subgraph_key(key)[1]}
+                # Before subgraphs recorded their configuration, the first
+                # occurrence supplied the document used for the shared cache.
+                legacy = {}
+                for level in (graph, *graph.subassemblies.values()):
+                    for component in level.components:
+                        if component.is_subassembly and component.part_path:
+                            legacy.setdefault(component.part_path, component.configuration)
                 for key, sub in graph.subassemblies.items():
                     path = split_subgraph_key(key)[0]
                     md = live.get(_file_key(path))
@@ -834,7 +841,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
                         md, owners=True)
                     sub.reference_axes = extract_reference_axes(md)
                     _, sub.sw2urdf_config_xml = extract_sw2urdf_attribute(
-                        md, configuration=sub.configuration)
+                        md, configuration=sub.configuration or legacy.get(path))
                     sub.sw2urdf_pid_names = resolve_sw2urdf_pids(
                         md, sub.sw2urdf_config_xml)
             # frames drawn inside PART files: re-read from the loaded part

@@ -92,6 +92,9 @@ def test_meshless_ros_package_installs_existing_directories(
   </link>"""
     if coupled:
         options["loop_closures"] = _CLOSURES
+        visual += ('<link name="c"/><link name="d"/>'
+                   '<joint name="base__c" type="fixed"><parent link="base_link"/><child link="c"/></joint>'
+                   '<joint name="c__d" type="continuous"><parent link="c"/><child link="d"/></joint>')
     urdf = f'<robot name="parent"><link name="base_link"/>{visual}</robot>'
     files = dict(build_ros_description(pkg_dir, "parent", ros_version=ros_version,
                                        urdf_text=urdf, **options))
@@ -1196,7 +1199,8 @@ def test_ros2_display_launch_nodes(tmp_path, display_launch_stubs, coupled, mova
             'type="fixed"', 'type="continuous"'), encoding="utf-8")
     files = dict(build_ros_description(
         pkg_dir, "arm", ros_version=2,
-        loop_closures={"closures": [{}]} if coupled else None,
+        loop_closures={"closures": [dict(_CLOSURES["closures"][0], link_a="a", link_b="b")]}
+        if coupled else None,
     ))
     for filename, content in files.items():
         output = tmp_path / filename
@@ -1323,6 +1327,7 @@ def test_ros2_regeneration_removes_obsolete_generated_files(tmp_path):
     from sw2robot.exporter.ros_export import write_ros_description_package
 
     source = _make_pkg(tmp_path, robot="fb")
+    _add_closure_links(source, "fb")
     dest = tmp_path / "output"
     package = Path(write_ros_description_package(
         source, "fb", dest, ros_version=2, loop_closures=_CLOSURES))
