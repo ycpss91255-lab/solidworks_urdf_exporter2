@@ -46,7 +46,7 @@ def _package(pkg):
     cfg.write_text(yaml.safe_dump({
         "base": "base-1",
         "joints": [{"parent": "base-1", "child": n, "type": "fixed"}
-                   for n in NUMBERED]}))
+                   for n in NUMBERED]}), encoding="utf-8")
     _build(pkg)
     return cfg
 
@@ -71,8 +71,8 @@ def test_build_excludes_an_instance_exactly_else_part_of_a_name(
         tmp_path, entry, gone):
     pkg = tmp_path / "demo"
     cfg = _package(pkg)
-    data = yaml.safe_load(cfg.read_text())
-    cfg.write_text(yaml.safe_dump({"exclude": [entry], **data}))
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    cfg.write_text(yaml.safe_dump({"exclude": [entry], **data}), encoding="utf-8")
     _build(pkg)
     assert _urdf_links(pkg) == LINKS - gone
 
@@ -135,7 +135,7 @@ def test_delete_removes_exactly_the_link_and_undo_restores_it(server):
     assert code == 200, reply
     assert _urdf_links(pkg) == LINKS
     assert "exclude" not in (yaml.safe_load(
-        (pkg / "demo.joints.yaml").read_text()) or {})
+        (pkg / "demo.joints.yaml").read_text(encoding="utf-8")) or {})
     # the excluded list's own restore
     _post(base, "/api/set_exclude", {"names": [comp], "on": True})
     code, reply = _post(base, "/api/set_exclude",

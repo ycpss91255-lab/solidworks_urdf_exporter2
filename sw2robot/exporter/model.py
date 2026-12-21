@@ -4942,7 +4942,7 @@ def _demote_globally_locked(comps, adjacency, edge):
                 left_out = True
         try:
             recs = _dedup_geo(rec.get("mates") or [])
-        except Exception:
+        except (LookupError, TypeError, ValueError, AttributeError, OverflowError):
             continue
         axes, flags = [], set()
         for m in recs:
@@ -8936,7 +8936,7 @@ def _subgraph_doc(ct, path, sw, opened_docs):
         try:
             md = sw.open_copy(path)
             opened_docs.append(md)
-        except Exception as e:
+        except COM_ERRORS as e:
             raise_if_dead(e, "opening a sub-assembly", path)
             print(f"      WARN: cannot open sub-assembly "
                   f"{os.path.basename(path)}: {e!r}")
@@ -8957,7 +8957,7 @@ def _show_subgraph_config(md, path, cfg):
     the wrong internals."""
     try:
         as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
-    except Exception as e:
+    except COM_ERRORS as e:
         raise_if_dead(e, f"switching to configuration {cfg!r}", path)
         print(f"      WARN: could not switch {os.path.basename(path)} to "
               f"configuration {cfg!r}: {e!r}")

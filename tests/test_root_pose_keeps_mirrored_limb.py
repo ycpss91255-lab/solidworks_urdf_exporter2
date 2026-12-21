@@ -113,13 +113,13 @@ def test_turning_the_root_keeps_a_mirrored_limb(tmp_path):
         assert any(n.startswith(PREFIX) for n in before[0])
         _ok(base, "/api/set_root_pose", {"rpy": [0.0, 0.0, -np.pi / 2]})
         turned = [_shapes(pkg, source, s) for s in seeds]
-        plane = yaml.safe_load(yml.read_text())["mirror_limbs"][0]["plane"]
+        plane = yaml.safe_load(yml.read_text(encoding="utf-8"))["mirror_limbs"][0]["plane"]
         # the numeric fields back to zero bring the name back
         _ok(base, "/api/set_root_pose",
             {"absolute": {"rpy": [0, 0, 0], "xyz": [0, 0, 0]}})
         back = [_shapes(pkg, source, s) for s in seeds]
         plane_back = yaml.safe_load(
-            yml.read_text())["mirror_limbs"][0]["plane"]
+            yml.read_text(encoding="utf-8"))["mirror_limbs"][0]["plane"]
     for s, b, t, k in zip(seeds, before, turned, back):
         _assert_same_shapes(b, t, f"turned, seed {s}")
         _assert_same_shapes(b, k, f"back, seed {s}")
@@ -166,7 +166,7 @@ def _copy_reflection(pkg):
     from sw2robot.exporter.state import GraphState
     from sw2robot.exporter.variant import link_frames
 
-    cfg = yaml.safe_load((pkg / f"{pkg.name}.joints.yaml").read_text())
+    cfg = yaml.safe_load((pkg / f"{pkg.name}.joints.yaml").read_text(encoding="utf-8"))
     with contextlib.redirect_stdout(io.StringIO()):
         model = build_model(GraphState.load(str(pkg / "graph.json")),
                             config=cfg, meshes_dir=str(pkg / "meshes"))
@@ -194,7 +194,7 @@ def _package(tmp_path, graph, cfg):
     (pkg / "meshes").mkdir(parents=True)
     graph.save(str(pkg / "graph.json"))
     yml = pkg / f"{pkg.name}.joints.yaml"
-    yml.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    yml.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     build(str(pkg), config_path=str(yml), check_geometry=False)
     return pkg, yml
 
@@ -218,9 +218,9 @@ def test_an_sw2urdf_mode_change_keeps_a_mirrored_limb(tmp_path):
     with _serve(pkg) as base:
         reply = _ok(base, "/api/set_sw2urdf_mode", {"mode": "off"})
         off = _copy_reflection(pkg)
-        plane = yaml.safe_load(yml.read_text())["mirror_limbs"][0]["plane"]
+        plane = yaml.safe_load(yml.read_text(encoding="utf-8"))["mirror_limbs"][0]["plane"]
         _ok(base, "/api/set_sw2urdf_mode", {"mode": "auto"})
-        back = yaml.safe_load(yml.read_text())["mirror_limbs"][0]["plane"]
+        back = yaml.safe_load(yml.read_text(encoding="utf-8"))["mirror_limbs"][0]["plane"]
     assert reply["mirror_planes_renamed"] == ["hip_link-1: xz -> yz"]
     assert (plane, back) == ("yz", "xz")
     np.testing.assert_allclose(off, before, atol=1e-9)

@@ -12,7 +12,7 @@
     const q = new URLSearchParams(location.search).get('textsize');
     if (isSize(q)) { return q; }
     const saved = localStorage.getItem(KEY);
-    return isSize(saved) ? saved : 'default';
+    return isSize(saved) ? saved : 'large';
   }
 
   const button = document.getElementById('textsize');

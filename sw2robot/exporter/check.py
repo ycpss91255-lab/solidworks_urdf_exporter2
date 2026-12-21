@@ -823,7 +823,7 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
             model, graph, None if density is None else float(density))
         try:
             findings += _model_gravity_findings(model, graph, config, pkg_dir)
-        except Exception as e:
+        except (ValueError, TypeError, ArithmeticError, OSError, RuntimeError, LookupError) as e:
             findings.append(Finding("gravity-check-failed", "warning",
                                     f"{type(e).__name__}: {e}", [graph_path]))
     return _report(graph_path, graph, findings, model, extra_counts)

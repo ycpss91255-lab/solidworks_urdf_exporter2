@@ -43,7 +43,7 @@ def _reflection(model, plane):
 def test_another_base_reflects_through_the_config_plane(tmp_path):
     shutil.copytree(EXAMPLE / "meshes", tmp_path / "meshes")
     graph = GraphState.load(str(EXAMPLE / "graph.json"))
-    cfg = yaml.safe_load((EXAMPLE / "hook_robot.joints.yaml").read_text())
+    cfg = yaml.safe_load((EXAMPLE / "hook_robot.joints.yaml").read_text(encoding="utf-8"))
     cfg["mirror_limbs"] = [{"root": "arm_1", "plane": "xz",
                             "prefix": "mirrored_"}]
     models = {}
@@ -149,7 +149,7 @@ def test_another_base_with_the_config_base_excluded_is_refused(tmp_path):
 
     shutil.copytree(EXAMPLE / "meshes", tmp_path / "meshes")
     graph = GraphState.load(str(EXAMPLE / "graph.json"))
-    cfg = yaml.safe_load((EXAMPLE / "hook_robot.joints.yaml").read_text())
+    cfg = yaml.safe_load((EXAMPLE / "hook_robot.joints.yaml").read_text(encoding="utf-8"))
     cfg["mirror_limbs"] = [{"root": "arm_1", "plane": "xz",
                             "prefix": "mirrored_"}]
     cfg["exclude"] = ["hook-1"]
