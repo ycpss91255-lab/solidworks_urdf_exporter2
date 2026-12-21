@@ -1,4 +1,20 @@
-"""Offline assembly selection. CAD identifiers are data, never path components."""
+"""Saved assembly configurations, so a package switches between them offline.
+
+An extraction that captures every top-level configuration of an assembly
+keeps each one's extraction products (``graph.json``, ``meshes/``, the part
+frame cache and the whole-assembly mesh) in a numbered folder under
+:data:`STORE`, and lists them in :data:`INDEX`::
+
+    active: Default                       # the one the package root holds
+    snapshots:                            # exact CAD name -> its folder
+      Default: .sw2robot-configurations/0
+      Three legs: .sw2robot-configurations/1
+
+The package root keeps the layout every reader already knows: the active
+configuration's products are copied there (:func:`activate`), so the build,
+the editor and the exports read one configuration as before.  CAD names are
+data, never path components: a name may hold characters no file name can.
+"""
 import json
 import shutil
 import tempfile
@@ -12,9 +28,25 @@ from .ros_export import _atomic_write
 
 INDEX = "configurations.yaml"
 STORE = ".sw2robot-configurations"
+GRAPH_FILE = "graph.json"
+# the extraction products beside graph.json that belong to one configuration
+_SIDE_FILES = ("part_frames_cache.json",)
 
 
 def validate(names):
+    """Refuse configuration names that cannot key the index.
+
+    Parameters
+    ----------
+    names : iterable of str
+        SolidWorks configuration names.
+
+    Raises
+    ------
+    ValueError
+        On an empty name, a non-string, or two names that differ only in
+        case (one file system folds them together).
+    """
     seen = set()
     for name in names:
         if not isinstance(name, str) or not name.strip() or name.casefold() in seen:
@@ -23,6 +55,23 @@ def validate(names):
 
 
 def read(pkg):
+    """The package's index, or ``{}`` when it has none.
+
+    Parameters
+    ----------
+    pkg : str or Path
+        The package directory.
+
+    Returns
+    -------
+    dict
+        ``{"active": name, "snapshots": {name: folder}}`` or ``{}``.
+
+    Raises
+    ------
+    ValueError
+        When the index exists but is malformed.
+    """
     path = Path(pkg, INDEX)
     if not path.is_file():
         return {}
@@ -42,13 +91,29 @@ def read(pkg):
 
 
 def write(pkg, index):
+    """Write the index (UTF-8, LF, CAD names as they are)."""
     _atomic_write(Path(pkg, INDEX), yaml.safe_dump(
         index, allow_unicode=True, sort_keys=False).encode("utf-8"))
 
 
+def snapshot_dir(pkg, index, name):
+    """The folder holding configuration ``name``'s products.
+
+    Raises
+    ------
+    ValueError
+        When the index has no configuration ``name``.
+    """
+    paths = index.get("snapshots") or {}
+    if name not in paths:
+        raise ValueError(f"no saved configuration {name!r}; the package has {list(paths)}")
+    return Path(pkg, paths[name])
+
+
 @contextmanager
 def publication(pkg, source):
-    """Restore overwritten products if any step of publication fails."""
+    """Restore the package files ``source`` would overwrite if any step of
+    publishing it fails."""
     with tempfile.TemporaryDirectory(dir=pkg) as tmp:
         backup = Path(tmp)
         touched = []
@@ -73,13 +138,17 @@ def publication(pkg, source):
                         (pkg / rel).unlink(missing_ok=True)
 
 
-def activate(pkg, index):
-    """Materialize the selected input for all existing graph and mesh readers."""
-    pkg = Path(pkg)
-    name = index["active"]
-    source = pkg / index["snapshots"][name]
+def load_graph(source, name):
+    """Configuration ``name``'s graph.json in ``source``, checked.
+
+    Raises
+    ------
+    ValueError
+        When it is unreadable, of another configuration, or names a mesh the
+        folder does not hold.
+    """
     try:
-        graph = json.loads((source / "graph.json").read_bytes())
+        graph = json.loads((source / GRAPH_FILE).read_bytes())
     except (ValueError, OSError) as exc:
         raise ValueError(f"Cannot read graph.json for {name!r}: {exc}") from exc
     if (not isinstance(graph, dict) or graph.get("configuration") != name
@@ -94,26 +163,53 @@ def activate(pkg, index):
         mesh = component.get("mesh_file")
         if mesh is not None and not isinstance(mesh, str):
             raise ValueError(f"invalid mesh_file in graph.json for {name!r}")
-        if mesh and not (source / mesh).is_file():
+        if mesh and not (source / mesh.replace("\\", "/")).is_file():
             raise ValueError(f"missing mesh {mesh!r} for configuration {name!r}")
+    return graph
+
+
+def activate(pkg, index):
+    """Copy the active configuration's products into the package root, where
+    every graph and mesh reader looks."""
+    pkg = Path(pkg)
+    name = index["active"]
+    source = snapshot_dir(pkg, index, name)
+    graph = load_graph(source, name)
     # Only publish extraction products. Never copy settings or generated URDFs.
     for path in source.iterdir():
         if path.name == "meshes":
             for mesh in path.rglob("*.3dxml"):
                 (pkg / mesh.relative_to(source)).with_suffix(".3dxml.glb").unlink(missing_ok=True)
             shutil.copytree(path, pkg / "meshes", dirs_exist_ok=True)
-        elif path.name in ("part_frames_cache.json", "sw2robot_cad_source.json") or (
-                path.name == graph["robot_name"] + "_assembly.3dxml"):
+        elif path.name in _SIDE_FILES or path.name == graph["robot_name"] + "_assembly.3dxml":
             _atomic_write(pkg / path.name, path.read_bytes())
-    _atomic_write(pkg / "graph.json", (source / "graph.json").read_bytes())
+    _atomic_write(pkg / GRAPH_FILE, (source / GRAPH_FILE).read_bytes())
 
 
 def capture(pkg, names, selected, extract_one, say):
-    """Stage all configurations before replacing any working snapshot."""
+    """Extract every configuration into a staging folder, then publish them
+    together: a failure leaves the previous snapshots and package untouched.
+
+    Parameters
+    ----------
+    pkg : str or Path
+        The package directory.
+    names : list of str
+        The assembly's top-level configurations, in CAD order.
+    selected : str or None
+        The configuration the package root should hold; None keeps the one
+        the file was saved on (the first extraction reports it).
+    extract_one : callable
+        ``extract_one(dest, name)`` extracts configuration ``name`` (None:
+        the saved-active one) into folder ``dest``.
+    say : callable
+        Progress messages.
+    """
     pkg = Path(pkg)
     validate(names)
     if selected is not None and selected not in names:
-        raise ValueError(f"unknown SolidWorks configuration {selected!r}")
+        raise ValueError(f"unknown SolidWorks configuration {selected!r}; "
+                         f"the assembly has {names}")
     paths = {name: f"{STORE}/{i}" for i, name in enumerate(names)}
     with tempfile.TemporaryDirectory(dir=pkg) as tmp:
         stage = Path(tmp)
@@ -128,7 +224,7 @@ def capture(pkg, names, selected, extract_one, say):
             if cache.is_file():
                 shutil.copy2(cache, work / cache.name)
             extract_one(work, requested)
-            graph = json.loads((work / "graph.json").read_bytes())
+            graph = json.loads((work / GRAPH_FILE).read_bytes())
             actual = graph["configuration"]
             if set(graph.get("configurations", [])) != set(names):
                 raise ValueError("SolidWorks configuration list changed during extraction")
@@ -158,3 +254,4 @@ def capture(pkg, names, selected, extract_one, say):
                         store.rename(stage / "failed")
                     if old.exists():
                         old.rename(store)
+    return index

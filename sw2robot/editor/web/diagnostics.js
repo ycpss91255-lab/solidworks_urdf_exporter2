@@ -83,6 +83,11 @@ window.sw2robot = {
     name, visible: g.visible, children: g.children.length,
     inScene: !!g.parent })),
   reRoot: l => reRoot(l),
+  // the current root frame in the drawn model's own frame (column-major 4x4).
+  // A root-frame edit re-poses the model instead of reloading it, so the
+  // root link object keeps its load-time frame; the root link's frame as the
+  // editor shows it (the origin triad) is that object's frame times this.
+  rootFrame: () => rootDelta.toArray(),
   undo: () => doHistory('undo'),
   redo: () => doHistory('redo'),
   report: async () => {

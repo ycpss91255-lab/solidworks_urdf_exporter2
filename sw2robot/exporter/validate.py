@@ -19,6 +19,7 @@ import numpy as np
 from .inertia import mesh_scale_to_metres
 from .instance_tree import InstanceTree, instances_subassembly
 from .pbr import provenance
+from .posed_mesh import file_mesh_stem
 from .state import package_path
 
 # Below this many meshes a pool costs more to start than it saves, and past
@@ -308,8 +309,21 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         name = path if whole else part
         return len(part) >= 6 and (sln.endswith(name) or name.endswith(sln))
 
+    def _keys_of(fn):
+        """The instances a visual on mesh file ``fn`` may draw.  A
+        sub-assembly redrawn with its parts posed is the one whose own mesh
+        it replaced (see :mod:`~.posed_mesh`); both are in its frame."""
+        if fn in parts_of_file:
+            return parts_of_file[fn]
+        stem = os.path.splitext(fn)[0]
+        source = file_mesh_stem(stem)
+        if source == stem:
+            return []
+        return [key for mf, keys in parts_of_file.items()
+                if os.path.splitext(mf)[0] == source for key in keys]
+
     def _part_drawn(ln, fn):
-        keys = parts_of_file.get(fn, [])
+        keys = _keys_of(fn)
         if len(keys) == 1:
             return keys[0]
         # identical parts: the link's name against each instance's whole path

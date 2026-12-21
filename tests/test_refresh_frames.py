@@ -117,6 +117,17 @@ def test_refresh_rebuilds_selected_snapshot_before_reading_frames(tmp_path, monk
         assert saved.coordinate_systems[0].name == expected
 
 
+
+def test_refresh_refuses_a_snapshot_package_off_its_selection(tmp_path):
+    from sw2robot.exporter import snapshots
+
+    pkg, _ = _make_package(tmp_path)
+    snapshots.write(pkg, {"active": "Default",
+                          "snapshots": {"Default": f"{snapshots.STORE}/0"}})
+    with pytest.raises(ValueError, match="Build the selected configuration"):
+        export_mod.refresh_frames(str(pkg), sw=FakeSW())
+
+
 def test_refresh_updates_frames_only(tmp_path, monkeypatch):
     pkg, asm = _make_package(tmp_path)
     _patch_readers(monkeypatch)
@@ -164,6 +175,38 @@ def test_refresh_uses_the_configuration_of_the_cached_subgraph(tmp_path, monkeyp
 
     refreshed = GraphState.load(graph_path)
     assert refreshed.subassemblies[r"C:\cad\sub.sldasm"].sw2urdf_config_xml == "Folded"
+
+
+def test_refresh_reads_only_the_configuration_a_document_shows(
+        tmp_path, monkeypatch, capsys):
+    """Returning a document to a configuration can ruin its geometry, and an
+    attached session's documents are the user's: none is switched."""
+    from types import SimpleNamespace
+
+    pkg, _ = _make_package(tmp_path)
+    graph = GraphState.load(pkg / "graph.json")
+    path = r"C:\cad\sub.sldasm"
+    graph.subassemblies[path].configuration = "left"
+    graph.subassemblies[f"{path}|right"] = SubGraph(
+        configuration="right", coordinate_systems=[CoordinateSystemState(
+            name="right_stale", document_from_frame=_EYE)])
+    graph.save(pkg / "graph.json")
+    _patch_readers(monkeypatch)
+    shown = []
+    sub = SimpleNamespace(
+        ConfigurationManager=SimpleNamespace(
+            ActiveConfiguration=SimpleNamespace(Name="right")),
+        ShowConfiguration2=shown.append)
+    monkeypatch.setattr(export_mod, "_live_subassembly_docs",
+                        lambda doc: {"sub.sldasm": sub})
+    monkeypatch.setattr("sw2robot.exporter.mesh.as_iface",
+                        lambda obj, iface, **kw: obj)
+    export_mod.refresh_frames(str(pkg), sw=FakeSW())
+    subs = GraphState.load(pkg / "graph.json").subassemblies
+    assert shown == []
+    assert subs[path].coordinate_systems[0].name == "sub_stale"
+    assert subs[f"{path}|right"].coordinate_systems[0].name == "fresh"
+    assert "does not show its configuration 'left'" in capsys.readouterr().out
 
 
 def test_refresh_accepts_assembly_path(tmp_path, monkeypatch):
