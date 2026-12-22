@@ -1,4 +1,6 @@
 """Exact colour readback through the 3DXML loader (#398)."""
+import json
+import os
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -7,7 +9,7 @@ import pytest
 from sw2robot.exporter.ros_export import _load_mesh_metres
 
 
-def _part(path, channels=None, diffuse=None):
+def _part(path, channels=None, diffuse=None, *, width=1):
     colour = '' if channels is None else (
         f'<SurfaceAttributes><Color type="RGBAColorType" {channels}/></SurfaceAttributes>')
     with zipfile.ZipFile(path, "w") as z:
@@ -19,7 +21,7 @@ def _part(path, channels=None, diffuse=None):
             <IsInstanceOf>2</IsInstanceOf></InstanceRep></ProductStructure></Model>""")
         z.writestr("T.3DRep", f"""<Root><Rep>
             <Faces><Face triangles="0 1 2">{colour}</Face></Faces>
-            <VertexBuffer><Positions>0 0 0,1 0 0,0 1 0</Positions>
+            <VertexBuffer><Positions>0 0 0,{width} 0 0,0 1 0</Positions>
             <Normals>0 0 1,0 0 1,0 0 1</Normals></VertexBuffer>
             <SurfaceAttributes><MaterialApplication>
             <MaterialId id="urn:3DXML:CATMaterialRef.3dxml#3"/>
@@ -102,3 +104,66 @@ def test_pre_rounding_export_cache_is_ignored(tmp_path, monkeypatch):
         old.setitem(ros._CONVERT, "obj", lambda *a, **kw: (b"old", b"stale"))
         assert convert() == (b"old", b"stale")
     assert b"part_004FFC" in convert()[1]
+
+
+def test_positive_snapshot_switch_replaces_newer_viewer_cache(tmp_path):
+    from sw2robot.editor.webserver import _convert_3dxml_to_glb
+    from sw2robot.exporter import snapshots
+
+    index = {"active": "A", "snapshots": {"A": "0", "B": "1"}}
+    for width, (name, folder) in enumerate(index["snapshots"].items(), 1):
+        root = tmp_path / folder
+        (root / "meshes").mkdir(parents=True)
+        (root / "graph.json").write_text(json.dumps(
+            {"configuration": name, "robot_name": "demo"}), encoding="utf-8")
+        part = root / "meshes/part.3dxml"
+        _part(part, width=width)
+        os.utime(part, (1000000000, 1000000000))
+
+    snapshots.activate(tmp_path, index)
+    src = tmp_path / "meshes/part.3dxml"
+    legacy = src.with_suffix(".3dxml.glb")
+    legacy.write_bytes(b"legacy")
+    unrelated = src.with_suffix(".glb")
+    unrelated.write_bytes(b"keep")
+
+    def viewer_width():
+        glb = _convert_3dxml_to_glb(str(src))
+        return _load_mesh_metres(glb).extents[0]
+
+    assert viewer_width() == pytest.approx(0.001)
+    index["active"] = "B"
+    snapshots.activate(tmp_path, index)
+    assert _load_mesh_metres(str(src)).extents[0] == pytest.approx(0.002)
+    assert viewer_width() == pytest.approx(0.002)
+    assert not legacy.exists()
+    assert unrelated.read_bytes() == b"keep"
+
+
+def test_validation_uses_current_glb_before_legacy(tmp_path):
+    import trimesh
+
+    from sw2robot.exporter.validate import _load_glb_verts
+
+    src = tmp_path / "part.3dxml"
+    for suffix, size in [(".glb", 1), (".v2.glb", 2)]:
+        trimesh.creation.box(extents=[size] * 3).export(str(src) + suffix)
+    assert _load_glb_verts(str(src))[:, 0].max() == pytest.approx(1)
+
+
+def test_abnormal_colours_warn_once_per_file(tmp_path, caplog):
+    for name in ("a.3dxml", "b.3dxml"):
+        src = tmp_path / name
+        _part(src, 'red="bad" green="NaN" alpha="-1"', "bad")
+        assert _load_mesh_metres(str(src)).visual.face_colors.tolist() == [[255, 255, 255, 0]]
+        warnings = [r.message for r in caplog.records if name in r.message]
+        assert len(warnings) == 1
+        for detail in ("red", "green", "alpha", "DiffuseColor", "128", "1", "0"):
+            assert detail in warnings[0]
+
+
+def test_negative_valid_or_omitted_channels_are_quiet(tmp_path, caplog):
+    src = tmp_path / "valid.3dxml"
+    _part(src, 'green="0.3098039"')
+    _load_mesh_metres(str(src))
+    assert not caplog.records
