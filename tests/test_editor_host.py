@@ -17,6 +17,7 @@ from sw2robot.editor import update, webserver
 @pytest.mark.parametrize("args, address, browser", [
     ([], "127.0.0.1", "127.0.0.1"),
     (["--host", "localhost"], "127.0.0.1", "127.0.0.1"),
+    (["--host", "LOCALHOST"], "127.0.0.1", "127.0.0.1"),
     (["--host", "0.0.0.0", "--port", "8090"], "0.0.0.0", "127.0.0.1"),
     (["--host=192.0.2.1", "--reclaim-port"], "192.0.2.1", "192.0.2.1"),
 ])
