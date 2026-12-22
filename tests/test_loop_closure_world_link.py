@@ -7,6 +7,8 @@ root is a link of its own, offset from the base link, and the export may
 move the base link's frame onto its mesh (re-centring) or fold it into the
 root (merge fixed links).  The shipped ``loop_closures.yaml`` has to agree
 with the shipped URDF in every case."""
+import xml.etree.ElementTree as ET
+
 import numpy as np
 import pytest
 import trimesh
@@ -48,7 +50,7 @@ def _four_bar():
     return graph
 
 
-def _package(tmp_path, world_link, merge_fixed):
+def _package(tmp_path, world_link, merge_fixed, *, root_link_name=None):
     """The ROS 2 package of the four-bar, as build() makes it."""
     pkg_dir = tmp_path / "rig"
     (pkg_dir / "meshes").mkdir(parents=True)
@@ -59,6 +61,8 @@ def _package(tmp_path, world_link, merge_fixed):
             transform=trimesh.transformations.translation_matrix(centre))
         box.export(pkg_dir / "meshes" / f"{name}.stl")
     config = {} if world_link is None else {"world_link": world_link}
+    if root_link_name is not None:
+        config["root_link_name"] = root_link_name
     urdf_path = pkg_dir / "urdf" / "rig.urdf"
     out = normal_output(_four_bar(), config, urdf_path=str(urdf_path),
                         meshes_dir=str(pkg_dir / "meshes"))
@@ -70,6 +74,16 @@ def _package(tmp_path, world_link, merge_fixed):
     return (files[f"{pkg}/urdf/{pkg}.urdf"].decode("utf-8"),
             yaml.safe_load(files[f"{pkg}/config/loop_closures.yaml"]),
             files[f"{pkg}/scripts/loop_closure_relay.py"].decode("utf-8"))
+
+
+def test_closure_frame_matches_lowercased_ros2_root(tmp_path):
+    urdf, cfg, _ = _package(tmp_path, world_link=None, merge_fixed=False,
+                            root_link_name="Chassis")
+    robot = ET.fromstring(urdf)
+    links = {link.attrib["name"] for link in robot.findall("link")}
+    children = {child.attrib["link"] for child in robot.findall("joint/child")}
+    assert links - children == {"chassis"}
+    assert cfg["frame"] == "chassis"
 
 
 @pytest.mark.parametrize("merge_fixed", [False, True])
