@@ -1,9 +1,29 @@
+  /* Editor text sizes.  Every panel text size comes from one of these, so
+     the "larger text" setting (text-size.js; the A+ button next to the
+     language bar) only has to swap the values: it sets
+     data-text-size="large" on <html>.  The defaults are the editor's
+     long-standing sizes. */
   html {
     --editor-font: "Segoe UI", system-ui, sans-serif;
+    --text-tick: 8px;          /* slider tick numbers */
+    --text-micro: 9px;         /* the smallest tags and hints */
+    --text-tiny: 10px;         /* tags, chips, compact tool buttons */
+    --text-compact: 11px;      /* secondary labels and small inputs */
+    --text-label: 12px;        /* names and panel text */
+    --text-base: 13px;         /* body text */
+    --text-control: 13.333333px;  /* buttons and form controls (the browser's own size) */
+    --text-title: 14px;        /* dialog titles */
+    --text-heading: 15px;
+  }
+  html[data-text-size="large"] {
     --text-tick: 10px;
+    --text-micro: 12px;
+    --text-tiny: 12px;
     --text-compact: 12px;
     --text-label: 13px;
     --text-base: 14px;
+    --text-control: 13px;
+    --text-title: 15px;
     --text-heading: 16px;
   }
   html:lang(zh-TW), html:lang(zh-Hant) {
@@ -103,6 +123,10 @@
   #cad-source-status ul { margin-block: 4px; padding-inline-start: 20px; }
   .cad-source-package { list-style: none; }
   .cad-source-package summary { cursor: pointer; }
+
+  /* the saved-configuration picker and its unreadable-index note */
+  #offline-config { width: 100%; margin: 0 0 6px; }
+  #configuration-warning { color: #e0a040; font-size: var(--text-label); margin-bottom: 6px; }
   #picker { border: 1px solid #333; border-radius: 4px; padding: 8px;
             margin-bottom: 8px; background: #1e2126; }
   #picker label { font-size: var(--text-compact); color: #8a93a3; display: block; }
@@ -172,7 +196,8 @@
               background: #1c2228cc; font-size: var(--text-compact); display: none;
               position: absolute; top: calc(var(--views-bottom, 36px) + 40px);
               left: 8px; z-index: 5; width: 280px; overflow-y: auto;
-              max-height: calc(100vh - var(--views-bottom, 36px) - 56px);
+              max-height: calc(100vh - var(--update-bar-h, 0px)
+                               - var(--views-bottom, 36px) - 56px);
               /* interactive so the card scrolls (a tall per-link panel -- joint
                  editor + colour + inertial -- can exceed the viewport) and all
                  its controls are clickable; orbit/drag still work everywhere
@@ -201,6 +226,11 @@
   .joint .row1:has(> .jtypesel) { flex-wrap: wrap; row-gap: 4px; }
   .joint .row1:has(> .jtypesel) > .jname { min-width: 6ch; }
   .joint .jtypesel { max-width: 100%; }
+
+  /* the root row's "= <component>" note sits next to the name and can take
+     the whole row (flex: 1 gives the name no width of its own); keep the
+     start of the name visible */
+  .joint.root .jname { min-width: 2.5em; }
   .joint .jval { color: #7fd0ff; font-variant-numeric: tabular-nums;
                  font-size: var(--text-compact); min-width: 38px; text-align: right; }
   .joint input[type=range] { width: 100%; }
@@ -461,6 +491,9 @@
   button.btn-ico .ico { font-size: .9em; line-height: 1; }
   #langbar { font-size: var(--text-compact); padding: 1px 4px; }
   label[for="langbar"] { font-size: var(--text-compact); color: #999; }
+
+  #textsize.active { background: #3d6fb4; border-color: #7db8ff;
+                           color: #fff; }
   #hint { color: #666; font-size: var(--text-compact); margin: 8px 0; }
   #log { height: 150px; overflow-y: auto; background: #15171a;
          border: 1px solid #333; border-radius: 4px; padding: 6px;
@@ -552,7 +585,7 @@
   #loadbar .lb-stages .lb-stage.done { color: #6ac26a; }
   #loadbar .lb-stages .lb-stage.active { color: #fff; }
   #loadbar .lb-stages .lb-ico { display: inline-block; width: 15px; }
-  /* Keep max-height an exact
+  /* line-height 1.5, so 6 lines are 9 font sizes; keep max-height an exact
      multiple (6 lines) so the tail is clipped ON a line boundary -- never with a
      line sliced in half above the stop button */
   #loadbar .lb-log { display: none; margin-top: 9px; text-align: left;

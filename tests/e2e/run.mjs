@@ -528,11 +528,13 @@ const vr = await page.evaluate(() => {
 });
 const cx = vr.x + vr.w / 2, cy = vr.y + vr.h / 2;
 await page.keyboard.down('Shift');
-await page.mouse.move(cx - vr.w * 0.35, cy - vr.h * 0.35);
+// Start below the wrapped toolbar on compact screens. A pointerdown on
+// the pose button toggles drag mode instead of starting a rubber band.
+await page.mouse.move(cx - vr.w * 0.35, cy + vr.h * 0.31);
 await page.mouse.down();
 for (let i = 1; i <= 6; i++) {
   await page.mouse.move(cx - vr.w * 0.35 + i * vr.w * 0.11,
-                        cy - vr.h * 0.35 + i * vr.h * 0.11);
+                        cy + vr.h * 0.31 - i * vr.h * 0.11);
   await sleep(30);
 }
 await page.mouse.up();

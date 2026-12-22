@@ -127,7 +127,7 @@ def test_the_editor_export_applies_the_materials_the_cli_applies(tmp_path):
 
 
 def _tree(root):
-    return {str(p.relative_to(root)): p.read_bytes()
+    return {p.relative_to(root).as_posix(): p.read_bytes()
             for p in sorted(root.rglob("*")) if p.is_file()}
 
 

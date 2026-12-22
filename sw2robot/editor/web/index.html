@@ -313,6 +313,10 @@
     <div style="display:flex;justify-content:flex-end;align-items:center;gap:4px;margin-bottom:2px">
       <label for="langbar" data-i18n="lang.label">Language</label>
       <select id="langbar" data-i18n-title="lang.title" title="display language"></select>
+      <!-- larger text on/off (text-size.js; the sizes live in style.css) -->
+      <button id="textsize" data-i18n-title="t.textSize" title="larger text"
+              aria-pressed="false"
+              style="font-size: var(--text-compact);padding:1px 7px">A+</button>
     </div>
     <!-- #title / #status carry dynamic text (package name, live status), so
          they are NOT data-i18n (that would reset them on a language switch);
@@ -813,6 +817,7 @@ the config and does NOT re-detect). Needs graph.json (CAD mode).">🔗 re-detect
 <script src="i18n.zh-CN.js"></script>
 <script src="i18n.zh-TW.js"></script>
 <script src="i18n.js"></script>
+<script src="text-size.js"></script>
 <script src="boot.js"></script>
 
 <script type="module" src="main.js"></script>

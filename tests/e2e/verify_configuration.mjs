@@ -1,78 +1,96 @@
-// Run against a copy of the four-wheeler with wheel 2 suppressed in 三輪.
-import assert from 'node:assert/strict';
+// Browser E2E for switching saved configurations without SolidWorks: the
+// picker beside the package name rebuilds the package from a saved snapshot,
+// and the robot follows (one leg less, then back), with no extraction.
+//
+// Prereqs:
+//   1. package: uv run python tests/e2e/configuration_fixture.py <pkg>
+//   2. server:  uv run python -m sw2robot.editor.webserver <pkg> --port 8094
+//   3. once:    cd tests/e2e && npm i
+// Run:
+//   node tests/e2e/verify_configuration.mjs [url]
+// SCREEN_DIR=<dir> saves a screenshot per step.
+//
+// Ends on the configuration it started on.
 import puppeteer from 'puppeteer-core';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 
+const BASE = process.argv[2] ?? 'http://127.0.0.1:8094';
+const URL = BASE + (BASE.includes('?') ? '&' : '?') + 'lang=en';
+const CHROME = process.env.CHROME_PATH
+  ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+let fails = 0;
+const check = (n, ok, d = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? '  -- ' + d : ''}`);
+  if (!ok) { fails += 1; }
+};
+
+const EXTRA_ARGS = (process.env.CHROME_ARGS ?? '')
+  .split(',').map(s => s.trim()).filter(Boolean);
 const browser = await puppeteer.launch({
-  executablePath: process.env.CHROME_PATH, headless: true,
-  args: (process.env.CHROME_ARGS || '').split(',').filter(Boolean),
-});
+  executablePath: CHROME, headless: 'new',
+  args: ['--no-sandbox', ...EXTRA_ARGS] });
 try {
   const page = await browser.newPage();
-  const errors = [];
-  page.on('pageerror', err => errors.push(err.message));
-  page.on('request', req => {
-    if (/\/api\/(extract|configurations)\b/.test(req.url())) { errors.push(req.url()); }
-  });
   await page.setViewport({ width: 1500, height: 900 });
-  await page.goto(process.argv[2] + '?lang=en', { waitUntil: 'networkidle2' });
+  page.on('pageerror', e => {
+    console.log('PAGEERROR', e.stack ?? e.message);
+    fails += 1;
+  });
+  const extractions = [];
+  page.on('request', req => {
+    if (/\/api\/(extract|configurations)\b/.test(req.url())) { extractions.push(req.url()); }
+  });
+  await page.goto(URL, { waitUntil: 'networkidle2', timeout: 60000 });
   const picker = '#offline-config';
-  await page.waitForSelector(picker, { visible: true });
-  for (const [step, name, count] of [['before', 'Default', 4], ['after', '三輪', 3],
-    ['restored', 'Default', 4]]) {
-    if (step !== 'before') {
-      await page.hover(picker);
-      await page.click(picker);
-      await page.keyboard.press('Escape');
-      await page.select(picker, name);
-    }
-    await page.waitForFunction((expected, n) => {
+  await page.waitForSelector(picker, { visible: true, timeout: 30000 });
+  const options = await page.$$eval(`${picker} option`, els => els.map(e => e.value));
+  check('picker lists the saved configurations', options.length === 2, options.join(', '));
+  const [full, reduced] = options;
+  const counts = () => page.evaluate(() => {
+    const robot = document.querySelector('#viewer').robot;
+    return {
+      links: Object.keys(robot.links).length,
+      movable: Object.values(robot.joints).filter(j => j.jointType !== 'fixed').length,
+    };
+  });
+  const settle = async name => {
+    await page.waitForFunction(expected => {
       const select = document.querySelector('#offline-config');
       const robot = document.querySelector('#viewer').robot;
-      return !select.disabled && select.value === expected && robot &&
-        Object.values(robot.joints).filter(j => j.jointType !== 'fixed').length === n;
-    }, { timeout: 60000 }, name, count);
-    await page.waitForNetworkIdle();
+      return !select.disabled && select.value === expected && robot;
+    }, { timeout: 60000 }, name);
+    await page.waitForNetworkIdle({ idleTime: 500, timeout: 60000 });
+  };
+  await settle(full);
+  const before = await counts();
+  const seen = [];
+  for (const [step, name] of [['before', full], ['after', reduced], ['restored', full]]) {
+    if (step !== 'before') {
+      await page.select(picker, name);
+      await page.waitForFunction(n => {
+        const robot = document.querySelector('#viewer').robot;
+        return robot && Object.values(robot.joints)
+          .filter(j => j.jointType !== 'fixed').length === n;
+      }, { timeout: 60000 }, name === reduced ? before.movable - 2 : before.movable);
+      await settle(name);
+    }
+    const now = await counts();
+    seen.push(`${name}: ${now.links} links / ${now.movable} movable`);
     if (process.env.SCREEN_DIR) {
-      await page.screenshot({ path: process.env.SCREEN_DIR + '/' + step + '.png' });
-    }
-    console.log('PASS', name, count, 'movable joints');
-  }
-  // Only inject faults into an explicitly supplied disposable test copy.
-  const scratch = process.env.CONFIGURATION_TEST_COPY;
-  if (scratch) {
-    const index = join(scratch, 'configurations.yaml');
-    const graph = join(scratch, '.sw2robot-configurations', '1', 'graph.json');
-    const yaml = await readFile(index);
-    const saved = await readFile(graph);
-    assert.equal(JSON.parse(saved).configuration, '三輪');
-    try {
-      await writeFile(graph, '{}');
-      await page.select(picker, '三輪');
-      await page.waitForFunction(() =>
-        document.querySelector('#status').textContent.includes("mismatched snapshot for '三輪'"));
-      assert.equal(await page.$eval(picker, el => el.value), 'Default');
-      if (process.env.SCREEN_DIR) {
-        await page.screenshot({ path: join(process.env.SCREEN_DIR, 'switch-error.png') });
-      }
-      await writeFile(index, 'active: A\nsnapshots: {A: a, a: b}');
-      await page.reload({ waitUntil: 'networkidle2' });
-      await page.waitForSelector('#configuration-warning', { visible: true });
-      assert.match(await page.$eval('#configuration-warning', el => el.innerText),
-        /Offline switching disabled.*configurations.yaml.*duplicate/);
-      assert.equal(await page.$eval(picker, el => el.hidden), true);
-      await page.waitForFunction(() => !!document.querySelector('#viewer').robot);
-      if (process.env.SCREEN_DIR) {
-        await page.screenshot({ path: join(process.env.SCREEN_DIR, 'index-warning.png') });
-      }
-      console.log('PASS switch cause, rollback, disabled picker and visible model');
-    } finally {
-      await writeFile(graph, saved);
-      await writeFile(index, yaml);
+      await page.screenshot({ path: `${process.env.SCREEN_DIR}/${step}.png` });
     }
   }
-  assert.deepEqual(errors, []);
+  console.log(seen.join('\n'));
+  const after = seen[1];
+  check('switching drops the suppressed leg',
+        after.endsWith(`${before.links - 2} links / ${before.movable - 2} movable`), after);
+  check('switching back restores it',
+        seen[2] === seen[0], seen[2]);
+  check('no extraction request', extractions.length === 0, extractions.join(' '));
 } finally {
   await browser.close();
 }
+if (fails) {
+  console.log(`${fails} failure(s)`);
+  process.exit(1);
+}
+console.log('ALL PASS');

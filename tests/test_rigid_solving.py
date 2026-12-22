@@ -1,5 +1,6 @@
 """Synthetic checks for SolidWorks solving and concentric lock rotation."""
 import hashlib
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import pytest
@@ -7,7 +8,15 @@ from test_classify_geo import O, Z, coinc_planes, conc, dup
 from test_expand import _comp, _edge, make_graph
 from urdf_provenance import without_link_key_stamps
 
+from sw2robot.exporter import report
 from sw2robot.exporter.cad_motion import inventory, read_overrides
+from sw2robot.exporter.jointcfg import ConfigError, validate
+from sw2robot.exporter.mate_relation import (
+    LOOSE,
+    SLIDING,
+    mate_records,
+    mate_relation,
+)
 from sw2robot.exporter.model import (
     build_mate_graph,
     build_model,
@@ -15,7 +24,7 @@ from sw2robot.exporter.model import (
     extract_components,
     to_graph_state,
 )
-from sw2robot.exporter.state import GraphState, SubGraph
+from sw2robot.exporter.state import GraphState, MateGeo, SubGraph
 from sw2robot.exporter.urdf_writer import write_urdf
 from sw2robot.exporter.variant import build_variant
 
@@ -102,12 +111,13 @@ def _graph(solving=None, locked=None):
 ])
 def test_native_and_variant_auto(solving, locked, movable):
     graph = _graph(solving, locked)
-    model = build_model(graph, config={"base": "plate-1"})
+    switches = {"honor_solve_as_rigid": solving is not None, "honor_lock_rotation": locked is not None}
+    model = build_model(graph, config={"base": "plate-1", **switches})
     assert any(j.jtype == "revolute" for j in model.joints) is movable
     assert any(c.name == "servo-1/horn-1" for c in model.components) is movable
 
     model, _ = build_variant(graph, {
-        "base": "plate-1", "variants": {"v": {"default": "auto"}},
+        "base": "plate-1", **switches, "variants": {"v": {"default": "auto"}},
     }, "v")
     assert any(j.jtype == "revolute" for j in model.joints) is movable
     assert bool(model.lumped_links) is not movable
@@ -116,7 +126,9 @@ def test_native_and_variant_auto(solving, locked, movable):
 @pytest.mark.parametrize(("solving", "locked"), [("rigid", None), ("flexible", True)])
 def test_explicit_expansion_keeps_internal_joint_fixed(solving, locked):
     graph = _graph(solving, locked)
-    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"]})
+    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"],
+                                       "honor_solve_as_rigid": True,
+                                       "honor_lock_rotation": locked is not None})
     assert any(c.name == "servo-1/horn-1" for c in model.components)
     joint, = [j for j in model.joints if j.child == "servo_1__horn_1"]
     assert joint.jtype == "fixed"
@@ -137,7 +149,7 @@ def test_auto_uses_each_nested_occurrences_solving_mode():
         "wrapper-1/servo-1": "rigid",
         "wrapper-2/servo-1": "flexible",
     }
-    model = build_model(graph, config={"base": "plate-1"})
+    model = build_model(graph, config={"base": "plate-1", "honor_solve_as_rigid": True})
     assert {c.name for c in model.components} == {
         "plate-1", "wrapper-1", "wrapper-2/servo-1/case-1", "wrapper-2/servo-1/horn-1",
     }
@@ -157,7 +169,8 @@ def test_expanded_wrapper_constrains_its_flexible_servo(outer, expected):
     graph.components = [plate, wrapper]
     graph.edges = []
     graph.deep_solving = {"wrapper-1/servo-1": "flexible"}
-    model = build_model(graph, config={"base": "plate-1", "expand": ["wrapper-1", "servo-1"]})
+    model = build_model(graph, config={"base": "plate-1", "honor_solve_as_rigid": True,
+                                       "expand": ["wrapper-1", "servo-1"]})
     horn, = [j for j in model.joints if j.child == "wrapper_1__servo_1__horn_1"]
     assert horn.jtype == expected
 
@@ -166,17 +179,28 @@ def test_expanded_rigid_unit_can_rotate_at_its_external_mate():
     graph = _graph(solving="rigid")
     graph.edges = [_edge("plate-1", "servo-1", dup(conc(O, Z), coinc_planes(O, Z)),
                          owners_of={0: "plate-1", 1: "servo-1/case-1"})]
-    model = build_model(graph, config={"base": "plate-1", "expand": ["servo-1"]})
+    model = build_model(graph, config={"base": "plate-1", "honor_solve_as_rigid": True,
+                                       "expand": ["servo-1"]})
     assert {j.child: j.jtype for j in model.joints} == {
         "servo_1__case_1": "revolute", "servo_1__horn_1": "fixed",
     }
 
 
-def test_legacy_urdf_matches_main_bytes(tmp_path):
+def test_legacy_urdf_only_drops_bodiless_case_inertia(tmp_path):
     legacy_json = make_graph().model_dump_json(exclude_none=True, exclude={"deep_solving"})
     graph = GraphState.model_validate_json(legacy_json)
     model = build_model(graph, config={"base": "plate-1"})
     path = tmp_path / "legacy.urdf"
+    write_urdf(model, str(path))
+    urdf = path.read_bytes()
+    # Upstream now keeps a fixed, empty child as a frame. Restore its former
+    # placeholder in a control export to check every other byte against main.
+    root = ET.fromstring(urdf)
+    case = root.find("link[@name='servo_1__case_1']")
+    assert case is not None and case.find("inertial") is None
+    child = next(c for c in model.components if c.link_name == "servo_1__case_1")
+    assert child.bodiless and child.frame_only
+    child.frame_only = False
     write_urdf(model, str(path))
     urdf = path.read_bytes()
     assert hashlib.sha256(without_link_key_stamps(urdf)).hexdigest() == (
@@ -208,9 +232,9 @@ def test_motion_override_removes_inferred_rotation(block, key, value, tmp_path):
 
 def test_motion_overrides_can_enable_rotation():
     graph = _graph("rigid", True)
-    cfg = {"base": "plate-1", "solving": {"servo-1": "flexible"},
+    cfg = {**HONOR, "base": "plate-1", "solving": {"servo-1": "flexible"},
            "lock_rotation": {'["servo-1","case-1","horn-1",1]': False}}
-    assert not any(j.jtype == "revolute" for j in build_model(graph).joints)
+    assert not any(j.jtype == "revolute" for j in build_model(graph, config=HONOR).joints)
     model, _ = build_variant(graph, {
         **cfg, "variants": {"v": {"default": "auto"}},
     }, "v")
@@ -245,3 +269,139 @@ def test_motion_overrides_are_per_nested_instance(kind):
     assert [j.child for j in model.joints if j.jtype == "revolute"] == [
         "right_1__servo_1__horn_1",
     ]
+
+
+HONOR = {"honor_solve_as_rigid": True, "honor_lock_rotation": True}
+
+
+def test_recorded_motion_is_opt_in_and_overrides_still_apply():
+    graph = _graph("rigid", True)
+    overrides = read_overrides({})
+    rows = inventory(graph, overrides)
+    assert rows["solving"][0]["effective"] == "flexible"
+    lock = next(r for r in rows["lock_rotation"] if r["instance"] == "servo-1")
+    assert lock["cad"] is True and lock["effective"] is False
+    assert any(j.jtype == "revolute" for j in build_model(graph, config={"base": "plate-1"}).joints)
+    rows = inventory(graph, overrides, HONOR)
+    assert rows["solving"][0]["effective"] == "rigid"
+    assert next(r for r in rows["lock_rotation"] if r["key"] == lock["key"])["effective"] is True
+
+
+def _no_wrap(obj, _iface, **_kw):
+    return obj
+
+
+@pytest.mark.parametrize(("solving", "locked"), [
+    ("rigid", True), ("rigid", False), ("flexible", True)])
+def test_switches_can_be_turned_off(tmp_path, solving, locked):
+    # Explicit opt-out must give the same URDF as a graph without CAD settings.
+    def urdf(graph, name):
+        path = tmp_path / name
+        write_urdf(build_model(graph, config={"base": "plate-1", **dict.fromkeys(HONOR, False)}), str(path))
+        return path.read_bytes()
+
+    graph = _graph(solving, locked)
+    model = build_model(graph, config={"base": "plate-1", **dict.fromkeys(HONOR, False)})
+    assert any(j.jtype == "revolute" for j in model.joints)
+    assert urdf(graph, "flags.urdf") == urdf(make_graph(), "plain.urdf")
+
+
+@pytest.mark.parametrize("key", list(HONOR))
+def test_switch_without_recorded_setting_stops_the_build(key):
+    # a graph from before the settings were recorded has none to apply
+    with pytest.raises(ConfigError, match=key):
+        build_model(make_graph(), config={"base": "plate-1", key: True})
+
+
+def test_switch_with_some_settings_unknown_notes_them():
+    graph = _graph("flexible", True)
+    sub, = graph.subassemblies.values()
+    sub.edges[0].mates[0].lock_rotation = None
+    with report.collecting() as notes:
+        build_model(graph, config={"base": "plate-1", **HONOR})
+    assert any("honor_lock_rotation" in n.message for n in notes)
+
+
+@pytest.mark.parametrize("value", ["yes", 1, [True]])
+def test_switch_must_be_a_boolean(value):
+    cfg = {"base": "plate-1", "honor_lock_rotation": value}
+    assert any("honor_lock_rotation" in p for p in validate(cfg))
+    with pytest.raises(ConfigError, match="honor_lock_rotation"):
+        build_model(_graph("flexible", True), config=cfg)
+
+
+@pytest.mark.parametrize(("nested", "movable"),
+                         [("rigid", False), ("flexible", True)])
+def test_auto_does_not_look_into_a_nested_rigid_unit(nested, movable):
+    graph = make_graph()
+    plate, servo = graph.components
+    wrapper_path = "wrapper.SLDASM"
+    graph.subassemblies[wrapper_path] = SubGraph(
+        components=[servo.model_copy(update={"solving": nested})],
+        edges=[], ground=[servo.name],
+    )
+    graph.components = [plate, _comp("wrapper-1", "wrapper_1", sub=True,
+                                     path=wrapper_path)]
+    graph.edges = []
+    model = build_model(graph, config={"base": "plate-1",
+                                       "honor_solve_as_rigid": True})
+    assert any(j.jtype == "revolute" for j in model.joints) is movable
+    assert any(c.name == "wrapper-1/servo-1/horn-1"
+               for c in model.components) is movable
+
+
+def test_lock_rotation_stops_the_turn_and_leaves_the_slide():
+    mates = [MateGeo(**m, lock_rotation=True) for m in dup(conc(O, Z))]
+    free = mate_relation({"types": ["CONCENTRIC"] * 2, "axis": None,
+                          "mates": mate_records(mates)})
+    locked = mate_relation({"types": ["CONCENTRIC"] * 2, "axis": None,
+                            "mates": mate_records(mates, lock_rotation=True)})
+    assert free.dof == LOOSE and free.jtype == "revolute"
+    # a slide along a concentric axis alone is read as a face contact
+    assert locked.dof == SLIDING and locked.jtype == "fixed"
+
+
+def test_extraction_records_nested_solving_in_root_context(monkeypatch,
+                                                          tmp_path):
+    # the root assembly may solve a nested instance apart from the default
+    # its parent document saves: record what the root says, per instance
+    monkeypatch.setattr("sw2robot.exporter.model.as_iface", _no_wrap)
+    comps = [SimpleNamespace(Name2=name, GetPathName=path, Solving=mode,
+                             Visible=True)
+             for name, path, mode in [
+                 ("a-1/inner-1", "inner.SLDASM", 0),
+                 ("a-2/inner-1", "inner.SLDASM", 1),
+                 ("a-1/inner-1/part-1", "part.SLDPRT", 0),
+                 ("a-1", "a.SLDASM", 1)]]
+    solving = {}
+    capture_deep_worlds(SimpleNamespace(GetComponents=lambda _: comps),
+                        solving_out=solving)
+    graph = to_graph_state([], {}, set(), "test", "t.SLDASM",
+                           deep_solving=solving)
+    path = tmp_path / "graph.json"
+    graph.save(str(path))
+    assert GraphState.load(str(path)).deep_solving == {
+        "a-1/inner-1": "rigid", "a-2/inner-1": "flexible"}
+
+
+def test_root_assembly_mode_of_a_nested_instance_wins():
+    # the servo's parent document saves it rigid; the root assembly solves
+    # one placed instance flexible and leaves the other rigid
+    graph = make_graph()
+    plate, servo = graph.components
+    wrapper_path = "wrapper.SLDASM"
+    graph.subassemblies[wrapper_path] = SubGraph(
+        components=[servo.model_copy(update={"solving": "rigid"})],
+        edges=[], ground=[servo.name])
+    graph.components = [
+        plate,
+        _comp("wrapper-1", "wrapper_1", sub=True, path=wrapper_path),
+        _comp("wrapper-2", "wrapper_2", sub=True, path=wrapper_path)]
+    graph.edges = []
+    graph.deep_solving = {"wrapper-1/servo-1": "flexible",
+                          "wrapper-2/servo-1": "rigid"}
+    model = build_model(graph, config={"base": "plate-1",
+                                       "honor_solve_as_rigid": True})
+    assert [j.child for j in model.joints if j.jtype == "revolute"] == [
+        "wrapper_1__servo_1__horn_1"]
+    assert "wrapper-2" in {c.name for c in model.components}

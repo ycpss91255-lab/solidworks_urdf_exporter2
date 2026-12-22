@@ -38,6 +38,20 @@ Variants are configured in joints.yaml and never change the normal build::
               upper: 1.57
               axis_reference: <top-level reference axis>   # or axis: [x, y, z]
         drop_joints: [<expanded joint name>]   # break a loop
+        configuration: <SolidWorks configuration>   # build from its snapshot
+        settings:                       # joint-config keys replaced for this
+          joint_names: {...}            #   variant (mappings merge, lists
+          joints: [...]                 #   and scalars replace)
+
+A variant naming a ``configuration`` is built from that SolidWorks
+configuration's saved snapshot (an extraction with
+``--all-configurations``, see :mod:`~.snapshots`) instead of the package's
+active configuration: a configuration can suppress components the normal
+build has.  ``settings`` replaces joint-config keys for the variant alone
+(:func:`~.jointcfg.merge_settings`), e.g. the joint names or limits of the
+configuration it is built from.  Both apply to the expanded model the
+variant is collapsed from, so its sub-assembly modes work as for any
+variant; a robot without sub-assemblies builds the same links either way.
 
 Names: links and joints are named as in the expanded model (internal names,
 before ``link_names`` / ``joint_names`` renames), and a collapsed
@@ -59,8 +73,13 @@ from skrobot.coordinates.math import (
 
 from . import representation
 from .geometry import matrix_to_xyz_rpy
-from .instance_tree import instanced_file, level_anchors
-from .jointcfg import LEGACY_VARIANT_KEYS
+from .instance_tree import find_subgraph, instanced_file, level_anchors
+from .jointcfg import (
+    CALIBRATION_RANGE,
+    LEGACY_VARIANT_KEYS,
+    SAFETY_RANGE,
+    turned_range,
+)
 from .mass_model import in_frame
 from .model import UNDRIVEN, _negated_mimic
 from .name_index import below, rule_matches, within
@@ -93,7 +112,8 @@ VARIANT_LINK_SETTING_KEYS = ("colors", "materials")
 # the parts a folded-link error lists before "... (N more)"
 _PARTS_SHOWN = 6
 
-_VARIANT_KEYS = ("default", "subassemblies", "links", "drop_joints")
+_VARIANT_KEYS = ("default", "subassemblies", "links", "drop_joints",
+                 "configuration", "settings")
 _LINK_KEYS = ("parent", "origin", "joint")
 _JOINT_KEYS = ("source", "type", "lower", "upper", "effort", "velocity",
                "axis", "axis_reference")
@@ -145,6 +165,10 @@ class VariantSpec:
     subassemblies: dict = field(default_factory=dict)
     links: dict = field(default_factory=dict)
     drop_joints: list = field(default_factory=list)
+    # the SolidWorks configuration it is built from (None: the active one)
+    configuration: str | None = None
+    # joint-config keys it replaces (jointcfg.merge_settings)
+    settings: dict = field(default_factory=dict)
 
 
 def _migration_note(message):
@@ -320,7 +344,33 @@ def parse_variant(name, raw):
     if not isinstance(drops, list):
         raise VariantError(f"{_where(name, 'drop_joints')} must be a list")
     spec.drop_joints = [str(x) for x in drops if x is not None]
+    spec.configuration = _parse_configuration(raw.get("configuration"),
+                                              _where(name, "configuration"))
+    spec.settings = _parse_settings(raw.get("settings"),
+                                    _where(name, "settings"))
     return spec
+
+
+def _parse_configuration(value, where):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise VariantError(f"{where} must be a SolidWorks configuration name; "
+                           "quote a name YAML reads as a number or a boolean")
+    return value
+
+
+def _parse_settings(value, where):
+    from .jointcfg import unknown_key_problems
+
+    settings = _require_map(value, where)
+    if VARIANTS_KEY in settings:
+        raise VariantError(f"{where} cannot hold {VARIANTS_KEY}:")
+    problems = unknown_key_problems(settings)
+    if problems:
+        raise VariantError(f"{where}: " + "; ".join(
+            p.replace("top-level key", "key") for p in problems))
+    return dict(settings)
 
 
 def unparse_variant(spec):
@@ -348,6 +398,10 @@ def unparse_variant(spec):
         out["links"] = links
     if spec.drop_joints:
         out["drop_joints"] = list(spec.drop_joints)
+    if spec.configuration is not None:
+        out["configuration"] = spec.configuration
+    if spec.settings:
+        out["settings"] = copy.deepcopy(spec.settings)
     return out
 
 
@@ -619,10 +673,12 @@ _ROW_REASONS = {
     representation.EXPAND: "expanded (expand)",
     representation.MOVES: "expanded (auto: moves inside)",
     representation.RIGID: "one link (auto: rigid inside)",
+    representation.SOLVED_RIGID: "one link (auto: solved as rigid in CAD)",
     representation.FRAME_ONLY: "one link (hidden in the CAD)",
     representation.NO_INTERNALS: "one link (no parts extracted)",
     representation.NO_LOADED_PARTS: "one link (no loaded parts)",
     representation.HELD: "one link (SW2URDF link)",
+    representation.HELD_PART_INSIDE: "expanded (SW2URDF link inside)",
 }
 
 
@@ -670,7 +726,7 @@ def subassembly_rows(graph, spec, config=None, hold=None):
     for c in getattr(graph, "components", None) or []:
         if c.name not in names:
             continue
-        sub = subs.get(c.part_path)
+        sub = find_subgraph(subs, c)
         mode = spec.subassemblies.get(c.name)
         source = "saved" if mode else "default"
         mode = mode or spec.default
@@ -707,7 +763,7 @@ def expanded_config(config):
 
 
 def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
-                   exclude=None, spec=None):
+                   exclude=None, spec=None, plane_config=None):
     """The model with every CAD sub-assembly expanded.
 
     ``base_hint`` / ``exclude`` / ``meshes_dir`` are passed to
@@ -716,14 +772,18 @@ def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
     collapsed from: an instance an embedded SW2URDF configuration holds is
     kept whole, as in the normal build, unless the variant's mode for it is
     ``expand`` (:meth:`~.representation.RepresentationPolicy.
-    for_variant_source`).
+    for_variant_source`).  ``plane_config`` is the joint config without
+    the variant's ``settings:`` (what :func:`variant_inputs` was given): the
+    ``mirror_limbs:`` planes are planes of its root frame, whatever root the
+    variant's settings give it.
     """
     from .model import build_model
 
     modes = None if spec is None else (spec.subassemblies, spec.default)
     return build_model(graph, base_hint=base_hint,
                        config=expanded_config(config), exclude=exclude,
-                       meshes_dir=meshes_dir, variant_modes=modes)
+                       meshes_dir=meshes_dir, variant_modes=modes,
+                       plane_config=plane_config, variant_source=True)
 
 
 def source_spec(config, name, graph=None):
@@ -744,6 +804,115 @@ def source_spec(config, name, graph=None):
     with warnings.catch_warnings(), report.ignoring():
         warnings.simplefilter("ignore", FutureWarning)
         return variant_spec(config, name, graph=graph)
+
+
+def variant_inputs(graph, config, name, pkg_dir=None):
+    """What variant ``name`` is built from: its graph, its joint config and
+    its meshes folder.
+
+    The graph is the package's own unless the variant names a
+    ``configuration`` other than the one the package holds; that one's saved
+    snapshot is read then (:mod:`~.snapshots`), its mesh paths made relative
+    to the package so the URDF written into ``urdf/`` finds them; what the
+    build writes (mirrored limbs, collision meshes) still goes into the
+    package's ``meshes/``.  The joint
+    config has the variant's ``settings`` merged over the shared settings
+    (:func:`~.jointcfg.merge_settings`).  A name ``config`` does not define
+    (a variant the editor has not saved yet) reads as one with neither.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The package's graph (its active configuration).
+    config : dict or None
+        The joint config.
+    name : str
+        The variant.
+    pkg_dir : str, optional
+        The package; needed for a variant that names a configuration.
+
+    Returns
+    -------
+    (GraphState, dict, str or None)
+        The graph, the joint config and the package's meshes folder (None
+        without ``pkg_dir``).
+
+    Raises
+    ------
+    VariantError
+        When the variant's settings are malformed, or it names a
+        configuration the package has no snapshot of.
+    """
+    import os
+
+    from . import snapshots
+    from .jointcfg import merge_settings
+    from .state import GraphState
+
+    cfg = config if isinstance(config, dict) else {}
+    meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
+    raw = _variants_map(cfg).get(name)
+    if raw is None:
+        return graph, config, meshes_dir
+    raw = _require_map(raw, _where(name))
+    settings = _parse_settings(raw.get("settings"), _where(name, "settings"))
+    wanted = _parse_configuration(raw.get("configuration"),
+                                  _where(name, "configuration"))
+    if settings:
+        config = merge_settings(cfg, settings)
+    if wanted is None or wanted == getattr(graph, "configuration", None):
+        return graph, config, meshes_dir
+    where = _where(name, "configuration")
+    if not pkg_dir:
+        raise VariantError(f"{where}: {wanted!r} is read from the package's "
+                           "saved configurations; build it from the package")
+    try:
+        index = snapshots.read(pkg_dir)
+    except ValueError as e:
+        raise VariantError(f"{where}: {e}") from e
+    if not index:
+        raise VariantError(
+            f"{where}: the package has no saved configurations; extract it "
+            f"with --all-configurations to build from {wanted!r}")
+    try:
+        source = snapshots.snapshot_dir(pkg_dir, index, wanted)
+        snapshots.load_graph(source, wanted)
+    except ValueError as e:
+        raise VariantError(f"{where}: {e}") from e
+    snapshot = GraphState.load(os.path.join(source, snapshots.GRAPH_FILE))
+    prefix = source.relative_to(pkg_dir).as_posix() + "/"
+    for comp in [*snapshot.components,
+                 *(c for sub in snapshot.subassemblies.values()
+                   for c in sub.components)]:
+        if comp.mesh_file:
+            comp.mesh_file = prefix + comp.mesh_file
+    if snapshot.assembly_mesh:
+        snapshot.assembly_mesh = prefix + snapshot.assembly_mesh
+    return snapshot, config, meshes_dir
+
+
+def check_inputs(graph, config, spec):
+    """Refuse to build ``spec`` from inputs :func:`variant_inputs` did not
+    resolve: the package's own graph or the shared settings would build a
+    variant that only looks like the one asked for.
+
+    Raises
+    ------
+    VariantError
+    """
+    from .jointcfg import merge_settings
+
+    if (spec.configuration is not None
+            and spec.configuration != getattr(graph, "configuration", None)):
+        raise VariantError(
+            f"{_where(spec.name, 'configuration')}: built from "
+            f"{getattr(graph, 'configuration', None)!r} instead of "
+            f"{spec.configuration!r}; resolve it with variant_inputs")
+    cfg = config if isinstance(config, dict) else {}
+    if spec.settings and merge_settings(cfg, spec.settings) != cfg:
+        raise VariantError(
+            f"{_where(spec.name, 'settings')}: not merged into the joint "
+            "config; resolve it with variant_inputs")
 
 
 def _pose_matrix(xyz, rpy):
@@ -867,6 +1036,64 @@ def subassembly_member_links(model, name):
     return [c.link_name for c in model.components
             if below(c.name, name)
             and getattr(c, "mirrored_from", None) is None]
+
+
+def _folds_opened(row):
+    """Whether the variant folds the riders of a sub-assembly it opened.
+
+    An instance opened for an SW2URDF link inside it (``held_part_inside``)
+    is expanded whatever its mode.  Its parts no SW2URDF link lists ride
+    the links on fixed rows; the variant folds them into those links when
+    its mode would have kept the instance whole: ``no_expand``, or
+    ``auto`` with nothing moving inside it.
+    """
+    if row["reason"] != _ROW_REASONS[representation.HELD_PART_INSIDE]:
+        return False
+    if row["mode"] == representation.MODE_NO_EXPAND:
+        return True
+    return row["mode"] == representation.MODE_AUTO and not row["movable"]
+
+
+def _opened_riders(model, name):
+    """The links of sub-assembly ``name`` that ride an SW2URDF link.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The expanded model.
+    name : str
+        A sub-assembly instance opened for an SW2URDF link inside it.
+
+    Returns
+    -------
+    dict
+        Link -> the SW2URDF link it rides: a link of a part no SW2URDF link
+        holds, joined to a link inside ``name`` that one holds by fixed
+        joints through such parts alone.
+    """
+    hold = [str(path).lower() for path in model.sw2urdf_hold]
+    members = set(subassembly_member_links(model, name))
+    comp_by_link = {c.link_name: c for c in model.components}
+    parent_joint = {j.child: j for j in model.joints}
+
+    def held(link):
+        path = comp_by_link[link].name.lower()
+        return any(within(path, h) for h in hold)
+
+    out = {}
+    for m in sorted(members):
+        if held(m):
+            continue
+        link = m
+        while True:
+            j = parent_joint.get(link)
+            if j is None or j.jtype in MOVABLE or j.parent not in members:
+                break
+            if held(j.parent):
+                out[m] = j.parent
+                break
+            link = j.parent
+    return out
 
 
 def normal_link_parts(expanded, normal, link):
@@ -1058,7 +1285,14 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         ``plan.issues`` so an editor can show them.  Malformed names in the
         settings are issues too.
     """
-    rows = subassembly_rows(graph, spec, config, hold=model.sw2urdf_hold)
+    # A parent payload that reaches inside an instance needs those links.
+    # Links composed from the instance's own annotation can instead fold
+    # together when the user explicitly collapses that particular copy.
+    collapsed = {name for name in model.composed_instances
+                 if spec.subassemblies.get(name) == representation.MODE_NO_EXPAND}
+    hold = {path for path in model.sw2urdf_hold
+            if not any(below(path, name) for name in collapsed)}
+    rows = subassembly_rows(graph, spec, config, hold=hold)
     links = [c.link_name for c in model.components]
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}
@@ -1080,12 +1314,33 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     for link in links:
         if group_of[link] == link:
             groups[link] = {"subassembly": None, "members": [link]}
+    for row in rows:
+        if not _folds_opened(row):
+            continue
+        riding = _opened_riders(model, row["name"])
+        for m, carrier in riding.items():
+            if group_of[m] != m or group_of[carrier] != carrier:
+                continue
+            del groups[m]
+            group_of[m] = carrier
+            groups[carrier]["members"].append(m)
     plan = VariantPlan(spec=spec, base_link=group_of[model.base_link],
                        group_of=group_of, groups=groups, rows=rows)
     for name in unknown_subassemblies(graph, spec):
         _issue(plan, "error", "unknown_subassembly",
                f"{_where(spec.name, 'subassemblies')} names {name!r}, which "
                "is no CAD sub-assembly of the top assembly", subassembly=name)
+    for row in rows:
+        # only a mode the variant saves for the instance: its default
+        # no_expand names no instance in particular
+        if (row["reason"] == _ROW_REASONS[representation.HELD_PART_INSIDE]
+                and row["mode"] == representation.MODE_NO_EXPAND
+                and row["mode_source"] == "saved"):
+            _issue(plan, "warning", "no_expand_overridden",
+                   f"{_where(spec.name, 'subassemblies', row['name'])} is "
+                   "no_expand, but an SW2URDF link names a part inside it; "
+                   "it is expanded so that link keeps its part",
+                   subassembly=row["name"])
     _check_link_settings(plan, model, graph, config, normal_model)
 
     joints = {j.name: j for j in model.joints}
@@ -1502,8 +1757,7 @@ def _ground_links(model, graph, name):
         parts); empty when the graph records none.
     """
     inst = _instance(graph, name)
-    sub = (getattr(graph, "subassemblies", None) or {}).get(
-        getattr(inst, "part_path", None))
+    sub = find_subgraph(getattr(graph, "subassemblies", None) or {}, inst)
     ground = level_anchors(sub) if sub is not None else ()
     out = set()
     for c in model.components:
@@ -1632,7 +1886,7 @@ def _plan_frames(plan, model, graph, comp_by_link):
             plan.frames[g] = W[name]
         elif kind == "subassembly_coordinate_system":
             inst = _instance(graph, info["subassembly"] or "")
-            sub = subs.get(inst.part_path) if inst is not None else None
+            sub = find_subgraph(subs, inst)
             frame = next((f for f in (getattr(sub, "coordinate_systems", None)
                                       or []) if f.name == name), None)
             if frame is None:
@@ -1761,37 +2015,6 @@ def _plan_joints(plan, model, graph, joints):
 # --------------------------------------------------------------- model
 # the <mimic> values URDF assumes when the joint config leaves them out
 _URDF_MIMIC_DEFAULTS = {"multiplier": 1.0, "offset": 0.0}
-# the (low, high) pairs of a joint's values in its own coordinate
-_SAFETY_RANGE = ("soft_lower_limit", "soft_upper_limit")
-_CALIBRATION_RANGE = ("falling", "rising")
-
-
-def _turned_range(values, keys):
-    """``values`` for the joint coordinate turned to ``-q``.
-
-    Parameters
-    ----------
-    values : dict or None
-        A joint's ``safety`` or ``calibration``.
-    keys : tuple of str
-        The two of its keys that turn into each other, negated
-        (:data:`_SAFETY_RANGE`, :data:`_CALIBRATION_RANGE`).
-
-    Returns
-    -------
-    dict or None
-        A new dict, its other keys as they were; None stays None.
-    """
-    if not values:
-        return values
-    out = dict(values)
-    a, b = keys
-    for here, other in ((a, b), (b, a)):
-        out.pop(here, None)
-        if values.get(other) is not None:
-            # + 0.0: a zero is written 0, never -0
-            out[here] = -values[other] + 0.0
-    return out
 
 
 def _turned_mimic(mimic, own, master):
@@ -1942,8 +2165,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         safety = src.safety if movable_src else None
         calibration = src.calibration if movable_src else None
         if spec["reversed"]:
-            safety = _turned_range(safety, _SAFETY_RANGE)
-            calibration = _turned_range(calibration, _CALIBRATION_RANGE)
+            safety = turned_range(safety, SAFETY_RANGE)
+            calibration = turned_range(calibration, CALIBRATION_RANGE)
         source, axis_name = spec["axis_source"] or (None, None)
         joints.append(replace(
             src, parent=p, child=g, jtype=spec["type"],
@@ -1986,7 +2209,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         cad_from_root=plan.frames[plan.base_link],
         configured_components=model.configured_components,
         reference_axes=reference_axes, dropped_hidden=model.dropped_hidden,
-        joint_names=dict(joint_names or {}))
+        joint_names=dict(joint_names or {}),
+        excluded=list(model.excluded))
 
 
 def _variant_loop_closures(model, plan, movable):

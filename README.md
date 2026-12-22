@@ -661,6 +661,11 @@ A key wins over another link's URDF name. A mesh several links share
 whole name no single link: the build warns and applies the entry nowhere.
 There is no partial-name matching, with two exceptions. The selectors
 `base:`, `exclude:`, `expand:` and `no_expand:` keep matching part of a name.
+A `base:` that names a part exactly picks that part, and an `exclude:` entry
+that is the full name of an instance (`Foo-1`, `Asm-1/Foo-1`, or its link
+name `Foo_1`) removes that instance and what lies inside it, never `Foo-10`;
+this is what the editor's Delete writes. `exclude: [Foo]` still removes every
+part whose name contains `Foo`.
 A port `parent:` that names no link but is part of a link's name still lands
 on the first such link for now, with a warning naming the key to write; this
 will stop working in a later release. A `gazebo_sensors:` `link:` is the URDF
@@ -901,9 +906,11 @@ variants:
           axis_reference: hip_axis       # ... or take the axis from a
                                          # top-level reference axis
     drop_joints: [<expanded joint name>] # break a loop
+    configuration: <SolidWorks configuration>  # build from its saved snapshot
+    settings: {joint_names: {...}}       # joints.yaml keys for this variant only
 ```
 
-Names are the expanded model's link and joint names; `link_names:` /
+`configuration` and `settings` are described under **Switching assembly configurations offline** below. Names are the expanded model's link and joint names; `link_names:` /
 `joint_names:` renames apply to the variant's output as they do to the normal
 build's. A `gazebo_sensors:` entry on a part the variant folds into a bigger
 link moves onto that link with its name, at the same place (its `pose` is
@@ -967,6 +974,27 @@ parts. Belts and fasteners on a driven shaft are fixed. The build log lists
 every joint it fixed and why. Joints an embedded SW2URDF configuration defines
 are left as authored. A joint driven by a wire or by air is fixed
 too; list its parts under `actuators:` to keep it.
+
+**SolidWorks' Solve as Rigid and Lock rotation.** The extraction records how
+SolidWorks solves each sub-assembly (Solve as Rigid / Flexible) and whether a
+concentric mate has Lock rotation ticked. Both settings are off by default. Enable them in
+`joints.yaml` to apply the recorded values. The fork's explicit `solving:`
+and `lock_rotation:` overrides still take priority for individual occurrences
+and mates, even when the corresponding switch is off.
+
+```yaml
+honor_solve_as_rigid: true   # a rigid sub-assembly stays one link in auto
+honor_lock_rotation: true    # a concentric mate with Lock rotation does not turn
+```
+
+With `honor_solve_as_rigid`, a sub-assembly SolidWorks solves as rigid (or one
+inside a rigid one) is kept whole when `expand:` does not name it; expanded,
+its parts are welded where they sit, and its mates to the parts around it
+still make joints. With `honor_lock_rotation`, a concentric mate with Lock
+rotation holds its pair from turning about the axis, and a limit-angle joint
+takes its pivot from an unlocked concentric mate of the pair when there is
+one. If an older graph lacks the requested setting on every relevant instance
+or mate, explicit `true` stops the build and asks for a fresh extraction.
 
 **Collision geometry per link.** By default a link's `<collision>` is the same
 CAD mesh as its `<visual>`, and simulators reduce that mesh to its convex
@@ -1074,21 +1102,19 @@ py -3 -m sw2robot.exporter.extract output/<robot> --refresh frames --attach
 
 ### Switching assembly configurations offline
 
-Extract a closed assembly once. For a multi-configuration assembly the exporter
-opens disposable copies, rebuilds each top-level configuration and reports its
-elapsed time. It keeps the saved-active selection unless you pass
-`--configuration NAME`. A failed switch or rebuild stops publication and names
-the configuration. Close an already-open assembly before extraction so the
-exporter can work on copies.
+By default, extraction reads the saved-active configuration or the one named
+by `--configuration NAME`. A successful single extraction removes any previous
+offline index. The fork's `--single-configuration` and `single_configuration=True`
+still select this mode. `SW2ROBOT_SINGLE_CONFIGURATION=1` is no longer needed.
+An explicit selection may change the active configuration in an attached document.
+If the selection fails, check the warning for the configuration actually used.
 
-For faster extraction, use `--single-configuration` on either extraction CLI,
-set `SW2ROBOT_SINGLE_CONFIGURATION=1` in the environment, or pass
-`single_configuration=True` to Python's `extract` or `export`. This captures
-only the active configuration or the one named by `--configuration NAME`
-and removes any previous offline index. `--attach` always uses this mode.
-An explicit selection can change the active configuration in the open document.
-On a single-configuration assembly an unknown name warns and keeps the active
-configuration. On a multi-configuration assembly an unknown name fails.
+To save all configurations, close the assembly and pass `--all-configurations`
+to either extraction CLI or `all_configurations=True` to `extract` or `export`.
+This mode cannot be combined with `--attach` or `--single-configuration`.
+For multiple configurations the exporter rebuilds disposable copies, records
+each snapshot and starts on the selected or saved-active configuration.
+A failed switch or rebuild stops publication.
 
 Keep `configurations.yaml` and `.sw2robot-configurations/` with the package.
 The YAML maps exact CAD names to snapshot folders. Edit only `active` and
@@ -1105,6 +1131,30 @@ New multi-configuration packages start with empty named layers so a wheel
 missing in one configuration cannot inherit an invented joint from another.
 Use **Joint configuration** to author configuration-specific joint rows.
 Single-configuration assemblies keep the original package layout.
+
+A build variant can be built from one of these configurations and carry joint
+settings of its own, so one package writes the robot of every configuration
+side by side:
+
+```yaml
+variants:
+  three_wheels:                     # urdf/<robot>_three_wheels.urdf
+    configuration: Three wheels     # the exact SolidWorks configuration name
+    default: auto                   # sub-assembly modes, as for any variant
+    settings:                       # joints.yaml keys replaced for this variant
+      joint_names: {chassis_1__wheel_1: front_wheel}
+      joints: [...]                 # its own tree
+```
+
+`configuration` reads that configuration's snapshot instead of the active one;
+the package must contain saved configurations, and an
+unknown name fails with the names the package has. `settings` takes any
+top-level `joints.yaml` key except `variants`, merged over the shared ones:
+a mapping (`joint_names:`, `colors:`) merges key by key, a list (`joints:`)
+or a value (`density:`) replaces the shared one whole. Both are ordinary
+variant keys: `build --variant three_wheels`, the editor's variant panels,
+preview and export all read them, and the normal build never does. A
+`joints.yaml` without them builds as before.
 
 ## `graph.json` — the intermediate representation
 
@@ -1153,9 +1203,23 @@ g = GraphBuilder("arm", unit="mm", cad="build123d")
 g.add_part("base", base_shape, fixed=True, density=1200, color="#3b4252")
 g.add_part("link1", link_shape, pose=T_link1, mass=0.12, color="#d08770")
 g.add_joint("base", "link1", "revolute", axis_dir=[0, 0, 1],
-            axis_point=[0, 0, 40], lower=-1.57, upper=1.57)
+            axis_point=[0, 0, 40], lower=-1.57, upper=1.57,
+            name="shoulder", effort=2.0, velocity=3.0)
+g.add_part("link2", link_shape, pose=T_link2, mass=0.12)
+g.add_joint("base", "link2", "revolute", axis_dir=[0, 0, 1],
+            axis_point=[0, 60, 40], lower=-1.57, upper=1.57,
+            mimic=dict(joint="shoulder", multiplier=-1.0, offset=0.0))
 pkg_dir = g.write("output")      # then sw2robot-check / build as usual
 ```
+
+`effort`/`velocity` become the joint's `<limit effort= velocity=>` and
+`mimic` its `<mimic>`, with the meaning the joint config's keys of the same
+names have; `mimic.joint` is another declared joint's `name`. For a
+prismatic joint, `velocity` and a mimic's `offset` are in `unit` and are
+converted to metres. A joint config row that sets any of them wins over the
+declared value, as its `lower`/`upper` do. The joints.yaml the build writes
+carries each declared joint's `name:`, so a `mimic:` added to it by hand can
+name the joint.
 
 When exactly one part is fixed, it becomes the graph's `base`, the root of the
 tree. A graph without a `base` roots the tree at the part the most others
@@ -1210,7 +1274,8 @@ sw2robot-sim output/<robot>_mjcf/mjcf/<robot>.xml --seconds 2 --json
 `sw2robot-mcp` serves these checks, the build, and the schema as MCP tools
 (`check_package`, `build_package`, `simulate_package`, `graph_schema`). It runs
 over stdio and needs `pip install "sw2robot[mcp]"`, plus `[sim]` for
-`simulate_package`.
+`simulate_package`. Without `config_path` the tools use the package's own
+`<robot>.joints.yaml` (the file the editor saves to) and leave it as it is.
 
 ## Several agents on one PC
 

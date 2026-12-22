@@ -30,8 +30,10 @@ from __future__ import annotations
 import copy
 import re
 
+from ..instance_tree import InstanceTree
+from ..name_index import within as _within
 from ._common import _SCOPED_COORDSYS_RE, _field, _warn
-from .bridge import _nested_components, _payload_component_path, _within
+from .bridge import _nested_components, _payload_component_path
 from .payload import parse_sw2urdf_payload
 
 # Coordinate systems marking where a module attaches to its parent.
@@ -136,7 +138,10 @@ def compose_nested_payloads(payload, components, subassemblies=None,
     ):
         return payload
 
-    comp_by = _nested_components(components, subassemblies, deep_worlds)
+    comp_by = _nested_components(InstanceTree({
+        "components": components or [], "subassemblies": subassemblies or {},
+        "deep_worlds": deep_worlds or {},
+    }, pose_roots=False))
     found = []
     for path, comp in comp_by.items():
         ann = _annotation_of(comp, subassemblies, part_payloads)
@@ -317,4 +322,5 @@ def compose_nested_payloads(payload, components, subassemblies=None,
                       for p in cover(str(_field(comp, "name")))]
         out["root"]["components"] = root_comps
         out["root"]["main_component"] = root_comps[0] if root_comps else None
+    out["composed_instances"] = tuple(expanded)
     return out

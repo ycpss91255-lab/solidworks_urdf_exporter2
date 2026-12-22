@@ -10,13 +10,14 @@ from urdf_provenance import without_link_key_stamps
 
 from sw2robot.exporter.export import build
 
-# Baseline eefee9f2302d52c2f1803edd0e6df86eb21776a7 for make_graph().
+# Compared with ec3d693, only the placeholder inertia of the fixed, bodiless
+# servo case is gone from CAD, ROS 1 and ROS 2. See test_rigid_solving.
 # ZIP member names and bytes are stable. ZIP entry timestamps vary per request.
-MAIN_CAD_URDF = "a9b653aa0acbfd53a5cd90f2650a50bcec63d137f4be3a7ab70cbe2e0a632d23"
-MAIN_ROS1_PAYLOAD = "aabd2c31f98b0a8fc9d35341a32dc20a14b85a315fda09a524a8fe87ac4b5315"
-# Baseline at 26f5874 with both robot macro files excluded.
+MAIN_CAD_URDF = "58421e7eb4ac5d8d0439efec610328017d9384d3174b2ad2af9eaa8723d485b6"
+MAIN_ROS1_PAYLOAD = "6737d8c8e29d4accd0a3559d919bdfd31e11db0383cbcb5cc46d57b18084c8ef"
+# Compare all files except the macro edited by the package mount.
 ROS2_MACRO = "t_description/urdf/t_description.urdf.xacro"
-MAIN_ROS2_OTHER_FILES = "bd1172184b988a936d2ed8646a9daf2aa3958395e6fdc5d9dc6697dc86381d1a"
+MAIN_ROS2_OTHER_FILES = "b767010bb90ef3dd1cc041b33f60dc4f47705c1aa20ae0866edd7e3124bbf7fd"
 
 
 def _payload_sha256(base, query, *, compare_main_ros2=False):

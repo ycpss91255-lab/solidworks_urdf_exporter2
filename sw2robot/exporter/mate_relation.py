@@ -92,12 +92,50 @@ def _row_rot(u):
 
 _GEOMETRY_ERRORS = (LookupError, AttributeError, TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError)
 
+# The key of a build mate record whose concentric mate keeps the pair from
+# turning about its axis: SolidWorks' Lock rotation, applied when the joint
+# config sets ``honor_lock_rotation: true`` (see mate_records).  The graph
+# records the CAD option itself as ``MateGeo.lock_rotation`` whether or not a
+# build applies it; only this key changes how a pair moves.
+ROTATION_LOCKED = "rotation_locked"
+
+
+def mate_records(mates, lock_rotation=False):
+    """The build's mate records of one graph edge.
+
+    Parameters
+    ----------
+    mates : list of MateGeo or None
+        The edge's mates, as graph.json records them.
+    lock_rotation : bool
+        Apply SolidWorks' Lock rotation: a CONCENTRIC mate the CAD locks
+        gets :data:`ROTATION_LOCKED`, so the pair does not turn about its
+        axis.  False (the default) reads every concentric mate as free to
+        turn, as SolidWorks' option is often ticked only to hold a part's
+        displayed angle.
+
+    Returns
+    -------
+    list of dict
+        One record per mate, without the graph's ``lock_rotation`` field.
+    """
+    out = []
+    for g in mates or ():
+        rec = _as_dict(g).copy()
+        locked = rec.pop("lock_rotation", None)
+        override = getattr(g, "_rotation_override", None)
+        use_lock = override if override is not None else lock_rotation and locked
+        if use_lock and rec.get("type") == "CONCENTRIC":
+            rec[ROTATION_LOCKED] = True
+        out.append(rec)
+    return out
+
 
 def _dedup_geo(mates):
     """Drop the duplicate mate records from per-component GetMates iteration."""
     seen = {}
     for m in mates:
-        key = (m["type"], bool(m.get("lock_rotation")), tuple(sorted(
+        key = (m["type"], bool(m.get(ROTATION_LOCKED)), tuple(sorted(
             tuple(round(float(v), 9) for v in (list(p) + list(d)))
             for p, d in zip(m["points"], m["dirs"]))))
         seen.setdefault(key, m)
@@ -163,7 +201,7 @@ def _mate_constraints(m, axes_out, flags):
     if t in _COUPLING_MATES:
         flags.add("coupling")
         return []
-    if t == "LOCK" or (t == "CONCENTRIC" and m.get("lock_rotation")):
+    if t == "LOCK":
         eye = np.eye(3)
         return [_con_rot(eye[i], eye[(i + 1) % 3]) for i in range(3)] + \
                [_con_trans(e, np.zeros(3)) for e in eye]
@@ -181,6 +219,10 @@ def _mate_constraints(m, axes_out, flags):
                 _con_rot(u1, d), _con_rot(u2, d)]
         if t == "HINGE":                      # hinge also blocks axial slide
             rows.append(_con_trans(d, p))
+        if m.get(ROTATION_LOCKED):
+            # Lock rotation: no turn about the axis; the slide along it is
+            # left to the other mates, as in SolidWorks
+            rows.append(_con_dirs(d, u2, u1))
         return rows
 
     if t == "PARALLEL":
@@ -276,13 +318,90 @@ def _max_concentric_radius(recs):
     return max(radii) if radii else None
 
 
+# Two entries closer than this count as equal when a canonical basis picks its
+# next pivot or the sign of a vector.  Far above rounding noise (1e-16 on unit
+# vectors), far below any difference a design means.
+_CANONICAL_TIE_TOL = 1e-9
+
+
+def canonical_sign(v, tol=_CANONICAL_TIE_TOL):
+    """``v`` or ``-v``, whichever has its leading entry positive.
+
+    The leading entry is the largest in magnitude; entries within ``tol`` of
+    it are tied and the first of them leads.  An SVD may return a singular
+    vector with either sign, and which one depends on the CPU and the BLAS;
+    this picks one from the vector alone.
+
+    Parameters
+    ----------
+    v : array_like
+        A vector.
+    tol : float
+        How close two magnitudes are to tie.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``v`` or ``-v`` as a float array; a zero vector is returned as it is.
+    """
+    v = np.asarray(v, float)
+    mag = np.abs(v)
+    if not mag.size or mag.max() == 0.0:
+        return v.copy()
+    lead = int(np.argmax(mag >= mag.max() - tol))
+    return -v if v[lead] < 0.0 else v.copy()
+
+
+def canonical_basis(basis, tol=_CANONICAL_TIE_TOL):
+    """An orthonormal basis of the span of ``basis``'s columns, fixed by the span.
+
+    An SVD returns a null space in whatever orthonormal basis its kernels
+    reach, and Intel and AMD kernels reach different ones.  Code that walks
+    the columns (a joint axis read off a one-column null space, a probe
+    stepping along each free motion) then gives a different answer on a
+    different machine.  This basis depends only on the span: it is read off
+    the span's projector, which is the same whatever basis it came from.
+    Pivoted Gram-Schmidt picks the projector column with the largest
+    remaining norm (the first of those within ``tol``), and each column is
+    then given its :func:`canonical_sign`.
+
+    Parameters
+    ----------
+    basis : array_like
+        n x k matrix with orthonormal columns.
+    tol : float
+        How close two norms (or entries) are to tie.
+
+    Returns
+    -------
+    numpy.ndarray
+        n x k matrix with orthonormal columns and the same span.
+    """
+    basis = np.asarray(basis, float)
+    if basis.ndim != 2 or basis.shape[1] == 0:
+        return basis.copy()
+    rest = basis @ basis.T
+    cols = []
+    for _ in range(basis.shape[1]):
+        norms = np.linalg.norm(rest, axis=0)
+        pivot = int(np.argmax(norms >= norms.max() - tol))
+        col = rest[:, pivot] / norms[pivot]
+        cols.append(canonical_sign(col, tol))
+        rest = rest - np.outer(col, col @ rest)
+    return np.column_stack(cols)
+
+
 def _twist_nullspace(rows):
-    """Orthonormal 6 x k basis of the relative twists constraint ``rows`` allow."""
+    """Orthonormal 6 x k basis of the relative twists constraint ``rows`` allow.
+
+    The basis is :func:`canonical_basis`: a joint axis is read off it, so it
+    must not depend on the machine's SVD.
+    """
     A = np.asarray(rows, float)
     _, s, vt = np.linalg.svd(A)
     tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
     rank = int((s > tol).sum())
-    return vt[rank:].T
+    return canonical_basis(vt[rank:].T)
 
 
 @dataclass(frozen=True, eq=False)
@@ -315,7 +434,8 @@ _GEOMETRY_CACHE = OrderedDict()
 _GEOMETRY_CACHE_SIZE = 1 << 16
 # what a mate set's key holds of each mate: everything _mate_constraints and
 # _dedup_geo read
-_GEOMETRY_FIELDS = ("type", "lock_rotation", "etypes", "points", "dirs", "radii")
+_GEOMETRY_FIELDS = ("type", "etypes", "points", "dirs", "radii",
+                    ROTATION_LOCKED)
 
 
 def _as_dict(m):
@@ -326,11 +446,12 @@ def _geometry_key(mates):
     """A hashable copy of the parts of ``mates`` the analysis reads."""
     key = []
     for m in mates:
-        key.append((m["type"], bool(m.get("lock_rotation")),
+        key.append((m["type"],
                     tuple(m.get("etypes") or ()),
                     tuple(tuple(float(v) for v in p) for p in m["points"]),
                     tuple(tuple(float(v) for v in d) for d in m["dirs"]),
-                    tuple(m.get("radii") or ())))
+                    tuple(m.get("radii") or ()),
+                    bool(m.get(ROTATION_LOCKED))))
     return tuple(key)
 
 
@@ -458,10 +579,29 @@ def classify_edge_auto(rec):
     return mate_relation(rec).joint
 
 
+# The note of the joint the build gives a pair it welds as a fastener.
+_FASTENER_WELDED = "fastener welded fixed"
+
+
+# Keys the tree builder writes on the edges between one pair of rigid groups
+# whose mates it read as one relation (see model._merge_group_edges): the
+# edge that carries the joint holds it under MERGED_JOINT, the others name
+# that edge under MERGED_INTO.
+MERGED_JOINT = "merged_joint"
+MERGED_INTO = "merged_into"
+
+
 def _auto_joint(rec):
     """(jtype, axis, note) the build infers for one edge record."""
     if rec.get("force_fixed"):
         return "fixed", None, rec.get("declared_note") or "config: force_fixed"
+    into = rec.get(MERGED_INTO)
+    if into:
+        return "fixed", None, (
+            f"merged: its mates are part of the joint between the same two "
+            f"rigid groups, carried by {' -- '.join(into)}")
+    if rec.get(MERGED_JOINT):
+        return rec[MERGED_JOINT]
     lj = rec.get("limit_joint")
     if lj:                  # declared joint, or SolidWorks LimitDistance/Angle
         return lj["type"], lj["axis"], \
@@ -475,7 +615,7 @@ def _auto_joint(rec):
         return "revolute", ra["axis"], \
             f"reference axis {ra['name']!r} drawn in CAD"
     if rec.get("fastener"):
-        return "fixed", None, "fastener welded fixed"
+        return "fixed", None, _FASTENER_WELDED
     mates = rec.get("mates")
     if mates:
         try:
@@ -550,23 +690,26 @@ def _edge_is_weak(jt_ax_note, types):
     return False
 
 
-def _concentric_axis_of(rec, *, locked=False):
+def _concentric_axis_of(rec):
     """(point, unit dir) of an edge's concentric/cylinder axis, or None."""
     try:
         recs = _dedup_geo(rec.get("mates") or [])
     except _GEOMETRY_ERRORS:
         return None
+    locked = None
     for m in recs:
-        if bool(m.get("lock_rotation")) != locked:
-            continue
         if m.get("type") in ("CONCENTRIC", "HINGE"):
             pts, dirs = m.get("points") or [], m.get("dirs") or []
             if pts and dirs:
                 d = np.asarray(dirs[0], float)
                 n = float(np.linalg.norm(d))
                 if n > 1e-9:
-                    return np.asarray(pts[0], float), d / n
-    return None
+                    axis = np.asarray(pts[0], float), d / n
+                    if m.get(ROTATION_LOCKED):
+                        locked = locked or axis
+                        continue
+                    return axis
+    return locked
 
 
 # ---------------------------------------------------------------------------
@@ -682,6 +825,15 @@ class MateRelation:
         """Whether the inferred joint moves."""
         return self.joint[0] in _MOVING
 
+    @property
+    def welded_fastener(self):
+        """Whether the build welds the pair as a fastener.
+
+        False when a declared or limit-mate joint, a CAD reference axis or
+        ``force_fixed`` decides the pair, even across a fastener.
+        """
+        return self.joint[2] == _FASTENER_WELDED
+
     @cached_property
     def basis(self):
         """Orthonormal 6 x k basis of the free relative twists, or None.
@@ -713,9 +865,17 @@ class MateRelation:
 
     @property
     def mate_axis(self):
-        """The record's concentric axis, else :attr:`free_axis`."""
+        """The record's concentric axis, else :attr:`free_axis`, else the
+        line of a concentric mate with Lock rotation (which leaves no turn
+        free, but is still where a configured joint turns)."""
         axis = self.rec.get("axis")
-        return axis if axis is not None else self.free_axis
+        if axis is not None:
+            return axis
+        axis = self.free_axis
+        if axis is None and any(_as_dict(m).get(ROTATION_LOCKED)
+                                for m in self.rec.get("mates") or ()):
+            axis = self.concentric_axis
+        return axis
 
     @property
     def declared_axis(self):
@@ -737,7 +897,7 @@ class MateRelation:
     @cached_property
     def concentric_axis(self):
         """The first concentric (or hinge) mate's line, deduped, or None."""
-        return _concentric_axis_of(self.rec) or _concentric_axis_of(self.rec, locked=True)
+        return _concentric_axis_of(self.rec)
 
     @cached_property
     def positional(self):

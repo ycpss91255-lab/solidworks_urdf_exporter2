@@ -17,7 +17,9 @@ back with the link's ``<visual>`` origin.
 
 from __future__ import annotations
 
+import importlib.resources
 import itertools
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -44,7 +46,11 @@ from .instance_tree import (
     instanced_file,
     instances_subassembly,
     level_anchors,
+    split_subgraph_key,
+    subgraph_key,
+    subgraph_key_of,
 )
+from .jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from .jointcfg import ConfigError as _ConfigError
 from .jointref import JointIdentity, pair_key
 from .mass_model import (
@@ -62,15 +68,24 @@ from .mate_relation import (
     _ET_LINE,
     _ET_PLANE,
     _ET_POINT,
+    _ORIENTATION_ONLY_MATES,
+    MERGED_INTO,
+    MERGED_JOINT,
+    RIGID,
+    _classify_geometry,
     _dedup_geo,
     _edge_is_weak,
+    _geometry,
     _mate_constraints,
     _mate_entities,
     _perp_basis,
     _row_rot,
     _row_trans,
     _twist_nullspace,
+    canonical_basis,
+    canonical_sign,
     classify_edge,
+    mate_records,
     mate_relation,
 )
 from .mate_relation import _STRICT_MIN_RADIUS as _STRICT_MIN_RADIUS
@@ -79,19 +94,28 @@ from .mate_relation import classify_edge_geo as classify_edge_geo
 from .mate_relation import mate_motion_basis as mate_motion_basis
 from .mate_relation import strict_min_radius as strict_min_radius
 from .name_index import (
+    ExcludeList,
     NameIndex,
     below,
     cad_part_names,
     expanded_link_name,
     instance_link,
+    instance_names,
     names_cad_part,
     names_expanded,
-    rule_matches,
+    shared_instance_depth,
     unique_link,
     within,
 )
-from .representation import NO_LOADED_PARTS, RepresentationPolicy
+from .representation import (
+    NO_LOADED_PARTS,
+    RepresentationPolicy,
+    held_part_ancestors,
+    parts_exposed_by_hold,
+)
+from .rigid_groups import SW2URDF as SW2URDF_GROUP
 from .rigid_groups import (
+    RigidGroup,
     expanded_sw2urdf_group,
     fixed_rows,
     lumped_links,
@@ -99,6 +123,7 @@ from .rigid_groups import (
     whole_instance_inertial,
 )
 from .state import (
+    SW_MATE_TYPES,
     AssemblyMate,
     ComponentState,
     CoordinateSystemState,
@@ -122,14 +147,9 @@ from .sw2urdf_import import (
 from .sw2urdf_import._common import _axis_line, frame_link_key
 from .swcom import COM_ERRORS, as_iface, raise_if_dead, safe_call, safe_prop
 
-MATE_TYPES = {0: "COINCIDENT", 1: "CONCENTRIC", 2: "PERPENDICULAR",
-              3: "PARALLEL", 4: "TANGENT", 5: "DISTANCE", 6: "ANGLE",
-              7: "UNIVERSALJOINT", 8: "SYMMETRIC", 9: "CAMFOLLOWER",
-              10: "GEAR", 11: "WIDTH", 12: "LOCKTOSKETCH", 13: "RACKPINION",
-              14: "SCREW", 15: "LINEARCOUPLER", 16: "PROFILECENTER",
-              17: "SLOT", 18: "PATH", 19: "HINGE", 20: "LOCK"}
+MATE_TYPES = SW_MATE_TYPES
 CONCENTRIC = 1
-LOCK = 20
+LOCK = 16
 # Two parts whose distances to 'Origin_global' differ by no more than this are a
 # tie, so neither is taken as the base from the SW2URDF marker.
 SW2URDF_BASE_TIE_TOLERANCE = 1e-5
@@ -192,25 +212,104 @@ def unique_name(base, used, *, case_sensitive=True):
 # expose a clean "I am a fastener" flag here (these are an in-house purchased-
 # parts library, not SolidWorks Toolbox, and the threads are modelled geometry,
 # not cosmetic-thread features), so we key off the catalogue naming that the
-# library does carry.  EN + JP + Chinese tokens; the size pattern (M3x6,
-# FS-M3) is the unambiguous fastener tell.
+# library does carry.  The words, per language (EN, TR, Chinese, JP), live in
+# data/fastener_words.json; the size pattern (M3x6, FS-M3) is the unambiguous
+# fastener tell.
 # 'screw'/'pin' are bounded so they fire on the hardware noun but NOT on
 # compound part names that merely contain them -- NejiNeji's "screwlock" /
 # "ScrewRing" connectors and "Pinion" gears are structural, not fasteners.
 # 'washer' is not bounded on the left ("lockwasher", "springwasher" are
 # hardware) but skips "dishwasher": an appliance whose door and racks move.
-_FASTENER_WORD = re.compile(
-    r"(?i)(?:bolt|screw(?![a-z])|hex[\s_-]*socket|socket[\s_-]*head|"
-    r"(?<!dish)washer|"
-    r"[\s_-]nut\b|clinch|self[\s_-]*clinch|rivet|dowel|"
-    # 'pin' as a part, not a pin COUNT ("40 pin", "2-pin") or an electrical
-    # pin header / connector / socket
-    r"(?<![a-z0-9])(?<![0-9][\s_-])pin(?![a-z])"
-    r"(?![\s_-]*(?:header|connector|socket))|"
-    r"[\s_-]stud\b|fastener|(?<![a-z])vida(?![a-z])|"   # vida = screw (TR)
-    r"螺[絲丝栓帽母釘钉]|[墊垫][片圈]|鉚釘|铆钉|"
-    r"ねじ|ネジ|ビス|ボルト|ナット|ワッシャ|座金|止めねじ|皿ねじ|"
-    r"(?<!\d)ピン(?!ヘッダ|ソケット|コネクタ))")
+# 'pin' is a part, not a pin COUNT ("40 pin", "2-pin") or an electrical pin
+# header / connector / socket.  'vida' is Turkish for screw.
+_FASTENER_WORDS_FILE = "fastener_words.json"
+# the context a word entry may ask for just before / just after it
+_WORD_BEFORE = {
+    "letter": r"(?<![a-z])",
+    "alnum": r"(?<![a-z0-9])",
+    "count": r"(?<![a-z0-9])(?<![0-9][\s_-])",
+    "digit": r"(?<!\d)",
+    "separator": r"[\s_-]",
+}
+_WORD_AFTER = {
+    "letter": r"(?![a-z])",
+    "word": r"\b",
+}
+# a space inside a word stands for any run of separators
+_WORD_GAP = r"[\s_-]*"
+
+
+def _word_text(word):
+    """The regex for one word, a space in it matching any run of separators."""
+    return _WORD_GAP.join(re.escape(part) for part in word.split(" "))
+
+
+def _word_pattern(entry):
+    """The regex for one entry of ``data/fastener_words.json``.
+
+    Parameters
+    ----------
+    entry : str or dict
+        A bare word, matched anywhere, or a dict with ``word`` and the
+        optional ``before`` / ``after`` (keys of ``_WORD_BEFORE`` /
+        ``_WORD_AFTER``) and ``not_preceded_by`` / ``not_followed_by`` (lists
+        of words that veto the match there).
+
+    Returns
+    -------
+    str
+        The regex, without flags.
+    """
+    if isinstance(entry, str):
+        return _word_text(entry)
+    unknown = set(entry) - {"word", "before", "after",
+                            "not_preceded_by", "not_followed_by"}
+    if unknown:
+        raise ValueError(f"unknown keys {sorted(unknown)} in word entry {entry}")
+    parts = []
+    if "before" in entry:
+        parts.append(_WORD_BEFORE[entry["before"]])
+    parts += [f"(?<!{_word_text(w)})" for w in entry.get("not_preceded_by", ())]
+    parts.append(_word_text(entry["word"]))
+    if "after" in entry:
+        parts.append(_WORD_AFTER[entry["after"]])
+    vetoes = entry.get("not_followed_by", ())
+    if vetoes:
+        parts.append("(?!" + "|".join(_word_text(w) for w in vetoes) + ")")
+    return "".join(parts)
+
+
+def _load_word_patterns(path=None):
+    """Compile the per-language word lists of ``data/fastener_words.json``.
+
+    Parameters
+    ----------
+    path : str or None
+        The JSON file; None reads the one shipped in the package.
+
+    Returns
+    -------
+    dict of str to re.Pattern
+        One case-insensitive pattern per list ("fastener", "motion_screw"),
+        matching any word of any language in it.
+    """
+    if path is None:
+        text = (importlib.resources.files(__package__) / "data"
+                / _FASTENER_WORDS_FILE).read_text(encoding="utf-8")
+    else:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    data = json.loads(text)
+    return {
+        kind: re.compile(
+            "|".join(_word_pattern(e) for words in by_lang.values()
+                     for e in words),
+            re.IGNORECASE)
+        for kind, by_lang in data.items() if not kind.startswith("_")}
+
+
+_WORD_PATTERNS = _load_word_patterns()
+_FASTENER_WORD = _WORD_PATTERNS["fastener"]
 # e.g. M3x6, M3X8, FS-M3, M4x10 -- a metric size designation, the strongest
 # tell.  chr(0xD7) = the full-width multiplication sign some catalogues use
 _FASTENER_SIZE = re.compile(
@@ -268,14 +367,10 @@ _FASTENER_THREAD_TOKEN = re.compile(
 # hardware: it spins in its bearings and that rotation is a real motion.  The
 # bare 'screw' noun (and its M8x300-style size) would weld it, so these
 # compound names in the PART name veto the match.  Not the folder: a library
-# folder named "BallScrew" may still hold the bolts that mount it.
-_MOTION_SCREW = re.compile(
-    r"(?i)(?:lead|ball|feed|trapezoidal|acme)[\s_-]*screw|"
-    r"screw[\s_-]*(?:rod|shaft|spindle)|"
-    r"送りねじ|送りネジ|ボールねじ|ボールネジ|台形ねじ|リードスクリュー|"
-    # Chinese: ball / trapezoidal screw, and the lead screw or screw rod
-    # (丝杠, 絲桿, 螺杆, 螺絲桿 ...) with the nut that rides it
-    r"(?:[滾滚]珠|梯形)螺[絲丝]|[絲丝][杠杆桿槓]|螺[桿杆]")
+# folder named "BallScrew" may still hold the bolts that mount it.  The
+# Chinese words cover the lead screw or screw rod (丝杠, 絲桿, 螺杆, 螺絲桿 ...)
+# with the nut that rides it.  The words live in data/fastener_words.json.
+_MOTION_SCREW = _WORD_PATTERNS["motion_screw"]
 
 
 def is_fastener_part(name, part_path, extra=None, keep=None):
@@ -937,6 +1032,8 @@ class Component:
     # '180cm_wrist_L75') -- sharing one mesh/mass across them renders both as
     # the same variant, so exports must key on (part_path, configuration)
     configuration: str | None = None
+    # a sub-assembly's SolidWorks Solve as mode in its parent assembly
+    # ("rigid" / "flexible"); recorded in graph.json, None for a part
     # SolidWorks-native mass properties (part-local frame, SI), preferred over
     # the mesh estimate when present -- see skrobot.utils.inertia.transform_inertial
     sw_mass: float | None = None              # kg
@@ -995,6 +1092,9 @@ class Component:
     # sub-assembly, and each enclosing one whose frame-fixed child was the
     # sub-assembly this child came from -- see _lock_mate_less_children
     frame_anchor_of: tuple = ()
+    # the CAD world frame of each of those instances (path -> 4x4), the
+    # frame a build keeping the instance whole gives its link
+    frame_anchor_worlds: dict = field(default_factory=dict)
     # the expanded instances this part sits in (path -> the link name the
     # instance had while it was kept whole), set by _expand_one: a joints:
     # row naming one of them keeps the id it has when the instance is kept
@@ -1014,11 +1114,20 @@ class Component:
     # a hidden part kept (frame-only) only because visible parts hang on it
     # -- see _hidden_anchors; a config row never asked for it
     hidden_support: bool = False
+    # a child of an expanded sub-assembly with nothing that weighs or can be
+    # drawn -- see is_bodiless; build_model makes it frame-only when it sits
+    # on a fixed joint
+    bodiless: bool = False
     # the weight this link carries for parts the build keeps no geometry of:
     # the hidden parts of an expanded sub-assembly (see _carry_hidden_mass),
     # one inertial {'mass', 'com', 'inertia'} in this component's own (mesh)
     # frame, added to its own by mass_model.link_inertial
     carried_mass: dict | None = None
+    # the same weight piece by piece, as ``(inertial, owners)``: ``owners``
+    # are the full instance paths inside this component the hidden part's
+    # mates land on, so expanding this component hands each piece to the
+    # part holding it (see _pass_carried_mass); () when nothing says
+    carried_pieces: list | None = None
     # a ``name`` for this link's <collision> elements: set on the parts of a
     # build variant's link, so each folded collision still says which part it
     # came from (a Gazebo contact sensor on that part selects them by it)
@@ -1031,7 +1140,7 @@ class Component:
 
 
 def make_component(record, *, name, link_name, world, nested=False,
-                   sub_anchor=False, hidden_support=False):
+                   sub_anchor=False, hidden_support=False, bodiless=False):
     """The :class:`Component` a graph record becomes in a build.
 
     Every place that turns an extracted ``ComponentState`` into a build
@@ -1061,6 +1170,10 @@ def make_component(record, *, name, link_name, world, nested=False,
     hidden_support : bool
         A hidden part kept, without geometry, because visible parts hang on
         it (see :func:`_hidden_anchors`): it becomes ``frame_only``.
+    bodiless : bool
+        The record has nothing that weighs or can be drawn (see
+        :func:`is_bodiless`); :func:`_frame_bodiless` decides, once the
+        joints are known, whether it becomes ``frame_only``.
 
     Returns
     -------
@@ -1085,8 +1198,70 @@ def make_component(record, *, name, link_name, world, nested=False,
         mass_only=getattr(record, "mass_only", False),
         frame_only=hidden_support,
         hidden_support=hidden_support,
+        bodiless=bodiless,
         sub_anchor=sub_anchor,
         configuration=getattr(record, "configuration", None))
+
+
+def is_bodiless(record, subgraph):
+    """Whether a sub-assembly's child stands for nothing with a body.
+
+    A child with no SolidWorks mass, no mesh and no parts of its own (an
+    empty sub-assembly, one whose internals were not extracted, a part that
+    holds only sketches or reference geometry) has no shape and no weight:
+    SolidWorks weighs it at nothing in the mass of the sub-assembly around
+    it.  Expanding that sub-assembly keeps the child as a bare frame (see
+    :func:`_frame_bodiless`), so the expanded links weigh what the instance
+    kept whole weighs, rather than giving it a made-up inertial.
+
+    Parameters
+    ----------
+    record : ComponentState
+        The component's graph record.
+    subgraph : SubGraph or None
+        The sub-graph of the file the child instances (see
+        :attr:`~.instance_tree.InstanceNode.subgraph`); None for a part, or
+        when the graph has none.
+
+    Returns
+    -------
+    bool
+    """
+    if record.sw_mass is not None or record.mesh_file:
+        return False
+    return not (subgraph is not None and subgraph.components)
+
+
+def _frame_bodiless(comps, joints):
+    """Make each bodiless child on a fixed joint a bare frame.
+
+    A child :func:`is_bodiless` flags weighs nothing in SolidWorks.  On a
+    fixed joint it becomes ``frame_only``: no inertial, visual or collision.
+    One on a movable joint keeps the placeholder inertial, as a simulator
+    needs some mass on a moving body.  One the config gives a mass, a
+    collision or ``mass_only:`` keeps what it was given, and one that
+    carries the weight of hidden parts keeps that weight.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The build's components; changed in place.
+    joints : list of Joint
+        The tree's joints.
+    """
+    parent_jtype = {j.child: j.jtype for j in joints}
+    framed = []
+    for c in comps:
+        if (not c.bodiless or c.frame_only or c.mass_only
+                or c.mass_target is not None or c.inertial_override
+                or c.collision is not None or c.carried_mass
+                or parent_jtype.get(c.link_name) != "fixed"):
+            continue
+        c.frame_only = True
+        framed.append(c.link_name)
+    if framed:
+        print(f"      {len(framed)} link(s) with no SolidWorks mass, no mesh "
+              f"and no parts kept as bare frames: {', '.join(framed)}")
 
 
 @dataclass
@@ -1205,10 +1380,16 @@ class RobotModel:
     # the config's `joint_names:` keyed by joint id (jointref.JointIndex):
     # a key naming a reversed row's pair is moved to the row's id
     joint_names: dict = field(default_factory=dict)
+    # instance paths of the components ``exclude:`` removed from the model
+    # (top-level ones and parts of expanded sub-assemblies); everything at or
+    # below them is absent on purpose
+    excluded: list = field(default_factory=list)
     # the instances an embedded SW2URDF configuration holds as links of
     # their own (RepresentationPolicy's ``hold``): a build variant keeps
     # them whole as the normal build does
     sw2urdf_hold: frozenset = frozenset()
+    # Instances whose links came from their own document's annotation.
+    composed_instances: frozenset = frozenset()
 
     @property
     def has_mount_datum(self):
@@ -1388,6 +1569,17 @@ def _bind_expanded(comps, members, others, adjacency, movable, ref,
                 f"'{anchor.name}', which holds the sub-assembly's frame -- "
                 "name the part in joints.yaml to choose another")
             return anchor.name, None
+    if not hits and movable:
+        locks = [(m, o) for m in mated for o in others
+                 if _cad_lock(adjacency.get(frozenset((m, o))) or {})]
+        if locks:
+            raise _config_error(
+                f"joint config '{ref}' makes a movable joint to "
+                f"'{other_ref}', but a LOCK mate holds "
+                + "; ".join(f"'{m}' and '{o}'" for m, o in locks)
+                + " rigid in the CAD, so no mate gives the joint an axis -- "
+                "remove the row, make it fixed, or give an explicit axis_dir "
+                "to override the LOCK on purpose")
     if not hits:
         need = "a mate with an axis" if movable else "a mate"
         why = ""
@@ -1672,7 +1864,9 @@ def _subassembly_instances(graph):
 
 def _instances(graph, tree=None):
     """``(sub-assemblies, nested parts)``: both ``{path: [(name, world)]}``,
-    the second the parts INSIDE sub-assemblies at every depth
+    the first keyed as the graph's ``subassemblies`` (a file's other
+    configurations apart, see :func:`~.instance_tree.subgraph_key_of`), the
+    second the parts INSIDE sub-assemblies at every depth
     (``a-1/b-1/c-1``), posed the same way.  Hidden components are listed
     too: a frame authored in one still has a place.  A frame authored in a
     sub-assembly document belongs to every instance of that sub-assembly, so
@@ -1682,13 +1876,15 @@ def _instances(graph, tree=None):
     chain.  ``tree`` is the graph's :class:`InstanceTree` when the caller
     already walked it."""
     out, parts = {}, {}
-    for node in (tree if tree is not None else InstanceTree(graph)):
+    tree = tree if tree is not None else InstanceTree(graph)
+    for node in tree:
         if not node.instanced_file:
             if node.parent is not None and node.part_path:
                 parts.setdefault(node.part_path, []).append(
                     (node.path, node.world))
             continue
-        out.setdefault(node.part_path, []).append((node.path, node.world))
+        out.setdefault(tree.subgraph_key(node) or node.part_path, []).append(
+            (node.path, node.world))
     return out, parts
 
 
@@ -1927,7 +2123,7 @@ def _link_depths(joints, base_link):
 
 
 def coordinate_system_ports(graph, comps, joints, anchors, base,
-                            mode="auto", consumed=()):
+                            mode="auto", consumed=(), carried=None):
     """Named CAD coordinate systems -> ``Port`` (frame-only ``dummy_link``).
 
     Three sources, each with an unambiguous owner:
@@ -1951,7 +2147,12 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
     list of coordinate-system names (a listed name the assembly has no frame
     of is reported, as a misspelt mode is).  ``consumed`` is that SW2URDF anchor-name
     set.  ``anchors`` maps component name -> the 4x4 frame its URDF origins are
-    expressed in (see :func:`_finalize_tree`)."""
+    expressed in (see :func:`_finalize_tree`).  ``carried`` maps a component
+    fixed to another one where it sits to that one: its frames hang off that
+    one's link (:func:`_sw2urdf_frame_carriers`).
+
+    A frame keeps its own name when no other frame has it; frames sharing a
+    name are prefixed with the link they hang off."""
     wanted = None
     if isinstance(mode, (list, tuple, set)):
         wanted = {str(m) for m in mode}
@@ -2038,6 +2239,7 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
         if not selected(cs.name):
             continue
         link_owner = owner_link(owner)
+        link_owner = (carried or {}).get(link_owner, link_owner)
         if link_owner is None or link_owner not in anchors:
             skipped.append(cs.name)
             continue
@@ -2061,8 +2263,13 @@ def coordinate_system_ports(graph, comps, joints, anchors, base,
                 + f" (it has {known}) -- fix the name in the joint config")
 
     # a frame name repeated across instances (or documents) is disambiguated by
-    # its link, so every dummy_link keeps a name that says where it sits
-    out.sort(key=lambda r: (r[0], r[1]))
+    # its link, so every dummy_link keeps a name that says where it sits.
+    # Frames sharing a link and a name are numbered in the order they were
+    # collected above -- by part document, then the graph's component order
+    # -- which ``carried`` leaves alone: it moves a frame to another link,
+    # never ahead of or behind another frame.
+    order = {id(row): i for i, row in enumerate(out)}
+    out.sort(key=lambda r: (r[0], r[1], order[id(r)]))
     counts = {}
     for _link, name, _xyz, _rpy, _owner in out:
         counts[name] = counts.get(name, 0) + 1
@@ -2130,12 +2337,25 @@ def _record_cad_source(sources, doc, configuration, referenced_path=None):
         if path:
             sources.add((path, configuration))
 
+def _props_key(path, config):
+    """What a document's mass properties belong to.  The CONFIGURATION is in
+    it: mass, centre of mass and inertia are per-configuration."""
+    return (path.lower(), config or None)
+
+
+def _props_of(comp):
+    """A component's record as :func:`_read_part_props` gives it."""
+    sw = None if comp.sw_mass is None else {
+        "mass": comp.sw_mass, "com": comp.sw_com, "inertia": comp.sw_inertia,
+        "overridden": comp.sw_mass_overridden}
+    return comp.material, comp.density, sw, comp.appearance
+
 
 def extract_components(doc, exclude=None, progress=None,
                        part_coordinate_systems_out=None,
                        part_frames_scanned=None,
                        part_reference_axes_out=None, part_sw2urdf_out=None,
-                       cad_sources=None):
+                       cad_sources=None, known_props=None):
     """``progress(link_name)`` -- if given -- is called as each component is
     about to be read (its material/mass-property lookup is the per-part cost),
     so a UI can show WHICH part the (multi-minute) load is on, not just a stage.
@@ -2159,9 +2379,17 @@ def extract_components(doc, exclude=None, progress=None,
     ``part_reference_axes_out`` -- if given, alongside
     ``part_coordinate_systems_out`` -- is filled with ``{part_path:
     [ReferenceAxisState, ...]}`` for the parts that define a reference axis,
-    read in the same feature walk."""
-    exclude = [e.lower() for e in (exclude or [])]
+    read in the same feature walk.
+
+    ``known_props`` -- ``{_props_key(path, configuration): _props_of(...)}`` of
+    documents read before: they are not shown in that configuration and read
+    again."""
     raw = list(safe_call(doc, "GetComponents", True) or [])
+    # an entry naming a top-level instance exactly is that instance only
+    exclude = ExcludeList.of(exclude, {
+        str(n).lower() for n in (
+            safe_prop(as_iface(c, "IComponent2"), "Name2")
+            for c in (raw if exclude else ())) if n})
     comps = []
     used = set()
     n_skipped = 0
@@ -2171,12 +2399,12 @@ def extract_components(doc, exclude=None, progress=None,
     # per-configuration (a part saved on 'variant_b' weighs 18.7 g where the
     # 'Default' the assembly references weighs 10.2 g), and the shared document
     # opens on the file's saved-active config, not this instance's.
-    matcache = {}
+    matcache = dict(known_props or {})
 
     def _material_of(ct, path, config, is_asm=False):
         from .mesh import _show_config  # lazy: mesh imports model back
 
-        key = (path.lower(), config or None)
+        key = _props_key(path, config)
         if key in matcache:
             return matcache[key]
         props = (None, None, None, None)
@@ -2232,7 +2460,7 @@ def extract_components(doc, exclude=None, progress=None,
             print(f"      skip component: name={name!r} "
                   f"suppression={state} (0=suppressed)")
             continue
-        if rule_matches("exclude", exclude, name):
+        if exclude.names(name):
             n_excluded += 1
             continue
         path = safe_prop(ct, "GetPathName")
@@ -2299,9 +2527,89 @@ def _entity_axis_world(me):
     return (p, d / n)
 
 
+# swComponentSolvingOption_e
+_SOLVING_MODES = {0: "rigid", 1: "flexible"}
+
+
 def _component_solving(component):
-    """Return the occurrence's swComponentSolvingOption_e, if available."""
-    return {0: "rigid", 1: "flexible"}.get(_com_int(safe_prop(component, "Solving")))
+    """A sub-assembly occurrence's Solve as mode, or None.
+
+    Parameters
+    ----------
+    component : IComponent2
+        The occurrence.
+
+    Returns
+    -------
+    str or None
+        ``"rigid"`` or ``"flexible"``; None when SolidWorks does not say.
+    """
+    return _SOLVING_MODES.get(_com_int(safe_prop(component, "Solving")))
+
+
+def _mate_key(owners, points, dirs):
+    """A mate's identity within one document: its entities' components and
+    world geometry, rounded, in a fixed order.  The same mate read through
+    a component's ``GetMates`` and through its feature gets the same key."""
+    return tuple(sorted(
+        (owner or "", tuple(round(float(v), 7) for v in point),
+         tuple(round(float(v), 7) for v in direction))
+        for owner, point, direction in zip(owners, points, dirs)))
+
+
+def _concentric_lock_rotations(doc):
+    """The Lock rotation option of every concentric mate of ``doc``.
+
+    The ``IMate2`` that ``IComponent2.GetMates`` returns has no feature to
+    read the option from, so the mate features are walked instead and
+    matched to those mates by :func:`_mate_key`.
+
+    Parameters
+    ----------
+    doc : IModelDoc2
+        An assembly.
+
+    Returns
+    -------
+    dict
+        :func:`_mate_key` -> bool, for each concentric mate whose option
+        could be read.
+    """
+    out = {}
+    feat = safe_call(doc, "FirstFeature")
+    guard = 0
+    while feat is not None and guard < 100000:
+        guard += 1
+        fi = as_iface(feat, "IFeature")
+        if safe_call(fi, "GetTypeName2") == "MateGroup":
+            sub = safe_call(fi, "GetFirstSubFeature")
+            while sub is not None:
+                sfi = as_iface(sub, "IFeature")
+                if safe_call(sfi, "GetTypeName2") == "MateConcentric":
+                    data = as_iface(safe_call(sfi, "GetDefinition"),
+                                    "IConcentricMateFeatureData")
+                    locked = _com_int(safe_prop(data, "LockRotation"))
+                    mate = as_iface(safe_call(sfi, "GetSpecificFeature2"),
+                                    "IMate2")
+                    if locked is not None and mate is not None:
+                        owners, points, dirs = [], [], []
+                        for i in range(safe_call(mate, "GetMateEntityCount")
+                                       or 0):
+                            me = as_iface(safe_call(mate, "MateEntity", i),
+                                          "IMateEntity2")
+                            rc = as_iface(safe_prop(me, "ReferenceComponent"),
+                                          "IComponent2")
+                            eg = _entity_geo(me)
+                            if eg is not None:
+                                owners.append(safe_prop(rc, "Name2")
+                                              if rc else "")
+                                points.append(eg[1])
+                                dirs.append(eg[2])
+                        out[_mate_key(owners, points, dirs)] = bool(locked)
+                sub = safe_call(sfi, "GetNextSubFeature")
+            break
+        feat = safe_call(fi, "GetNextFeature")
+    return out
 
 
 def _com_int(v):
@@ -2476,6 +2784,7 @@ def build_mate_graph(doc, comps):
     ground = set()
     assembly_path = safe_call(doc, "GetPathName")
     raw = list(safe_call(doc, "GetComponents", True) or [])
+    locks = _concentric_lock_rotations(doc)
     mate_count = {}        # own_name -> number of mates GetMates returned
     unresolved = {}        # own_name -> {entity refs that are not known comps}
     recovered_features = set()
@@ -2501,13 +2810,6 @@ def build_mate_graph(doc, comps):
             axis = None
             geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
                    "radii": [], "owners": []}
-            if mtype == CONCENTRIC:
-                feature = as_iface(m, "IFeature", query=True)
-                definition = as_iface(safe_call(feature, "GetDefinition"),
-                                      "IConcentricMateFeatureData")
-                locked = _com_int(safe_prop(definition, "LockRotation"))
-                if locked is not None:
-                    geo["lock_rotation"] = bool(locked)
             for i in range(ne):
                 me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
                 entities.append(me)
@@ -2535,6 +2837,18 @@ def build_mate_graph(doc, comps):
                     geo["dirs"].append(d)
                     geo["radii"].append(r)
                     geo["owners"].append(rn or "")
+            if mtype == CONCENTRIC:
+                locked = locks.get(_mate_key(geo["owners"], geo["points"],
+                                             geo["dirs"]))
+                if locked is None:
+                    # Older documents can expose the mate directly but omit
+                    # it from the feature walk.
+                    feature = as_iface(m, "IFeature", query=True)
+                    definition = as_iface(safe_call(feature, "GetDefinition"),
+                                          "IConcentricMateFeatureData")
+                    locked = _com_int(safe_prop(definition, "LockRotation"))
+                if locked is not None:
+                    geo["lock_rotation"] = bool(locked)
             real = list(dict.fromkeys(t for t in tops if t != "__ground__"))
             # An entity's ReferenceComponent can resolve to the ASSEMBLY
             # itself even though the geometry belongs to the component whose
@@ -3405,7 +3719,7 @@ def _assembly_mate_rows(m, axes, flags):
         axes.append((p, d))
         u1, u2 = _perp_basis(d)
         rows = [_row_trans(u1, p), _row_trans(u2, p), _row_rot(u1), _row_rot(u2)]
-        if m.get("lock_rotation"):
+        if m.get("rotation_locked"):
             rows.append(_row_rot(d))
         return rows
     if t in {"COINCIDENT", "DISTANCE"}:
@@ -3487,7 +3801,14 @@ _LOCK_PROBE_STILL = 1e-7
 _LOCK_PROBE_RESIDUAL = 1e-10
 _LOCK_PROBE_ITERS = 30
 # More first-order motions than this and the probe is not run (cost bound).
+# Welded fasteners ride their holder in the probe, so a screw spinning in its
+# hole is not one of them.
 _LOCK_PROBE_MAX_MODES = 48
+# Work the probe may spend on its linear algebra, in rows * columns**2 of the
+# matrices it factors (about 1e9 a second on one core).  A probe whose steps,
+# each taking all _LOCK_PROBE_ITERS iterations, would pass it is not run; one
+# that passes it anyway stops and cannot tell the pairs it has not seen move.
+_LOCK_PROBE_MAX_COST = 1e11
 # Random combinations of the motions stepped along besides each motion alone,
 # so a pair moved only by a cross term of two motions is still seen.
 _LOCK_PROBE_MIXES = 4
@@ -3548,7 +3869,115 @@ def _lock_probe_apply(rots, trans, step):
         trans[i] = rot @ trans[i] + step[6 * i + 3:6 * i + 6]
 
 
-def _lock_moves_beyond_first_order(n, cons, pairs):
+def _lock_probe_hold_welded(cons, welded):
+    """The mate forms with each welded fastener riding its holder.
+
+    A part the build welds as a fastener moves with the part it is welded
+    to, so the probe need not solve for it: its mates with another part
+    become mates of its holder with that part, and its mates with the holder
+    hold anyway.
+
+    Parameters
+    ----------
+    cons : list of tuple
+        ``(ia, ib, form)`` finite mate forms (see
+        :func:`_lock_moves_beyond_first_order`).
+    welded : set of int
+        Parts welded as fasteners on every mate pair.
+
+    Returns
+    -------
+    list of tuple
+        The forms between parts that are not welded fasteners.  A welded
+        part is held by the first part that is not one, reached through
+        mates in index order; a cluster of welded parts mated to nothing
+        else is left out.
+    """
+    if not welded:
+        return list(cons)
+    near = {}
+    for ia, ib, _ in cons:
+        near.setdefault(ia, set()).add(ib)
+        near.setdefault(ib, set()).add(ia)
+    holder = {i: i for i in sorted(near) if i not in welded}
+    frontier = list(holder)
+    while frontier:
+        nxt = []
+        for i in frontier:
+            for j in sorted(near[i]):
+                if j not in holder:
+                    holder[j] = holder[i]
+                    nxt.append(j)
+        frontier = nxt
+    out = []
+    for ia, ib, form in cons:
+        ha, hb = holder.get(ia), holder.get(ib)
+        if ha is None or hb is None or ha == hb:
+            continue
+        out.append((ha, hb, form))
+    return out
+
+
+# A pair whose own mates hold all six freedoms is one body.  Smallest singular
+# value of its unit rows (lengths over the spread of its mate points) that
+# counts as holding one: two directions a hair apart must not.
+_LOCK_PROBE_HOLDS = 1e-3
+
+
+def _lock_probe_rigid_bodies(cons):
+    """The body each part belongs to once the pairs that the mates between
+    them hold in all six freedoms are one body.
+
+    Six independent rows leave a pair no motion of any order, so the probe
+    loses nothing by solving for the body alone.  A body formed this way can
+    hold a part that none of its members holds by itself.
+
+    Parameters
+    ----------
+    cons : list of tuple
+        ``(ia, ib, form)`` finite mate forms (see
+        :func:`_lock_moves_beyond_first_order`).
+
+    Returns
+    -------
+    dict
+        Part index -> index of the part standing for its body, for every
+        part in ``cons``.
+    """
+    body = {i: i for ia, ib, _ in cons for i in (ia, ib)}
+    loose = {}                          # pair -> how many forms did not hold it
+    while True:
+        between = {}
+        for ia, ib, form in cons:
+            a, b = body[ia], body[ib]
+            if a != b:
+                between.setdefault((min(a, b), max(a, b)), []).append(form)
+        joined = {}
+        for (a, b), forms in sorted(between.items()):
+            if len(forms) < 6 or a in joined or b in joined \
+                    or loose.get((a, b)) == len(forms):
+                continue
+            pts = np.array([f[2] for f in forms if f[0] == "t"])
+            if len(pts) < 3:
+                continue                # nothing holds all three shifts
+            centre = pts.mean(axis=0)
+            spread = float(np.max(np.linalg.norm(pts - centre, axis=1)))
+            spread = spread if spread > 1e-9 else 1.0
+            rows = [np.concatenate([np.cross((f[2] - centre) / spread, f[1]),
+                                    f[1]]) if f[0] == "t"
+                    else np.concatenate([np.cross(f[1], f[2]), np.zeros(3)])
+                    for f in forms]
+            held = np.linalg.svd(np.array(rows), compute_uv=False)
+            if held[-1] > _LOCK_PROBE_HOLDS:
+                joined[a] = joined[b] = a
+            else:
+                loose[(a, b)] = len(forms)
+        if not joined:
+            return body
+        body = {i: joined.get(b, b) for i, b in body.items()}
+
+
+def _lock_moves_beyond_first_order(n, cons, pairs, welded=frozenset()):
     """Tell a pair locked by the assembly from one that only stops at the
     saved pose.
 
@@ -3559,6 +3988,14 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
     the assembly (and a few mixes of them), restore the mates by
     Gauss-Newton, and measure how far each pair moved relative to itself.
 
+    The ``welded`` parts ride the part they are welded to
+    (:func:`_lock_probe_hold_welded`): the build welds them, so their own
+    motions (a screw spinning in its hole) cannot move a pair, and they add
+    nothing to solve.  Parts whose own mates hold them together are solved
+    as one body (:func:`_lock_probe_rigid_bodies`).  The linear algebra
+    stops at :data:`_LOCK_PROBE_MAX_COST`; a factorisation that fails is
+    reported.
+
     Parameters
     ----------
     n : int
@@ -3568,6 +4005,9 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
         system (see :func:`_mate_constraints`), the form's first part ``ia``.
     pairs : dict
         ``key -> (ia, ib)`` for the pairs to judge.
+    welded : set of int
+        Parts the build welds as fasteners on every mate pair; none of them
+        may be a part of a pair.
 
     Returns
     -------
@@ -3575,6 +4015,40 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
         ``key -> (moves, why)``: ``moves`` is True when a step moves the
         pair, False when no step does, None when the probe cannot tell;
         ``why`` says why for None, else is empty.
+    """
+    cons = _lock_probe_hold_welded(cons, welded)
+    body = _lock_probe_rigid_bodies(cons)
+    own_pts = {key: [f[2] for a, b, f in cons if f[0] == "t"
+                     and {a, b} == set(pair)] for key, pair in pairs.items()}
+    cons = [(body[a], body[b], f) for a, b, f in cons if body[a] != body[b]]
+    pairs = {key: (body.get(a, a), body.get(b, b))
+             for key, (a, b) in pairs.items()}
+    still = {key: (False, "") for key, (a, b) in pairs.items() if a == b}
+    pairs = {key: pair for key, pair in pairs.items() if key not in still}
+    if not pairs:
+        return still
+    return {**still, **_lock_probe_steps(n, cons, pairs, own_pts)}
+
+
+def _lock_probe_steps(n, cons, pairs, own_pts):
+    """The stepping of :func:`_lock_moves_beyond_first_order`, on bodies.
+
+    Parameters
+    ----------
+    n : int
+        Number of bodies ``cons`` and ``pairs`` may index.
+    cons : list of tuple
+        ``(ia, ib, form)`` finite mate forms between bodies.
+    pairs : dict
+        ``key -> (ia, ib)``, two bodies, for the pairs to judge.
+    own_pts : dict
+        ``key ->`` the mate points of the pair itself, where its shift is
+        measured.
+
+    Returns
+    -------
+    dict
+        ``key -> (moves, why)`` as in :func:`_lock_moves_beyond_first_order`.
     """
     # Only the parts tied by mates to a pair matter.
     root = list(range(n))
@@ -3604,16 +4078,24 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
         else:
             local.append((sub[ia], sub[ib],
                           ("r", form[1], form[2], float(form[1] @ form[2]))))
-    pair_pt = {}
-    for key, (ia, ib) in pairs.items():
-        own = [f[2] for a, b, f in local if f[0] == "t"
-               and {a, b} == {sub[ia], sub[ib]}]
-        pair_pt[key] = np.mean(own, axis=0) if own else np.zeros(3)
+    pair_pt = {key: np.mean(own_pts[key], axis=0) - centre if own_pts[key]
+               else np.zeros(3) for key in pairs}
 
+    # one factorisation of the mate Jacobian, in rows * columns**2
+    factor_cost = float(len(local)) * (6.0 * m) ** 2
+    if factor_cost > _LOCK_PROBE_MAX_COST:
+        why = (f"{m} parts and {len(local)} mate rows are more than the "
+               f"probe's cost bound allows to solve")
+        return dict.fromkeys(pairs, (None, why))
     eye = [np.eye(3) for _ in range(m)]
     zero = [np.zeros(3) for _ in range(m)]
     _, jac0 = _lock_probe_residual(local, eye, zero, size)
-    _, s, vt = np.linalg.svd(jac0, full_matrices=True)
+    try:
+        _, s, vt = np.linalg.svd(jac0, full_matrices=True)
+    except np.linalg.LinAlgError as e:
+        return dict.fromkeys(pairs, (None, f"the first-order motions could "
+                                           f"not be found ({e})"))
+    spent = factor_cost
     tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
     null = vt[int((s > tol).sum()):].T
     # drop the motions of the whole group as one body
@@ -3623,7 +4105,9 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
     inner = null - rigid @ (rigid.T @ null)
     if inner.size:
         u_in, s_in, _ = np.linalg.svd(inner, full_matrices=False)
-        modes = u_in[:, s_in > 1e-6]
+        # the probe steps along each column and along mixes of them: the
+        # columns must not depend on which basis the machine's SVD returned
+        modes = canonical_basis(u_in[:, s_in > 1e-6])
     else:
         modes = np.zeros((6 * m, 0))
     k = modes.shape[1]
@@ -3638,47 +4122,73 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
         rng = np.random.default_rng(0)
         dirs += [modes @ rng.standard_normal(k)
                  for _ in range(_LOCK_PROBE_MIXES)]
+    steps = [(d, sign) for d in dirs for sign in (1.0, -1.0)]
+    over_budget_why = (f"re-solving {m} parts and {len(local)} mate rows "
+                       f"along {len(steps)} steps is more than the probe's "
+                       f"cost bound allows")
+    # give up before the first step when every step taking its full
+    # iterations would pass the bound; the running count below is a backstop
+    if spent + len(steps) * _LOCK_PROBE_ITERS * factor_cost \
+            > _LOCK_PROBE_MAX_COST:
+        return dict.fromkeys(pairs, (None, over_budget_why))
     moved = dict.fromkeys(pairs, 0.0)
     unsolved = 0
-    for d in dirs:
-        for sign in (1.0, -1.0):
-            mag = max(max(float(np.linalg.norm(d[6 * i:6 * i + 3])),
-                          float(np.linalg.norm(d[6 * i + 3:6 * i + 6])) / size)
-                      for i in range(m))
-            step = sign * _LOCK_PROBE_STEP * d / mag
-            rots, trans = list(eye), list(zero)
-            _lock_probe_apply(rots, trans, step)
-            solved = False
-            for _ in range(_LOCK_PROBE_ITERS):
-                g, jac = _lock_probe_residual(local, rots, trans, size)
-                if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
-                    solved = True
-                    break
+    failed = []                         # why a re-solve broke off
+    over_budget = False
+    for d, sign in steps:
+        mag = max(max(float(np.linalg.norm(d[6 * i:6 * i + 3])),
+                      float(np.linalg.norm(d[6 * i + 3:6 * i + 6])) / size)
+                  for i in range(m))
+        step = sign * _LOCK_PROBE_STEP * d / mag
+        rots, trans = list(eye), list(zero)
+        _lock_probe_apply(rots, trans, step)
+        solved = False
+        for _ in range(_LOCK_PROBE_ITERS):
+            g, jac = _lock_probe_residual(local, rots, trans, size)
+            if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
+                solved = True
+                break
+            if spent + factor_cost > _LOCK_PROBE_MAX_COST:
+                over_budget = True
+                break
+            spent += factor_cost
+            try:
                 dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
-                _lock_probe_apply(rots, trans, dx)
-            if not solved:
-                unsolved += 1
-                continue
-            for key, (ia, ib) in pairs.items():
-                ja, jb = sub[ia], sub[ib]
-                rel = rots[ja].T @ rots[jb]
-                turn = 0.5 * float(np.linalg.norm(
-                    [rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0],
-                     rel[1, 0] - rel[0, 1]]))
-                if float(np.trace(rel)) < 1.0:       # past a quarter turn
-                    turn = 1.0
-                p = pair_pt[key]
-                shift = float(np.linalg.norm(
-                    (rots[jb] @ p + trans[jb]) - (rots[ja] @ p + trans[ja])))
-                moved[key] = max(moved[key], turn, shift / size)
+            except np.linalg.LinAlgError as e:
+                failed.append(str(e))
+                break
+            _lock_probe_apply(rots, trans, dx)
+        if over_budget:
+            break
+        if not solved:
+            unsolved += 1
+            continue
+        for key, (ia, ib) in pairs.items():
+            ja, jb = sub[ia], sub[ib]
+            rel = rots[ja].T @ rots[jb]
+            turn = 0.5 * float(np.linalg.norm(
+                [rel[2, 1] - rel[1, 2], rel[0, 2] - rel[2, 0],
+                 rel[1, 0] - rel[0, 1]]))
+            if float(np.trace(rel)) < 1.0:       # past a quarter turn
+                turn = 1.0
+            p = pair_pt[key]
+            shift = float(np.linalg.norm(
+                (rots[jb] @ p + trans[jb]) - (rots[ja] @ p + trans[ja])))
+            moved[key] = max(moved[key], turn, shift / size)
     out = {}
     moves_at = _LOCK_PROBE_MOVES * _LOCK_PROBE_STEP ** 2
     for key in pairs:
         if moved[key] > moves_at:
             out[key] = (True, "")
+        elif over_budget:
+            out[key] = (None, over_budget_why)
+        elif failed:
+            out[key] = (None, f"the least-squares re-solve failed in "
+                              f"{len(failed)} of {len(steps)} steps "
+                              f"({failed[0]})")
         elif unsolved:
             out[key] = (None, f"the mates could not be put back together "
-                              f"after {unsolved} of {2 * len(dirs)} steps")
+                              f"after {unsolved} of {len(steps)} steps")
         elif moved[key] < _LOCK_PROBE_STILL:
             out[key] = (False, "")
         else:
@@ -3686,6 +4196,714 @@ def _lock_moves_beyond_first_order(n, cons, pairs):
                               f"by {moved[key]:.2e}, too little to call it "
                               f"free and too much to call it locked")
     return out
+
+
+# Two hinge axes are one line when their directions agree to this (1 - |cos|)
+# and each point lies this close (m) to the other line.
+_SPIN_AXIS_DIR_TOL = 1e-6
+_SPIN_AXIS_OFFSET_TOL = 1e-4
+
+
+def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
+                        rigid, fasteners=frozenset()):
+    """Fix the hinges of a part that only spins between parts held together.
+
+    A round standoff meets the frame and the plate by a pin-like pair each,
+    so both of its edges are pairwise hinges about its own axis.  When the
+    assembly holds the frame and the plate together (several standoffs at
+    separate axes), the standoff's spin moves nothing else, yet the tree can
+    reach the plate only through those hinges and hangs it behind a joint
+    that cannot turn.  A part qualifies when
+
+    - every edge it has, but those to welded fasteners, is a hinge
+      (revolute or continuous), and all of them turn about one line;
+    - it joins at least two parts, and no motion moves any of them relative
+      to another -- in the whole assembly to first order, and with only the
+      mates that hold them on its axis (the movable edges that are neither
+      a spinner's nor a hinge parallel to it left out) both to first order
+      and under the finite probe of :func:`_lock_moves_beyond_first_order`;
+    - those parts are not already joined by edges that are not movable, so
+      its hinges are the only way the tree can reach one from the other.
+
+    A wheel on an axle bolted to the frame is joined to both, but the axle
+    and the frame are bolted together, so it keeps its hinge; a hinge pin
+    joins two leaves that turn relative to each other, so it does too; and
+    so does an actuator between a frame and a link held still only by a
+    loop through hinges about another axis.
+
+    Parameters
+    ----------
+    edge : dict
+        ``frozenset((a, b)) -> (joint_type, axis, note)``; updated in place.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``.
+    idx : dict
+        Part name -> its index in ``N`` and ``cons``.
+    A : numpy.ndarray
+        ``(m, 6n)`` linearised mate rows of the assembly.
+    N : numpy.ndarray
+        ``(6n, k)`` first-order motions of the assembly.
+    cons : list of tuple
+        The finite mate forms of the rows of ``A`` (see
+        :func:`_lock_moves_beyond_first_order`).
+    row_keys : list of frozenset
+        The edge each row of ``A`` comes from.
+    welded : set of int
+        Parts the build welds as fasteners on every pair.
+    rigid : set of frozenset
+        Edges the global solve holds rigid; the fixed hinges are added.
+    fasteners : set of str
+        The same parts as ``welded``, by name: one may share the number of
+        the part it is welded to, or be outside this system.
+
+    Returns
+    -------
+    int
+        The number of parts whose hinges were fixed.
+    """
+    if len(set(idx.values())) < 3:
+        return 0                         # nothing to spin between
+    near = {}
+    for key in edge:
+        a, b = tuple(key)
+        near.setdefault(a, []).append(b)
+        near.setdefault(b, []).append(a)
+    # parts joined by edges that are not movable
+    root = {n: n for n in near}
+
+    def find(n):
+        while root[n] != n:
+            root[n] = root[root[n]]
+            n = root[n]
+        return n
+    for key, (jt, _ax, _note) in edge.items():
+        if jt not in _MOVABLE_TYPES:
+            a, b = tuple(key)
+            root[find(a)] = find(b)
+
+    def motion(n):
+        return N[6 * idx[n]:6 * idx[n] + 6, :]
+
+    spinners = {}                     # part -> the parts it joins
+    pairs = {}                        # (part, i, j) -> pair of part indices
+    for x in sorted(idx):
+        if idx[x] in welded or x in fasteners:
+            continue
+        held, line = [], None
+        for y in near.get(x, ()):
+            key = frozenset((x, y))
+            jt, ax, _note = edge[key]
+            if jt == "fixed" and y in fasteners:
+                continue
+            if y not in idx:
+                break                    # it joins another system as well
+            if jt == "fixed" and idx[y] in welded:
+                continue
+            rec = adjacency.get(key, {})
+            if jt not in ("revolute", "continuous") or ax is None \
+                    or rec.get("limit_joint") or rec.get("reference_axis"):
+                break
+            p = np.asarray(ax[0], float)
+            d = np.asarray(ax[1], float)
+            d = d / np.linalg.norm(d)
+            if line is None:
+                line = (p, d)
+            elif abs(float(d @ line[1])) < 1.0 - _SPIN_AXIS_DIR_TOL \
+                    or np.linalg.norm(np.cross(p - line[0], line[1])) \
+                    > _SPIN_AXIS_OFFSET_TOL:
+                break
+            held.append(y)
+        else:
+            if len(held) < 2 or len({find(y) for y in held}) < 2:
+                continue
+            if any(np.linalg.norm(motion(u) - motion(v)) >= 1e-6
+                   for i, u in enumerate(held) for v in held[i + 1:]):
+                continue
+            spinners[x] = held
+            for i, u in enumerate(held):
+                for v in held[i + 1:]:
+                    pairs[(x, u, v)] = (idx[u], idx[v])
+    if not spinners:
+        return 0
+    # Lock the parts a spinner joins only by what holds them on its axis.  A
+    # loop through hinges about another axis (a leg closed by a pose mate
+    # from the foot to the frame) freezes them in the full system, yet it is
+    # a mechanism, not a mount: re-solve without the movable edges that are
+    # neither a spinner's nor turn about an axis parallel to the spinner's.
+    spin_edges = {frozenset((x, y)) for x, held in spinners.items()
+                  for y in held}
+    groups = []                       # (axis direction, spinners on it)
+    for x in spinners:
+        d = np.asarray(edge[frozenset((x, spinners[x][0]))][1][1], float)
+        d = d / np.linalg.norm(d)
+        for gd, members in groups:
+            if abs(float(d @ gd)) >= 1.0 - _SPIN_AXIS_DIR_TOL:
+                members.append(x)
+                break
+        else:
+            groups.append((d, [x]))
+    locked = set()
+    for d, members in groups:
+        keep = []
+        for i, key in enumerate(row_keys):
+            jt, ax, _note = edge.get(key, ("fixed", None, None))
+            if jt in _MOVABLE_TYPES and key not in spin_edges:
+                if jt == "prismatic" or ax is None:
+                    continue
+                e = np.asarray(ax[1], float)
+                if abs(float(d @ e)) < \
+                        (1.0 - _SPIN_AXIS_DIR_TOL) * np.linalg.norm(e):
+                    continue
+            keep.append(i)
+        if not keep:
+            continue
+        _, s, vt = _svd_rows(A[keep])
+        tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+        n_red = vt[int((s > tol).sum()):].T
+        sub = {k: v for k, v in pairs.items() if k[0] in members
+               and np.linalg.norm(n_red[6 * v[0]:6 * v[0] + 6, :]
+                                  - n_red[6 * v[1]:6 * v[1] + 6, :]) < 1e-6}
+        if not sub:
+            continue
+        judged = {i for pair in sub.values() for i in pair}
+        verdict = _lock_moves_beyond_first_order(
+            len(idx), [cons[i] for i in keep], sub, set(welded) - judged)
+        locked |= {k for k, (moves, _why) in verdict.items()
+                   if moves is False}
+    count = 0
+    for x, held in spinners.items():
+        if any(k not in locked for k in pairs if k[0] == x):
+            continue
+        for y in held:
+            key = frozenset((x, y))
+            _jt, _ax, note = edge[key]
+            edge[key] = ("fixed", None,
+                         (note or "geo:") + "; only spins about its own axis "
+                         "between parts the assembly holds together -> fixed")
+            rigid.add(key)
+        count += 1
+    return count
+
+
+# Mate entities that carry an axis line: a line, a circle, a cylinder.
+_AXIS_ENTITY_TYPES = (_ET_LINE, _ET_CIRCLE, _ET_CYL)
+
+# A pair's relative motion in the global solve counts a direction as one of
+# its own when the singular value along it passes this; the same cut the lock
+# probe takes its modes at.
+_RELATIVE_MOTION_TOL = 1e-6
+
+
+def _relative_motion_span(rel):
+    """Orthonormal basis of the relative twists a pair can make.
+
+    Parameters
+    ----------
+    rel : numpy.ndarray
+        ``(6, k)`` relative twist of the pair (rows wx, wy, wz, vx, vy, vz)
+        in each of the assembly's first-order motions.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(6, r)`` orthonormal basis of the span of ``rel``'s columns, ``r``
+        its rank; :func:`canonical_basis`, so it does not depend on which
+        basis the machine's SVD returned.
+    """
+    if rel.shape[1] == 0:
+        return np.zeros((6, 0))
+    u, s, _ = np.linalg.svd(rel, full_matrices=False)
+    return canonical_basis(u[:, s > _RELATIVE_MOTION_TOL])
+
+
+def _twist_in_span(basis, xi):
+    """True when the relative twist ``xi`` is one of the motions of ``basis``.
+
+    Parameters
+    ----------
+    basis : numpy.ndarray
+        ``(6, r)`` orthonormal basis (see :func:`_relative_motion_span`).
+    xi : numpy.ndarray
+        ``(6,)`` twist (rows wx, wy, wz, vx, vy, vz).
+
+    Returns
+    -------
+    bool
+        True when ``xi`` lies in the span, to the tolerance the pairwise
+        classifier uses for a free axis.
+    """
+    r = xi - basis @ (basis.T @ xi)
+    return float(np.linalg.norm(r)) < 1e-6 * float(np.linalg.norm(xi))
+
+
+def _round_axis_mates(geo):
+    """True when every concentric mate of ``geo`` pairs two round axes.
+
+    A concentric mate between spheres (or points) pins a centre, not a line:
+    the direction it is read with is a placeholder, and the turn and slide
+    "along" it are not motions of the mate.
+
+    Parameters
+    ----------
+    geo : _Geometry
+        The twist analysis of one pair's mates.
+
+    Returns
+    -------
+    bool
+        True when the pair has a concentric mate and every entity of every
+        one is a line, a circle or a cylinder.
+    """
+    conc = [m for m in geo.recs if m.get("type") in ("CONCENTRIC", "HINGE")]
+    return bool(conc) and all(
+        m.get("etypes") and all(et in _AXIS_ENTITY_TYPES for et in m["etypes"])
+        for m in conc)
+
+
+def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
+                               held_out, welded, rigid):
+    """Settle a hinge the assembly does not let turn by whether it slides.
+
+    A pair held only by a concentric mate is a hinge to the pairwise
+    classifier: alone it can turn about the axis and slide along it.  The
+    rest of the assembly may take the turn away (a carriage on two parallel
+    round rods, each bore concentric to its rod, cannot turn about one rod
+    without leaving the other).  Then the slide decides:
+
+    - the slide is free with every mate of the assembly counted, the ones
+      the global solve leaves out included (``held_out``): the slide is the
+      joint -> prismatic;
+    - those left-out mates hold the slide (two plates screwed together: each
+      screw hole concentric to the other, the faces in contact by a mate
+      the solve leaves out as a resting contact), and no finite step of the
+      assembly moves the pair: nothing moves it -> fixed.
+
+    The solve leaves those mates out so that they cannot lock a joint that
+    turns; here the turn is gone without them, so they only judge the slide.
+    An edge whose turn the assembly allows stays a hinge, whether or not it
+    can slide too; so does one that can do neither but still moves some
+    other way.
+
+    Only an edge whose own mates say both motions are there is judged: its
+    mates are all modelled (no unmodelled or coupling mate that could hold
+    the slide), they are in the global system, every concentric mate pairs
+    two round axes, and on their own they leave both the turn about and the
+    slide along the hinge axis.
+
+    Parameters
+    ----------
+    edge : dict
+        ``frozenset((a, b)) -> (joint_type, axis, note)``; updated in place.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``.
+    idx : dict
+        Part name -> its index in ``N``.
+    A : numpy.ndarray
+        ``(m, 6n)`` linearised mate rows of the global system.
+    N : numpy.ndarray
+        ``(6n, k)`` first-order motions of the assembly.
+    cons : list of tuple
+        The finite mate forms of the rows of ``A`` (see
+        :func:`_lock_moves_beyond_first_order`).
+    row_keys : list of frozenset
+        The edge each row of the global system comes from.
+    held_out : list of tuple
+        ``(row, finite form)`` of every mate of the edges the global system
+        leaves out (see :func:`_demote_globally_locked`); ``cons``' part
+        indices.
+    welded : set of int
+        Parts the build welds as fasteners on every pair.
+    rigid : set of frozenset
+        Edges the global solve holds rigid; the fixed hinges are added.
+
+    Returns
+    -------
+    tuple of int
+        The number of hinges made prismatic, and the number fixed.
+    """
+    in_system = set(row_keys)
+    slides = {}                     # key -> (p, d, slide twist, note)
+    for key in sorted(edge, key=lambda k: tuple(sorted(k))):
+        jt, ax, note = edge[key]
+        if jt not in ("revolute", "continuous") or ax is None:
+            continue
+        if key not in in_system:
+            continue                # the global solve never saw its mates
+        rec = adjacency.get(key, {})
+        if rec.get("limit_joint") or rec.get("reference_axis"):
+            continue                # authoritative: the author said hinge
+        geo = mate_relation(rec).geometry
+        if geo is None or geo.flags or not _round_axis_mates(geo):
+            continue
+        a, b = tuple(key)
+        if a not in idx or b not in idx:
+            continue
+        p = np.asarray(ax[0], float)
+        d = np.asarray(ax[1], float)
+        d = d / np.linalg.norm(d)
+        turn = np.concatenate([d, -np.cross(d, p)])
+        slide = np.concatenate([np.zeros(3), d])
+        if not (_twist_in_span(geo.basis, turn)
+                and _twist_in_span(geo.basis, slide)):
+            continue                # its own mates do not leave both
+        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
+        basis = _relative_motion_span(rel)
+        if _twist_in_span(basis, turn) or not _twist_in_span(basis, slide):
+            continue
+        slides[key] = (p, d, slide, note)
+    if not slides:
+        return 0, 0
+    # the same motions with the left-out mates counted
+    if held_out:
+        _, s, vt = _svd_rows(np.vstack([A] + [r for r, _ in held_out]))
+        tol = max(s[0] * 1e-8, 1e-12)
+        n_all = vt[int((s > tol).sum()):].T
+    else:
+        n_all = N
+    held = {}
+    n_slide = 0
+    for key, (p, d, slide, note) in slides.items():
+        a, b = tuple(key)
+        rel = n_all[6 * idx[b]:6 * idx[b] + 6, :] \
+            - n_all[6 * idx[a]:6 * idx[a] + 6, :]
+        if _twist_in_span(_relative_motion_span(rel), slide):
+            edge[key] = ("prismatic", (p, d),
+                         (note or "geo:") + "; the assembly blocks the turn "
+                         "about the axis and leaves the slide along it "
+                         "-> prismatic")
+            n_slide += 1
+        elif np.linalg.norm(rel) < 1e-6:
+            held[key] = (idx[a], idx[b])
+    # a pair with no first-order motion may still move a finite step (a
+    # closed loop at a stationary pose): only one no step moves is fixed
+    verdict = {}
+    if held:
+        judged = {i for pair in held.values() for i in pair}
+        verdict = _lock_moves_beyond_first_order(
+            len(idx), list(cons) + [c for _, c in held_out], held,
+            set(welded) - judged)
+    n_fixed = 0
+    for key in sorted(held, key=lambda k: tuple(sorted(k))):
+        moves, why = verdict[key]
+        if moves:
+            continue
+        if moves is None:
+            print(f"      global solve: cannot tell whether "
+                  f"{' -- '.join(sorted(key))} is locked or only stops at "
+                  f"the saved pose ({why}); treating it as locked")
+        edge[key] = ("fixed", None,
+                     (slides[key][3] or "geo:") + "; the assembly blocks "
+                     "the turn about the axis, and the mates the global "
+                     "solve leaves out hold the slide along it -> fixed")
+        rigid.add(key)
+        n_fixed += 1
+    return n_slide, n_fixed
+
+
+# The global solve factors a matrix of six columns a body: the most bodies it
+# takes on, to keep builds bounded.
+_GLOBAL_SOLVE_MAX_BODIES = 400
+
+
+def _svd_rows(A):
+    """Singular values and ALL right singular vectors of ``A``.
+
+    Parameters
+    ----------
+    A : numpy.ndarray
+        ``(m, n)`` matrix.
+
+    Returns
+    -------
+    tuple
+        As :func:`numpy.linalg.svd`, ``vt`` always ``(n, n)``.  A matrix with
+        more rows than columns is not given its ``(m, m)`` left vectors,
+        which nothing reads and which a large assembly cannot hold.
+    """
+    if not len(A):
+        return None, np.zeros(0), np.eye(A.shape[1])
+    return np.linalg.svd(A, full_matrices=A.shape[0] < A.shape[1])
+
+
+def _global_solve_bodies(idx, forms):
+    """Number the parts of a large assembly by the body they belong to.
+
+    Parts whose own mates hold them together cannot move against each other,
+    so the global solve loses no motion by giving them one set of columns.  A
+    screw is not one with the part it is welded to: it may spin in its hole,
+    and the solve must see that it holds no turn.
+
+    Parameters
+    ----------
+    idx : dict
+        Part name -> its own number.
+    forms : dict
+        Edge -> ``(row, finite form)`` of each mate in the global system.
+
+    Returns
+    -------
+    dict
+        Part name -> the number of its body.
+    """
+    cons = []
+    for key, own in forms.items():
+        a, b = tuple(key)
+        cons += [(idx[a], idx[b], form) for _, form in own]
+    body = _lock_probe_rigid_bodies(cons)
+    return {n: body.get(i, i) for n, i in idx.items()}
+
+
+def _blocks(pairs):
+    """Split a graph where a single node holds two sides together.
+
+    Parameters
+    ----------
+    pairs : iterable of tuple
+        ``(a, b)`` edges between sortable nodes, ``a != b``.
+
+    Returns
+    -------
+    list of list
+        The nodes of each biconnected component, sorted; two components share
+        at most one node, and the ends of every edge share one component.
+    """
+    near = {}
+    for a, b in pairs:
+        near.setdefault(a, set()).add(b)
+        near.setdefault(b, set()).add(a)
+    order, low, out = {}, {}, []
+    for start in sorted(near):
+        if start in order:
+            continue
+        order[start] = low[start] = len(order)
+        path, passed = [(start, None, iter(sorted(near[start])))], [start]
+        while path:
+            node, parent, rest = path[-1]
+            for nb in rest:
+                if nb == parent:
+                    continue
+                if nb in order:
+                    low[node] = min(low[node], order[nb])
+                    continue
+                order[nb] = low[nb] = len(order)
+                passed.append(nb)
+                path.append((nb, node, iter(sorted(near[nb]))))
+                break
+            else:
+                path.pop()
+                if parent is None:
+                    continue
+                low[parent] = min(low[parent], low[node])
+                if low[node] >= order[parent]:
+                    cut = passed.index(node)
+                    out.append(sorted([parent, *passed[cut:]]))
+                    del passed[cut:]
+    return out
+
+
+def _globally_locked(note):
+    """The joint of a pair that moves by its own mates but not in the assembly."""
+    return ("fixed", None,
+            (note or "geo:") + "; globally locked (pairwise "
+            "free, but no assembly-wide motion moves this "
+            "pair -- matches the SolidWorks drag solve)")
+
+
+def _global_solve_systems(body, adjacency, edge):
+    """Cut a large assembly into systems that can be solved one by one.
+
+    Two sides that meet in a single body put no condition on each other, so
+    the motions of each side are those it has alone.
+
+    Parameters
+    ----------
+    body : dict
+        Part name -> the number of its body.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``.
+    edge : dict
+        ``frozenset((a, b)) -> (joint_type, axis, note)``.
+
+    Returns
+    -------
+    tuple of list
+        ``(part name -> number, edges)`` of the systems to solve, and
+        ``(number of parts, number of bodies, edges)`` of those with too many
+        bodies.
+    """
+    between = {}
+    for key in edge:
+        a, b = (body[n] for n in key)
+        rec = adjacency.get(key, {})
+        if a != b and not (rec.get("limit_joint") or rec.get("reference_axis")):
+            between.setdefault((min(a, b), max(a, b)), []).append(key)
+    members = {}
+    for n in sorted(body):
+        members.setdefault(body[n], []).append(n)
+    inside = {}                              # body -> the systems it is in
+    blocks = _blocks(between)
+    for i, block in enumerate(blocks):
+        for b in block:
+            inside.setdefault(b, set()).add(i)
+    keys_of = [[] for _ in blocks]
+    for (a, b), keys in between.items():
+        keys_of[min(inside[a] & inside[b])].extend(keys)
+    systems, skipped = [], []
+    for block, keys in zip(blocks, keys_of):
+        part = {n: i for i, b in enumerate(block) for n in members[b]}
+        if len(block) > _GLOBAL_SOLVE_MAX_BODIES:
+            skipped.append((len(part), len(block), keys))
+        else:
+            systems.append((part, keys))
+    return systems, skipped
+
+
+def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
+                    rigid, count):
+    """Judge the edges of one system by the motions it has as a whole.
+
+    Parameters
+    ----------
+    idx : dict
+        Part name -> the number of its body in this system.
+    keys : list of frozenset
+        The edges to judge.
+    forms, out_forms : dict
+        Edge -> ``(row, finite form)`` of each of its mates: the mates of the
+        assembly, and those left out of the solve.
+    welded : set of str
+        Parts the build welds as fasteners on every pair.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``.
+    edge : dict
+        ``frozenset((a, b)) -> (joint_type, axis, note)``; updated in place.
+    rigid : set of frozenset
+        The edges that cannot move; added to.
+    count : dict
+        How many edges each rule changed; added to.
+    """
+    n_body = len(set(idx.values()))
+    fasteners = welded
+    loose = {idx[n] for n in idx if n not in welded}
+    welded = {n for n in welded if n in idx and idx[n] not in loose}
+
+    def system(group):
+        """The rows of the whole system, and their finite forms."""
+        for key in keys:
+            a, b = tuple(key)
+            for r6, form in group.get(key, ()):
+                row = np.zeros(6 * n_body)
+                row[6 * idx[a]:6 * idx[a] + 6] = -r6
+                row[6 * idx[b]:6 * idx[b] + 6] = r6
+                yield key, row, (idx[a], idx[b], form)
+    solved = list(system(forms))
+    held_out = [(row, con) for _, row, con in system(out_forms)]
+    row_keys = [key for key, _, _ in solved]
+    cons = [con for _, _, con in solved]     # finite forms of the rows
+    A = np.asarray([row for _, row, _ in solved]).reshape(-1, 6 * n_body)
+    _, s, vt = _svd_rows(A)
+    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+    rank = int((s > tol).sum())
+    N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
+    ordinary = N
+    datum_rows = []
+    for (part, frame), mates in getattr(adjacency, "assembly_mates", {}).items():
+        if part not in idx or (frame is not None and frame not in idx):
+            continue
+        axes, flags = [], set()
+        for mate in mates:
+            for row in _assembly_mate_rows(mate, axes, flags):
+                datum_rows.append((frame, part, row))
+    if datum_rows:
+        datum_rows.extend((frame, part, row)
+                          for part, frame in adjacency.fixed_to_frame.items()
+                          if part in idx and (frame is None or frame in idx)
+                          for row in np.eye(6))
+        extra = np.zeros((len(datum_rows), 6 * n_body))
+        for row, (frame, part, constraint) in zip(extra, datum_rows):
+            row[6 * idx[part]:6 * idx[part] + 6] = constraint
+            if frame is not None:
+                row[6 * idx[frame]:6 * idx[frame] + 6] -= constraint
+        N = ordinary @ _twist_nullspace(extra @ ordinary)
+    candidates = {}
+    for key in keys:
+        a, b = tuple(key)
+        arec = adjacency.get(key, {})
+        if arec.get("limit_joint") or arec.get("reference_axis"):
+            continue                # authoritative: a limit mate or an
+                                    # author-drawn reference axis
+        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
+        if datum_rows:
+            before = ordinary[6 * idx[b]:6 * idx[b] + 6] - ordinary[6 * idx[a]:6 * idx[a] + 6]
+            if np.linalg.norm(before) >= 1e-6:
+                if np.linalg.norm(rel) < 1e-6:
+                    rigid.add(key)
+                    if edge[key][0] in _MOVABLE_TYPES:
+                        edge[key] = ("fixed", None, "globally locked by assembly datum mates")
+                        count["demoted"] += 1
+                else:
+                    edge[key] = _restrict_joint_motion(edge[key], rel, before)
+                continue
+        if np.linalg.norm(rel) < 1e-6:
+            if edge[key][0] in _MOVABLE_TYPES:
+                candidates[key] = (idx[a], idx[b])
+            else:
+                rigid.add(key)
+    # The nullspace above is first order: a pair at a stationary pose of a
+    # closed loop has no first-order motion either, yet moves on both sides
+    # of it.  Only a pair that a finite step of the assembly leaves still is
+    # locked.
+    judged = {i for pair in candidates.values() for i in pair}
+    welded_idx = {idx[n] for n in welded if n in idx} - judged
+    verdict = _lock_moves_beyond_first_order(
+        n_body, cons, candidates, welded_idx) if candidates else {}
+    for key in candidates:
+        moves, why = verdict[key]
+        if moves:
+            count["stationary"] += 1
+            continue
+        if moves is None:
+            print(f"      global solve: cannot tell whether "
+                  f"{' -- '.join(sorted(key))} is locked or only stops at "
+                  f"the saved pose ({why}); treating it as locked")
+        rigid.add(key)
+        edge[key] = _globally_locked(edge[key][2])
+        count["demoted"] += 1
+    spun = _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys,
+                               {idx[n] for n in welded if n in idx}, rigid,
+                               fasteners)
+    count["spun"] += spun
+    slides, stilled = _slide_turn_blocked_hinges(
+        edge, adjacency, idx, A, N, cons, row_keys, held_out,
+        {idx[n] for n in welded if n in idx}, rigid)
+    count["slides"] += slides
+    count["stilled"] += stilled
+    # The reverse of demotion: classify_edge_geo welds a lone concentric-axis
+    # slide to fixed because, edge-on-its-own, it cannot tell a linear guide
+    # from a bolt's unmodelled face contact.  The assembly-wide solve CAN -- if
+    # the pair still slides freely along that axis with EVERY mate accounted
+    # for, it is a real prismatic (the Z gantry rides its rails), so promote it
+    # back.  Tagged fasteners never reach here (their edge is already "fastener
+    # welded fixed", a different note), so this won't resurrect the bolt forest.
+    for key in keys:
+        jt, _ax, note = edge[key]
+        if jt != "fixed" or not note or "only axial slide" not in note:
+            continue
+        if key in rigid:
+            continue                          # global solve says it's locked
+        a, b = tuple(key)
+        if a not in idx or b not in idx:
+            continue
+        cax = mate_relation(adjacency.get(key, {})).concentric_axis
+        if cax is None:
+            continue
+        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
+        if not _axis_translation_is_free(rel, cax[1]):
+            continue
+        edge[key] = ("prismatic", cax,
+                     "geo: concentric slide the global solve proves FREE "
+                     "(linear guide, not a fastener) -> prismatic")
+        count["promoted"] += 1
 
 
 def _demote_globally_locked(comps, adjacency, edge):
@@ -3699,29 +4917,28 @@ def _demote_globally_locked(comps, adjacency, edge):
     keep a movable edge only if the system's nullspace contains a motion in
     which that pair actually moves relative to each other."""
     names = {n for key in edge for n in key}
-    assembly_mates = getattr(adjacency, "assembly_mates", {})
-    datum_rows = []
-    for (part, frame), mates in assembly_mates.items():
-        flags, axes = set(), []
-        for m in mates:
-            datum_rows.extend((frame, part, row) for row in _assembly_mate_rows(m, axes, flags))
-    if datum_rows:
-        names.update(n for pair in assembly_mates for n in pair if n is not None)
+    if getattr(adjacency, "assembly_mates", None):
+        names.update(n for pair in adjacency.assembly_mates for n in pair if n is not None)
         names.update(adjacency.frames)
         names.update(adjacency.fixed_to_frame)
     names = sorted(names)
-    if not names or len(names) > 400:        # keep builds bounded
+    if not names:
         return
     idx = {n: i for i, n in enumerate(names)}
     path_of = {c.name: c.part_path for c in comps}
-    rows = []
-    def row_for(a, b, r6):
-        row = np.zeros(6 * len(names))
-        if a is not None:
-            row[6 * idx[a]:6 * idx[a] + 6] = -r6
-        row[6 * idx[b]:6 * idx[b] + 6] = r6
-        return row
-    cons = []                                # finite forms of the rows
+    # parts the build welds as fasteners on every pair they are mated in:
+    # their own motions (a screw spinning in its hole) cannot move a pair
+    mated, held = set(), set()
+    for key, rec in adjacency.items():
+        mated |= key
+        if not mate_relation(rec).welded_fastener:
+            held |= key
+    welded = mated - held
+    forms = {}                    # edge -> (its row of 6, finite form)
+    # the same of the edges left out below as clocking mates or
+    # resting contacts: SolidWorks counts them, so they still judge a slide
+    # the rest of the assembly leaves a hinge (_slide_turn_blocked_hinges)
+    out_forms = {}
     for key, rec in adjacency.items():
         a, b = tuple(key)
         if a not in idx or b not in idx:
@@ -3742,11 +4959,12 @@ def _demote_globally_locked(comps, adjacency, edge):
         #    arm held parallel to the cover).
         # Keep both out of the global system so they cannot lock joints.
         types = set(rec.get("types") or [])
+        left_out = False
         if path_of.get(a) and path_of.get(a) == path_of.get(b) \
                 and "CONCENTRIC" not in types:
-            continue
+            left_out = True
         if types and types <= {"PARALLEL", "ANGLE"}:
-            continue
+            left_out = True
         # pure plane-on-plane edges (COINCIDENT and nothing else) BETWEEN
         # different sub-assembly instances are resting contacts, not
         # structure; through a loop they freeze real hinges (vial gripper:
@@ -3757,111 +4975,68 @@ def _demote_globally_locked(comps, adjacency, edge):
             inst_a = a.rsplit("/", 1)[0] if "/" in a else None
             inst_b = b.rsplit("/", 1)[0] if "/" in b else None
             if inst_a != inst_b:
-                continue
+                left_out = True
         try:
             recs = _dedup_geo(rec.get("mates") or [])
-        except Exception:
+        except (LookupError, TypeError, ValueError, AttributeError, OverflowError):
             continue
         axes, flags = [], set()
         for m in recs:
             for r6, form in _mate_constraints(m, axes, flags):
-                row = np.zeros(6 * len(names))
-                row[6 * idx[a]:6 * idx[a] + 6] = -r6
-                row[6 * idx[b]:6 * idx[b] + 6] = r6
-                rows.append(row)
-                cons.append((idx[a], idx[b], form))
-    if not rows and not datum_rows:
+                (out_forms if left_out else forms).setdefault(
+                    key, []).append((r6, form))
+    if not forms and not getattr(adjacency, "assembly_mates", None):
         return
-    ordinary = _twist_nullspace(rows) if rows else np.eye(6 * len(names))
-    N = ordinary
-    if datum_rows:
-        extra = [row_for(a, b, row) for a, b, row in datum_rows]
-        extra.extend(row_for(frame, part, row)
-                     for part, frame in adjacency.fixed_to_frame.items() for row in np.eye(6))
-        N = ordinary @ _twist_nullspace(np.asarray(extra) @ ordinary)
-    demoted = 0
+    # (part -> number, edges to judge) of each system solved by itself
+    systems = [(idx, list(edge))]
     rigid = set()
-    candidates = {}
-    for key in list(edge.keys()):
-        a, b = tuple(key)
-        arec = adjacency.get(key, {})
-        if arec.get("limit_joint") or arec.get("reference_axis"):
-            continue                # authoritative: a limit mate or an
-                                    # author-drawn reference axis
-        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
-        if datum_rows:
-            before = ordinary[6 * idx[b]:6 * idx[b] + 6] - ordinary[6 * idx[a]:6 * idx[a] + 6]
-            if np.linalg.norm(before) >= 1e-6:
-                if np.linalg.norm(rel) < 1e-6:
-                    rigid.add(key)
-                    if edge[key][0] in _MOVABLE_TYPES:
-                        edge[key] = ("fixed", None, "globally locked by assembly datum mates")
-                        demoted += 1
-                else:
-                    edge[key] = _restrict_joint_motion(edge[key], rel, before)
+    demoted = 0
+    if len(names) > _GLOBAL_SOLVE_MAX_BODIES:
+        body = _global_solve_bodies(idx, forms)
+        for key in edge:
+            a, b = tuple(key)
+            arec = adjacency.get(key, {})
+            if body[a] != body[b] or arec.get("limit_joint") \
+                    or arec.get("reference_axis"):
                 continue
-        if np.linalg.norm(rel) < 1e-6:
+            rigid.add(key)
             if edge[key][0] in _MOVABLE_TYPES:
-                candidates[key] = (idx[a], idx[b])
-            else:
-                rigid.add(key)
-    # The nullspace above is first order: a pair at a stationary pose of a
-    # closed loop has no first-order motion either, yet moves on both sides
-    # of it.  Only a pair that a finite step of the assembly leaves still is
-    # locked.
-    verdict = _lock_moves_beyond_first_order(len(names), cons, candidates) \
-        if candidates else {}
-    stationary = 0
-    for key in candidates:
-        moves, why = verdict[key]
-        if moves:
-            stationary += 1
-            continue
-        if moves is None:
-            print(f"      global solve: cannot tell whether "
-                  f"{' -- '.join(sorted(key))} is locked or only stops at "
-                  f"the saved pose ({why}); treating it as locked")
-        rigid.add(key)
-        jt, ax, note = edge[key]
-        edge[key] = ("fixed", None,
-                     (note or "geo:") + "; globally locked (pairwise "
-                     "free, but no assembly-wide motion moves this "
-                     "pair -- matches the SolidWorks drag solve)")
-        demoted += 1
-    if demoted:
-        print(f"      global solve: {demoted} pairwise-movable edge(s) "
-              f"are locked by the rest of the assembly")
-    if stationary:
-        print(f"      global solve: {stationary} pairwise-movable edge(s) "
-              f"only stop at the saved pose and move on either side of it "
-              f"-> kept movable")
-    # The reverse of demotion: classify_edge_geo welds a lone concentric-axis
-    # slide to fixed because, edge-on-its-own, it cannot tell a linear guide
-    # from a bolt's unmodelled face contact.  The assembly-wide solve CAN -- if
-    # the pair still slides freely along that axis with EVERY mate accounted
-    # for, it is a real prismatic (the Z gantry rides its rails), so promote it
-    # back.  Tagged fasteners never reach here (their edge is already "fastener
-    # welded fixed", a different note), so this won't resurrect the bolt forest.
-    promoted = 0
-    for key in list(edge.keys()):
-        jt, _ax, note = edge[key]
-        if jt != "fixed" or not note or "only axial slide" not in note:
-            continue
-        if key in rigid:
-            continue                          # global solve says it's locked
-        a, b = tuple(key)
-        if a not in idx or b not in idx:
-            continue
-        cax = mate_relation(adjacency.get(key, {})).concentric_axis
-        if cax is None:
-            continue
-        rel = N[6 * idx[b]:6 * idx[b] + 6, :] - N[6 * idx[a]:6 * idx[a] + 6, :]
-        if not _axis_translation_is_free(rel, cax[1]):
-            continue
-        edge[key] = ("prismatic", cax,
-                     "geo: concentric slide the global solve proves FREE "
-                     "(linear guide, not a fastener) -> prismatic")
-        promoted += 1
+                edge[key] = _globally_locked(edge[key][2])
+                demoted += 1
+        systems, skipped = _global_solve_systems(body, adjacency, edge)
+        for parts, n_body, keys in skipped:
+            # nothing is proven here: what the pair's own mates say stands
+            rigid.update(k for k in keys if edge[k][0] not in _MOVABLE_TYPES
+                         and not _edge_is_weak(
+                             edge[k], adjacency.get(k, {}).get("types")))
+            print(f"      WARNING: global solve skipped for {parts} parts: "
+                  f"they make {n_body} bodies in one loop, more than the "
+                  f"{_GLOBAL_SOLVE_MAX_BODIES} it solves; a joint the rest "
+                  f"of the assembly locks may stay movable")
+    count = {"demoted": demoted, "stationary": 0, "spun": 0, "slides": 0,
+             "stilled": 0, "promoted": 0}
+    for part, keys in systems:
+        _solve_globally(part, keys, forms, out_forms, welded, adjacency, edge,
+                        rigid, count)
+    if count["spun"]:
+        print(f"      global solve: {count['spun']} part(s) only spin about "
+              f"their own axis between parts the assembly holds together "
+              f"-> fixed")
+    if count["slides"]:
+        print(f"      global solve: {count['slides']} hinge(s) cannot turn in "
+              f"the assembly, only slide along their axis -> prismatic")
+    if count["stilled"]:
+        print(f"      global solve: {count['stilled']} hinge(s) can neither "
+              f"turn nor slide once the mates the solve leaves out are "
+              f"counted -> fixed")
+    if count["demoted"]:
+        print(f"      global solve: {count['demoted']} pairwise-movable "
+              f"edge(s) are locked by the rest of the assembly")
+    if count["stationary"]:
+        print(f"      global solve: {count['stationary']} pairwise-movable "
+              f"edge(s) only stop at the saved pose and move on either side "
+              f"of it -> kept movable")
+    promoted = count["promoted"]
     if promoted:
         print(f"      global solve: {promoted} concentric slide(s) are FREE in "
               f"the assembly -> prismatic (linear guide, not a fastener)")
@@ -3901,7 +5076,12 @@ def _demote_coaxial_duplicates(edge, adjacency):
     the same physical axis (output bearing + far-side flange of a servo).
     Only one of them is the joint; the rest are support bearings -- left
     movable they add phantom DOF and half the unit (servo body included)
-    spins.  Keep the largest-radius edge per axis line, fix the others."""
+    spins.  Keep the largest-radius edge per axis line, fix the others.
+
+    Returns {key: (the joint type, the axis) it had} for the edges it
+    fixed."""
+    demoted = {}
+
     def prefix(name):
         return name.rsplit("/", 1)[0] if "/" in name else None
 
@@ -3934,8 +5114,27 @@ def _demote_coaxial_duplicates(edge, adjacency):
                 edge[key] = ("fixed", None,
                              (note or "geo:") + "; coaxial support bearing "
                              "of an existing joint -> fixed")
+                demoted[key] = (jt, ax)
             else:
                 kept.append((p, d))
+    return demoted
+
+
+# Mirror twins whose reflected axes pass farther apart than this (m) turn
+# about different lines of the part.
+_MIRROR_LINE_TOL = 1e-4
+
+
+def _shared_instances(a, b):
+    """How many enclosing sub-assembly instances the component names ``a``
+    and ``b`` (``inst-1/inner-2/part-1``) have in common."""
+    pa, pb = a.split("/")[:-1], b.split("/")[:-1]
+    n = 0
+    for x, y in zip(pa, pb):
+        if x != y:
+            break
+        n += 1
+    return n
 
 
 def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
@@ -3946,9 +5145,11 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
     the SAME part is a real joint on the original side: the axis is a feature of
     that part, identical in the part's own frame, so reflect each twin's axis
     into this child's pose -- ``ax = W_child . W_twin^-1 . ax_twin`` -- and
-    accept it when every same-part twin AGREES up to sign (four identical wheels
-    share one spin axis; a part used in unrelated roles stays ambiguous and is
-    left untouched).  With ``inherit_type`` the twin's joint TYPE is copied too
+    accept it when every same-part twin AGREES up to sign -- and, for a turn,
+    on the axis LINE too (four identical wheels share one spin axis; a part
+    used in unrelated roles, or turning about a different line in each, stays
+    ambiguous and is left untouched).  The nearest twin gives the sign.  With
+    ``inherit_type`` the twin's joint TYPE is copied too
     (the auto tree has no mate to type the copy, so a mirrored revolute would
     otherwise weld as a fixed link)."""
     by_name = {c.name: c for c in comps}
@@ -3978,9 +5179,16 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
         if info.get("type") == "fixed" and pR is not None \
                 and pR.part_path == cR.part_path:
             continue
-        sibs = [ch for ch in axis_by_child
-                if ch != child and by_name.get(ch)
-                and by_name[ch].part_path == cR.part_path]
+        # the nearest twin first: the one sharing the most of the child's
+        # instance path (the other finger of the same gripper), then by name.
+        # Twins that agree only up to sign give the sign of the first, so
+        # their order must not depend on which other instances are
+        # expanded; dict order did, and keeping one sub-assembly whole
+        # turned joints in another one around.
+        sibs = sorted((ch for ch in axis_by_child
+                       if ch != child and by_name.get(ch)
+                       and by_name[ch].part_path == cR.part_path),
+                      key=lambda ch: (-_shared_instances(child, ch), ch))
         cands = []
         WR = np.asarray(cR.world, float)
         for s in sibs:
@@ -3996,9 +5204,39 @@ def _mirror_axis_fallback(comps, edge_info, inherit_type=False):
                 cands.append((pt, d / nrm))
         if not cands:
             continue
-        d0 = cands[0][1]
+        p0, d0 = cands[0]
         if not all(abs(float(d0 @ d)) > 0.99 for _, d in cands):
             continue                      # siblings disagree -> truly ambiguous
+        # a turn is about a LINE: twins turning about different lines of the
+        # part (the same bracket hinged at either end) do not say which one
+        # this copy turns about.  A slide's position does not matter.
+        turns = any(type_by_child.get(s) != "prismatic" for s in sibs)
+        if turns and not all(
+                np.linalg.norm(np.cross(p - p0, d0)) < _MIRROR_LINE_TOL
+                for p, _ in cands):
+            continue
+        # a support bearing's own mates gave it its joint type too: a twin
+        # moving another way (a slide where it turns) is another role, not a
+        # copy of this joint
+        own_type = info.get("own_type")
+        if own_type is not None and any(
+                type_by_child.get(s) in _MOVABLE_TYPES
+                and type_by_child[s] != own_type for s in sibs):
+            continue
+        # a support bearing fixed by _demote_coaxial_duplicates still has the
+        # axis its own mates gave it.  When the twins turn about that same
+        # line, the sign is its own: the first twin's sign changes when
+        # another instance is kept whole and that twin goes with it.
+        own = info.get("own_axis")
+        if own is not None:
+            po = np.asarray(own[0], float)
+            do = np.asarray(own[1], float)
+            do = do / float(np.linalg.norm(do))
+            if abs(float(do @ d0)) > 0.99 and (
+                    not turns
+                    or np.linalg.norm(np.cross(po - p0, d0))
+                    < _MIRROR_LINE_TOL):
+                cands[0] = (po, do)
         info["axis"] = cands[0]
         info["mirrored_axis"] = True
         if inherit_type and info.get("type") not in _MOVABLE_TYPES:
@@ -4096,6 +5334,203 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
     return applied
 
 
+# Two mate-less hosts this close (metres) to a part count as equally near.
+# Mirrored or patterned CAD positions agree only to the last few bits of a
+# float (~1e-12 m), far below any real modelling offset, so an exact float
+# comparison would let that noise -- not the tie-break -- pick the host.
+_HOST_TIE_DISTANCE = 1e-9
+
+# Two joint axes are one when their directions agree to this (1 - |cos|), and
+# for a hinge each point lies this close (m) to the other line.
+_SAME_JOINT_DIR_TOL = 1e-6
+_SAME_JOINT_OFFSET_TOL = 1e-4
+
+
+def _same_joint(j1, j2):
+    """Whether two ``(jtype, axis, note)`` joints move the same way.
+
+    Parameters
+    ----------
+    j1, j2 : tuple
+        ``(jtype, axis, note)``; ``axis`` is ``(point, direction)`` or None.
+
+    Returns
+    -------
+    bool
+        True for one type about (revolute) or along (prismatic) one axis.
+    """
+    if j1[0] != j2[0] or j1[1] is None or j2[1] is None:
+        return False
+    p1, d1 = (np.asarray(v, float) for v in j1[1])
+    p2, d2 = (np.asarray(v, float) for v in j2[1])
+    d1 = d1 / np.linalg.norm(d1)
+    d2 = d2 / np.linalg.norm(d2)
+    if abs(float(d1 @ d2)) < 1.0 - _SAME_JOINT_DIR_TOL:
+        return False
+    if j1[0] == "prismatic":
+        return True
+    return float(np.linalg.norm(np.cross(p2 - p1, d1))) \
+        <= _SAME_JOINT_OFFSET_TOL
+
+
+def _motion_in_basis(basis, jtype, axis, tol=1e-6):
+    """Whether the free-motion ``basis`` holds the motion of a joint.
+
+    Parameters
+    ----------
+    basis : numpy.ndarray
+        ``(6, k)`` orthonormal free relative twists (wx, wy, wz, vx, vy, vz).
+    jtype : str
+        ``revolute``, ``continuous`` or ``prismatic``.
+    axis : tuple
+        ``(point, direction)``.
+    tol : float
+        Relative residual below which the motion counts as free.
+
+    Returns
+    -------
+    bool
+    """
+    p = np.asarray(axis[0], float)
+    d = np.asarray(axis[1], float)
+    d = d / np.linalg.norm(d)
+    if jtype == "prismatic":
+        xi = np.concatenate([np.zeros(3), d])
+    else:
+        xi = np.concatenate([d, -np.cross(d, p)])
+    r = xi - basis @ (basis.T @ xi)
+    return float(np.linalg.norm(r)) < tol * float(np.linalg.norm(xi))
+
+
+def _merge_group_edges(edge, adjacency, tied):
+    """Read the edges between one pair of rigid groups as one relation.
+
+    The tree builder joins rigid groups (parts the ``tied`` edges hold
+    together) by movable edges, and takes one edge per pair of groups; each
+    is classified from its own mates.  When several edges join the same two
+    groups, each sees only part of what holds the groups: a rod on a
+    concentric pair turns and slides, and the flat on another part of the
+    rod, held parallel to another part of the body, is what stops the turn.
+    Read alone, the concentric pair is a hinge and the slide's limit mate a
+    loop closure.
+
+    For every pair of groups joined by two or more edges, one of them movable
+    or a limit mate, the mates of all of them are analysed as one set (a
+    limit mate's own rows left out, as the global solve leaves them out:
+    they set the range, not the motion).  When that set leaves exactly one
+    motion and some movable edge has a different joint, the pair becomes one
+    joint:
+
+    - with one limit mate among the edges whose motion is that one motion,
+      the limit mate's edge carries it, with its range;
+    - without one, the edge with the most concentric mates carries the joint
+      the set classifies to, when that joint moves.
+
+    The other movable edges are marked as merged into it, so they make no
+    joint and no loop closure.  Anything else -- more than one motion left,
+    none, a declared joint or a CAD reference axis among the edges, an edge
+    without mate geometry -- leaves the edges as they are.
+
+    Parameters
+    ----------
+    edge : dict
+        ``frozenset((a, b)) -> (jtype, axis, note)``; updated in place.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate record``; the merged edges' records get
+        :data:`MERGED_JOINT` or :data:`MERGED_INTO`.
+    tied : set of frozenset
+        The edges that hold parts together into rigid groups.
+
+    Returns
+    -------
+    int
+        The number of pairs of groups read as one joint.
+    """
+    root = {n: n for key in edge for n in key}
+
+    def find(n):
+        while root[n] != n:
+            root[n] = root[root[n]]
+            n = root[n]
+        return n
+    for key in tied:
+        if key in edge:
+            a, b = tuple(key)
+            root[find(a)] = find(b)
+    between = {}
+    for key in edge:
+        a, b = tuple(key)
+        ga, gb = find(a), find(b)
+        if ga != gb:
+            between.setdefault(frozenset((ga, gb)), []).append(key)
+    merged = 0
+    for keys in between.values():
+        if len(keys) < 2:
+            continue
+        keys = sorted(keys, key=lambda k: tuple(sorted(k)))
+        recs = {k: adjacency.get(k, {}) for k in keys}
+        movable = [k for k in keys if edge[k][0] in _MOVABLE_TYPES]
+        limits = [k for k in keys if recs[k].get("limit_joint")]
+        if not (movable or limits):
+            continue
+        if any(rec.get("reference_axis")
+               or (rec.get("limit_joint") or {}).get("declared")
+               or rec.get("force_fixed") for rec in recs.values()):
+            continue
+        if len(limits) > 1:
+            continue
+        mates, readable = [], True
+        for k in keys:
+            rec = recs[k]
+            types = rec.get("types") or []
+            if rec.get("limit_joint") or (
+                    types and all(t in _COUPLING_MATES for t in types)):
+                continue
+            ms = rec.get("mates") or []
+            if not ms or _geometry(ms) is None:
+                readable = False
+                break
+            mates.extend(ms)
+        if not readable or not mates:
+            continue
+        geo = _geometry(mates)
+        if geo is None or geo.basis.shape[1] != 1:
+            continue
+        if limits:
+            carrier = limits[0]
+            joint = edge[carrier]
+            if joint[0] not in _MOVABLE_TYPES or joint[1] is None \
+                    or not _motion_in_basis(geo.basis, joint[0], joint[1]):
+                continue
+        else:
+            joint = _classify_geometry(geo)
+            if joint[0] not in _MOVABLE_TYPES or joint[1] is None:
+                continue
+            carrier = max(movable, key=lambda k: (
+                _same_joint(edge[k], joint),
+                sum(1 for t in recs[k].get("types") or []
+                    if t == "CONCENTRIC"),
+                len(recs[k].get("types") or [])))
+        if all(_same_joint(edge[k], joint) for k in movable):
+            continue                  # every movable edge already says so
+        if not limits:
+            joint = (joint[0], joint[1],
+                     f"{joint[2]}; merged: the mates of the {len(keys)} "
+                     f"edges between the same two rigid groups")
+            recs[carrier][MERGED_JOINT] = joint
+            edge[carrier] = joint
+        into = tuple(sorted(carrier))
+        for k in movable:
+            if k != carrier:
+                recs[k][MERGED_INTO] = into
+                edge[k] = mate_relation(recs[k]).joint
+        merged += 1
+        print(f"      merged mates: the {len(keys)} edges between the rigid "
+              f"groups of {' -- '.join(into)} leave one motion -> one "
+              f"{joint[0]} on that edge")
+    return merged
+
+
 def _auto_parent_map(comps, adjacency, base):
     """Spanning forest rooted at base -> (parent_of, edge_info).
 
@@ -4138,13 +5573,23 @@ def _auto_parent_map(comps, adjacency, base):
                 ("fastener", "axial slide", "fully constrained",
                  "force_fixed", "welded")):
             rigid.add(key)
-    _demote_coaxial_duplicates(edge, adjacency)
+    support = _demote_coaxial_duplicates(edge, adjacency)
+    forced = {key for key, rec in adjacency.items()
+              if rec.get("force_fixed") and key in edge}
+    # Synthetic LOCK edges tie a sub-assembly's grounded children (fixed to its
+    # frame) rigidly together.  They carry no mate geometry, so the global twist
+    # solve cannot see them as rigid and they fall to the weak tier -- then a
+    # grounded part reachable ALSO through a revolute joint (a wheel unit fixed
+    # to the movebase frame but spun by its motor) gets attached through the
+    # joint, inverting the hierarchy.  Treat a LOCK as the rigid tie it is.
+    locked = {key for key, rec in adjacency.items()
+              if key in edge and "LOCK" in (rec.get("types") or [])}
+    if rigid:
+        _merge_group_edges(edge, adjacency, rigid | forced | locked)
     weak = set()
     for key, rec in adjacency.items():
         if key in edge and _edge_is_weak(edge[key], rec.get("types")):
             weak.add(key)
-    forced = {key for key, rec in adjacency.items()
-              if rec.get("force_fixed") and key in edge}
     # A FIXED edge whose BOTH ends are independently driven (each carries its
     # own movable joint) is a loop closure / alignment tie -- e.g. two motorised
     # mecanum wheels barrel-mated to each other -- never a structural parent.
@@ -4162,14 +5607,6 @@ def _auto_parent_map(comps, adjacency, base):
     loop_closure = {key for key, (jt, _ax, _n) in edge.items()
                     if jt == "fixed" and key not in rigid
                     and all(n in driven for n in key)}
-    # Synthetic LOCK edges tie a sub-assembly's grounded children (fixed to its
-    # frame) rigidly together.  They carry no mate geometry, so the global twist
-    # solve cannot see them as rigid and they fall to the weak tier -- then a
-    # grounded part reachable ALSO through a revolute joint (a wheel unit fixed
-    # to the movebase frame but spun by its motor) gets attached through the
-    # joint, inverting the hierarchy.  Treat a LOCK as the rigid tie it is.
-    locked = {key for key, rec in adjacency.items()
-              if key in edge and "LOCK" in (rec.get("types") or [])}
 
     # An author-drawn reference axis is an explicit statement that these two
     # bodies MOVE relative to each other.  Without this the BFS often reaches
@@ -4250,8 +5687,8 @@ def _auto_parent_map(comps, adjacency, base):
                     out.add(par.part_path)
         return out
 
-    def host_key(name, rpos):
-        offset = by_name[name].world[:3, 3] - rpos
+    def host_key(name, root):
+        offset = by_name[name].world[:3, 3] - by_name[root].world[:3, 3]
         # A fixed edge can still ride a movable ancestor. Prefer a host
         # known to be fixed to the base when the geometry is tied.
         current = name
@@ -4261,9 +5698,15 @@ def _auto_parent_map(comps, adjacency, base):
             if tree_edge(current, parent)[0] in _MOVABLE_TYPES:
                 break
             current = parent
-        return float(np.sum(offset ** 2)), name not in visited, current != base.name, name
+        distance = float(np.sqrt(np.sum(offset ** 2)))
+        # Copies of one sub-assembly often share an origin, so a part sits
+        # exactly as far from the matching part of every copy. Keep it in
+        # its own copy: the deepest shared instance path wins a tie.
+        return (round(distance / _HOST_TIE_DISTANCE),
+                -shared_instance_depth(name, root), name not in visited,
+                current != base.name, name)
 
-    def _twin_host(root, rpos):
+    def _twin_host(root):
         """Mirror/copy rule for a mate-less part: SolidWorks 'Mirror Components'
         and pattern copies carry NO mates, so a mirrored part (e.g. the right
         gripper finger) reaches here with nothing to connect to and the plain
@@ -4278,7 +5721,7 @@ def _auto_parent_map(comps, adjacency, base):
         not reached yet) defer, so the rule never crosses sides."""
         parent_parts = _twin_parent_parts(root)
         host = min((c.name for c in comps if c.part_path in parent_parts),
-                   key=lambda name: host_key(name, rpos), default=None)
+                   key=lambda name: host_key(name, root), default=None)
         return host if host in visited else None
 
     def _depth(name):
@@ -4341,7 +5784,7 @@ def _auto_parent_map(comps, adjacency, base):
         # first lets a whole mirrored limb cascade in tree order -- shoulder
         # before elbow before wrist -- instead of a child being reached before
         # its parent and welding to whatever sits closest.
-        mirrorable = [(r, _twin_host(r, by_name[r].world[:3, 3])) for r in rem]
+        mirrorable = [(r, _twin_host(r)) for r in rem]
         mirrorable = [(r, h) for r, h in mirrorable if h is not None]
         if mirrorable:
             root, host = min(mirrorable, key=lambda rh: (dist2(rh[0]), rh[0]))
@@ -4361,9 +5804,7 @@ def _auto_parent_map(comps, adjacency, base):
                                            not by_name[r].sub_anchor,
                                            dist2(r), r))
             if _twin_depth(root) < (1 << 30):
-                rpos = by_name[root].world[:3, 3]
-                # Prefer the fixed instance at a distance tie, then its stable name.
-                host = min(visited, key=lambda name: host_key(name, rpos))
+                host = min(visited, key=lambda name: host_key(name, root))
                 print(f"      note: '{root}' has no usable mates; anchoring "
                       f"its mirrored limb on the nearest component '{host}'")
             else:
@@ -4385,6 +5826,7 @@ def _auto_parent_map(comps, adjacency, base):
         # inherit a movable axis from the mirror fallback below
         jt, ax, note = tree_edge(child, parent)
         rec = adjacency.get(frozenset((child, parent)), {})
+        own = support.get(frozenset((child, parent)))
         lj = rec.get("limit_joint")
         declared = bool(lj and lj.get("declared"))
         lo, hi = (-0.05, 0.05) if jt == "prismatic" else (-3.141592, 3.141592)
@@ -4401,12 +5843,16 @@ def _auto_parent_map(comps, adjacency, base):
                                           lj and jt == lj["type"]
                                           and lj.get("ref")),
                                       "rigid": frozenset((child, parent))
-                                      in rigid}
+                                      in rigid,
+                                      "own_axis": own[1] if own else None,
+                                      "own_type": own[0] if own else None}
         reference = rec.get("reference_axis")
         if reference and ax is reference["axis"]:
             edge_info[(child, parent)]["reference_axis"] = reference["name"]
         if declared and lj.get("name"):
             edge_info[(child, parent)]["name"] = safe_name(lj["name"])
+        if declared and jt == lj["type"]:
+            edge_info[(child, parent)].update(_declared_physics(lj))
         # a declared joint (movable, or welded by declaration) is the source's
         # word: the mirror fallback below must not retype or re-axis it
         if declared or rec.get("declared_note"):
@@ -4435,6 +5881,24 @@ def _oriented_limit(lj, child_comp, parent_comp):
     if lj.get("ref") and child_comp.name != lj["ref"]:
         d = -d
     return (np.asarray(pt, float), d), lj["lower"], lj["upper"]
+
+
+def _declared_mimic(dj):
+    """A declared joint's ``mimic`` as a joint config row spells it, the
+    master named by the id its declared name becomes; None without one."""
+    if dj.mimic is None:
+        return None
+    return {"joint": safe_name(dj.mimic.joint),
+            "multiplier": dj.mimic.multiplier, "offset": dj.mimic.offset}
+
+
+def _declared_physics(lj):
+    """The ``effort``/``velocity``/``mimic`` a declared joint's limit-joint
+    record carries, as ``edge_info`` keys; empty for any other record."""
+    if not (lj and lj.get("declared")):
+        return {}
+    return {k: lj[k] for k in ("effort", "velocity", "mimic")
+            if lj.get(k) is not None}
 
 
 def apply_declared_joints(comps, adjacency, declared):
@@ -4470,7 +5934,9 @@ def apply_declared_joints(comps, adjacency, declared):
             rec["limit_joint"] = {
                 "type": dj.type, "ref": dj.child, "axis": (pt, d),
                 "lower": dj.lower, "upper": dj.upper,
-                "declared": True, "name": dj.name, "note": note}
+                "declared": True, "name": dj.name, "note": note,
+                "effort": dj.effort, "velocity": dj.velocity,
+                "mimic": _declared_mimic(dj)}
         else:
             rec.pop("limit_joint", None)
             rec["force_fixed"] = True
@@ -4710,6 +6176,9 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             uf[find(child)] = find(par)
 
     tree_pairs = {frozenset((c, p)) for c, p in parent_of.items()}
+    # the groups CAD holds still: a loop's ground bar, whichever part the
+    # tree is rooted at
+    fixed_groups = {find(c.name) for c in comps if c.fixed}
 
     def root_path(n):
         return [n, *_parent_chain(parent_of, n)]
@@ -4724,7 +6193,8 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # the ring is walked, so the first hinge's axis sign and the plane
         # basis, and with them the last digits of the fitted coupling.
         a, b = sorted(key)
-        if a not in parent_of or b not in parent_of:
+        if not (_in_tree(parent_of, base, a)
+                and _in_tree(parent_of, base, b)):
             continue
         # fundamental cycle: tree paths to the root, cut at their LCA
         pa, pb = root_path(a), root_path(b)
@@ -4732,11 +6202,6 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         lca = next((x for x in pa if x in sb), None)
         if lca is None:
             continue
-        # the loop's GROUND bar is the rigid group where its two branches rejoin
-        # the tree toward the root (the LCA) -- NOT necessarily the URDF root, so
-        # the four-bar is still found when the part is rooted elsewhere (e.g. at
-        # a module-mount connector reached through an extra joint)
-        ground = find(lca)
         ring = pa[:pa.index(lca) + 1] + list(reversed(pb[:pb.index(lca)]))
         # the four real hinges around the loop, in ring order
         hinges = []
@@ -4746,13 +6211,15 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             elif (v, u) in movable_tree:
                 info, tedge = movable_tree[(v, u)], (v, u)
             elif frozenset((u, v)) == key:
-                info, tedge = {"axis": ax}, None      # the dropped closure
+                info, tedge = {"axis": ax, "type": jt}, None  # the closure
             else:
                 continue                              # fixed edge -> collapses
             pt, d = info["axis"]
             hinges.append({"pt": np.asarray(pt, float),
                            "d": np.asarray(d, float),
-                           "tedge": tedge, "gu": find(u), "gv": find(v)})
+                           "type": info.get("type"),
+                           "tedge": tedge, "gu": find(u), "gv": find(v),
+                           "names": tuple(sorted((link_of[u], link_of[v])))})
         groups = []
         for n in ring:
             g = find(n)
@@ -4760,15 +6227,31 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                 groups.append(g)
         if groups and groups[0] == groups[-1]:
             groups.pop()
+        # the loop's GROUND bar: the one group of the loop CAD holds fixed,
+        # so the same hinge drives the linkage whichever part is the root.
+        # With none (or more than one) it is the group where the loop's two
+        # branches rejoin the tree toward the root (the LCA) -- not
+        # necessarily the URDF root, so the four-bar is still found when the
+        # part is rooted elsewhere (e.g. at a module-mount connector reached
+        # through an extra joint)
+        held = [g for g in groups if g in fixed_groups]
+        ground = held[0] if len(held) == 1 else find(lca)
         # one 1-DOF loop = 4 distinct rigid groups, 4 hinges (3 tree + closure)
         if len(groups) != 4 or len(hinges) != 4:
             continue
         if sum(1 for h in hinges if h["tedge"] is None) != 1:
             continue
+        # a four-bar of hinges: a slide in the loop (a slider-crank) moves
+        # by a length, which a turn's multiplier does not give
+        if any(h["type"] not in ("revolute", "continuous") for h in hinges):
+            continue
         if ground not in groups:
             continue                          # a free-floating loop -- skip
         # all hinge axes must be parallel (a planar single-DOF linkage)
-        n_hat = hinges[0]["d"] / (np.linalg.norm(hinges[0]["d"]) or 1.0)
+        # the common axis, signed from itself rather than from whichever
+        # hinge the ring starts at
+        n_hat = canonical_sign(hinges[0]["d"]
+                               / (np.linalg.norm(hinges[0]["d"]) or 1.0))
         if any(abs(abs(h["d"] @ n_hat /
                        (np.linalg.norm(h["d"]) or 1.0)) - 1.0) > 1e-3
                for h in hinges):
@@ -4784,9 +6267,6 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         if not drivers:
             continue                          # both ground pivots dropped (rare)
 
-        def depth(h):
-            return len(root_path(h["tedge"][0]))
-
         def moving_group(h):
             return h["gu"] if h["gv"] == ground else h["gv"]
 
@@ -4798,10 +6278,10 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
                     if h2 is not None else float("inf"))
         # driver = the most crank-like grounded hinge: the shorter its moving
         # bar, the more it swings per unit linkage travel, so it is the natural
-        # input (and the best-conditioned to drive).  Ties by depth then name.
-        driver = min(drivers, key=lambda h: (round(moving_bar(h), 9), depth(h),
-                                             f"{link_of[h['tedge'][1]]}__"
-                                             f"{link_of[h['tedge'][0]]}"))
+        # input (and the best-conditioned to drive).  Ties by the names of the
+        # links it joins, not by the tree around it.
+        driver = min(drivers, key=lambda h: (round(moving_bar(h), 9),
+                                             h["names"]))
         other_ground = next(h for h in ground_h if h is not driver)
         g_in = moving_group(driver)
         g_out = moving_group(other_ground)
@@ -4856,9 +6336,17 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
         # solve() has no solution.  Walk out from the home pose in each
         # direction until it binds -> the reachable driver arc.  This is the
         # real servo travel; the default +-pi is physically unreachable.
-        sdrv = 1.0 if (driver["d"] @ n_hat) >= 0 else -1.0
+        # driver value q = sdrv * dphi: the hinge axis's sign against the
+        # common axis, and which way the tree edge crosses the hinge (the
+        # moving bar may be the joint's parent when the root is a loop part)
+        sdrv = ((1.0 if (driver["d"] @ n_hat) >= 0 else -1.0)
+                * (1.0 if find(driver["tedge"][0]) == g_in else -1.0))
         followers = [h for h in (h_ic, h_oc, other_ground)
                      if h is not driver and h["tedge"] is not None]
+        # the linkage's own hinges, whichever of them the tree kept: the
+        # gearing that bounds the driver is read off all three, so the cut
+        # does not move the driver's ends
+        passive = [h for h in hinges if h is not driver]
         step = np.radians(0.5)
         d0, d1, dm1 = solve(0.0), solve(step), solve(-step)
         # one side may bind within a step (saved at a toggle); the other
@@ -4867,8 +6355,9 @@ def _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base):
             continue
 
         def frate(da, db):
-            return max((abs(jval(f, da) - jval(f, db)) / step
-                        for f in followers), default=0.0)
+            return max((abs((da[h["gu"]] - da[h["gv"]])
+                            - (db[h["gu"]] - db[h["gv"]])) / step
+                        for h in passive), default=0.0)
         # near a toggle the follower velocity ratio diverges; bound the usable
         # arc to where it stays well-conditioned (<= 4x the home gearing) so the
         # driver gets a real, drivable limit and the coupling fit stays accurate
@@ -5079,7 +6568,8 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
         # ``key`` is a frozenset, iterated in string-hash order (which
         # changes from process to process): sort for a stable link_a / link_b
         a, b = sorted(key)
-        if a not in parent_of or b not in parent_of:
+        if not (_in_tree(parent_of, base, a)
+                and _in_tree(parent_of, base, b)):
             continue
         pa, pb = root_path(a), root_path(b)
         sb = set(pb)
@@ -5112,6 +6602,17 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     movable_all = {jname(te) for te in movable_tree}
     return {"closures": closures, "dependent": sorted(dependent),
             "independent": sorted(movable_all - dependent)}
+
+
+def _in_tree(parent_of, base, name):
+    """Whether ``name`` is in the joint tree: a part with a parent, or the
+    root itself, which has none.
+
+    A loop the tree cuts at the root (its dropped hinge on the root part) is
+    a loop like any other: which hinge the tree leaves out depends only on
+    the order it adds the parts in, down to their names.
+    """
+    return name in parent_of or name == base.name
 
 
 def _parent_chain(parent_of, name):
@@ -5149,6 +6650,73 @@ def _planar_mate_axis(rec):
             if abs(float(normal @ entities[1][2])) >= 1.0 - 1e-6:
                 return point, normal
     return None
+
+
+# How far (m) a joints.yaml ``axis_point:`` written without ``axis_dir:`` may
+# sit from the hinge line the mates give: a point typed to the millimetre.
+AXIS_POINT_TOL = 5e-4
+
+
+def _rounded(v):
+    """A vector for a message: micrometre digits, no negative zeros."""
+    return [round(float(x), 6) + 0.0 for x in v]
+
+
+def _row_axis_point(d, ax, jtype, child, parent):
+    """The axis of a row that writes ``axis_point:`` but no ``axis_dir:``.
+
+    The point is the joint origin and the direction stays the mates'.  A
+    hinge turns about one line, so the point must lie on it (within
+    :data:`AXIS_POINT_TOL`, then placed on it exactly); a point further off
+    would make a joint that turns about a line no mate allows, and is
+    refused rather than used.  A slide moves along a direction, so any point
+    serves.
+
+    Parameters
+    ----------
+    d : dict
+        The row.
+    ax : tuple or None
+        ``(point, direction)`` from the mates.
+    jtype : str
+    child, parent : str
+        The ends, for the message.
+
+    Returns
+    -------
+    tuple
+        ``(point, direction)``.
+
+    Raises
+    ------
+    ConfigError
+        When the mates give no axis, or a hinge's point is off its line.
+    """
+    point = np.asarray(d["axis_point"], float)
+    if point.shape != (3,) or not np.all(np.isfinite(point)):
+        raise _config_error(
+            f"{parent}->{child}: axis_point must be [x, y, z], got "
+            f"{d['axis_point']!r}")
+    if ax is None:
+        raise _config_error(
+            f"{parent}->{child}: axis_point is set but the mates give this "
+            f"{jtype} joint no axis; add axis_dir: [x, y, z] to the row")
+    line_point, direction = (np.asarray(v, float) for v in ax)
+    if jtype != "prismatic":
+        unit = direction / np.linalg.norm(direction)
+        off = point - line_point
+        distance = float(np.linalg.norm(off - (off @ unit) * unit))
+        if distance > AXIS_POINT_TOL:
+            raise _config_error(
+                f"{parent}->{child}: axis_point {_rounded(point)} is "
+                f"{distance * 1000:.3g} mm off the hinge axis the mates give "
+                f"(through {_rounded(line_point)} along {_rounded(unit)}); "
+                "put the point on that line, or add axis_dir: to set the "
+                "axis yourself")
+        # the rounding a typed point carries is taken off, so the joint
+        # turns about the mates' line exactly
+        point = line_point + (off @ unit) * unit
+    return point, direction
 
 
 def _row_axis(rec, jtype, child, parent):
@@ -5646,6 +7214,10 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                 ax = d.get("bound_axis")
             if ax is None and from_cad:
                 ax = inferred_axis
+            if d.get("axis_point") and jtype in _MOVABLE_TYPES:
+                ax = _row_axis_point(d, ax, jtype, child, parent)
+        if jtype in _MOVABLE_TYPES and _cad_lock(rec):
+            _say_lock_override(d, jtype, ax, parent, child, say)
         if jtype == "planar":
             if ax is None:
                 ax = _planar_mate_axis(rec)
@@ -5665,6 +7237,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         parent_of[child] = parent
         lo = d.get("lower"); up = d.get("upper")
         mimic = d.get("mimic")
+        safety, calibration = d.get("safety"), d.get("calibration")
         # turned around with the axis kept, the same motion is at -q: the
         # row's values are converted as the editor's make-root converts
         # them in the file (JointsDoc.reverse_sense; the followers' mimic
@@ -5675,8 +7248,11 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             lo, up = (None if up is None else -up,
                       None if lo is None else -lo)
             mimic = _negated_mimic(mimic, follower=False)
+            safety = turned_range(safety, SAFETY_RANGE)
+            calibration = turned_range(calibration, CALIBRATION_RANGE)
         limit_source = ("joint config" if lo is not None or up is not None
                         else None)
+        effort, velocity = d.get("effort"), d.get("velocity")
         # a limit carried here from an excluded part is checked against this
         # joint's axis by _carry_limits, like one from a folded part
         if lj and jtype == lj["type"] and not (lj.get("carried") or lj.get("assembly_datum")):
@@ -5686,6 +7262,13 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                                 + f"limit mate {lj.get('mate') or ''}".strip())
             lo = olo if lo is None else lo
             up = ohi if up is None else up
+            # a declared joint's actuator limits and mimic fill what the row
+            # leaves out, as its range does
+            declared = _declared_physics(lj)
+            effort = declared.get("effort") if effort is None else effort
+            velocity = declared.get("velocity") if velocity is None \
+                else velocity
+            mimic = declared.get("mimic") if mimic is None else mimic
         # Carry the classifier's reason through even though the CONFIG decided
         # the type: the editor uses it to flag the joints a human should still
         # look at, and without it a configured build (which is every build once
@@ -5708,7 +7291,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "axis_follows_child": follows_child,
             "row": d.get("row"),
             # a point the user wrote is where the frame goes, verbatim
-            "axis_point_given": bool(d.get("axis_dir") and d.get("axis_point")),
+            "axis_point_given": bool(d.get("axis_point") and (
+                d.get("axis_dir") or jtype in _MOVABLE_TYPES)),
             "flip_axis": bool(d.get("flip_axis")),
             "limits_given": (d.get("lower") is not None
                              or d.get("upper") is not None),
@@ -5718,9 +7302,9 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "upper": 3.141592 if up is None else up,
             "mimic": mimic,
             "sense_reversed": sense_reversed,
-            "effort": d.get("effort"), "velocity": d.get("velocity"),
-            "dynamics": d.get("dynamics"), "safety": d.get("safety"),
-            "calibration": d.get("calibration")}
+            "effort": effort, "velocity": velocity,
+            "dynamics": d.get("dynamics"), "safety": safety,
+            "calibration": calibration}
     # Mirror / sibling fallback: a joint whose child got no axis (a SolidWorks
     # mirror-feature copy, or a wheel mated only by coincident planes) inherits
     # its mated twin's axis.  The config already supplies the joint TYPE here, so
@@ -5779,6 +7363,50 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     return parent_of, edge_info
 
 
+def _say_lock_override(d, jtype, ax, parent, child, say):
+    """Stop or warn on a movable row across a pair a CAD LOCK mate holds.
+
+    The LOCK leaves the pair no motion, so its mates give no axis: without
+    an ``axis_dir`` the joint would turn or slide about the world +Z
+    default, which nothing in the CAD says.  With one, or with an axis from
+    the pair's other mates, the row overrides the LOCK, and the build says
+    so in the report.
+
+    Parameters
+    ----------
+    d : dict
+        The row.
+    jtype : str
+        Its movable joint type.
+    ax : tuple or None
+        The axis the row got so far.
+    parent, child : str
+        The ends, as the tree has them.
+    say : callable
+        The tree's ``print``; :func:`_quiet` in a probe build.
+
+    Raises
+    ------
+    ConfigError
+        When the row has no axis of its own and the mates give none.
+    """
+    if d.get("reversed"):
+        parent, child = child, parent
+    held = (f"joint config '{parent}->{child}' makes a {jtype} joint, but a "
+            f"LOCK mate holds '{parent}' and '{child}' rigid in the CAD")
+    if ax is None:
+        raise _config_error(
+            f"{held}, so no mate gives the joint an axis -- remove the row, "
+            "make it fixed, or give an explicit axis_dir to override the "
+            "LOCK on purpose")
+    if say is _quiet:
+        return
+    source = ("the row's axis_dir" if d.get("axis_dir")
+              else "the axis of the pair's other mates")
+    _report.note("cad", f"{held}; the LOCK is overridden: the joint takes "
+                 f"{source}", subject=f"{parent}->{child}")
+
+
 def _say_defaulted_axes(edge_info, say):
     """Note each configured movable joint left on the world +Z default.
 
@@ -5830,7 +7458,7 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
         while name in parent_of and name not in seen:
             seen.add(name)
             info = edge_info.get((name, parent_of[name]))
-            if info is None or info["type"] in _MOVABLE_TYPES:
+            if info is None or info["type"] != "fixed":
                 break
             name = parent_of[name]
         return name
@@ -6160,6 +7788,95 @@ def _up_axis_matrix(up_axis):
     return rpy2homogeneous(-np.pi / 2, 0, 0) if up_axis == "z" else np.eye(4)
 
 
+def _root_anchor_at(origin, up_axis="y", root_rpy=None, root_xyz=None, root_z_offset=0.0):
+    """Assembly axes at the base origin, turned by ``up_axis``, then
+    ``root_rpy``, then ``root_xyz`` and ``root_z_offset`` in the turned
+    frame.
+
+    Returns
+    -------
+    numpy.ndarray
+        4x4.
+    """
+    turn = _up_axis_matrix(up_axis)
+    turn[:3, 3] = origin
+    if root_rpy:
+        turn = turn @ rpy2homogeneous(*root_rpy)
+    if root_xyz:
+        # full origin shift in the (already re-oriented) root frame --
+        # the generalisation of root_z_offset, used by the web editor's
+        # click-to-align
+        T = np.eye(4)
+        T[:3, 3] = np.asarray(root_xyz, float)
+        turn = turn @ T
+    if root_z_offset:
+        # slide the root origin along its (already-reoriented) +Z, e.g. onto
+        # the connector / protrusion plane so Z=0 sits on that face.
+        T = np.eye(4)
+        T[2, 3] = root_z_offset
+        turn = turn @ T
+    return turn
+
+
+def _config_root_anchor(origin, config):
+    """Apply the normal build's root settings at its base origin."""
+    cfg = config or {}
+    up_axis = str(cfg.get("up_axis", "y")).lower()
+    if up_axis not in _VALID_UP_AXES:
+        raise ValueError(f"up_axis must be 'y' or 'z', got {up_axis!r}")
+    return _root_anchor_at(origin, up_axis, cfg.get("root_rpy"), cfg.get("root_xyz"),
+                           cfg.get("root_z_offset", 0.0))
+
+
+def _mirror_plane_frame(comps, config, base_hint, root_anchor):
+    """The frame the ``mirror_limbs:`` planes are planes of, in the root
+    link's frame; None when it is the root link's frame.
+
+    A plane is a plane of the root frame the joint config's ``base:`` and
+    root keys (``up_axis``, ``root_rpy``, ``root_xyz``, ``root_z_offset``)
+    give the normal build.  A build rooted elsewhere -- ``--base`` naming
+    another part, or a build variant whose ``settings:`` replace those keys
+    -- has another root frame, and the same plane of it would put the copy
+    somewhere else against the limb it mirrors.
+
+    Parameters
+    ----------
+    comps : list of Component
+    config : dict or None
+        The joint config the planes were written for: the normal build's,
+        without a variant's ``settings:``.
+    base_hint : str or None
+        The base this build was asked for (``--base``, else the config's).
+    root_anchor : numpy.ndarray
+        The root link's frame (4x4, CAD world).
+
+    Returns
+    -------
+    numpy.ndarray or None
+        4x4.
+
+    Raises
+    ------
+    ConfigError
+        When the config's ``base:`` names no part of this build (an excluded
+        part, with ``--base`` naming another): the planes have no frame.
+    """
+    ref = (config or {}).get("base") or base_hint
+    found = NameIndex(comps).base_frame(ref) if ref else None
+    if found is None:
+        if not ref:
+            return None
+        raise _config_error(
+            f"mirror_limbs: its planes are planes of the root frame of base "
+            f"{ref!r}, which this build does not have -- build with that "
+            "base, or root the config at a part this build keeps")
+    # A rotated CAD part supplies the origin, not the exported root axes.
+    frame = np.linalg.inv(root_anchor) @ _config_root_anchor(found[1][:3, 3], config)
+    if np.allclose(frame, np.eye(4), atol=1e-9):
+        return None
+    return frame
+
+
 def _root_axis_mapping(cad_from_root):
     """Describe the URDF axes in assembly coordinates."""
     def direction(column):
@@ -6170,23 +7887,6 @@ def _root_axis_mapping(cad_from_root):
 
     return ", ".join(f"{axis} = CAD {direction(cad_from_root[:3, i])}"
                      for i, axis in enumerate("XYZ"))
-
-
-def _root_anchor(base, up_axis, root_rpy, root_xyz, root_z_offset):
-    """Place the root at the component origin with assembly-aligned axes."""
-    anchor = _up_axis_matrix(up_axis)
-    anchor[:3, 3] = base.world[:3, 3]
-    if root_rpy:
-        anchor = anchor @ rpy2homogeneous(*root_rpy)
-    if root_xyz:
-        shift = np.eye(4)
-        shift[:3, 3] = np.asarray(root_xyz, float)
-        anchor = anchor @ shift
-    if root_z_offset:
-        shift = np.eye(4)
-        shift[2, 3] = root_z_offset
-        anchor = anchor @ shift
-    return anchor
 
 
 def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
@@ -6319,7 +8019,7 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
     anchor_frames = anchor_frames or {}
     base_anchor = anchor_frames.get(base.name)
     if base_anchor is None:
-        base_anchor = _root_anchor(base, up_axis, root_rpy, root_xyz, root_z_offset)
+        base_anchor = _root_anchor_at(base.world[:3, 3], up_axis, root_rpy, root_xyz, root_z_offset)
     if directed:
         parent_of, edge_info = _config_parent_map(comps, adjacency, base,
                                                   directed)
@@ -6984,7 +8684,13 @@ def _warn_unsolved_mates(comps, adjacency, pkg_dir=None):
     levers pinned one through each end), which looks the same.  With
     ``pkg_dir`` the outlier's own mesh decides: when the mate axis passes
     through the part in its saved pose (see :func:`_axis_meets_own_part`),
-    a feature of the part sits on the axis and the instance is not flagged."""
+    a feature of the part sits on the axis and the instance is not flagged.
+
+    Only a mate a component owns itself is judged.  A mate owned by a part
+    inside a sub-assembly instance measures that part, which sits anywhere
+    in the instance: the instance origin's distance to the axis says
+    nothing about whether the mate is solved, and moving the instance would
+    move every part in it."""
     pos = {c.name: c.world[:3, 3] for c in comps}
     by_name = {c.name: c for c in comps}
     meshes = {}
@@ -7002,7 +8708,7 @@ def _warn_unsolved_mates(comps, adjacency, pkg_dir=None):
                                                   g.get("dirs", []))):
                 radius = radii[i] if i < len(radii) else None
                 top = _top_level(owner) if owner else None
-                if top not in pos:
+                if top not in pos or owner != top:
                     continue
                 dvec = np.asarray(d, float)
                 if np.linalg.norm(dvec) < 1e-9:
@@ -7112,7 +8818,7 @@ def _component_states(comps):
             mass_inherited_from=getattr(c, "mass_inherited_from", None),
             mass_target=c.mass_target,
             configuration=getattr(c, "configuration", None),
-            solving=c.solving)
+            solving=getattr(c, "solving", None))
             for c in comps]
 
 
@@ -7139,11 +8845,12 @@ def to_graph_state(comps, adjacency, ground, robot_name, source_assembly,
                    configurations=None, subassembly_limit_joints=None,
                    subassembly_reference_axes=None, part_reference_axes=None,
                    deep_colors=None, subassembly_sw2urdf=None,
-                   part_sw2urdf_config_xml=None, deep_solving=None):
+                   part_sw2urdf_config_xml=None, deep_solving=None, subassembly_configurations=None):
     subs = {}
     for path, (scomps, sadj, sground) in (subassemblies or {}).items():
         annotation = (subassembly_sw2urdf or {}).get(path, {})
-        subs[path] = SubGraph(components=_component_states(scomps),
+        subs[path] = SubGraph(configuration=(subassembly_configurations or {}).get(path),
+                              components=_component_states(scomps),
                               edges=_mate_edges(sadj),
                               ground=sorted(sground),
                               assembly_mates=_assembly_mates_for_state(sadj),
@@ -7202,7 +8909,12 @@ def capture_deep_worlds(doc, colors_out=None, solving_out=None, cad_sources=None
     components are omitted by default, like
     SolidWorks omits them from rendering, except a hidden part a visible
     part's only joint hangs on: that one is kept as a frame-only link (see
-    :func:`_hidden_anchors`)."""
+    :func:`_hidden_anchors`).
+
+    ``solving_out``, a dict, receives the Solve as mode of every NESTED
+    sub-assembly as the root assembly solves it (see
+    ``GraphState.deep_solving``): an assembly can set an instance it places
+    apart from the default in the instance's parent document."""
     out, hidden = {}, []
     for c in list(safe_call(doc, "GetComponents", False) or []):
         ct = as_iface(c, "IComponent2")
@@ -7218,7 +8930,8 @@ def capture_deep_worlds(doc, colors_out=None, solving_out=None, cad_sources=None
                                    safe_prop(ct, "GetPathName") if md is None else None)
             if colors_out is not None:
                 colors_out[name] = component_appearance_color(ct)
-            if solving_out is not None:
+            path = safe_prop(ct, "GetPathName")
+            if solving_out is not None and (not path or str(path).lower().endswith(".sldasm")):
                 mode = _component_solving(ct)
                 if mode is not None:
                     solving_out[name] = mode
@@ -7235,20 +8948,100 @@ def capture_deep_worlds(doc, colors_out=None, solving_out=None, cad_sources=None
     return out, hidden
 
 
+def _subgraph_doc(ct, path, sw, opened_docs):
+    """The document of a sub-assembly: the one the parent resolved, else a
+    throwaway copy (added to ``opened_docs``); None, with a warning, when
+    there is neither."""
+    md = safe_call(ct, "GetModelDoc2") if ct is not None else None
+    if md is None and sw is not None:
+        try:
+            md = sw.open_copy(path)
+            opened_docs.append(md)
+        except COM_ERRORS as e:
+            raise_if_dead(e, "opening a sub-assembly", path)
+            print(f"      WARN: cannot open sub-assembly "
+                  f"{os.path.basename(path)}: {e!r}")
+            return None
+    if md is None:
+        print(f"      WARN: no document for sub-assembly "
+              f"{os.path.basename(path)}; internals not extracted")
+    return md
+
+
+def _show_subgraph_config(md, path, cfg):
+    """Show the configuration an instance references; whether it was asked
+    for without an error.
+
+    The file may be SAVED on a different one, where the children reference
+    other configs of their own parts (a hinge clevis plate becomes a 22 mm
+    spacer) or are suppressed -- reading the saved-active state then extracts
+    the wrong internals."""
+    try:
+        as_iface(md, "IModelDoc2").ShowConfiguration2(cfg)
+    except COM_ERRORS as e:
+        raise_if_dead(e, f"switching to configuration {cfg!r}", path)
+        print(f"      WARN: could not switch {os.path.basename(path)} to "
+              f"configuration {cfg!r}: {e!r}")
+        return False
+    return True
+
+
+def _read_subgraph(md, key, out, progress=None, coordinate_systems_out=None,
+                   part_coordinate_systems_out=None, part_frames_scanned=None,
+                   limit_joints_out=None, known_props=None, configuration=None,
+                   reference_axes_out=None, part_reference_axes_out=None,
+                   sw2urdf_out=None, part_sw2urdf_out=None, cad_sources=None):
+    """Read the internals ``md`` shows into ``out[key]``; return the
+    sub-assemblies among them, as ``(part_path, component, configuration)``."""
+    path, config = split_subgraph_key(key)
+    config = configuration or config
+    _record_cad_source(cad_sources, md, config)
+    subcomps = extract_components(
+        md, progress=progress,
+        part_coordinate_systems_out=part_coordinate_systems_out,
+        part_frames_scanned=part_frames_scanned, known_props=known_props,
+        part_reference_axes_out=part_reference_axes_out,
+        part_sw2urdf_out=part_sw2urdf_out, cad_sources=cad_sources)
+    subadj, subground = build_mate_graph(md, subcomps)
+    out[key] = (subcomps, subadj, subground)
+    if coordinate_systems_out is not None:
+        coordinate_systems_out[key] = extract_coordinate_systems(
+            md, owners=True)
+    if reference_axes_out is not None:
+        reference_axes_out[key] = extract_reference_axes(md)
+    if sw2urdf_out is not None:
+        marker, xml = extract_sw2urdf_attribute(md, configuration=config)
+        if xml:
+            sw2urdf_out[key] = {
+                "marker": marker, "config_xml": xml, "pid_names": resolve_sw2urdf_pids(md, xml),
+            }
+    if limit_joints_out is not None:
+        limit_joints_out[key] = extract_limit_joints(md, subcomps)
+    print(f"      sub-assembly {os.path.basename(path)}"
+          f"{f' ({config})' if config else ''}: "
+          f"{len(subcomps)} children, {len(subadj)} internal mate pairs")
+    live = {}
+    for c in list(safe_call(md, "GetComponents", True) or []):
+        ct = as_iface(c, "IComponent2")
+        live[safe_prop(ct, "Name2")] = ct
+    return [(sc.part_path, live.get(sc.name),
+             getattr(sc, "configuration", None))
+            for sc in subcomps if instanced_file(sc)]
+
+
 def extract_subgraphs(doc, comps, sw=None, progress=None,
                       coordinate_systems_out=None,
                       part_coordinate_systems_out=None,
                       part_frames_scanned=None,
-                      limit_joints_out=None,
+                      limit_joints_out=None, configurations_out=None, others_out=None,
                       reference_axes_out=None,
                       part_reference_axes_out=None, part_sw2urdf_out=None,
                       sw2urdf_out=None, cad_sources=None):
     """{part_path: (comps, adjacency, ground)} for every unique sub-assembly
     appearing in ``comps``, RECURSIVELY (each sub-assembly's own internals in
-    its own local frame).  Prefers the in-memory doc the parent resolved;
-    falls back to opening a throwaway copy.  Yields the open ModelDoc to the
-    optional ``on_doc(path, md, subcomps)`` hook... (kept simple: caller may
-    re-open for meshes via the returned part paths).  ``progress(link_name)`` is
+    its own local frame), each in the configuration its first instance
+    references.  Prefers the in-memory doc the parent resolved;
+    falls back to opening a throwaway copy.  ``progress(link_name)`` is
     forwarded per child component (see :func:`extract_components`) so the load
     indicator shows which part is being read.  ``limit_joints_out``, when
     given, receives ``{part_path: [limit joint spec, ...]}`` for the limit
@@ -7256,7 +9049,15 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     ``reference_axes_out``, when given, receives ``{part_path:
     [ReferenceAxisState, ...]}`` for the reference axes drawn in each
     sub-assembly document; ``part_reference_axes_out`` is forwarded to
-    :func:`extract_components` for the parts inside."""
+    :func:`extract_components` for the parts inside.
+
+    mates authored inside each sub-assembly (see :func:`extract_limit_joints`);
+    ``configurations_out`` receives ``{part_path: configuration}``, and
+    ``others_out`` the ``(part_path, component, configuration)`` of each
+    instance in another configuration, for
+    :func:`extract_other_configurations`."""
+    from .mesh import active_config  # lazy: mesh imports model back
+
     live = {}
     for c in list(safe_call(doc, "GetComponents", True) or []):
         ct = as_iface(c, "IComponent2")
@@ -7265,112 +9066,187 @@ def extract_subgraphs(doc, comps, sw=None, progress=None,
     out = {}
     out_cfg = {}
     opened_docs = []
-    work = [(c.part_path, c.name, live.get(c.name),
+    work = [(c.part_path, live.get(c.name),
              getattr(c, "configuration", None))
             for c in comps if instanced_file(c)]
     while work:
-        path, instance_name, ct, cfg = work.pop(0)
+        path, ct, cfg = work.pop(0)
         if not path:
             continue
         if path in out:
             if cfg and out_cfg.get(path) and out_cfg[path] != cfg:
-                print(f"      WARN: sub-assembly instance {instance_name!r} "
-                      f"({os.path.basename(path)}) references configuration "
-                      f"{cfg!r}; it shares the mate/joint structure extracted "
-                      f"from configuration {out_cfg[path]!r}")
+                if others_out is not None:
+                    others_out.append((path, ct, cfg))
+                else:
+                    instance_name = safe_prop(ct, "Name2")
+                    print(f"      WARN: sub-assembly instance {instance_name!r} "
+                          f"({os.path.basename(path)}) references configuration "
+                          f"{cfg!r}; it shares the mate/joint structure extracted "
+                          f"from configuration {out_cfg[path]!r}")
             continue
-        md = safe_call(ct, "GetModelDoc2") if ct is not None else None
-        if md is None and sw is not None:
-            try:
-                md = sw.open_copy(path)
-                opened_docs.append(md)
-            except Exception as e:
-                raise_if_dead(e, "opening a sub-assembly", path)
-                print(f"      WARN: cannot open sub-assembly "
-                      f"{os.path.basename(path)}: {e!r}")
-                continue
+        md = _subgraph_doc(ct, path, sw, opened_docs)
         if md is None:
-            print(f"      WARN: no document for sub-assembly "
-                  f"{os.path.basename(path)}; internals not extracted")
             continue
-        # The instance references a specific CONFIGURATION of this
-        # sub-assembly.  The file may be SAVED on a different one, where the
-        # children reference other configs of their own parts (a hinge clevis
-        # plate becomes a 22 mm spacer) or are suppressed -- reading the
-        # saved-active state then extracts the wrong internals.  Switch first.
-        if cfg:
-            try:
-                switched = True
-                model_doc = as_iface(md, "IModelDoc2")
-                if _active_configuration_name(model_doc) != cfg:
-                    switched = model_doc.ShowConfiguration2(cfg)
-                out_cfg[path] = cfg
-            except Exception as e:
-                raise_if_dead(e, f"switching to configuration {cfg!r}", path)
-                print(f"      WARN: could not switch "
-                      f"{os.path.basename(path)} to configuration "
-                      f"{cfg!r}: {e!r}")
-            else:
-                if switched is False:
-                    print(f"      WARN: could not switch "
-                          f"{os.path.basename(path)} to configuration {cfg!r}; "
-                          "geometry and persistent ID resolution may use the active configuration")
-        _record_cad_source(cad_sources, md, cfg)
-        subcomps = extract_components(
-            md, progress=progress,
+        if cfg and (active_config(md) == cfg or _show_subgraph_config(md, path, cfg)):
+            out_cfg[path] = cfg
+        work += _read_subgraph(
+            md, path, out, progress=progress, configuration=cfg,
+            coordinate_systems_out=coordinate_systems_out,
             part_coordinate_systems_out=part_coordinate_systems_out,
-            part_frames_scanned=part_frames_scanned,
-            part_reference_axes_out=part_reference_axes_out,
-            part_sw2urdf_out=part_sw2urdf_out, cad_sources=cad_sources)
-        subadj, subground = build_mate_graph(md, subcomps)
-        out[path] = (subcomps, subadj, subground)
-        if coordinate_systems_out is not None:
-            coordinate_systems_out[path] = extract_coordinate_systems(
-                md, owners=True)
-        if reference_axes_out is not None:
-            reference_axes_out[path] = extract_reference_axes(md)
-        if sw2urdf_out is not None:
-            marker, xml = extract_sw2urdf_attribute(md, configuration=cfg)
-            if xml:
-                sw2urdf_out[path] = {
-                    "marker": marker, "config_xml": xml,
-                    "pid_names": resolve_sw2urdf_pids(md, xml),
-                }
-        if limit_joints_out is not None:
-            limit_joints_out[path] = extract_limit_joints(md, subcomps)
-        print(f"      sub-assembly {os.path.basename(path)}: "
-              f"{len(subcomps)} children, {len(subadj)} internal mate pairs")
-        live2 = {}
-        for c2 in list(safe_call(md, "GetComponents", True) or []):
-            ct2 = as_iface(c2, "IComponent2")
-            live2[safe_prop(ct2, "Name2")] = ct2
-        for sc in subcomps:
-            if instanced_file(sc):
-                work.append((sc.part_path, live2.get(sc.name),
-                             getattr(sc, "configuration", None)))
+            part_frames_scanned=part_frames_scanned, limit_joints_out=limit_joints_out,
+            reference_axes_out=reference_axes_out, part_reference_axes_out=part_reference_axes_out,
+            sw2urdf_out=sw2urdf_out, part_sw2urdf_out=part_sw2urdf_out, cad_sources=cad_sources)
     if sw is not None:
         for md in opened_docs:
             sw.close_doc(md)
+    if configurations_out is not None:
+        configurations_out.update(out_cfg)
     return out
 
 
-def _edge_rec(e):
-    """MateEdge -> internal adjacency record."""
+def extract_other_configurations(others, subgraphs, configurations, on_read,
+                                 sw=None, comps=(), progress=None,
+                                 coordinate_systems_out=None,
+                                 part_coordinate_systems_out=None,
+                                 part_frames_scanned=None,
+                                 limit_joints_out=None, reference_axes_out=None, part_reference_axes_out=None,
+                   sw2urdf_out=None, part_sw2urdf_out=None, cad_sources=None):
+    """Add to ``subgraphs`` the internals in each further configuration an
+    instance references: the children's configurations, poses and suppression
+    differ between them.
+
+    Run it when everything else has been read AND exported.  Showing a
+    configuration again after another one can rebuild a part without some of
+    its features, so what was read in the first configuration must not need it
+    again.  For the same reason each configuration is finished (``on_read``
+    exports its meshes) before the next one is shown, and a file whose record
+    is known in a configuration is not read in it again.
+
+    Parameters
+    ----------
+    others : list of tuple
+        ``others_out`` of :func:`extract_subgraphs`.
+    subgraphs : dict
+        Its result; gets ``{key: (comps, adjacency, ground)}`` with the keys
+        of :func:`~.instance_tree.subgraph_key`.
+    configurations : dict
+        Its ``configurations_out``; gets the configuration of each new key.
+    on_read : callable
+        Called with each new key once ``subgraphs`` holds it, and with the
+        components in it whose record was read for it.
+    sw : SolidWorks, optional
+        Opens a copy of a file whose document the parent does not give.
+    comps : list of Component
+        The top-level components, whose records are known too.
+    progress, coordinate_systems_out, part_coordinate_systems_out, \
+    part_frames_scanned, limit_joints_out
+        As for :func:`extract_subgraphs`.
+    """
+    from .mesh import active_config  # lazy: mesh imports model back
+
+    known = {}
+
+    def remember(components):
+        for c in components:
+            if c.part_path:
+                known.setdefault(_props_key(c.part_path, c.configuration), c)
+
+    remember(comps)
+    for scomps, _adj, _ground in subgraphs.values():
+        remember(scomps)
+    opened_docs = []
+    unread = set()          # keys whose configuration could not be shown
+    work = list(others)
+    while work:
+        path, ct, cfg = work.pop(0)
+        if not path or (path in subgraphs
+                        and (not cfg or configurations.get(path) in (None, cfg))):
+            continue
+        # a file met only inside another configuration has no first one yet
+        key = subgraph_key(path, cfg) if path in subgraphs else path
+        if key in subgraphs or key in unread:
+            continue
+        md = _subgraph_doc(ct, path, sw, opened_docs)
+        if md is None:
+            unread.add(key)
+            continue
+        if cfg:
+            shown = _show_subgraph_config(md, path, cfg)
+            if key != path and not (shown and active_config(md) == str(cfg)):
+                # internals read now would be another configuration's
+                unread.add(key)
+                print(f"      WARN: {os.path.basename(path)} does not show "
+                      f"its configuration {cfg!r}; its instances in it get "
+                      f"the internals of {configurations[path]!r}")
+                continue
+            if shown:
+                configurations[key] = cfg
+        work += _read_subgraph(
+            md, key, subgraphs, progress=progress, configuration=cfg,
+            reference_axes_out=reference_axes_out, part_reference_axes_out=part_reference_axes_out,
+            sw2urdf_out=sw2urdf_out, part_sw2urdf_out=part_sw2urdf_out, cad_sources=cad_sources,
+            coordinate_systems_out=coordinate_systems_out,
+            part_coordinate_systems_out=part_coordinate_systems_out,
+            part_frames_scanned=part_frames_scanned,
+            limit_joints_out=limit_joints_out,
+            known_props={k: _props_of(c) for k, c in known.items()})
+        scomps = subgraphs[key][0]
+        fresh = []
+        for c in scomps:
+            same = known.get(_props_key(c.part_path, c.configuration)) \
+                if c.part_path else None
+            if same is None:
+                fresh.append(c)
+            else:
+                c.mass_inherited_from = same.mass_inherited_from
+        on_read(key, fresh)
+        remember(scomps)
+    if sw is not None:
+        for md in opened_docs:
+            sw.close_doc(md)
+
+
+def _edge_rec(e, lock_rotation=False):
+    """MateEdge -> internal adjacency record.
+
+    ``lock_rotation`` applies the CAD's Lock rotation of its concentric
+    mates (joint config ``honor_lock_rotation:``, see
+    :func:`~.mate_relation.mate_records`)."""
     ax = None
     if e.axis_point and e.axis_dir:
         ax = (np.asarray(e.axis_point, float), np.asarray(e.axis_dir, float))
     return {"types": list(e.types), "axis": ax,
-            "mates": [g.model_dump() for g in e.mates] if e.mates else [],
+            "mates": mate_records(e.mates, lock_rotation),
             "force_fixed": bool(getattr(e, "force_fixed", False))}
+
+
+# The key that marks a LOCK record the build made (see _lock_record), not one
+# read from a LOCK mate in the CAD (see _cad_lock).
+_SYNTHETIC_LOCK = "synthetic_lock"
 
 
 def _lock_record():
     """Adjacency record of a synthetic LOCK between two parts.  It carries a
     mate record, not just a type string, so the global twist solve sees its
     rows."""
-    return {"types": ["LOCK"], "axis": None,
+    return {"types": ["LOCK"], "axis": None, _SYNTHETIC_LOCK: True,
             "mates": [{"type": "LOCK", "etypes": [], "points": [],
                        "dirs": [], "radii": [], "owners": []}]}
+
+
+def _cad_lock(rec):
+    """Whether a LOCK mate of the CAD holds a pair (not one the build made).
+
+    Parameters
+    ----------
+    rec : dict
+        The pair's adjacency record.
+
+    Returns
+    -------
+    bool
+    """
+    return "LOCK" in (rec.get("types") or []) and not rec.get(_SYNTHETIC_LOCK)
 
 
 def _excluded(name, link_name, exclude):
@@ -7379,10 +9255,10 @@ def _excluded(name, link_name, exclude):
     -- the raw component name (``vial_phi30_all.SLDPRT-2/vial_phi30-1``) or the
     link name (``vial_phi30_all_SLDPRT_2__vial_phi30_1``) -- and the two differ
     by '.'/'/'/'-' vs '_', so matching only the component name silently missed
-    links whose Delete fell back to the link name."""
-    return (rule_matches("exclude", exclude, name or "")
-            or (bool(link_name)
-                and rule_matches("exclude", exclude, link_name)))
+    links whose Delete fell back to the link name.  ``exclude`` is an
+    :class:`~.name_index.ExcludeList`: an entry that is the full name of an
+    instance names that instance only (and what lies inside it)."""
+    return exclude.names(name, link_name)
 
 
 def frame_link_component(name, link_name, world, cad_frame=None):
@@ -7409,12 +9285,36 @@ def _sw2urdf_frame_components(sw2cfg, link_names):
     return out
 
 
-def _sw2urdf_sanitized_link_names(swcfg, graph_components=None):
+def _sw2urdf_sanitized_link_names(swcfg, graph_components=None,
+                                  opened=(), exposed=None):
     """Return component -> sanitised link name for a SW2URDF mapping.
 
-    Raises ValueError on any post-sanitisation collision: among the SW2URDF
-    links themselves, against a non-SW2URDF top-level component's link name,
-    or between two sanitised joint names.
+    Parameters
+    ----------
+    swcfg : dict
+        The reconstructed SW2URDF mapping.
+    graph_components : sequence of ComponentState, optional
+        The top-level components.
+    opened : collection of str, optional
+        Instances expanded to expose a part an SW2URDF link names
+        (:func:`~.representation.held_part_ancestors`): they no longer
+        occupy their own link name.
+    exposed : mapping of str to str, optional
+        Instance path -> link name of each part that expansion exposes and
+        no SW2URDF link lists (:func:`~.representation.parts_exposed_by_hold`).
+
+    Returns
+    -------
+    dict
+        Component key -> sanitised link name.
+
+    Raises
+    ------
+    ValueError
+        On any post-sanitisation collision: among the SW2URDF links
+        themselves, against the link name of a non-SW2URDF top-level
+        component or of an exposed part, or between two sanitised joint
+        names.
     """
     used = {}
     out = {}
@@ -7428,14 +9328,16 @@ def _sw2urdf_sanitized_link_names(swcfg, graph_components=None):
             )
         used[ln] = comp_name
         out[comp_name] = ln
-    for c in graph_components or []:
-        if c.name in swcfg["links"]:
-            continue
-        other = safe_name(getattr(c, "link_name", None) or c.name)
+    others = [(c.name, getattr(c, "link_name", None) or c.name)
+              for c in graph_components or []
+              if c.name not in swcfg["links"] and c.name not in opened]
+    others += sorted((exposed or {}).items())
+    for name, link in others:
+        other = safe_name(link)
         if other in used:
             raise ValueError(
                 f"SW2URDF link name {other!r} collides with non-SW2URDF "
-                f"component {c.name!r}")
+                f"component {name!r}")
     jused = {}
     for j in swcfg["joints"]:
         jn = safe_name(str(j["name"]))
@@ -7663,6 +9565,309 @@ def _sw2urdf_rigid_members(comps, sw2cfg, sw2_directed, bound):
     return rows
 
 
+def _sw2urdf_joint_end_instances(tree, rows, payload):
+    """Sub-assembly instances a user joint config names as joint ends.
+
+    A joints.yaml row naming an instance (by instance path or link name)
+    was written against a build that kept it whole.  An SW2URDF link naming
+    a part inside it binds to the whole instance instead of expanding it
+    (``keep_whole`` of :func:`reconstruct_sw2urdf_config_from_payload`).
+
+    Parameters
+    ----------
+    tree : InstanceTree
+        The graph's instance tree.
+    rows : list of dict or None
+        The config's ``joints:`` rows.
+    payload : dict
+        The parsed SW2URDF payload: a row end naming one of its links names
+        that link, not an instance.
+
+    Returns
+    -------
+    list of str
+        Paths of visible instances with a sub-graph that a row names, sorted.
+    """
+    ends = {str(row.get(key)) for row in rows or ()
+            for key in ("parent", "child") if row.get(key)}
+    records = [payload.get("root"), *(payload.get("links") or [])]
+    ends -= {str(rec.get("link_name") or "").strip() for rec in records
+             if isinstance(rec, dict)}
+    return sorted(node.path for node in tree
+                  if node.subgraph is not None and not node.effective_hidden
+                  and (node.path in ends or node.link_name in ends))
+
+
+def _sw2urdf_holders(swcfg):
+    """Each component an SW2URDF link lists -> that link's main component.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping.
+
+    Returns
+    -------
+    dict
+        Main and extra components alike, keyed by instance path.
+    """
+    return {member: group.link for group in sw2urdf_groups(swcfg)
+            for member in group.members}
+
+
+def _sw2urdf_rigid_roots(swcfg):
+    """Each SW2URDF link -> the topmost link it reaches over fixed joints.
+
+    Links with one root move as one body.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping: ``joints`` with ``parent`` / ``child`` main
+        components and ``type``.
+
+    Returns
+    -------
+    dict
+        Main component -> main component of its rigid root.
+    """
+    fixed_parent = {j["child"]: j["parent"] for j in swcfg["joints"]
+                    if j.get("type") == "fixed"}
+    out = {}
+    for main in swcfg["links"]:
+        root, seen = main, {main}
+        while root in fixed_parent and fixed_parent[root] not in seen:
+            root = fixed_parent[root]
+            seen.add(root)
+        out[main] = root
+    return out
+
+
+def _sw2urdf_one_body(swcfg, links):
+    """The first of ``links`` in mapping order, when they move as one.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping.
+    links : iterable of str
+        Main components of SW2URDF links.
+
+    Returns
+    -------
+    str or None
+        None when ``links`` is empty or its links move apart.
+    """
+    roots = _sw2urdf_rigid_roots(swcfg)
+    order = {main: i for i, main in enumerate(swcfg["links"])}
+    links = sorted(set(links), key=order.get)
+    if links and len({roots[link] for link in links}) == 1:
+        return links[0]
+    return None
+
+
+def _sw2urdf_exposed_carriers(swcfg, exposed):
+    """The SW2URDF link each part exposed next to a nested link rides.
+
+    Expanding a sub-assembly to expose a part an SW2URDF link names also
+    exposes that part's siblings no link lists (see
+    :func:`~.representation.parts_exposed_by_hold`).  Kept whole, the
+    sub-assembly rode the link that held it; exposed, each sibling rides the
+    link holding the rest of its sub-assembly, as the parts of a link's
+    expanded sub-assembly ride it (:func:`_sw2urdf_rigid_members`).
+
+    The rest of an exposed part's sub-assembly is every instance an SW2URDF
+    link lists (a main or an extra component) below the part's parent
+    instance.  When the links listing them all move as one -- each joined to
+    the others by fixed joints of the mapping -- the part rides the first of
+    them in mapping order.  When they move apart there is no one link the
+    sub-assembly rides: :func:`_sw2urdf_rigid_mate_riders` may still place
+    the part by its own mates.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping: ``links`` keyed by main component, ``joints``
+        with ``parent`` / ``child`` main components and ``type``.
+    exposed : sequence of InstanceNode
+        The exposed parts, each a child of an expanded instance.
+
+    Returns
+    -------
+    riders : dict
+        Exposed part path -> main component of the link it rides.
+    unplaced : list of str
+        Exposed part paths the links of their sub-assembly cannot place.
+    """
+    holder = _sw2urdf_holders(swcfg)
+    riders, unplaced = {}, []
+    for node in exposed:
+        scope = node.parent.path
+        link = _sw2urdf_one_body(swcfg, (
+            main for member, main in holder.items() if below(member, scope)))
+        if link is not None:
+            riders[node.path] = link
+        else:
+            unplaced.append(node.path)
+    return riders, unplaced
+
+
+def _sw2urdf_rigid_mate_riders(swcfg, unplaced, riders, comps, adjacency):
+    """Place exposed parts by the siblings they are rigidly mated to.
+
+    An exposed part in a sub-assembly that SW2URDF links moving apart share
+    (the ``unplaced`` of :func:`_sw2urdf_exposed_carriers`) rides the link of
+    the siblings it is rigidly mated to -- a fixed mate set, a welded
+    fastener or a ``force_fixed:`` pair -- when those links move as one.
+    Only mates to instances of the same sub-assembly count, so no parent is
+    taken from outside it; a part placed this way counts as its link's for
+    the parts mated to it in turn.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping.
+    unplaced : sequence of str
+        Exposed part paths no link of their sub-assembly placed.
+    riders : dict
+        Exposed part path -> main component of the link it rides, already.
+    comps : list of Component
+        The model's components.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate edge record``.
+
+    Returns
+    -------
+    dict
+        Exposed part path -> main component of the link it rides, for the
+        parts of ``unplaced`` placed here.
+    """
+    holder = {**_sw2urdf_holders(swcfg), **riders}
+    names = {c.name for c in comps}
+    placed = {}
+    todo = [path for path in unplaced if path in names]
+    progress = True
+    while todo and progress:
+        progress = False
+        for path in list(todo):
+            scope = path.rsplit("/", 1)[0]
+            links = []
+            for key, rec in adjacency.items():
+                if path not in key or len(key) != 2:
+                    continue
+                other = next(n for n in key if n != path)
+                if not below(other, scope):
+                    continue
+                if not (rec.get("fastener") or rec.get("force_fixed")
+                        or mate_relation(rec).jtype == "fixed"):
+                    continue
+                links.extend(main for member, main in holder.items()
+                             if within(other, member))
+            link = _sw2urdf_one_body(swcfg, links)
+            if link is None:
+                continue
+            placed[path] = holder[path] = link
+            todo.remove(path)
+            progress = True
+    return placed
+
+
+def _sw2urdf_frame_carriers(swcfg, bound, comps, joints, opened):
+    """Where CAD frames drawn in parts of expanded instances hang.
+
+    While an instance an SW2URDF link reaches into was kept whole, every
+    frame drawn in its parts hung off the first link (in mapping order)
+    naming a part of it.  Expanded for the nested links, a part has a link
+    of its own -- a nested link, a listed member, a rider, a welded
+    fastener -- and its frames would be named after that.  A part whose
+    link reaches an SW2URDF link over fixed joints hangs its frames off the
+    first link, in mapping order, of that link's rigid body that names a
+    part of the same top-level instance, so they keep their names.
+
+    Parameters
+    ----------
+    swcfg : dict
+        The SW2URDF mapping.
+    bound : dict
+        Expanded SW2URDF component -> the part its joint rows were bound to.
+    comps : list of Component
+        The model's components, their link names applied.
+    joints : list of Joint
+        The built joints.
+    opened : collection of str
+        Instances expanded to expose a part an SW2URDF link names
+        (:func:`~.representation.held_part_ancestors`).
+
+    Returns
+    -------
+    dict
+        Component -> the component whose link its frames hang off; only
+        components below ``opened`` that hang elsewhere than their own link.
+    """
+    link_of = {c.name: c.link_name for c in comps}
+    main_of_link = {link_of[bound.get(main, main)]: main
+                    for main in swcfg["links"]
+                    if bound.get(main, main) in link_of}
+    fixed_parent = {j.child: j.parent for j in joints if j.jtype == "fixed"}
+    members = {}
+    for member, main in _sw2urdf_holders(swcfg).items():
+        members.setdefault(main, []).append(member)
+    roots = _sw2urdf_rigid_roots(swcfg)
+    out = {}
+    for c in comps:
+        if not any(below(c.name, path) for path in opened):
+            continue
+        link, seen = c.link_name, {c.link_name}
+        while link not in main_of_link and fixed_parent.get(link) not in (
+                None, *seen):
+            link = fixed_parent[link]
+            seen.add(link)
+        if link not in main_of_link:
+            continue
+        main = main_of_link[link]
+        top = c.name.split("/", 1)[0]
+        first = next((m for m in swcfg["links"] if roots[m] == roots[main]
+                      and any(within(x, top) for x in members.get(m, ()))),
+                     main)
+        carrier = bound.get(first, first)
+        if carrier != c.name and carrier in link_of:
+            out[c.name] = carrier
+    return out
+
+
+def _sw2urdf_exposed_rows(comps, riders, bound, adjacency):
+    """Fixed rows holding each exposed part to the link it rides.
+
+    Parameters
+    ----------
+    comps : list of Component
+        The model's components.
+    riders : dict
+        Exposed part path -> main component of the SW2URDF link it rides
+        (:func:`_sw2urdf_exposed_carriers`).
+    bound : dict
+        Expanded SW2URDF component -> the part its joint rows were bound to.
+    adjacency : dict
+        ``frozenset((a, b)) -> mate edge record``.
+
+    Returns
+    -------
+    list of dict
+        One fixed row per exposed part, from the part that carries its link.
+        An exposed part the build expanded binds as a joint row naming it
+        would (:func:`_sw2urdf_rebind_expanded`); one that binds to nothing
+        is dropped with the resolver's warning.
+    """
+    rows = []
+    for path, main in riders.items():
+        carrier = bound.get(main, main)
+        rows.extend(fixed_rows(RigidGroup(
+            link=main, carrier=carrier, members=(carrier, path),
+            kind=SW2URDF_GROUP, folded=False)))
+    rows, _bound = _sw2urdf_rebind_expanded(comps, rows, adjacency)
+    return rows
+
+
 def _sw2urdf_claim_rows(sw2cfg, sw2_raw, sw2_directed, rows, row_index=None):
     """Split joints.yaml rows into those restating a SW2URDF joint and the rest.
 
@@ -7804,9 +10009,49 @@ def _path_to_held(start, allowed, neighbors, held):
     return None
 
 
+def _edge_relation(graph, names, *, strict=False, min_radius=None,
+                   hardware=None, fasteners=None, turning=(),
+                   weld_fasteners=False, lock_rotation=False):
+    """How the build classifies the mate edges of one assembly level.
+
+    Parameters
+    ----------
+    graph : GraphState or SubGraph
+        The assembly level the edges are in.
+    names : set of str
+        Component names taking part in the build at this level.
+    strict, min_radius, hardware, fasteners, turning, weld_fasteners, \
+lock_rotation
+        As for :func:`_hidden_anchors`.
+
+    Returns
+    -------
+    callable
+        ``relation(edge)``: the :class:`MateRelation` of one of the level's
+        mate edges, with strict mode, the bearing evidence and fastener
+        welding applied as the build applies them.
+    """
+    welded = set()
+    if weld_fasteners and fasteners is not None:
+        welded = _hardware_names(graph, fasteners) & names
+
+    def relation(edge):
+        rec = _edge_rec(edge, lock_rotation)
+        if strict:
+            rec["strict"] = True
+            rec["strict_min_radius"] = min_radius
+            _bearing_evidence(rec, frozenset((edge.a, edge.b)), hardware,
+                              fasteners, turning)
+        if welded & {edge.a, edge.b}:
+            rec["fastener"] = True
+        return mate_relation(rec)
+
+    return relation
+
+
 def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
                     min_radius=None, hardware=None, fasteners=None,
-                    turning=(), weld_fasteners=False):
+                    turning=(), weld_fasteners=False, lock_rotation=False):
     """Hidden parts to keep as frame-only links because visible parts hang on
     them.
 
@@ -7853,6 +10098,9 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
         Pairs a placed instance shows turning (strict mode only).
     weld_fasteners : bool
         Whether the build welds edges touching a fastener part fixed.
+    lock_rotation : bool
+        Apply the CAD's Lock rotation of concentric mates (see
+        :func:`~.mate_relation.mate_records`).
 
     Returns
     -------
@@ -7870,20 +10118,13 @@ def _hidden_anchors(graph, names, hidden, use_limit_joints, *, strict=False,
 
     visible = names - hidden
     held = set(level_anchors(graph)) & names
-    welded = set()
-    if weld_fasteners and fasteners is not None:
-        welded = _hardware_names(graph, fasteners) & names
+    relation = _edge_relation(
+        graph, names, strict=strict, min_radius=min_radius,
+        hardware=hardware, fasteners=fasteners, turning=turning,
+        weld_fasteners=weld_fasteners, lock_rotation=lock_rotation)
 
     def movable(edge):
-        rec = _edge_rec(edge)
-        if strict:
-            rec["strict"] = True
-            rec["strict_min_radius"] = min_radius
-            _bearing_evidence(rec, frozenset((edge.a, edge.b)), hardware,
-                              fasteners, turning)
-        if welded & {edge.a, edge.b}:
-            rec["fastener"] = True
-        return mate_relation(rec).movable
+        return relation(edge).movable
 
     neighbors = {}
     edges = {}
@@ -7964,7 +10205,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
                fasteners=(None, None), weld_fasteners=True, pkg_dir=None,
                hidden_mass=True, policy=None, base_held_out=None,
                check_carried=False, motion_config=None, dropped_hidden=None,
-               keep_hidden=False):
+               keep_hidden=False, excluded_out=None):
     """GraphState -> (comps, adjacency, ground), applying ``exclude`` and
     expanding sub-assemblies whose internals move (see
     :func:`_expand_subassemblies`; ``force_expand`` names instances, by
@@ -7987,19 +10228,28 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     collects limit mates whose excluded side no mate holds (see
     :func:`_attach_limit_joints`); ``check_carried`` (the tree is
     automatic) carries a limit from an excluded part only onto a joint it
-    fits."""
+    fits.  ``excluded_out``, a list, receives the instance path of every
+    component ``exclude`` removed."""
     overrides = read_overrides(motion_config or {})
     solving = overrides["solving"]
     locks = locks_by_instance(overrides["lock_rotation"])
     graph = apply_locks(graph, "", locks.get(""))
-    exclude = [e.lower() for e in (exclude or [])]
-    included = [cs for cs in graph.components
-                if not _excluded(cs.name, cs.link_name, exclude)]
+    exclude = ExcludeList.of(exclude, instance_names(graph))
+    if excluded_out is None:
+        excluded_out = []
+    included = []
+    for cs in graph.components:
+        if _excluded(cs.name, cs.link_name, exclude):
+            excluded_out.append(cs.name)
+        else:
+            included.append(cs)
     names = {cs.name for cs in included}
+    lock_rotation = policy is not None and policy.lock_rotation
     hidden = names.intersection(getattr(graph, "hidden", None) or [])
     anchors, locks = _hidden_anchors(graph, names, hidden, use_limit_joints,
                                      fasteners=fasteners,
-                                     weld_fasteners=weld_fasteners)
+                                     weld_fasteners=weld_fasteners,
+                                     lock_rotation=lock_rotation)
     if keep_hidden:
         anchors = hidden
     if hidden:
@@ -8028,9 +10278,9 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
     for e in graph.edges:
         if e.a not in names or e.b not in names:
             if exclude:
-                dropped[frozenset((e.a, e.b))] = _edge_rec(e)
+                dropped[frozenset((e.a, e.b))] = _edge_rec(e, lock_rotation)
             continue
-        adjacency[frozenset((e.a, e.b))] = _edge_rec(e)
+        adjacency[frozenset((e.a, e.b))] = _edge_rec(e, lock_rotation)
     for pair in locks:
         adjacency.setdefault(pair, _lock_record())
     ground = {g for g in graph.ground if g in names}
@@ -8053,6 +10303,7 @@ def from_graph(graph, exclude=None, expand=None, no_expand=None,
         # referenced them.
         keep = {c.name for c in comps
                 if not _excluded(c.name, c.link_name, exclude)}
+        excluded_out.extend(c.name for c in comps if c.name not in keep)
         comps = [c for c in comps if c.name in keep]
         dropped.update({k: v for k, v in adjacency.items()
                         if not all(n in keep for n in k)})
@@ -8283,6 +10534,7 @@ def _lock_mate_less_children(comps, adjacency, ground):
                                             m.count("/"), m))
         adjacency[frozenset((anchor, member))] = {
             "types": ["LOCK"], "axis": None, "mate_less_lock": True,
+            _SYNTHETIC_LOCK: True,
             "mates": [{"type": "LOCK", "etypes": [], "points": [],
                        "dirs": [], "radii": [], "owners": []}]}
 
@@ -8407,7 +10659,7 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
     Returns
     -------
     dict
-        ``part_path`` of the sub-assembly -> set of ``frozenset((a, b))``
+        The sub-assembly's key in ``graph.subassemblies`` -> set of ``frozenset((a, b))``
         child-name pairs observed turning.
     """
     subs = getattr(graph, "subassemblies", None) or {}
@@ -8452,7 +10704,8 @@ def observed_turning_pairs(graph, fasteners=(None, None)):
 def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
                          use_limit_joints=True, turning=None,
                          part_path=None, fasteners=None, *,
-                         instance="", deep_solving=None, instance_subgraphs=None):
+                         solving=False, lock_rotation=False, instance="", deep_solving=None,
+                         instance_subgraphs=None, solving_overrides=None):
     """Does any internal mate edge -- at ANY nesting depth -- classify as a
     movable joint? Internal edges are judged in strict mode (sub-assembly
     fastener heuristics). Recurse through children whose motion is enabled
@@ -8466,6 +10719,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     _seen = _seen if _seen is not None else {part_path}
     deep_solving = deep_solving or {}
     instance_subgraphs = instance_subgraphs or {}
+    solving_overrides = solving_overrides or {}
     turning = turning or {}
     if use_limit_joints and getattr(sub, "limit_joints", None):
         return True
@@ -8479,7 +10733,7 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
     seen_turning = turning.get(part_path, ())
     hardware = _hardware_names(sub, fasteners)
     for e in sub.edges:
-        rec = _edge_rec(e)
+        rec = _edge_rec(e, lock_rotation)
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -8487,14 +10741,18 @@ def _subgraph_is_movable(sub, subs, _seen=None, min_radius=None,
         if mate_relation(rec).movable:
             return True
     for cs in sub.components:
-        p = instanced_file(cs)
-        child = f"{instance}/{cs.name}"
-        if (p and p in subs and p not in _seen
-                and deep_solving.get(child, cs.solving) != "rigid"):
-            if _subgraph_is_movable(
-                    instance_subgraphs.get(child, subs[p]), subs, _seen | {p}, min_radius,
-                    use_limit_joints, turning, p, fasteners, instance=child,
-                    deep_solving=deep_solving, instance_subgraphs=instance_subgraphs):
+        p = subgraph_key_of(subs, cs) if instances_subassembly(cs) else None
+        child = f"{instance}/{cs.name}" if instance else cs.name
+        mode = deep_solving.get(child, cs.solving) if solving else None
+        if solving_overrides.get(child, mode) == "rigid":
+            continue
+        if p and p in subs and p not in _seen:
+            if _subgraph_is_movable(instance_subgraphs.get(child, subs[p]), subs,
+                                     _seen | {p}, min_radius, use_limit_joints, turning,
+                                     p, fasteners, solving=solving, lock_rotation=lock_rotation,
+                                     instance=child, deep_solving=deep_solving,
+                                     instance_subgraphs=instance_subgraphs,
+                                     solving_overrides=solving_overrides):
                 return True
     return False
 
@@ -8541,7 +10799,7 @@ def _keep_overridden_mass(inst, children):
     if not inst.sw_mass_overridden or inst.sw_mass is None:
         return
     override = float(inst.sw_mass)
-    carrying = [c for c in children if not c.frame_only]
+    carrying = [c for c in children if not (c.frame_only or c.bodiless)]
     if not carrying:
         return
     unknown = [c.name for c in carrying if c.sw_mass is None]
@@ -8572,6 +10830,13 @@ def _keep_overridden_mass(inst, children):
                                        c.carried_mass["inertia"], factor)
             c.carried_mass = dict(c.carried_mass, mass=mass,
                                   inertia=tuple(inertia))
+        pieces = []
+        for piece, owners in c.carried_pieces or ():
+            mass, inertia = scale_mass(piece["mass"], piece["inertia"],
+                                       factor)
+            pieces.append((dict(piece, mass=mass, inertia=tuple(inertia)),
+                           owners))
+        c.carried_pieces = pieces or c.carried_pieces
         c.sw_mass_overridden = True
         c.mass_scaled_to = origin
     if inst.mass_scaled_to is None and abs(factor - 1.0) > 1e-9:
@@ -8609,12 +10874,136 @@ def _weight_carriers(view, child_of):
     return names, held
 
 
-def _pass_carried_mass(inst, view, child_of):
-    """Hand the weight an expanded instance carried on to one of its parts.
+def _holds_rigidly(edge, relation):
+    """Whether a mate edge holds its two parts on each other.
+
+    It does when the build makes it fixed and its mates pin a position and
+    fix the pair (:data:`~.mate_relation.RIGID`) without the
+    orientation-only mates (PARALLEL, PERPENDICULAR, ANGLE), or it is a
+    fastener the build welds or a joint the config forces fixed.
+
+    Parameters
+    ----------
+    edge : MateEdge
+        One of a sub-graph's edges.
+    relation : callable
+        ``relation(edge)``: the :class:`MateRelation` the build gives it
+        (see :func:`_edge_relation`).
+
+    Returns
+    -------
+    bool
+        The edge holds its parts together.
+    """
+    # a coupling mate (gear, rack) relates two motions, it holds nothing
+    if edge.types and all(t in _COUPLING_MATES for t in edge.types):
+        return False
+    rel = relation(edge)
+    if rel.jtype != "fixed" or not rel.positional:
+        return False
+    # "fixed" is also what the build falls back to for mates it does not
+    # see moving (PARALLEL only, a face on a face); only mates that fix
+    # the pair, or a fastener the build welds, hold one part on the other
+    if rel.rec.get("fastener") or rel.rec.get("force_fixed"):
+        return True
+    # and they must fix it without the orientation-only mates: PARALLEL
+    # or ANGLE posing a hinge (the links of a drag chain) holds nothing
+    pinning = [m for m in rel.rec.get("mates") or []
+               if m.get("type") not in _ORIENTATION_ONLY_MATES]
+    return mate_relation({
+        "types": [m.get("type") for m in pinning],
+        "mates": pinning}).dof == RIGID
+
+
+def _weight_holder(view, name, carriers, relation):
+    """The kept child carrying the weight of child ``name``, and its mates.
+
+    ``name`` itself when it is kept to carry weight; else the first kept
+    child (in the sub-graph's edge order) it is mated to; else the first
+    kept child holding it rigidly through hidden children (see
+    :meth:`~.instance_tree.InstanceView.rigid_holder` and
+    :func:`_holds_rigidly`).
+
+    Parameters
+    ----------
+    view : InstanceView
+        The expanded instance in the graph's instance tree.
+    name : str
+        A child's name within the sub-graph.
+    carriers : collection of str
+        The kept children that can carry weight.
+    relation : callable
+        As for :func:`_holds_rigidly`.
+
+    Returns
+    -------
+    tuple
+        ``(holder, edges)``: the carrying child and the edges it holds
+        ``name`` (or the last hidden child on the way) by; ``(None, [])``
+        when nothing holds it.
+    """
+    if name in carriers:
+        return name, []
+    edges = list(getattr(view.subgraph, "edges", None) or [])
+    mated = [e.b if e.a == name else e.a for e in edges
+             if name in (e.a, e.b)]
+    holder = next((n for n in mated if n in carriers), None)
+    if holder is not None:
+        return holder, [e for e in edges if {e.a, e.b} == {name, holder}]
+    holder, edge = view.rigid_holder(
+        name, carriers, lambda e: _holds_rigidly(e, relation))
+    return holder, [] if edge is None else [edge]
+
+
+def _owners_inside(edges, holder, prefix, relation):
+    """The instance paths inside ``holder`` that mates of ``edges`` land on.
+
+    Only edges that hold the part in place say where it is fastened: when
+    any of them is one the build reads as moving (a housing on a bore,
+    turning or sliding), its mates do not tell which side holds it and no
+    owner is given.  Orientation-only mates (PARALLEL, PERPENDICULAR,
+    ANGLE) align faces of any part and are not read, so the place does not
+    depend on their order among the mates.
+
+    Parameters
+    ----------
+    edges : list of MateEdge
+        Edges of one sub-graph.
+    holder : str
+        A child's name within that sub-graph.
+    prefix : str
+        The expanded instance's name and ``'/'``: makes the owners, which
+        a sub-graph records relative to itself, full instance paths.
+    relation : callable
+        ``relation(edge)``: the :class:`MateRelation` the build gives one
+        of the sub-graph's edges (see :func:`_edge_relation`).
+
+    Returns
+    -------
+    tuple of str
+        The positional mates' owners below ``holder``, in mate order, each
+        once; () when an edge moves or there is no edge.
+    """
+    if not edges or any(relation(e).jtype != "fixed" for e in edges):
+        return ()
+    inside = holder + "/"
+    return tuple(dict.fromkeys(
+        prefix + owner for e in edges for g in e.mates or ()
+        if g.type not in _ORIENTATION_ONLY_MATES
+        for owner in g.owners or () if owner.startswith(inside)))
+
+
+def _pass_carried_mass(inst, view, child_of, relation):
+    """Hand the weight an expanded instance carried on to its parts.
 
     A kept sub-assembly can carry hidden parts of the sub-assembly around it
-    (see :func:`_carry_hidden_mass`); expanding it in turn passes that
-    weight, unchanged and at the same place, to the part holding it.
+    (see :func:`_carry_hidden_mass`); expanding it in turn passes each
+    piece of that weight, unchanged and at the same place, to the part its
+    mates land on (``Component.carried_pieces``): that part when it is
+    kept, else the part carrying it as :func:`_weight_holder` finds one.
+    A piece whose mates name no part of it, or a part nothing holds, goes
+    to the part holding the unit, as all of it did before the pieces were
+    kept apart.
 
     Parameters
     ----------
@@ -8624,19 +11013,48 @@ def _pass_carried_mass(inst, view, child_of):
         The instance in the graph's instance tree.
     child_of : dict
         Child name within the sub-graph -> the component replacing it.
+    relation : callable
+        ``relation(edge)``: the :class:`MateRelation` the build gives one
+        of the sub-graph's edges (see :func:`_edge_relation`).
     """
-    _names, held = _weight_carriers(view, child_of)
+    carriers, held = _weight_carriers(view, child_of)
     if held is None:
         print(f"        {inst.carried_mass['mass']:.6g} kg of hidden parts "
               f"carried by '{inst.name}' left without weight: no part of it "
               "is kept to carry it")
         return
-    carrier = child_of[held]
-    carrier.carried_mass = combine(carrier.carried_mass, in_frame(
-        inst.carried_mass, np.linalg.inv(carrier.world) @ inst.world))
+    prefix = inst.name + "/"
+    pieces = inst.carried_pieces or [(inst.carried_mass, ())]
+    groups = {}
+    for piece, owners in pieces:
+        target, passed = held, ()
+        for owner in owners:
+            if not owner.startswith(prefix):
+                continue
+            child = owner[len(prefix):].split("/")[0]
+            holder, edges = _weight_holder(view, child, carriers, relation)
+            if holder is None:
+                continue
+            target = holder
+            passed = (owners if holder == child
+                      else _owners_inside(edges, holder, prefix, relation))
+            break
+        groups.setdefault(target, []).append((piece, passed))
+    for target, items in groups.items():
+        carrier = child_of[target]
+        to_carrier = np.linalg.inv(carrier.world) @ inst.world
+        # all of it on one part: the lumped weight, as it always was
+        whole = (inst.carried_mass if len(groups) == 1
+                 else combine(*(piece for piece, _owners in items)))
+        carrier.carried_mass = combine(carrier.carried_mass,
+                                       in_frame(whole, to_carrier))
+        carrier.carried_pieces = [
+            *(carrier.carried_pieces or ()),
+            *((in_frame(piece, to_carrier), owners)
+              for piece, owners in items)]
 
 
-def _carry_hidden_mass(inst, view, mass, child_of, dropped):
+def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
     """Put the weight of an expanded sub-assembly's hidden parts on its parts.
 
     SolidWorks' mass properties of a sub-assembly count its hidden parts, so
@@ -8649,11 +11067,23 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
     is drawn or collides.
 
     The carrier is the first kept part (in the sub-assembly's edge order)
-    the hidden part is mated to, else the part holding the unit, else the
-    first kept part.  A hidden sub-assembly weighs what its record says, or
-    its parts' total (see :class:`~.mass_model.MassModel`).  A hidden part
-    with no SolidWorks mass is not counted, as it is not in the kept-whole
-    mass either.
+    the hidden part is mated to.  A hidden part mated to no kept part rides
+    the first kept part that holds it rigidly through other hidden parts
+    (see :meth:`~.instance_tree.InstanceView.rigid_holder`): a lid screwed
+    to a hidden shell on a turning horn moves with the horn.  An edge holds
+    rigidly when the build makes it fixed and its mates pin a position and
+    fix the pair (:data:`~.mate_relation.RIGID`) without the
+    orientation-only mates (PARALLEL, PERPENDICULAR, ANGLE), or it is a
+    fastener the build welds or a joint the config forces fixed; mates that
+    only align faces or leave a swing (PARALLEL, TANGENT, a face on a face,
+    a hinge an ANGLE mate poses) do not (see :func:`_holds_rigidly`).  When
+    nothing holds it rigidly, the part holding the unit carries it, else the
+    first kept part.  A carrier that is a sub-assembly kept for now also
+    records which of its parts the mates land on, so expanding it later
+    puts the weight there (see :func:`_pass_carried_mass`).  A hidden
+    sub-assembly weighs what its record says, or its parts' total (see
+    :class:`~.mass_model.MassModel`).  A hidden part with no SolidWorks mass
+    is not counted, as it is not in the kept-whole mass either.
 
     Parameters
     ----------
@@ -8665,9 +11095,12 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
         Mass properties of that tree.
     child_of : dict
         Child name within the sub-graph -> the component replacing it; a
-        carrier's ``carried_mass`` changes in place.
+        carrier's ``carried_mass`` and ``carried_pieces`` change in place.
     dropped : list of ComponentState
         The hidden children the expansion leaves out.
+    relation : callable
+        ``relation(edge)``: the :class:`MateRelation` the build gives one
+        of the sub-graph's edges (see :func:`_edge_relation`).
     """
     hidden = [(cs, view.child_world(cs.name, cs.world_matrix(), inst.world))
               for cs in dropped]
@@ -8681,7 +11114,6 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
               "no part of the sub-assembly is kept to carry it")
         return
     nodes = {node.name: node for node in view.node.children}
-    edges = list(getattr(view.subgraph, "edges", None) or [])
     total, count = 0.0, 0
     for cs, world in hidden:
         node = nodes.get(cs.name)
@@ -8689,12 +11121,17 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped):
                 else record_inertial(cs))
         if info is None or not info["mass"] > 0:
             continue
-        mated = [e.b if e.a == cs.name else e.a for e in edges
-                 if cs.name in (e.a, e.b)]
-        carrier = child_of[next((n for n in mated if n in carriers), held)]
+        name, held_by = _weight_holder(view, cs.name, carriers, relation)
+        carrier = child_of[name if name is not None else held]
         moved = in_frame(dict(info, method="hidden"),
                          np.linalg.inv(carrier.world) @ world)
         carrier.carried_mass = combine(carrier.carried_mass, moved)
+        # which part inside the carrier holds it, for when the carrier is
+        # a sub-assembly expanded in turn (see _pass_carried_mass)
+        owners = (_owners_inside(held_by, name, inst.name + "/", relation)
+                  if name is not None else ())
+        carrier.carried_pieces = [*(carrier.carried_pieces or ()),
+                                  (moved, owners)]
         total += info["mass"]
         count += 1
     if count:
@@ -8710,7 +11147,7 @@ def occurrence_color(outer, deep_colors, path, component):
 def _expand_one(inst, view, comps, adjacency, ground, min_radius=None,
                 use_limit_joints=True, limit_specs=None, turning=None,
                 fasteners=None, weld_fasteners=True, mass=None, policy=None,
-                keep_hidden=False, dropped_hidden=None):
+                keep_hidden=False, dropped_hidden=None, rigid=False, lock_rotation=False):
     """Splice the internals of sub-assembly instance ``inst`` into the build.
 
     Parameters
@@ -8729,6 +11166,14 @@ weld_fasteners
         Mass properties of the instance tree: the hidden children's weight
         is carried by the parts kept (see :func:`_carry_hidden_mass`).
         None leaves it out.
+    rigid : bool
+        SolidWorks solves the instance as rigid: every child is welded
+        where it sits, whatever the mates inside say, and no hidden child
+        is kept as a joint anchor.  The mates to parts outside still make
+        joints.
+    lock_rotation : bool
+        Apply the CAD's Lock rotation of concentric mates (see
+        :func:`~.mate_relation.mate_records`).
 
     Returns
     -------
@@ -8737,22 +11182,26 @@ weld_fasteners
     """
     sub = policy.subgraph(view.node) if policy else view.subgraph
     T = inst.world
-    rigid = inst.solving == "rigid"
     turning = turning or set()
     hardware = _hardware_names(sub, fasteners)
     names = {cs.name for cs in sub.components}
-    supports, locks = _hidden_anchors(
-        sub, names, set(view.hidden), use_limit_joints, strict=True,
-        min_radius=min_radius, hardware=hardware, fasteners=fasteners,
-        turning=turning, weld_fasteners=weld_fasteners)
+    supports, locks = set(), set()
+    if not rigid:
+        supports, locks = _hidden_anchors(
+            sub, names, set(view.hidden), use_limit_joints, strict=True,
+            min_radius=min_radius, hardware=hardware, fasteners=fasteners,
+            turning=turning, weld_fasteners=weld_fasteners,
+            lock_rotation=lock_rotation)
     if keep_hidden:
         supports = set(view.hidden)
     print(f"      expanding sub-assembly '{inst.name}' "
-          f"({len(sub.components)} children)")
+          f"({len(sub.components)} children"
+          + (", solved as rigid: welded" if rigid else "") + ")")
     used_links = {c.link_name for c in comps}
     children, name_map, local_of, world_of = [], {}, {}, {}
     child_of, dropped = {}, []
     flexible = 0
+    kid_nodes = {n.name: n for n in view.node.children}
     for cs in sub.components:
         gname = f"{inst.name}/{cs.name}"
         if cs.name in view.hidden and cs.name not in supports:
@@ -8769,10 +11218,12 @@ weld_fasteners
         if cs.name in view.deep and not np.allclose(world, T @ local,
                                                     atol=1e-6):
             flexible += 1
+        kid = kid_nodes.get(cs.name)
+        empty = is_bodiless(cs, kid.subgraph if kid is not None else None)
         children.append(make_component(
             cs, name=gname, link_name=ln, world=world, nested=True,
             sub_anchor=view.is_anchor(cs.name),
-            hidden_support=cs.name in supports or inst.frame_only))
+            hidden_support=cs.name in supports or inst.frame_only, bodiless=empty))
         datums = sub.assembly_mates.get(cs.name, ())
         direct = (m.model_dump() for m in datums if m.owners and m.owners[0] == cs.name)
         fixed_to_instance = (cs.fixed or (not datums and cs.name in sub.ground)
@@ -8782,7 +11233,7 @@ weld_fasteners
         if policy:
             children[-1].color = occurrence_color(
                 inst.color, getattr(policy.graph, "deep_colors", {}), gname, cs)
-            children[-1].solving = policy.solving.get(gname, cs.solving)
+            children[-1].solving = policy.solving_overrides.get(gname, cs.solving)
         # Explicit expansion exposes parts, but cannot unlock a rigid ancestor.
         if rigid and cs.is_subassembly:
             children[-1].solving = "rigid"
@@ -8791,6 +11242,9 @@ weld_fasteners
         if children[-1].sub_anchor:
             children[-1].frame_anchor_of = (inst.name,) + (
                 tuple(inst.frame_anchor_of) if inst.sub_anchor else ())
+            children[-1].frame_anchor_worlds = {
+                inst.name: np.asarray(T, float).copy(),
+                **(inst.frame_anchor_worlds if inst.sub_anchor else {})}
         name_map[cs.name] = gname
         local_of[cs.name] = local
         world_of[cs.name] = world
@@ -8798,11 +11252,15 @@ weld_fasteners
     if flexible:
         print(f"        ({flexible} children re-posed from the live "
               f"instance state -- flexible sub-assembly)")
+    relation = _edge_relation(
+        sub, names, strict=True, min_radius=min_radius, hardware=hardware,
+        fasteners=fasteners, turning=turning, weld_fasteners=weld_fasteners,
+        lock_rotation=lock_rotation)
     if mass is not None:
-        _carry_hidden_mass(inst, view, mass, child_of, dropped)
+        _carry_hidden_mass(inst, view, mass, child_of, dropped, relation)
     _keep_overridden_mass(inst, children)
     if inst.carried_mass:
-        _pass_carried_mass(inst, view, child_of)
+        _pass_carried_mass(inst, view, child_of, relation)
     child_names = set(name_map.values())
 
     # internal edges -> world frame, instance-global names; classified in
@@ -8843,7 +11301,8 @@ weld_fasteners
     for e in (() if rigid else sub.edges):
         if e.a not in name_map or e.b not in name_map:
             continue
-        rec = _transform_rec(_edge_rec(e), sub_to_world(e.a, e.b))
+        rec = _transform_rec(_edge_rec(e, lock_rotation),
+                             sub_to_world(e.a, e.b))
         rec["strict"] = True
         rec["strict_min_radius"] = min_radius
         _bearing_evidence(rec, frozenset((e.a, e.b)), hardware, fasteners,
@@ -8992,16 +11451,29 @@ weld_fasteners
 
 
 def _weigh_whole_instances(comps, tree, mass):
-    """Weigh a sub-assembly kept whole whose record has no mass by its parts.
+    """Weigh each sub-assembly kept whole as its parts sit in the robot.
 
-    The extract reads a sub-assembly's mass properties from its document;
-    when that failed the record has no ``sw_mass`` and the link would fall
-    back to a mesh estimate or a placeholder, while the same instance
-    expanded weighs its parts.  SolidWorks' mass properties of a
-    sub-assembly are its parts' (hidden ones included), so when every part
-    has a SolidWorks mass the instance takes their total, centre of mass
-    and inertia, at the parts' poses in it (see
-    :class:`~.mass_model.MassModel`).
+    The extract reads a sub-assembly's mass properties from its document,
+    with its parts where that document puts them.  Two kinds of instance
+    kept whole need more than that record:
+
+    * a record with no ``sw_mass`` (reading it failed): the link would fall
+      back to a mesh estimate or a placeholder, while the same instance
+      expanded weighs its parts.  SolidWorks' mass properties of a
+      sub-assembly are its parts' (hidden ones included), so when every
+      part has a SolidWorks mass the instance takes their total, centre of
+      mass and inertia, at the parts' poses in it;
+    * a flexible instance, whose parts the robot poses apart from the
+      document: the record's centre of mass and tensor belong to the
+      document's pose, so the parts' share moves to where they are.  An
+      opposite-hand configuration, whose parts only look posed apart
+      because the graph describes the configuration it mirrors, keeps its
+      record; so does a record that matches no arrangement of its parts.
+      Both are noted.
+
+    Both are :class:`~.mass_model.MassModel`'s; an instance kept whole
+    inside an expanded one is weighed the same way, so expanding an
+    instance or keeping it whole leaves its weight where it was.
 
     Parameters
     ----------
@@ -9014,19 +11486,42 @@ def _weigh_whole_instances(comps, tree, mass):
         Mass properties of that tree.
     """
     for c in comps:
-        if (not instances_subassembly(c) or c.sw_mass is not None
-                or c.frame_only or c.inertial_override):
+        if (not instances_subassembly(c) or c.frame_only
+                or c.inertial_override):
             continue
         node = tree.find(c.name)
         if node is None or not node.children:
             continue
+        unweighed = c.sw_mass is None
+        if not unweighed and mass.mirrored(node):
+            print(f"      sub-assembly '{c.name}' is an opposite-hand "
+                  "configuration: its parts sit where its document puts "
+                  "them, so it keeps its SolidWorks mass properties")
+            continue
+        if not unweighed and mass.unmatched(node):
+            print(f"      sub-assembly '{c.name}' is posed apart from its "
+                  "document, but its SolidWorks mass properties match no "
+                  "arrangement of its parts; kept whole, it keeps them as "
+                  "recorded")
+            continue
+        if not unweighed and not mass.moved(node):
+            continue
         info = whole_instance_inertial(node, mass, c.world)
         if info is None or not info["mass"] > 0:
             continue
+        before = None if unweighed else np.asarray(c.sw_com, float)
         c.sw_mass, c.sw_com = info["mass"], list(info["com"])
         c.sw_inertia = list(info["inertia"])
-        print(f"      sub-assembly '{c.name}' has no SolidWorks mass; kept "
-              f"whole, it weighs its parts: {c.sw_mass:.6g} kg")
+        if unweighed:
+            print(f"      sub-assembly '{c.name}' has no SolidWorks mass; kept "
+                  f"whole, it weighs its parts: {c.sw_mass:.6g} kg")
+            continue
+        shift = np.linalg.norm(np.asarray(c.sw_com) - before) * 1000
+        kept = (", its tensor kept: the record disagrees with its parts"
+                if info.get("method", "").endswith("+posed-com") else "")
+        print(f"      sub-assembly '{c.name}' is posed apart from its "
+              f"document; kept whole, its centre of mass moves {shift:.3g} mm "
+              f"with its parts{kept}")
 
 
 def _expand_subassemblies(graph, comps, adjacency, ground,
@@ -9095,9 +11590,12 @@ def _expand_subassemblies(graph, comps, adjacency, ground,
             inst, view, comps, adjacency, ground, min_radius=min_radius,
             policy=policy, keep_hidden=keep_hidden, dropped_hidden=dropped_hidden,
             use_limit_joints=use_limit_joints, limit_specs=limit_specs,
-            turning=turning.get(inst.part_path), fasteners=fasteners,
+            turning=turning.get(tree.subgraph_key(view.node)),
+            fasteners=fasteners,
             weld_fasteners=weld_fasteners,
-            mass=mass if hidden_mass else None)
+            mass=mass if hidden_mass else None,
+            rigid=policy.solves_rigid(view.node),
+            lock_rotation=policy.lock_rotation)
 
 
 # ====================================================================
@@ -9287,10 +11785,13 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
             if target is not None and target.jtype not in _MOVABLE_TYPES:
                 # a variant drops a mimic of a joint it freezes the same way
                 # (variant.variant_model); the editor refuses such a master
+                why = ("never moves" if target.jtype == "fixed" else
+                       "has several coordinates a scalar mimic cannot "
+                       "follow")
                 _report.note(
                     "corrected",
                     f"joint '{j.name}' mimics '{master}', "
-                      f"which is a {target.jtype} joint and never moves; "
+                      f"which is a {target.jtype} joint and {why}; "
                       f"its <mimic> is dropped -- name a moving joint in "
                       f"the mimic's `joint:` in the joint config",
                     subject=j.name)
@@ -9425,17 +11926,79 @@ class AllLinksExcludedError(ValueError):
     """The configured exclusions leave no link to use as the root."""
 
 
+def _check_cad_settings_recorded(graph, config):
+    """Refuse a CAD-setting switch the graph has nothing to apply from.
+
+    ``honor_solve_as_rigid:`` reads each sub-assembly's recorded Solve as
+    mode and ``honor_lock_rotation:`` each concentric mate's recorded Lock
+    rotation.  A graph extracted before they were recorded (or by an
+    extractor that does not record them) has none: turning the switch on
+    would change nothing while looking applied, so the build stops and
+    asks for a re-extraction.  When only some are missing (SolidWorks did
+    not say for those), the build notes them and reads them as flexible /
+    free to turn.
+
+    Parameters
+    ----------
+    graph : GraphState
+        The extracted graph.
+    config : dict or None
+        The joint config.
+
+    Raises
+    ------
+    ConfigError
+        When a switch is on and the graph records the setting nowhere.
+    """
+    from .jointcfg import HONOR_LOCK_ROTATION, HONOR_SOLVE_AS_RIGID, honors
+
+    levels = [graph, *(getattr(graph, "subassemblies", None) or {}).values()]
+    checks = []
+    if honors(config, HONOR_SOLVE_AS_RIGID):
+        checks.append((HONOR_SOLVE_AS_RIGID, "sub-assembly's Solve as mode",
+                       "sub-assemblies", "read as flexible",
+                       [cs.solving for level in levels
+                        for cs in level.components if cs.is_subassembly]
+                       + list((getattr(graph, "deep_solving", None) or {}).values())))
+    if honors(config, HONOR_LOCK_ROTATION):
+        checks.append((HONOR_LOCK_ROTATION,
+                       "concentric mate's Lock rotation",
+                       "concentric mates", "read as free to turn",
+                       [m.lock_rotation for level in levels
+                        for e in level.edges for m in e.mates or ()
+                        if m.type == "CONCENTRIC"]))
+    for key, what, plural, unknown, values in checks:
+        missing = sum(v is None for v in values)
+        if values and missing == len(values):
+            raise _config_error(
+                f"{key}: graph.json records no {what} (it was extracted "
+                "before sw2robot recorded it, or by an extractor that does "
+                "not); re-extract the assembly, or remove the setting")
+        if missing:
+            _report.note("cad", f"{key}: {missing} of {len(values)} "
+                         f"{plural} have no recorded setting; {unknown}",
+                         subject=key)
+
+
 def build_model(graph, robot_name=None, base_hint=None, config=None,
-                exclude=None, meshes_dir=None, variant_modes=None, *, force_expand=()):
+                exclude=None, meshes_dir=None, variant_modes=None,
+                plane_config=None, variant_source=False, *, force_expand=()):
     # `variant_modes`: a build variant's ``(modes, default)`` when this is
     # the model the variant is collapsed from; its sub-assemblies follow
     # RepresentationPolicy.for_variant_source in place of `expand:` /
     # `no_expand:`
+    # `plane_config`: the joint config whose root frame the `mirror_limbs:`
+    # planes are planes of, when `config` is a variant's with its
+    # `settings:` merged in (see _mirror_plane_frame); `config` otherwise
+    # `variant_source`: this is the fully expanded model a build variant is
+    # collapsed from (variant.expanded_model), which roots in the normal
+    # build's root frame
     from .jointcfg import check_keys
 
     # a top-level key no reader knows (a typo, a row key out of its row)
     # would be ignored without a word: refuse it, naming it
     check_keys(config)
+    _check_cad_settings_recorded(graph, config)
     robot_name = robot_name or graph.robot_name
     exclude = list(exclude or [])
     if config and config.get("exclude"):
@@ -9469,6 +12032,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     sw2cfg = None
     sw2_link_names = None
     sw2_force_no_expand = None
+    # exposed part path -> main component of the SW2URDF link it rides
+    sw2_exposed_riders = {}
+    # exposed parts no link of their sub-assembly places
+    sw2_unplaced = []
+    # instances expanded to expose a part an SW2URDF link names
+    sw2_opened = set()
+    composed_instances = frozenset()
     sw2_route = None
     if sw2_compat and not sw2_payload_xml:
         raise RuntimeError(
@@ -9488,6 +12058,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         )
         if payload is not None or sw2_payload_xml:
             if payload is not None:
+                payload_tree = InstanceTree(graph, pose_roots=False)
                 sw2cfg = reconstruct_sw2urdf_config_from_payload(
                     payload,
                     graph.components,
@@ -9501,9 +12072,13 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                         graph, "part_coordinate_systems", None),
                     part_reference_axes=getattr(
                         graph, "part_reference_axes", None),
+                    tree=payload_tree,
+                    keep_whole=_sw2urdf_joint_end_instances(
+                        payload_tree, (config or {}).get("joints"), payload),
                 )
             if sw2cfg is not None:
                 sw2_route = "payload"
+                composed_instances = frozenset(payload.get("composed_instances", ()))
             elif sw2_compat:
                 raise RuntimeError(
                     "sw2urdf_config=sw2urdf_compat but the embedded SW2URDF "
@@ -9563,9 +12138,18 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 print("      !!! SW2URDF config detected but reconstruction "
                       "failed; falling back to normal mate inference")
         else:
+            sw2_force_no_expand = set()
+            for group in sw2urdf_groups(sw2cfg):
+                sw2_force_no_expand.update(group.members)
+            held_tree = InstanceTree(graph)
+            exposed = parts_exposed_by_hold(held_tree, sw2_force_no_expand)
+            sw2_opened = held_part_ancestors(held_tree, sw2_force_no_expand)
             try:
                 sw2_link_names = _sw2urdf_sanitized_link_names(
-                    sw2cfg, graph.components)
+                    sw2cfg, graph.components,
+                    opened=sw2_opened,
+                    exposed={node.path: node.link_name for node in exposed
+                             if node.link_name})
             except ValueError as e:
                 if sw2_route == "explicit mapping":
                     raise ValueError(f"sw2urdf_mapping: {e}") from e
@@ -9576,11 +12160,22 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                       f"{e}; falling back to normal mate inference")
                 sw2cfg = None
                 sw2_link_names = None
+                sw2_force_no_expand = None
+                sw2_opened = set()
             if sw2cfg is not None:
                 _sw2urdf_print_mapping(sw2cfg, route=sw2_route or "name")
-                sw2_force_no_expand = set()
-                for group in sw2urdf_groups(sw2cfg):
-                    sw2_force_no_expand.update(group.members)
+                sw2_exposed_riders, sw2_unplaced = _sw2urdf_exposed_carriers(
+                    sw2cfg, exposed)
+                if sw2_exposed_riders:
+                    print("      !!! SW2URDF config: expanding sub-assemblies "
+                          "for the parts SW2URDF links name inside them "
+                          "exposes parts no SW2URDF link lists; each rides, "
+                          "fixed where it sits, the link that holds the rest "
+                          "of its sub-assembly: "
+                          + ", ".join(f"{path!r} -> "
+                                      f"{sw2cfg['links'][main]['link_name']!r}"
+                                      for path, main
+                                      in sw2_exposed_riders.items()))
 
     # Which sub-assemblies are kept whole: the config's `expand:` /
     # `no_expand:`, the SW2URDF links held above, and otherwise whether
@@ -9602,6 +12197,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         print("      SW2URDF config: user `expand:` override "
               "keeps expansion for: "
               + ", ".join(repr(x) for x in overridden))
+    overridden = policy.no_expand_overridden()
+    if overridden:
+        print("      !!! SW2URDF config: user `no_expand:` is overridden; "
+              "SW2URDF links name parts inside, so these stay expanded: "
+              + ", ".join(repr(x) for x in overridden))
 
     # SolidWorks LimitDistance/LimitAngle mates ARE the assembly's real DOFs
     # (see from_graph).  On by default; `use_limit_joints: false` falls back to
@@ -9617,6 +12217,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     # carried from an excluded part must fit the joint the mates make
     dropped_hidden = []
     automatic_tree = not (config or {}).get("joints") and sw2cfg is None
+    excluded = []      # instance paths ``exclude`` removed
     comps, adjacency, ground = from_graph(
         graph, exclude=exclude, policy=policy, motion_config=config,
         keep_hidden=(config or {}).get("keep_hidden", False), dropped_hidden=dropped_hidden,
@@ -9624,7 +12225,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
         weld_fasteners=weld,
         pkg_dir=os.path.dirname(meshes_dir) if meshes_dir else None,
         hidden_mass=config is None or config.get("hidden_mass", True),
-        base_held_out=base_held, check_carried=automatic_tree)
+        base_held_out=base_held, check_carried=automatic_tree,
+        excluded_out=excluded)
 
     if sw2cfg is not None and sw2_link_names is not None:
         # links the configuration defines by a coordinate system alone
@@ -9751,6 +12353,28 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
             sw2cfg, sw2_raw, sw2_directed, user_rows, row_index)
         sw2_directed = sw2_directed + _sw2urdf_rigid_members(
             comps, sw2cfg, sw2_directed, sw2_bound)
+        # parts exposed next to a nested link ride the link that holds the
+        # rest of their sub-assembly, as they did while it was kept whole
+        mated = _sw2urdf_rigid_mate_riders(
+            sw2cfg, sw2_unplaced, sw2_exposed_riders, comps, adjacency)
+        if mated:
+            print("      !!! SW2URDF config: parts exposed in a sub-assembly "
+                  "that links moving apart share ride the link of the "
+                  "siblings they are rigidly mated to: "
+                  + ", ".join(f"{path!r} -> "
+                              f"{sw2cfg['links'][main]['link_name']!r}"
+                              for path, main in mated.items()))
+        unplaced = [path for path in sw2_unplaced if path not in mated]
+        if unplaced:
+            print("      !!! SW2URDF config: expanding sub-assemblies for the "
+                  "parts SW2URDF links name inside them exposes parts no "
+                  "SW2URDF link lists, in a sub-assembly links that move "
+                  "apart share, mated rigidly to none of them; each becomes "
+                  "a link of its own on an inferred joint: "
+                  + ", ".join(repr(path) for path in unplaced))
+        rider_rows = _sw2urdf_exposed_rows(
+            comps, {**sw2_exposed_riders, **mated}, sw2_bound, adjacency)
+        sw2_directed = sw2_directed + rider_rows
         if config:
             directed = claimed + resolve_directed(
                 comps, user_rows, adjacency, row_index=row_index,
@@ -9852,6 +12476,20 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 anchor_frames[base.name] = coord.document_from_frame_matrix()
                 authored_name = coord.name
                 break
+
+    # a build variant's source model whose base names a sub-assembly the
+    # normal build keeps whole roots at the part it is fixed by -- in the
+    # sub-assembly's own frame, the normal build's root frame, which that
+    # part need not sit at.  A build whose own `expand:` opens the base
+    # sub-assembly has no other build to agree with and keeps the part's
+    # frame.
+    if sw2cfg is None and base_hint and variant_source:
+        found = NameIndex(comps).base_frame(base_hint)
+        if found is not None and found[0] is base and not np.allclose(
+                found[1], base.world, atol=1e-12):
+            anchor_frames = {**(anchor_frames or {}), base.name: found[1]}
+            print(f"      root frame: that of sub-assembly '{base_hint}', "
+                  f"which {base.link_name} is fixed in")
     up_axis = str((config or {}).get("up_axis", "y")).lower()
     if up_axis not in _VALID_UP_AXES:
         raise ValueError(f"up_axis must be 'y' or 'z', got {up_axis!r}")
@@ -9889,7 +12527,10 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     if rec.get("origin_name")}
     taken = {p.name for p in ports} | {e["name"] for _i, e in deferred_ports}
     cad_ports = [p for p in coordinate_system_ports(
-        graph, comps, joints, anchors, base, mode=cs_mode, consumed=consumed)
+        graph, comps, joints, anchors, base, mode=cs_mode, consumed=consumed,
+        carried=(_sw2urdf_frame_carriers(sw2cfg, sw2_bound, comps, joints,
+                                         sw2_opened)
+                 if sw2cfg is not None else None))
         if p.name not in taken]
     if cad_ports:
         print(f"      CAD coordinate systems: {len(cad_ports)} frame-only "
@@ -9931,6 +12572,7 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                     f"mass_only ignored for '{c.link_name}': {why}",
                     subject=c.link_name)
                 c.mass_only = False
+    _frame_bodiless(comps, joints)
 
     name2link = {c.name: c.link_name for c in comps}
     detected = []
@@ -9949,6 +12591,11 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                 if cs.name == c.name:
                     c.mesh_file = cs.mesh_file
                     break
+    if meshes_dir:
+        from .posed_mesh import pose_whole_instances
+
+        pose_whole_instances(comps, policy.tree, MassModel(policy.tree),
+                             meshes_dir)
     n_ports = ", ".join(p.name for p in ports)
     if ports:
         print(f"      output ports: {n_ports}")
@@ -9965,7 +12612,9 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
                        ports=ports,
                        root_link_name=root_link_name or base.link_name,
                        loop_closures=closures_out[0] if closures_out else None,
+                       excluded=excluded,
                        sw2urdf_hold=frozenset(sw2_force_no_expand or ()),
+                       composed_instances=composed_instances,
                        lumped_links=lumped, up_axis=up_axis, root_frame=root_frame,
                        authored_root=authored_name is not None,
                        cad_from_root=anchors[base.name], root_frame_name=authored_name,
@@ -9991,10 +12640,21 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     if config and config.get("mirror_limbs"):
         from .limb_mirror import mirror_limbs, print_limb_report
 
+        # An authored root also anchors the mirror planes when the SW2URDF
+        # tree is off but a conventional base coordinate system remains.
+        planes_of = config if plane_config is None else plane_config
+        plane_frame = None if sw2cfg is not None or authored_name else _mirror_plane_frame(
+            comps, planes_of, base_hint, anchors[base.name])
+        if plane_frame is not None:
+            print(f"      mirror_limbs: planes of the normal build's root "
+                  f"frame (base '{planes_of.get('base') or base_hint}'), "
+                  f"not of this build's root '{base.link_name}'")
         before = len(model.components)
         limb_reports = mirror_limbs(
             model, config["mirror_limbs"], meshes_dir=meshes_dir,
-            link_overrides=config.get("link_names"))
+            link_overrides=config.get("link_names"), frame=plane_frame,
+            joint_names=config.get("joint_names"),
+            config_ports=len(port_positions))
         print_limb_report(limb_reports)
         not_generated = [r for r in limb_reports if r.get("skip")]
         generated = model.components[before:]

@@ -118,6 +118,11 @@ try {
     assert.equal(descriptionOnly.get('description_only'), '1');
     assert.equal(descriptionOnly.get('ros_pkg_dir').replaceAll('\\', '/'), '../ROS packages');
     assert.equal(descriptionOnly.get('colcon_ignore'), '0');
+    // The editor refreshes marker ownership after the download response.
+    await page.waitForFunction(async () => {
+      const { packageState } = await import('/state.js');
+      return packageState.currentInfo?.colcon_ignore_owned === false;
+    });
     assert.equal((await (await fetch(base + '/api/info')).json()).colcon_ignore, false);
     await page.click('#expdescriptiononly');
     if (resetShots) {

@@ -46,7 +46,7 @@ import urllib.parse
 from pathlib import Path
 
 from sw2robot._text_io import open_lf
-from sw2robot.exporter.instance_tree import instanced_file
+from sw2robot.exporter.instance_tree import find_subgraph, instanced_file
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.jointcfg_text import (
     effective_joint_config as _effective_joint_config,
@@ -891,7 +891,7 @@ def _warn_dropped_geometry_on_export(pkg_dir, diagnostic=None):
         import glob as _glob
         import json as _json
 
-        from sw2robot.exporter.export import config_exclude, dropped_geometry_exempt
+        from sw2robot.exporter.export import dropped_geometry_exempt
         from sw2robot.exporter.model import build_model
         from sw2robot.exporter.state import GraphState
         from sw2robot.exporter.validate import warn_dropped_geometry
@@ -915,8 +915,7 @@ def _warn_dropped_geometry_on_export(pkg_dir, diagnostic=None):
             raw = _json.load(f)
         dropped = warn_dropped_geometry(
             pkg_dir, urdf[0], raw,
-            skip_components=dropped_geometry_exempt(
-                model, raw, config_exclude(config)))
+            skip_components=dropped_geometry_exempt(model, raw))
         if dropped:
             if diagnostic:
                 diagnostic("missing", "Geometry missing from export: " + ", ".join(dropped))
@@ -2902,16 +2901,20 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
         JOINT_TYPES,
         MOVABLE,
         expanded_model,
+        variant_inputs,
     )
 
     cfg = _yaml_config(yml_txt, graph)
     name = _variant_name(cfg, variant)
-    # as `build --variant` does: `mirror_limbs:` writes its reflected meshes
-    # into the package (reused while fresh, as the normal build does)
-    meshes_dir = os.path.join(pkg_dir, "meshes") if pkg_dir else None
+    # as `build --variant` does: the variant's saved configuration and its
+    # settings, and `mirror_limbs:` writes its reflected meshes into the
+    # package (reused while fresh, as the normal build does)
+    shared = cfg
+    graph, cfg, meshes_dir = variant_inputs(graph, cfg, name, pkg_dir)
     expanded = expanded_model(
         graph, cfg, meshes_dir=meshes_dir,
-        spec=_editor_variant_spec(cfg, graph, name, source=True))
+        spec=_editor_variant_spec(cfg, graph, name, source=True),
+        plane_config=shared)
     known = [c.link_name for c in expanded.components]
     spec = _editor_variant_spec(cfg, graph, name, known)
     # the sequence `build --variant` runs (exporter.pipeline), its failures
@@ -2986,7 +2989,7 @@ def _variant_preview(graph, yml_txt, variant="", pkg_dir=None, urdf_rel=None):
             continue
         kind, fname = ls.origin if ls is not None and ls.origin else ("", "")
         inst = instances.get(info["subassembly"] or "")
-        sub = subs.get(inst.part_path) if inst is not None else None
+        sub = find_subgraph(subs, inst)
         used = plan.origins.get(g)
         error = _issue_text(plan, g, _FRAME_ISSUES)
         if used is None:
@@ -3205,9 +3208,14 @@ def _variant_preview_cached(pkg_dir, graph, yml_path, yml_txt="",
     The panel, the tree and the preview robot ask for the same variant in
     quick succession; graph.json + joints.yaml content + variant name key
     the cache.  Callers get their own copy of the payload."""
+    from sw2robot.exporter.snapshots import INDEX
+
     graph_path = os.path.join(pkg_dir, "graph.json")
     digest = hashlib.sha256((yml_txt or "").encode("utf-8")).hexdigest()
-    key = (_file_signature(graph_path), os.path.abspath(yml_path), digest,
+    # the index too: a variant may be built from a saved configuration
+    key = (_file_signature(graph_path),
+           _file_signature(os.path.join(pkg_dir, INDEX)),
+           os.path.abspath(yml_path), digest,
            str(variant or ""), str(urdf_rel or ""))
     with _VARIANT_PREVIEW_CACHE_LOCK:
         cached = _VARIANT_PREVIEW_CACHE.get(key)
@@ -3912,14 +3920,31 @@ def _model_parts(pkg_dir, txt):
     return {c.name for c in parts} | {c.link_name for c in parts}
 
 
-def _keep_mirror_planes(graph_path, before, doc):
+class _MirrorPlaneMoved(ValueError):
+    """No plane of the new root frame is a mirrored limb's plane
+    (:func:`_keep_mirror_planes`)."""
+
+
+# /api/set_root_pose writes root_rpy / root_xyz with 6 significant digits, so
+# a quarter turn comes back as 1.5708, 3.7e-6 rad off: the same plane after a
+# root frame change is the same to this much
+_ROOT_POSE_PLANE_ATOL = 1e-4
+
+
+def _keep_mirror_planes(graph_path, before, doc, instead="keep the base",
+                        atol=1e-6):
     """Keep each ``mirror_limbs:`` limb reflected through the same plane
-    after a re-root (``/api/set_base``).
+    after a re-root (``/api/set_base``), a root frame change
+    (``/api/set_root_pose``), or an edit that changes the root as a side
+    effect: an SW2URDF mode (``/api/set_sw2urdf_mode``) roots the robot at
+    the add-in's root link in its authored frame, and without a ``base:``
+    an exclusion (``/api/set_exclude``) can move the root to another part.
 
     A limb is reflected through a plane of the base link's frame
     (``plane: xz | yz | xy``, :data:`sw2robot.exporter.limb_mirror.PLANES`).
     A re-root gives the robot another base link, whose frame is that part's
-    own, so the same name would mean another plane and the copy would move.
+    own, and ``root_rpy`` / ``root_xyz`` turn and shift that frame, so the
+    same name would mean another plane and the copy would move.
     Each entry gets the name of the new base link's plane that is the same
     plane in the assembly.
 
@@ -3928,9 +3953,13 @@ def _keep_mirror_planes(graph_path, before, doc):
     graph_path : str
         The package's graph.json.
     before : dict
-        The joint config before the re-root.
+        The joint config before the edit.
     doc : sw2robot.exporter.jointsdoc.JointsDoc
-        The joints.yaml after the re-root; edited in place.
+        The joints.yaml after the edit; edited in place.
+    instead : str
+        What the refusal offers besides turning the limb off.
+    atol : float
+        How close two reflections are to be the same plane.
 
     Returns
     -------
@@ -3939,8 +3968,10 @@ def _keep_mirror_planes(graph_path, before, doc):
 
     Raises
     ------
-    ValueError
+    _MirrorPlaneMoved
         When no plane of the new base link is the limb's plane.
+    ValueError
+        When the joints.yaml before or after the edit does not build.
     """
     import io as _sio
 
@@ -3978,14 +4009,14 @@ def _keep_mirror_planes(graph_path, before, doc):
             continue       # the build reports it and skips the limb
         want = reflection(old, plane)
         same = [p for p in sorted(PLANES)
-                if np.allclose(reflection(new, p), want, atol=1e-6)]
+                if np.allclose(reflection(new, p), want, atol=atol)]
         if not same:
-            raise ValueError(
+            raise _MirrorPlaneMoved(
                 f"mirror_limbs: the limb from '{spec.get('root')}' is "
                 f"reflected through the base link's {plane} plane, and no "
                 f"plane of the new base link '{ma.base_link}' is that "
                 f"plane, so the copy would move.  Turn that mirrored limb "
-                f"off first, or keep the base")
+                f"off first, or {instead}")
         if plane in same:
             continue
         doc.set_value(("mirror_limbs", i, "plane"), same[0])
@@ -4669,6 +4700,11 @@ def _restore_yaml(pkg_dir, yml, text, history):
         The joints.yaml text before the edit.
     history : dict
         ``{"undo": [...], "redo": [...]}`` copied before the edit.
+
+    Returns
+    -------
+    bool
+        Whether the restored joints.yaml built.
     """
     with open_lf(yml) as f:
         f.write(text)
@@ -4680,6 +4716,8 @@ def _restore_yaml(pkg_dir, yml, text, history):
     except Exception as e:
         print(f"[sw2robot.web] the restored joints.yaml did not build "
               f"either: {e!r}")
+        return False
+    return True
 
 
 def _rebuilt_joints(pkg_dir, urdf_rel):
@@ -4825,7 +4863,13 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
     Raises
     ------
     JointsYamlRefused
-        As :func:`_commit_yaml`; nothing is written.
+        As :func:`_commit_yaml`; or the build refused the edited config
+        (a ``ConfigError``: a setting it cannot apply as written, such as
+        excluding the part ``base:`` names) while the file before the edit
+        built.  Then the edit is at fault, not the server, so it is
+        answered as a refusal (HTTP 409) with the build's reason.  A
+        ConfigError the file already had is returned like any other build
+        error.  joints.yaml is left as it was either way.
     """
     with open(yml, encoding="utf-8", newline="") as f:
         old_text = f.read()
@@ -4837,6 +4881,10 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
             _rebuild(pkg_dir, yml)
         else:
             build()
+    except ConfigError as e:
+        if _restore_yaml(pkg_dir, yml, old_text, history):
+            raise JointsYamlRefused([str(e)]) from e
+        return e
     except Exception as e:
         _restore_yaml(pkg_dir, yml, old_text, history)
         return e
@@ -4893,6 +4941,8 @@ def _check_yaml(pkg_dir, yml, new_text, urdf_rel=None):
 _job = {"running": False, "log": [], "error": None, "package": None,
         "cancel": False, "cancelled": False}
 _job_lock = threading.Lock()
+# one switch between saved configurations at a time (it rewrites the package)
+_configuration_lock = threading.Lock()
 
 
 # ---- unified progress: ONE live view for the heavy jobs ---------------------
@@ -5487,7 +5537,11 @@ def _run_extract(sldasm, configuration=None):
 # allowed baseline -- only NEW colliding pairs are reported.
 _coll_lock = threading.Lock()
 _coll = {"key": None, "ctx": None, "building": False, "error": None,
-         "unsupported_joints": []}
+         "multi_dof": {}}
+
+# How many coordinates scikit-robot (>=0.5.4) gives a URDF planar / floating
+# joint (PlanarJoint [u, v, theta], FloatingJoint [x, y, z, rx, ry, rz]).
+_MULTI_DOF_JOINT_DOF = {"planar": 3, "floating": 6}
 
 
 def _collision_key(pkg_dir, urdf_rel):
@@ -5497,24 +5551,52 @@ def _collision_key(pkg_dir, urdf_rel):
 
 
 def _select_collision_model(key):
-    """Refresh capability and invalidate any previous pose context under _coll_lock."""
+    """Invalidate any previous pose context under _coll_lock when the URDF
+    changed, and note its planar and floating joints for the build to check."""
     import xml.etree.ElementTree as ET
-
-    from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES
 
     if _coll["key"] == key:
         return
-    _coll.update(key=key, ctx=None, building=False, error=None, unsupported_joints=[])
+    _coll.update(key=key, ctx=None, building=False, error=None, multi_dof={})
     try:
         joints = ET.parse(key[0]).getroot().findall("joint")
-        _coll["unsupported_joints"] = sorted(
-            j.get("name", "") for j in joints
-            if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES)
+        _coll["multi_dof"] = {j.get("name", ""): j.get("type") for j in joints
+                              if j.get("type") in _MULTI_DOF_JOINT_DOF}
     except (OSError, ET.ParseError) as e:
         _coll["error"] = str(e)
 
 
-def _build_collision(urdf_path, key, pkg_dir=None):
+def _set_collision_pose(joints, angles):
+    """Pose the collision model: ``angles`` maps a joint name to its value, a
+    list of coordinates for a planar or floating joint (scikit-robot's order).
+    A joint missing from ``angles`` goes to zero; a value that does not fit
+    the joint leaves it where it was."""
+    import numpy as np
+
+    for name, j in joints.items():
+        value = angles.get(name)
+        try:
+            if j.joint_dof > 1:
+                q = (np.zeros(j.joint_dof) if value is None
+                     else np.asarray(value, dtype=float))
+                if q.shape == (j.joint_dof,) and np.all(np.isfinite(q)):
+                    j.joint_angle(q)
+            else:
+                j.joint_angle(float(0.0 if value is None else value))
+        except (TypeError, ValueError, OverflowError):
+            continue
+
+
+def _link_poses(robot, names):
+    """``{link: 4x4 list}``: each named link's pose in the root link's frame."""
+    links = {link.name: link for link in robot.link_list}
+    root_inv = robot.root_link.copy_worldcoords().inverse_transformation()
+    return {n: root_inv.copy_worldcoords().transform(
+                links[n].copy_worldcoords()).T().tolist()
+            for n in names if n in links}
+
+
+def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
     try:
         import numpy as np
         from skrobot.models.urdf import RobotModelFromURDF
@@ -5524,6 +5606,16 @@ def _build_collision(urdf_path, key, pkg_dir=None):
         # the sourced ROS env), so the URDF loads directly -- no pre-resolved
         # temp copy needed.
         robot = RobotModelFromURDF(urdf_file=urdf_path)
+        loaded = {j.name: j for j in robot.joint_list}
+        for name, jtype in (multi_dof or {}).items():
+            # scikit-robot >=0.5.4 loads both types as joints; one that did
+            # not load with all its coordinates is an error, not a
+            # model whose pose would quietly differ from the editor's
+            dof = getattr(loaded.get(name), "joint_dof", None)
+            if dof != _MULTI_DOF_JOINT_DOF[jtype]:
+                raise RuntimeError(
+                    f"scikit-robot loaded {jtype} joint {name!r} with "
+                    f"{dof} coordinates, not {_MULTI_DOF_JOINT_DOF[jtype]}")
         meshes = autoinit.link_meshes(robot)
         # prefer the CoACD convex parts (generated via the export panel) when
         # present: accurate AND convex-fast, so no exact-mesh confirm is needed.
@@ -5551,9 +5643,11 @@ def _build_collision(urdf_path, key, pkg_dir=None):
                 except Exception:
                     pass
                 joints[j.name] = j
+            elif j.name in (multi_dof or {}):
+                joints[j.name] = j
         with _coll_lock:
             if _coll["key"] == key:      # not re-targeted meanwhile
-                _coll.update(ctx={"sc": sc, "joints": joints},
+                _coll.update(ctx={"sc": sc, "joints": joints, "robot": robot},
                              building=False, error=None)
         print(f"[sw2robot.web] collision model ready: "
               f"{len(parts)} CoACD-part links + "
@@ -6480,7 +6574,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 txt = original.decode("utf-8").replace("\r\n", "\n")
                 config = _yaml_config(txt) if write else _yaml_config(txt, graph)
                 overrides = read_overrides(config)
-                rows = inventory(graph, overrides)
+                rows = inventory(graph, overrides, config)
                 if not write:
                     return self._send_json(rows)
                 if action:
@@ -6537,11 +6631,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     raise ValueError(f"CAD motion rebuild failed: {error}") from error
                 _invalidate_preview_parts()
                 _remember_snapshot(pkg_dir, label, txt)
+                rows = inventory(graph, overrides, config)
                 if action:
-                    return self._send_json(inventory(graph, overrides))
-                row["source"] = "cad" if value is None else "override"
-                row["effective"] = row["cad"] if value is None else value
-                return self._send_json(row)
+                    return self._send_json(rows)
+                if kind == "solving" and key == TOP_LEVEL:
+                    return self._send_json(rows["top_level"])
+                return self._send_json(next(item for item in rows[kind] if item["key"] == key))
         except PermissionError as error:
             detail = error.strerror or str(error)
             return self._send_json({"error": f"Could not save CAD motion settings: {detail}"}, 500)
@@ -7067,16 +7162,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 with _coll_lock:
                     _select_collision_model(key)
                     if (_coll["ctx"] is None and not _coll["building"]
-                            and not _coll["error"] and not _coll["unsupported_joints"]):
+                            and not _coll["error"]):
                         _coll["building"] = True
                         threading.Thread(target=_build_collision,
-                                         args=(key[0], key, cls.pkg_dir),
+                                         args=(key[0], key, cls.pkg_dir,
+                                               dict(_coll["multi_dof"])),
                                          daemon=True).start()
                     ready = _coll["ctx"] is not None
                     return self._send_json({
                         "ready": ready, "building": _coll["building"],
                         "error": _coll["error"],
-                        "unsupported_joints": _coll["unsupported_joints"],
                         "baseline": (len(_coll["ctx"]["sc"].baseline)
                                      if ready else None)})
             if path == "/api/auto_limits":
@@ -7371,6 +7466,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 return None
             if path == "/api/export/zip/download":
+                # single-shot: take the bytes before sending them.  Freeing
+                # them only after the write let a request that arrived while
+                # this thread was between the write and the free download
+                # the same zip a second time.
                 with _export_lock:
                     data, fname = _export_out["data"], _export_out["fname"]
                     # Claim the single-use archive before sending any bytes.
@@ -7378,13 +7477,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if data is None:
                     return self._send_json(
                         {"error": "no finished export to download"}, 404)
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Disposition",
-                                 f'attachment; filename="{fname}"')
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition",
+                                     f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    # the client went away mid-download: keep the zip for a
+                    # retry, unless a newer export has replaced it meanwhile
+                    with _export_lock:
+                        if _export_out["data"] is None:
+                            _export_out.update(data=data, fname=fname)
+                    raise
                 return None
             if path == "/api/launch_it.sh":
                 # one-liner build+launch (robot-compiler style):
@@ -7564,29 +7671,34 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 pass
 
     def _switch_configuration(self, body):
+        """Make saved configuration ``body["configuration"]`` the package's
+        active one and rebuild from its snapshot; a failed rebuild puts the
+        previous selection back."""
         from sw2robot.exporter import snapshots
         from sw2robot.exporter.ros_export import _atomic_write
 
         cls = type(self)
         pkg = cls.pkg_dir
-        index = snapshots.read(pkg) if pkg and _cad_mode(pkg) else {}
-        name = body.get("configuration") if isinstance(body, dict) else None
-        if (not isinstance(name, str) or name not in index.get("snapshots", {})
-                or set(body) != {"configuration"}):
-            return self._send_json({"error": "unknown offline configuration"}, 400)
-        path = Path(pkg, snapshots.INDEX)
-        previous = path.read_bytes()
-        yml = Path(pkg, cls.robot_name + ".joints.yaml")
-        snapshots.write(pkg, {**index, "active": name})
-        done = False
-        try:
-            _rebuild(pkg, str(yml))
-            done = True
-        finally:
-            if not done:
-                _atomic_write(path, previous)
-                snapshots.activate(pkg, index)
-                _rebuild(pkg, str(yml))
+        with _configuration_lock:
+            index = snapshots.read(pkg) if pkg and _cad_mode(pkg) else {}
+            name = body.get("configuration") if isinstance(body, dict) else None
+            if (not isinstance(name, str) or name not in index.get("snapshots", {})
+                    or set(body) != {"configuration"}):
+                return self._send_json({"error": "unknown offline configuration"}, 400)
+            path = os.path.join(pkg, snapshots.INDEX)
+            with open(path, "rb") as f:
+                previous = f.read()
+            yml = os.path.join(pkg, cls.robot_name + ".joints.yaml")
+            snapshots.write(pkg, {**index, "active": name})
+            done = False
+            try:
+                _rebuild(pkg, yml)
+                done = True
+            finally:
+                if not done:
+                    _atomic_write(path, previous)
+                    snapshots.activate(pkg, index)
+                    _rebuild(pkg, yml)
         return self._send_json(self._info())
 
     def do_POST(self):
@@ -7704,27 +7816,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _t1 = time.time()
                 with _coll_lock:
                     _select_collision_model(key)
-                    if _coll["unsupported_joints"]:
-                        return self._send_json({
-                            "ready": False, "unsupported_joints": _coll["unsupported_joints"],
-                        })
                     ctx = _coll["ctx"]
                     if ctx is None:
                         return self._send_json({"ready": False})
-                    for name, j in ctx["joints"].items():
-                        try:
-                            j.joint_angle(float(angles.get(name, 0.0)))
-                        except Exception:
-                            pass
+                    _set_collision_pose(ctx["joints"], angles)
                     pairs = sorted(tuple(sorted(p))
                                    for p in ctx["sc"].new_pairs())
+                    # the posed links in the root link's frame, for a
+                    # caller checking that its pose is the one collided
+                    poses = _link_poses(ctx["robot"],
+                                        body.get("link_poses") or ())
                 _t2 = time.time()
                 links = sorted({l for p in pairs for l in p})
                 if os.environ.get("SW2ROBOT_TIME_COLLISION"):
                     print(f"[sw2robot.web] /api/collision read={_t1-_t0:.3f}s "
                           f"compute={_t2-_t1:.3f}s", flush=True)
                 return self._send_json({"ready": True, "pairs": pairs,
-                                        "links": links})
+                                        "links": links, "link_poses": poses})
             if parsed.path == "/api/set_limits":
                 # CAD mode: the range goes into joints.yaml, the package is
                 # rebuilt, and a joint counts as applied when the rebuilt URDF
@@ -7978,6 +8086,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if mass_add or mass_remove:
                     doc.update_list("mass_only", add=sorted(mass_add),
                                     remove=sorted(mass_remove))
+                if mass_add:
+                    # as /api/set_mass_only: mass-only leaves frame-only
+                    doc.update_list("frame_only", remove=sorted(mass_add))
                 txt = doc.text
                 if applied:
                     err = _commit_and_build(
@@ -7990,9 +8101,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_types: {len(applied)} applied, "
                       f"{len(missed)} not matched")
+                # every joint's <origin> and <axis> in the rebuilt URDF: a
+                # fixed <-> movable flip can move the child's frame (the build
+                # aligns a moving joint's frame with its axis), and with it
+                # the origins of the joints below; the editor moves the frame
+                # in its live model from these
+                by_name, _ = _rebuilt_joints(cls.pkg_dir, cls.urdf_rel)
+                origins = {}
+                for jn, j in by_name.items():
+                    o, ax = j.find("origin"), j.find("axis")
+                    origins[jn] = {
+                        "xyz": "0 0 0" if o is None else o.get("xyz", "0 0 0"),
+                        "rpy": "0 0 0" if o is None else o.get("rpy", "0 0 0"),
+                        "axis": None if ax is None else ax.get("xyz")}
                 return self._send_json(
                     {"applied": [c.get("name") for c in applied],
-                     "missed": [c.get("name") for c in missed]})
+                     "missed": [c.get("name") for c in missed],
+                     "origins": origins})
             if parsed.path == "/api/set_mimic":
                 # changes: [{child, master, multiplier, offset}] to link a
                 # follower joint to a driver, or {child, clear: true} to unlink.
@@ -8395,6 +8520,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         key, Flow([format_number(x, ".12g") for x in val]),
                         at="start")
                 doc.remove_section("root_z_offset")
+                # a mirrored limb is reflected through a plane of the root
+                # frame: turning or shifting that frame would move the copy
+                # against the side it mirrors, though a root frame change
+                # moves no link against another (the viewer only re-seats
+                # the robot) -- name the same plane in the new frame
+                planes = []
+                if _cad_mode(cls.pkg_dir):
+                    try:
+                        planes = _keep_mirror_planes(
+                            os.path.join(cls.pkg_dir, "graph.json"),
+                            _yaml_config(txt), doc,
+                            instead="keep the root frame",
+                            atol=_ROOT_POSE_PLANE_ATOL)
+                    except ValueError as e:
+                        return self._send_json(
+                            {"error": f"{e}; joints.yaml not changed"}, 409)
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, "root frame change",
@@ -8406,8 +8547,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_root_pose: xyz={p.tolist()} "
                       f"zdir={zdir}")
+                if planes:
+                    print("[sw2robot.web] set_root_pose: mirror planes "
+                          "renamed for the new root frame: "
+                          + ", ".join(planes))
                 return self._send_json({"rpy": list(rpy_new),
-                                        "xyz": list(xyz_new)})
+                                        "xyz": list(xyz_new),
+                                        "mirror_planes_renamed": planes})
             if parsed.path == "/api/client_log":
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
@@ -8478,6 +8624,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     "exclude", clear=bool(body.get("clear", False)),
                     add=names if body.get("on", True) else (),
                     remove=names, at="start")
+                # without a base: the root is the mate-graph hub, which an
+                # exclusion can move to another part, and a mirrored limb is
+                # reflected through a plane of the root frame
+                planes = []
+                if _cad_mode(cls.pkg_dir):
+                    try:
+                        planes = _keep_mirror_planes(
+                            os.path.join(cls.pkg_dir, "graph.json"),
+                            _yaml_config(txt), doc,
+                            instead="make a part the root first")
+                    except _MirrorPlaneMoved as e:
+                        return self._send_json(
+                            {"error": f"{e}; joints.yaml not changed"}, 409)
+                    except ValueError:
+                        # the edit does not build: the rebuild below
+                        # refuses it with the reason, as without a mirror
+                        planes = []
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, commit_label,
@@ -8492,7 +8655,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_exclude: {names} "
                       f"on={body.get('on', True)} clear={body.get('clear')}")
-                return self._send_json({"excluded": excluded})
+                if planes:
+                    print("[sw2robot.web] set_exclude: mirror planes renamed "
+                          "for the new root: " + ", ".join(planes))
+                return self._send_json({"excluded": excluded,
+                                        "mirror_planes_renamed": planes})
             if parsed.path == "/api/set_sw2urdf_mode":
                 # How much of the classic add-in's embedded configuration to
                 # follow (joints.yaml `sw2urdf_config:`).  'sw2urdf_compat'
@@ -8528,6 +8695,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     txt = f.read()
                 doc = _parse_doc(txt)
                 doc.set_section("sw2urdf_config", mode, at="start")
+                # the add-in's configuration roots the robot at its own root
+                # link, in the frame it authored, whatever base: says: a
+                # mirrored limb is reflected through a plane of that frame
+                planes = []
+                if _cad_mode(cls.pkg_dir):
+                    try:
+                        planes = _keep_mirror_planes(
+                            os.path.join(cls.pkg_dir, "graph.json"),
+                            _yaml_config(txt), doc,
+                            instead="keep the SW2URDF mode")
+                    except _MirrorPlaneMoved as e:
+                        return self._send_json(
+                            {"error": f"{e}; joints.yaml not changed"}, 409)
+                    except ValueError:
+                        # the edit does not build: the rebuild below
+                        # refuses it with the reason, as without a mirror
+                        planes = []
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"sw2urdf_config: {mode}",
@@ -8540,8 +8724,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if mode != status["mode"]:
                     _invalidate_preview_parts()
                 print(f"[sw2robot.web] set_sw2urdf_mode: {mode}")
+                if planes:
+                    print("[sw2robot.web] set_sw2urdf_mode: mirror planes "
+                          "renamed for the new root frame: "
+                          + ", ".join(planes))
                 return self._send_json(
-                    {"sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel)})
+                    {"sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
+                     "mirror_planes_renamed": planes})
             if parsed.path == "/api/set_material":
                 cls = type(self)
                 body = read_json()
@@ -8635,13 +8824,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # acknowledge (or un-acknowledge) that a link's default SW mass
                 # has been reviewed -- clears the export gate for it WITHOUT
                 # changing any geometry, so no rebuild is needed.  Stored as a
-                # `mass_reviewed:` list in joints.yaml.
+                # `mass_reviewed:` list in joints.yaml.  {link} or {links:
+                # [...]}: a list is one edit, so one undo takes it back.
                 cls = type(self)
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
-                link = body.get("link")
+                links = body.get("links")
+                if links is None:
+                    links = [body.get("link")]
+                links = [x for x in links if x]
                 on = bool(body.get("reviewed", True))
-                if not cls.pkg_dir or not link:
+                if not cls.pkg_dir or not links:
                     return self._send_json({"error": "no package/link"}, 400)
                 if not _cad_mode(cls.pkg_dir):
                     return self._send_json(
@@ -8653,7 +8846,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         {"error": "joints.yaml not found"}, 400)
                 with open(yml, encoding="utf-8") as f:
                     txt = f.read()
-                link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
+                keys = package_names(txt, cls.pkg_dir).link_keys
+                links = list(dict.fromkeys(keys.get(x, x) for x in links))
                 if on:
                     from sw2robot.exporter.state import GraphState
 
@@ -8663,25 +8857,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     # sub-assembly's included), the ones the panel reads
                     # the mark back for
                     parts = _link_components(gs, _yaml_config(txt))
-                    if link not in ({c.link_name for c in parts}
-                                    | {c.name for c in parts}):
+                    known = ({c.link_name for c in parts}
+                             | {c.name for c in parts})
+                    unknown = [x for x in links if x not in known]
+                    if unknown:
                         # only a part's SolidWorks mass is judged
                         # (_default_mass_links): a mirror_limbs copy takes
                         # its source's mass, and a port has none
                         return self._send_json(
-                            {"error": f"'{link}' is not a part of the "
-                                      f"assembly (a generated link, a port "
-                                      f"or a frame), so it has no "
-                                      f"SolidWorks mass to review"}, 400)
+                            {"error": f"not a part of the assembly (a "
+                                      f"generated link, a port or a "
+                                      f"frame), so no SolidWorks mass to "
+                                      f"review: "
+                                      f"{', '.join(repr(x) for x in unknown)}"},
+                            400)
                 doc = _parse_doc(txt)
                 reviewed = doc.update_list("mass_reviewed",
-                                           add=[link] if on else (),
-                                           remove=[link])
+                                           add=links if on else (),
+                                           remove=links)
                 txt = doc.text
                 _commit_yaml(cls.pkg_dir, yml, txt,
-                             f"review mass of {link[:30]}", cls.urdf_rel)
-                print(f"[sw2robot.web] set_mass_reviewed: {link} on={on}")
-                return self._send_json({"link": link, "reviewed": on,
+                             f"review mass of {links[0][:30]}"
+                             + (f" +{len(links) - 1}" if len(links) > 1
+                                else ""), cls.urdf_rel)
+                print(f"[sw2robot.web] set_mass_reviewed: {links} on={on}")
+                return self._send_json({"link": links[0], "links": links,
+                                        "reviewed": on,
                                         "mass_reviewed": reviewed})
             if parsed.path == "/api/set_joint_reviewed":
                 # acknowledge that one of the classifier's guesses has been
@@ -8760,6 +8961,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 doc.update_list("mass_only", add=[link] if on else (),
                                 remove=() if on else [link])
+                if on:
+                    # mass-only and frame-only are two ways to drop the
+                    # shape, and the build lets frame-only win: asking for
+                    # the weight back is leaving frame-only, in the same edit
+                    doc.update_list("frame_only", remove=[link])
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"mass-only {link[:30]}",
@@ -8897,6 +9103,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 doc = _parse_doc(txt)
                 doc.update_list("frame_only", add=[link] if on else (),
                                 remove=() if on else [link])
+                if on:
+                    # a frame has no weight either: drop a mass-only entry the
+                    # build would otherwise keep in the file but ignore
+                    doc.update_list("mass_only", remove=[link])
                 txt = doc.text
                 err = _commit_and_build(
                     cls.pkg_dir, yml, txt, f"frame-only {link[:30]}",
@@ -9471,6 +9681,13 @@ class _EditorServer(socketserver.ThreadingTCPServer):
 
     request_queue_size = 128
 
+    def server_bind(self):
+        # Winsock otherwise lets a wildcard listener coexist with a service
+        # on 127.0.0.1, which would still answer the editor's localhost URL.
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
 
 def _bind_free_port(handler, port, tries=20, wait_first=0.0):
     """Bind a ThreadingTCPServer on the first free port >= ``port``.
@@ -9494,12 +9711,13 @@ def _bind_free_port(handler, port, tries=20, wait_first=0.0):
             except OSError as e:
                 last = e
                 time.sleep(0.3)
-    for p in range(port, port + tries):
+    stop = min(port + tries, 65536)
+    for p in range(port, stop):
         try:
             return _EditorServer(("", p), handler), p
         except OSError as e:
             last = e
-    raise OSError(f"no free port in {port}..{port + tries - 1}: {last}")
+    raise OSError(f"no free port in {port}..{stop - 1}: {last}")
 
 
 class PortInUse(OSError):
@@ -9518,6 +9736,8 @@ def _bind(handler, port, explicit, reclaim_port, wait_first=None):
 
     A self-update relaunch names the port it is reclaiming and must still
     drift -- the instance it replaces is mid-exit, hence the wait."""
+    if not 1 <= port <= 65535:
+        raise ValueError(f"port must be between 1 and 65535, got {port}")
     if explicit and not reclaim_port:
         try:
             return _EditorServer(("", port), handler), port

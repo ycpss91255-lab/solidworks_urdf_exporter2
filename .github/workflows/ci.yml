@@ -151,7 +151,7 @@ jobs:
     name: pytest (scikit-robot minimum)
     runs-on: ubuntu-latest
     env:
-      SCIKIT_ROBOT_MINIMUM: '0.5.2'
+      SCIKIT_ROBOT_MINIMUM: '0.5.4'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -555,7 +555,6 @@ jobs:
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
         run: |
-          node verify_editor_font.mjs http://localhost:8090
           node verify_editor_locale.mjs http://localhost:8090
           node verify_notices.mjs http://localhost:8090
           node verify_model_description.mjs http://localhost:8090
@@ -574,6 +573,8 @@ jobs:
           node verify_bulk_types.mjs http://localhost:8090
           node verify_obj_export.mjs http://localhost:8090
           node verify_obj_materials.mjs http://localhost:8090
+          node verify_editor_font.mjs http://localhost:8090
+          node verify_update_bar.mjs http://localhost:8090
           # LAST on purpose: proving the bare 'f' shortcut still works POSTs
           # /api/set_axis, which edits the served URDF.  The script flips back
           # when the count is odd, but keeping it after the others means no
@@ -632,7 +633,7 @@ jobs:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
         run: |
-          E2E_PORT=8094 sh tests/e2e/verify_root_cad_frame.sh
+          E2E_PORT=8109 sh tests/e2e/verify_root_cad_frame.sh
           E2E_PORT=8095 E2E_ROOT_WITHOUT_FRAMES=1 sh tests/e2e/verify_root_cad_frame.sh
 
       - name: Verify materials, collision fitting, optimistic joint types and CAD frames
@@ -662,6 +663,30 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader'
         run: sh tests/e2e/verify_fixture.sh examples/hook_robot 8106 verify_underside_overlays.mjs
 
+      # switching saved SolidWorks configurations without SolidWorks: a
+      # package saved as two configurations, served on a port of its own
+      - name: Build and serve a package with two saved configurations
+        run: |
+          python tests/e2e/configuration_fixture.py "$RUNNER_TEMP/configurations"
+          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/configurations" \
+            --port 8094 > server-configurations.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8094/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-configurations.log; exit 1
+
+      - name: Run the saved-configuration switch e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
+        run: node verify_configuration.mjs http://localhost:8094
+
       - name: Server log (on failure)
         if: failure()
         run: |
@@ -669,6 +694,8 @@ jobs:
           for log in tests/e2e/joint-endpoints-server-*.log; do
             if [ -f "$log" ]; then cat "$log"; fi
           done
+
+          cat server-configurations.log 2>/dev/null || true
 
       - name: Upload e2e screenshots and console logs (on failure)
         if: failure()
@@ -867,6 +894,11 @@ jobs:
           node repros/jefy-undo-undo-bytes-api-set-material-s34806.mjs
           node repros/quadruped-kinematics-moved-api-set-frame-only-s34701.mjs
 
+          node repros/hook_robot-type-change-moves-frame.mjs
+          node repros/fingertip-mass-only-on-frame-only.mjs
+          node repros/fingertip-acknowledge-all-one-undo.mjs
+          node repros/fingertip-exclude-base-refused.mjs
+
       - name: Upload the fuzzer's failure artifacts (on failure)
         if: failure()
         uses: actions/upload-artifact@v4
@@ -957,8 +989,14 @@ jobs:
           path: artifacts
 
       - name: Install catkin_tools + urdf checker
-        # retries, then the Azure mirror: archive.ubuntu.com outages failed this step
-        run: bash .github/scripts/apt-install.sh python3-catkin-tools liburdfdom-tools
+        # The image's only ROS source, snapshots.ros.org/noetic/final, answers every request
+        # with 403, so it is dropped: urdfdom comes from Ubuntu focal and catkin_tools from
+        # PyPI. apt-install.sh retries, then the Azure mirror: archive.ubuntu.com outages
+        # failed this step.
+        run: |
+          grep -l snapshots.ros.org /etc/apt/sources.list.d/*.list | xargs -r rm -v
+          bash .github/scripts/apt-install.sh python3-pip liburdfdom-tools
+          pip3 install --no-cache-dir catkin_tools
 
       - name: catkin build + install + check_urdf
         shell: bash

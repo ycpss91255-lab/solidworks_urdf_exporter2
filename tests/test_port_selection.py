@@ -19,7 +19,7 @@ from sw2robot.editor import webserver
 def _busy_port():
     """Bind an ephemeral port and keep it held for the duration of the test."""
     s = socket.socket()
-    s.bind(("", 0))
+    s.bind(("127.0.0.1", 0))
     s.listen(1)
     return s, s.getsockname()[1]
 
@@ -99,6 +99,31 @@ def test_serve_signature_defaults_to_no_port():
 def test_port_in_use_is_an_oserror():
     """Callers that already catch OSError around serve() keep working."""
     assert issubclass(webserver.PortInUse, OSError)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Winsock address reuse")
+def test_editor_owns_its_loopback_port_exclusively():
+    with webserver._EditorServer(("127.0.0.1", 0), webserver._Handler) as editor:
+        # Two identical loopback binds already conflict by default. The
+        # wildcard/specific conflict also requires Winsock exclusivity.
+        assert editor.socket.getsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE)
+
+
+@pytest.mark.parametrize("port", [-1, 0, 65536])
+def test_invalid_named_port(port):
+    with pytest.raises(ValueError, match="between 1 and 65535"):
+        server, _ = webserver._bind(webserver._Handler, port, explicit=True, reclaim_port=False)
+        server.server_close()
+
+
+def test_reclaim_at_last_port_does_not_try_an_invalid_port(monkeypatch):
+    def busy(address, handler):
+        assert address[1] == 65535
+        raise OSError("busy")
+
+    monkeypatch.setattr(webserver, "_EditorServer", busy)
+    with pytest.raises(OSError, match=r"65535\.\.65535"):
+        webserver._bind(webserver._Handler, 65535, explicit=True, reclaim_port=True, wait_first=0)
 
 
 if __name__ == "__main__":

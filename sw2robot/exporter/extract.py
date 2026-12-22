@@ -48,6 +48,8 @@ def main():
                          "iterating on frame selection")
     ap.add_argument("--configuration", default=None, metavar="NAME",
                     help="select the initial assembly configuration")
+    ap.add_argument("--all-configurations", action="store_true",
+                    help="capture all assembly configurations for offline switching")
     ap.add_argument("--single-configuration", action="store_true",
                     help="capture only the selected or active configuration (implied by --attach)")
     args = ap.parse_args()
@@ -65,7 +67,7 @@ def main():
         else:
             extract(args.assembly, args.out, args.name, args.visible,
                     configuration=args.configuration, attach=args.attach,
-                    single_configuration=args.single_configuration)
+                    all_configurations=args.all_configurations, single_configuration=args.single_configuration)
     except SolidWorksUnavailable as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

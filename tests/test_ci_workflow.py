@@ -347,6 +347,37 @@ def test_pull_request_activities_and_no_push_trigger(wf):
     assert "push" not in triggers
 
 
+def _editor_ports(run):
+    # Count launches, not URLs used by clients of an already running editor.
+    for line in run.replace("\\\n", " ").replace("`\n", " ").splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        direct = re.search(r"""--port['",\s=]+(\d+)""", line)
+        if direct and ("sw2robot.editor.webserver" in line or "sw2robot-web-ci.exe" in line):
+            yield int(direct[1])
+        # Both helpers pass their second argument to --port.
+        args = re.search(r"(?:run_joint_endpoints|sh tests/e2e/verify_fixture\.sh)\s+\S+\s+(\d+)", line)
+        if args:
+            yield int(args[1])
+        wrapper = re.search(r"\bsh (tests/e2e/verify_\w+\.sh)", line)
+        if wrapper and not args:
+            script = (CI_YML.parents[2] / wrapper[1]).read_text(encoding="utf-8")
+            if "--port" in script:
+                port = re.search(r"E2E_PORT=(\d+)", line) or re.search(r"\$\{E2E_PORT:-(\d+)\}", script)
+                assert port, f"unrecognized editor port in {line}"
+                yield int(port[1])
+
+
+def test_fixed_editor_ports_are_unique_per_job(wf):
+    for name, job in wf["jobs"].items():
+        launches = {}
+        for step in job["steps"]:
+            for port in _editor_ports(step.get("run", "")):
+                label = step.get("name", step["run"])
+                assert port not in launches, f"{name} starts port {port} twice: {launches[port]} and {label}"
+                launches[port] = label
+
+
 def test_reported_focused_editor_checks_run_in_ci(wf):
     commands = {
         r"sh tests/e2e/verify_fixture\.sh \S+ \d+": {
