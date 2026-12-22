@@ -1138,16 +1138,10 @@ def _load_mesh_metres(src):
     any scene to a single geometry, and return it pinned to metres."""
     import trimesh
 
-    loaded = None
     if str(src).lower().endswith(".3dxml"):
-        # without its texture images, or trimesh may drop every face colour of
-        # a part with a textured face (see textures.colour_only_3dxml); the
-        # images are read from the original file by the glb writer
-        from . import textures as _textures
-        plain = _textures.colour_only_3dxml(src)
-        if plain is not None:
-            loaded = trimesh.load(plain, file_type="3dxml")
-    if loaded is None:
+        from .textures import load_3dxml
+        loaded = load_3dxml(src, strip_textures=True)
+    else:
         loaded = trimesh.load(src)
     if str(src).lower().endswith((".glb", ".gltf")):
         _pbr.restore_glb_face_colors(loaded)
@@ -1571,7 +1565,8 @@ def _atomic_write(path, data, *, retry_permission_error=False):
 # -- v5: a mesh with no colour gets the default grey in a dae, not black
 # -- v6: regenerate cached DAE meshes that still declare Y_UP
 # -- v7: obj entries are an .obj + .mtl pair keyed by the output stem
-_MESH_CACHE_VERSION = 7
+# -- v8: round 3DXML colours before conversion
+_MESH_CACHE_VERSION = 8
 
 
 class _MeshCache:

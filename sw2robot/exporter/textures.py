@@ -21,9 +21,13 @@ unreadable material) is skipped the same way; nothing here fails an export.
 from __future__ import annotations
 
 import io
-import re
+import json
+import logging
+import math
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
+from pathlib import Path
 
 import numpy as np
 
@@ -187,38 +191,87 @@ def read_3dxml_textures(path):
         return out
 
 
-_TEXTURE_ATTR = re.compile(rb'<Attr\b[^>]*\bName="TextureImage"[^>]*/>')
+def _channel(value, name, replacements):
+    """Snap to n/255 so both truncating and rounding readers return n."""
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError("non-finite colour")
+    if not 0 <= value <= 1:
+        value = 0 if value < 0 else 1
+        replacements[f"out-of-range {name} clamped to {value}"] += 1
+    return round(value * 255) / 255
 
 
-def colour_only_3dxml(path):
-    """An in-memory copy of a ``.3dxml`` with every material's texture image
-    dropped, for trimesh to load; ``None`` when no material has one.
+def _prepare_xml(data, strip_textures, replacements):
+    from lxml import etree
 
-    trimesh's 3DXML loader sets a part's visual from the LAST rep that names a
-    material: when that material has an image, the whole flattened part becomes
-    TextureVisuals (whose UVs only the textured reps carry) and every face colour
-    is lost, so a plain-coloured face of a part that also has textured faces came
-    out in the default grey -- or not, depending only on the order of the reps.
-    Without images it always keeps the face colours; the textures themselves are
-    read from the original archive (:func:`read_3dxml_textures`).
-    """
+    if b"Color" not in data and b"RenderingFeature" not in data and b"TextureImage" not in data:
+        return data
     try:
-        archive = zipfile.ZipFile(path)
-    except (OSError, zipfile.BadZipFile):
-        return None
+        root = etree.fromstring(data, etree.XMLParser(resolve_entities=False))
+    except etree.XMLSyntaxError:
+        return data  # trimesh also skips non-XML archive members
+    for colour in root.findall(".//{*}Color"):
+        if "RGBAColorType" not in colour.attrib.values():
+            replacements["invalid Color type ignored, using inherited or default colour"] += 1
+            colour.getparent().remove(colour)
+            continue
+        for channel in ("red", "green", "blue", "alpha"):
+            if channel in colour.attrib:
+                try:
+                    colour.set(channel, str(_channel(colour.get(channel), channel, replacements)))
+                except ValueError:
+                    replacements[f"invalid {channel} replaced with 1"] += 1
+                    del colour.attrib[channel]  # reader defaults missing channels to 1
+    for attr in root.findall(".//{*}Attr"):
+        if strip_textures and attr.get("Name") == "TextureImage":
+            attr.getparent().remove(attr)
+        elif attr.get("Name") == "DiffuseColor":
+            try:
+                rgb = json.loads(attr.get("Value", ""))
+                if not isinstance(rgb, list) or len(rgb) < 3:
+                    raise ValueError("missing RGB")
+                # Only report clamps if the entire material is usable.
+                clamps = Counter()
+                rgb = [_channel(c, f"DiffuseColor {name}", clamps)
+                       for c, name in zip(rgb, ("red", "green", "blue"))]
+                replacements.update(clamps)
+                attr.set("Value", json.dumps(rgb))
+            except (ValueError, TypeError, OverflowError):
+                replacements["invalid DiffuseColor replaced with grey (128, 128, 128)"] += 1
+                attr.getparent().remove(attr)
+    # An instance of a material with no diffuse colour otherwise inherits
+    # None in trimesh, bypassing the usual [128, 128, 128] fallback.
+    for feature in root.iter("{*}Feature"):
+        if feature.get("Alias") == "RenderingFeature" and feature.find(
+                "{*}Attr[@Name='DiffuseColor']") is None:
+            etree.SubElement(feature, "Attr", Name="DiffuseColor",
+                             Value=json.dumps([128 / 255] * 3))
+    return etree.tostring(root, encoding="utf-8")
+
+
+def load_3dxml(path, *, strip_textures=False):
+    """Round colours in memory before trimesh casts them to uint8.
+
+    The viewer and assembly composition keep images. Package conversion
+    strips them so trimesh cannot replace face colours with a texture atlas.
+    The GLB writer reads images separately via :func:`read_3dxml_textures`.
+    """
+    import trimesh
+
     out = io.BytesIO()
-    dropped = 0
-    with archive, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as copy:
+    replacements = Counter()
+    with zipfile.ZipFile(path) as archive, zipfile.ZipFile(out, "w") as copy:
         for info in archive.infolist():
             data = archive.read(info)
-            if info.filename.lower().endswith(".3drep"):
-                data, n = _TEXTURE_ATTR.subn(b"", data)
-                dropped += n
-            copy.writestr(info, data)
-    if not dropped:
-        return None
+            if info.filename.lower().endswith((".3drep", ".3dxml", ".xml")):
+                data = _prepare_xml(data, strip_textures, replacements)
+            copy.writestr(info.filename, data)
+    if replacements:
+        details = ", ".join(f"{what} ({count}x)" for what, count in replacements.items())
+        logging.getLogger(__name__).warning("%s: %s", Path(path).name, details)
     out.seek(0)
-    return out
+    return trimesh.load(out, file_type="3dxml")
 
 
 def _tri_keys(vertices, faces, decimals):

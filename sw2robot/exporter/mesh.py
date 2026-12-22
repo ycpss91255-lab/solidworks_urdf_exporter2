@@ -620,6 +620,8 @@ def _manifest_record(meshes_dir, mesh_path, source_path, config, textures=None):
     man[os.path.basename(mesh_path)] = {"source": str(source_path),
                                         "config": config or None,
                                         "textures": _mtimes(textures)}
+    if str(mesh_path).lower().endswith(".glb"):
+        man[os.path.basename(mesh_path)]["rounded_colours"] = True
     dst = os.path.join(meshes_dir, _CACHE_MANIFEST)
     try:
         tmp = dst + ".part"
@@ -640,6 +642,8 @@ def _cache_holds_config(meshes_dir, cand, config):
         return False
     rec = _manifest_load(meshes_dir).get(os.path.basename(cand))
     if not isinstance(rec, dict):
+        return False
+    if str(cand).lower().endswith(".glb") and not rec.get("rounded_colours"):
         return False
     return (rec.get("config") or None) == (config or None)
 
@@ -1049,7 +1053,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                       f"{os.path.basename(cpath)}")
                 continue
             try:
-                m = trimesh.load(f)
+                from .textures import load_3dxml
+                m = load_3dxml(f)
                 if isinstance(m, trimesh.Scene):
                     m = m.to_mesh() if hasattr(m, "to_mesh") \
                         else m.dump(concatenate=True)

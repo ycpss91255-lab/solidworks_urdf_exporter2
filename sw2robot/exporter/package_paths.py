@@ -4,6 +4,8 @@ import posixpath
 import re
 import xml.etree.ElementTree as ET
 
+GLB_CACHE_SUFFIX = ".v2.glb"  # v1 (.glb) truncated 3DXML channels
+
 
 def link_mirror_sources(root):
     """Read generated link provenance from a URDF parsed with comments."""

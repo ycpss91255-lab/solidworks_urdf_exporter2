@@ -17,7 +17,7 @@ Routes
                           and GET that URL once within five minutes.
     /pkg/<rel>            files from the CURRENT package dir
     /pkg/<rel>.3dxml?glb=1  the mesh converted to GLB (three.js cannot read
-                          3DXML), cached next to the source as <rel>.3dxml.glb
+                          3DXML), cached next to the source as <rel>.3dxml.v2.glb
 
 Single-user LOCAL tool by design: /api/open accepts arbitrary local paths on
 purpose (that's the file picker). Only use --host outside loopback on a
@@ -69,9 +69,9 @@ from sw2robot.exporter.names import (
     served_link_index,
     served_urdf_path,
 )
+from sw2robot.exporter.package_paths import GLB_CACHE_SUFFIX, link_mirror_sources
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import graph_origin as _graph_origin
-from sw2robot.exporter.package_paths import link_mirror_sources
 from sw2robot.exporter.package_paths import resolve_package as _resolve_package
 
 from . import vendor_fetch
@@ -153,6 +153,7 @@ _PRELOAD_MODULES = (
     "sw2robot.exporter.snapshots",
     "sw2robot.exporter.state",
     "sw2robot.exporter.swcom",
+    "sw2robot.exporter.textures",
     "sw2robot.exporter.validate",
     "sw2robot.exporter.variant",
 )
@@ -203,17 +204,16 @@ def _to_single_mesh(mesh):
 
 
 def _convert_3dxml_to_glb(src):
-    """3DXML (SolidWorks, mm) -> GLB (metres), cached as ``<src>.glb``."""
-    cache = src + ".glb"
+    """3DXML (SolidWorks, mm) -> GLB (metres)."""
+    cache = src + GLB_CACHE_SUFFIX
     if os.path.exists(cache) \
             and os.path.getmtime(cache) >= os.path.getmtime(src):
         return cache
     print(f"[sw2robot.web] converting {os.path.basename(src)} -> glb ...")
-    import trimesh
-
     from sw2robot.exporter.pbr import mesh_to_glb
+    from sw2robot.exporter.textures import load_3dxml
 
-    mesh = _to_single_mesh(trimesh.load(src))
+    mesh = _to_single_mesh(load_3dxml(src))
     mesh.apply_scale(0.001)
     mesh.units = "meter"
     tmp = cache + ".part.glb"
@@ -233,8 +233,8 @@ def _preconvert_meshes(pkg_dir):
                 if f.lower().endswith(".3dxml"):
                     try:
                         src = os.path.join(dirpath, f)
-                        if not os.path.exists(src + ".glb") \
-                                or os.path.getmtime(src + ".glb") \
+                        if not os.path.exists(src + GLB_CACHE_SUFFIX) \
+                                or os.path.getmtime(src + GLB_CACHE_SUFFIX) \
                                 < os.path.getmtime(src):
                             _convert_3dxml_to_glb(src)
                             n += 1

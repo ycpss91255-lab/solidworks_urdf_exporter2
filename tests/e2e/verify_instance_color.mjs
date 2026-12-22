@@ -48,7 +48,8 @@ try {
   console.log('arm_1, arm_2 sRGB', colors);
   const [override, embedded] = colors;
   assert.ok(override.length && embedded.length);
-  assert.deepEqual([...new Set(embedded)], ['f28b25']);
+  // Rounding the arm's 3DXML channels to the nearest byte gives RGB (242, 140, 38).
+  assert.deepEqual([...new Set(embedded)], ['f28c26']);
   for (const hex of override) {
     const rgb = hex.match(/../g).map(v => parseInt(v, 16));
     assert.ok(expected.every((v, i) => Math.abs(rgb[i] - v) <= 1), 'sRGB ' + rgb);
