@@ -50,37 +50,10 @@ def test_abnormal_damaged_collision_archive_still_builds(tmp_path, compression, 
     assert "invalid collision mesh" in row["collision"]["reason"]
 
 
-def test_shared_mesh_loaded_once_per_check(tmp_path, monkeypatch):
+@pytest.fixture
+def mesh_loads(monkeypatch):
     from sw2robot.exporter import ros_export
 
-    loads = []
-    load = ros_export._load_mesh_metres
-
-    def counted(path):
-        loads.append(path)
-        return load(path)
-
-    monkeypatch.setattr(ros_export, "_load_mesh_metres", counted)
-    root = _robot(tmp_path)
-    link = root.find("link")
-    link.append(ET.fromstring("""
-        <collision><geometry><mesh filename="../part.stl" scale="2 2 2"/></geometry></collision>
-    """))
-    row, _ = _check(root, tmp_path)
-    assert row["collision"]["ratio"] == pytest.approx(2)
-    assert len(loads) == 1
-    # Replacing the mesh between checks must invalidate the old dimensions.
-    trimesh.creation.box(extents=(3, 3, 3)).export(tmp_path / "part.stl")
-    fresh, _ = _check(root, tmp_path)
-    assert fresh["h_m"] == pytest.approx(3 * row["h_m"])
-    assert len(loads) == 2
-
-
-def test_build_reuses_validated_meshes(tmp_path, monkeypatch):
-    from sw2robot.exporter import ros_export
-
-    pkg = tmp_path / "hook_robot"
-    shutil.copytree(EXAMPLES / pkg.name, pkg)
     loads = []
     load = ros_export._load_mesh_metres
 
@@ -89,10 +62,58 @@ def test_build_reuses_validated_meshes(tmp_path, monkeypatch):
         return load(path)
 
     monkeypatch.setattr(ros_export, "_load_mesh_metres", counted)
+    return loads
+
+
+def test_shared_mesh_loaded_once_per_check(tmp_path, mesh_loads):
+    root = _robot(tmp_path)
+    link = root.find("link")
+    link.append(ET.fromstring("""
+        <collision><geometry><mesh filename="../part.stl" scale="2 2 2"/></geometry></collision>
+    """))
+    row, _ = _check(root, tmp_path)
+    assert row["collision"]["ratio"] == pytest.approx(2)
+    assert mesh_loads == ["part.stl"]
+    # Replacing the mesh between checks must invalidate the old dimensions.
+    trimesh.creation.box(extents=(3, 3, 3)).export(tmp_path / "part.stl")
+    fresh, _ = _check(root, tmp_path)
+    assert fresh["h_m"] == pytest.approx(3 * row["h_m"])
+    assert mesh_loads == ["part.stl", "part.stl"]
+
+
+def test_build_reuses_validated_meshes(tmp_path, mesh_loads):
+    pkg = tmp_path / "hook_robot"
+    shutil.copytree(EXAMPLES / pkg.name, pkg)
     urdf = build(str(pkg), config_path=str(pkg / "hook_robot.joints.yaml"))
     data = json.loads(Path(report.report_path(str(pkg), urdf)).read_text(encoding="utf-8"))
     assert sum(row["status"] == "checked" for row in data["unit_checks"]) == 4
-    assert loads == []
+    assert mesh_loads == []
+
+
+def test_conversion_reuses_unplaced_vertices(tmp_path, mesh_loads):
+    from sw2robot.exporter import ros_export, unit_check
+
+    root = _robot(tmp_path)
+    with unit_check.collect_vertices() as vertices:
+        converted = ros_export._MeshCache(str(tmp_path)).copy(str(tmp_path / "part.stl"))
+        converted.apply_scale(1000)
+        row, = unit_check.check_units(root, str(tmp_path), vertices)
+    assert row["h_m"] == pytest.approx(math.sqrt(3) / 2)
+    assert mesh_loads == ["part.stl"]
+
+
+def test_validation_fallback_does_not_hide_damaged_source(tmp_path):
+    from sw2robot.exporter import unit_check, validate
+
+    root = _robot(tmp_path)
+    path = tmp_path / "part.stl"
+    path.write_bytes(b"broken")
+    trimesh.creation.box().export(tmp_path / "part.glb")
+    with unit_check.collect_vertices() as vertices:
+        assert validate._load_glb_verts(str(path)) is not None
+        row, = unit_check.check_units(root, str(tmp_path), vertices)
+    assert row["status"] == "not_checked"
+    assert "invalid visual mesh" in row["reason"]
 
 
 def test_positive_double_mm_conversion_315(tmp_path, monkeypatch, capsys):

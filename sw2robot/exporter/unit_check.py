@@ -1,15 +1,38 @@
 """Advisory comparisons of inertial, visual and collision lengths in the built URDF."""
 import lzma
 import math
+import os
 import struct
 import zlib
+from contextlib import contextmanager
+from contextvars import ContextVar
 from zipfile import BadZipFile
 
 import numpy as np
 
 from . import report
-from .collision_fit import placed_mesh
+from .collision_fit import mesh_placements
 from .inertia import INERTIA_KEYS
+
+_build_vertices = ContextVar("sw2robot_build_vertices", default=None)
+
+
+@contextmanager
+def collect_vertices():
+    """Share unplaced metre coordinates only within this build, including on error."""
+    vertices = {}
+    token = _build_vertices.set(vertices)
+    try:
+        yield vertices
+    finally:
+        _build_vertices.reset(token)
+
+
+def remember_vertices(src, points):
+    """Keep validation or conversion vertices for the final working URDF check."""
+    vertices = _build_vertices.get()
+    if vertices is not None:
+        vertices.setdefault(os.path.abspath(src), np.asarray(points))
 
 
 def _radius(link):
@@ -42,12 +65,25 @@ def _placements(link, tag):
     return placements
 
 
-def _half_diagonal(link, pkg_dir, tag):
+def _half_diagonal(link, pkg_dir, tag, vertices):
+    from .ros_export import _load_mesh_metres
+
     try:
-        # Use all vertices after scale and origin, including folded fixed links.
+        # Transform the points, not the corners of their unrotated bounding box.
+        # Union each instance's bounds without copying faces or concatenating meshes.
         with np.errstate(over="raise", invalid="raise", divide="raise"):
-            mesh = placed_mesh(link, pkg_dir, tag)
-            h = math.hypot(*np.ptp(mesh.vertices, axis=0)) / 2
+            low, high = np.inf, -np.inf
+            for src, scale, pose in mesh_placements(link, pkg_dir, tag):
+                key = os.path.abspath(src)
+                if key not in vertices:
+                    vertices[key] = np.asarray(_load_mesh_metres(src).vertices)
+                points = vertices[key]
+                if scale is not None:
+                    points = points * scale
+                placed = points @ pose[:3, :3].T + pose[:3, 3]
+                low = np.minimum(low, placed.min(axis=0))
+                high = np.maximum(high, placed.max(axis=0))
+            h = math.hypot(*(high - low)) / 2
     # Mesh readers also report malformed archives, binary headers and XML
     # (including a trimesh assertion on the 3DXML colour type).
     except (OSError, ValueError, ArithmeticError, LookupError, TypeError,
@@ -85,13 +121,13 @@ def _inertial_check(link, h):
     return result
 
 
-def _collision_check(link, pkg_dir, visuals, h):
+def _collision_check(link, pkg_dir, visuals, h, vertices):
     collisions = _placements(link, "collision")
     if not collisions:
         return {"status": "not_checked", "reason": "no collision mesh"}
     c = h
     if collisions != visuals:
-        c, reason = _half_diagonal(link, pkg_dir, "collision")
+        c, reason = _half_diagonal(link, pkg_dir, "collision", vertices)
         if reason:
             return {"status": "not_checked", "reason": reason}
     ratio = c / h
@@ -111,8 +147,10 @@ def _collision_check(link, pkg_dir, visuals, h):
     return result
 
 
-def check_units(root, pkg_dir):
+def check_units(root, pkg_dir, vertices=None):
     """Return one result per emitted link, in URDF order. Never repair a value."""
+    if vertices is None:
+        vertices = {}
     rows = []
     for link in root.findall("link"):
         visuals = _placements(link, "visual")
@@ -121,12 +159,12 @@ def check_units(root, pkg_dir):
         elif not visuals:
             reason = "missing visual mesh"
         else:
-            h, reason = _half_diagonal(link, pkg_dir, "visual")
+            h, reason = _half_diagonal(link, pkg_dir, "visual", vertices)
         if reason:
             inertial = collision = {"status": "not_checked", "reason": reason}
         else:
             inertial = _inertial_check(link, h)
-            collision = _collision_check(link, pkg_dir, visuals, h)
+            collision = _collision_check(link, pkg_dir, visuals, h, vertices)
         rows.append({"link": link.get("name"), **inertial, "collision": collision})
     skipped = sum(row["status"] == "not_checked" for row in rows)
     collision_skipped = sum(row["collision"]["status"] == "not_checked" for row in rows)

@@ -1197,11 +1197,11 @@ def _reporting(fn):
     import xml.etree.ElementTree as ET
 
     from . import report
-    from .unit_check import check_units
+    from .unit_check import check_units, collect_vertices
 
     @functools.wraps(fn)
     def wrapper(pkg_dir, *args, **kwargs):
-        with report.collecting() as notes:
+        with report.collecting() as notes, collect_vertices() as vertices:
             urdf_path = fn(pkg_dir, *args, **kwargs)
             try:
                 root = ET.parse(urdf_path).getroot()
@@ -1209,7 +1209,7 @@ def _reporting(fn):
                 print(f"      WARN: unit check skipped ({type(exc).__name__})")
                 checks = None
             else:
-                checks = check_units(root, pkg_dir)
+                checks = check_units(root, pkg_dir, vertices)
         # build() returns the URDF path as it joined it onto pkg_dir (relative
         # to the working directory, not to pkg_dir)
         path = report.write_report(pkg_dir, os.path.abspath(urdf_path), notes,

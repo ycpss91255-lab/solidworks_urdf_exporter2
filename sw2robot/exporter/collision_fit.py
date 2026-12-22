@@ -136,12 +136,28 @@ def placed_mesh(link, pkg_dir, tag):
     """Combine the visual or collision meshes, placed in link coordinates (m)."""
     import trimesh
 
+    from .ros_export import _load_mesh_metres
+
+    parts = []
+    for src, scale, pose in mesh_placements(link, pkg_dir, tag):
+        mesh = _load_mesh_metres(src)
+        if not len(mesh.vertices):
+            raise FitError(f"link {link.get('name')!r}: empty {tag} mesh")
+        if scale is not None:
+            mesh.apply_scale(scale)
+        mesh.apply_transform(pose)
+        parts.append(mesh)
+    return trimesh.util.concatenate(parts) if len(parts) > 1 else parts[0]
+
+
+def mesh_placements(link, pkg_dir, tag):
+    """Yield each mesh source, optional scale and mesh-to-link transform."""
     from .geometry import urdf_origin_matrix
-    from .ros_export import _load_mesh_metres, _own_pkg_names, _resolve_mesh
+    from .ros_export import _own_pkg_names, _resolve_mesh
 
     link_name = link.get("name")
     own = _own_pkg_names(pkg_dir)
-    parts = []
+    found = False
     for element in link.findall(tag):
         mesh_el = element.find("geometry/mesh")
         if mesh_el is None:
@@ -151,9 +167,7 @@ def placed_mesh(link, pkg_dir, tag):
         if src is None:
             raise FitError(f"link {link_name!r}: mesh "
                            f"{mesh_el.get('filename')!r} not found")
-        mesh = _load_mesh_metres(src)
-        if not len(mesh.vertices):
-            raise FitError(f"link {link_name!r}: empty {tag} mesh")
+        scale = None
         scale_attr = mesh_el.get("scale")
         if scale_attr is not None:
             scale_error = (f"link {link_name!r}: mesh scale must contain three "
@@ -167,12 +181,10 @@ def placed_mesh(link, pkg_dir, tag):
             if np.any(scale == 0):
                 raise FitError(f"link {link_name!r}: mesh scale must be nonzero "
                                f"on every axis, got {scale_attr!r}")
-            mesh.apply_scale(scale)
-        mesh.apply_transform(urdf_origin_matrix(element.find("origin")))
-        parts.append(mesh)
-    if not parts:
+        found = True
+        yield src, scale, urdf_origin_matrix(element.find("origin"))
+    if not found:
         raise FitError(f"link {link_name!r} has no {tag} mesh to fit")
-    return trimesh.util.concatenate(parts) if len(parts) > 1 else parts[0]
 
 
 def crop_to_box(mesh, center, half_extents):
