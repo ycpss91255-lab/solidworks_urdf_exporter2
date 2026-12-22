@@ -12,7 +12,7 @@ python -u -m sw2robot.editor.webserver "$model" --no-browser "$@" >"$work/editor
 server=$!
 for i in $(seq 1 60); do
     kill -0 "$server" 2>/dev/null || break
-    port=$(sed -n 's/^\[sw2robot.web\] open http:\/\/localhost:\([0-9][0-9]*\)$/\1/p' "$work/editor.log")
+    port=$(sed -n 's/^\[sw2robot.web\] open http:\/\/127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' "$work/editor.log")
     url="http://127.0.0.1:$port"
     if [ -n "$port" ] && curl -fsS "$url/api/info" >/dev/null 2>&1; then
         node tests/e2e/verify_ros2_package.mjs "$url" \

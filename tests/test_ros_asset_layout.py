@@ -11,6 +11,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from test_expand import _post_json, _server, make_coordinate_frame_graph
@@ -83,6 +84,47 @@ def test_build_cli_places_description_in_workspace(tmp_path, monkeypatch):
         assert {ET.parse(p).findtext("./name") for p in manifests
                 if not any((d / "COLCON_IGNORE").exists() for d in p.parents)
                 } == {description.name}
+
+
+def test_positive_forwarded_loopback_export(tmp_path, monkeypatch):
+    from sw2robot.editor import webserver
+
+    # A port forward preserves the browser's Host while the accepted socket
+    # sees the container address. Keep the real listener on loopback.
+    setup = webserver._Handler.setup
+
+    def forwarded_setup(handler):
+        setup(handler)
+        port = handler.connection.getsockname()[1]
+        handler.connection = Mock(wraps=handler.connection)
+        handler.connection.getsockname.return_value = ("192.0.2.10", port)
+
+    monkeypatch.setattr(webserver._Handler, "setup", forwarded_setup)
+    graph = GraphState.load(EXAMPLE / "graph.json")
+    with _server(tmp_path, graph, "") as (base, config):
+        shutil.copytree(EXAMPLE / "meshes", config.parent / "meshes")
+        destination = tmp_path / "ros"
+        query = urllib.parse.urlencode({
+            "ros": 2, "ack": 1, "ros_pkg_dir": destination, "colcon_ignore": 1,
+        })
+        url = f"{base}/api/export/zip?{query}"
+        for endpoint in ("zip", "zip/start"):
+            rejected = urllib.request.Request(
+                f"{base}/api/export/{endpoint}?{query}",
+                headers={**LAYOUT_HEADER, "Host": "127.0.0.1.example:8090"})
+            with pytest.raises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(rejected)
+            assert error.value.code == 403
+        assert not destination.exists()
+        assert not (config.parent / "COLCON_IGNORE").exists()
+
+        request = urllib.request.Request(
+            url, headers={**LAYOUT_HEADER, "Host": "127.0.0.1:8090"})
+        with urllib.request.urlopen(request) as response:
+            assert response.status == 200
+            assert zipfile.is_zipfile(io.BytesIO(response.read()))
+        assert (destination / "t_description/package.xml").is_file()
+        assert (config.parent / "COLCON_IGNORE").is_file()
 
 
 def test_http_export_writes_description_and_marker(tmp_path):
