@@ -2662,7 +2662,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           packages=None,
                           combine_link_meshes=False, root_axis=None, occurrence_links=None,
                           existing_package=None, allow_incomplete_meshes=False,
-                          cad_from_root=None, authored_root=None, keep_cad_case=None):
+                          cad_from_root=None, authored_root=None, keep_cad_case=None,
+                          share_part_meshes=False):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -2710,6 +2711,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     mesh refs, ``"relative"`` writes ``../<mesh_dir>/...`` relative to the
     URDF file (Isaac Sim, plain loaders).
 
+    ``share_part_meshes`` requests the compatible part sharing already enabled
+    by default in this fork. Scaled and reflected instances retain separate files.
     ``combine_link_meshes`` bakes each link's local mesh placements into one
     visual file and, in copy mode, one collision file. Primitive geometries
     and collisions addressed by contact sensors keep their own blocks.
@@ -3450,9 +3453,16 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 ET.SubElement(geometry, "mesh", filename=_mesh_url(name))
                 set_urdf_origin(block, np.eye(4))
                 if ctx == "visual" and fmt == "stl":
-                    rgba = _hex_to_rgba(parts[0][2])
-                    if rgba is None:
-                        rgba = _DEFAULT_VISUAL_RGBA
+                    rgbas = [_hex_to_rgba(part[2]) for part in parts]
+                    rgbas = [_DEFAULT_VISUAL_RGBA if c is None else c
+                             for c in rgbas]
+                    rgba = rgbas[0]
+                    if any(not np.array_equal(c, rgba) for c in rgbas[1:]):
+                        # one <material> per <visual>: an STL carries no colour
+                        print(f"      WARN: link {link.get('name')!r}: its parts "
+                              f"have different colours, but a combined STL "
+                              f"visual takes the first part's; use dae, obj "
+                              f"or glb to keep them")
                     stem = name.rsplit(".", 1)[0]
                     mat = ET.SubElement(block, "material", name=f"{stem}_material")
                     ET.SubElement(mat, "color", rgba=_rgba_attr(rgba))
@@ -3701,7 +3711,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   urdf_text=None, package_revision=None,
                                   combine_link_meshes=False, description_only=False,
                                   allow_incomplete_meshes=False, generated_paths=None,
-                                  colcon_ignore=False, package_config=None):
+                                  colcon_ignore=False, package_config=None,
+                                  share_part_meshes=False):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -3740,7 +3751,8 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   if package_config is not None else None,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes,
-                                  combine_link_meshes=combine_link_meshes)
+                                  combine_link_meshes=combine_link_meshes,
+                                  share_part_meshes=share_part_meshes)
     result = write_ros_description_files(
         pkg_dir, dest_dir, pkg, files, ros_version, colcon_ignore=colcon_ignore,
         description_only=description_only, mesh_dir=mesh_dir, generated_paths=generated_paths)

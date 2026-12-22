@@ -21,9 +21,9 @@ import {
   replayCancel, replayLog,
 } from './session-log.js';
 import {
-  collisionState, loadState, packageState, replayState, selectionState,
+  collisionState, loadState, packageState, replayState, selectionState, treeState,
 } from './state.js';
-import { buildJointRows } from './tree.js';
+import { buildJointRows, syncTreeModeControls } from './tree.js';
 // ---- diagnostic dump: full session state, for the 🐞 button and for
 // driving/inspecting the page from tests via window.sw2robot ----------------
 function sw2robotDump() {
@@ -159,6 +159,8 @@ window.onLangChange = () => {
     buildJointRows(viewer.robot);
     if (selectionState.selectedLink) { fillLinkInfo(selectionState.selectedLink); }
   }
+  syncTreeModeControls();
+  treeState.refreshSubasmCard?.();
 };
 document.getElementById('langbar')?.addEventListener('change', e => setLang(e.target.value));
 

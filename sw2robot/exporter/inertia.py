@@ -49,11 +49,12 @@ from skrobot.utils.inertia import (
 )
 
 from .instance_tree import instances_subassembly
+from .jointcfg import ConfigError
 
 INERTIA_KEYS = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
 
 
-class InertialOverrideError(ValueError):
+class InertialOverrideError(ConfigError):
     """Invalid authored CAD inertial settings."""
 
 
@@ -62,7 +63,7 @@ def normalize_inertial_override(fields):
     if not isinstance(fields, dict):
         raise InertialOverrideError("inertial override must be a mapping")
     if fields.keys() - {"mass", "com", "rpy", *INERTIA_KEYS}:
-        raise InertialOverrideError("unknown inertial override field")
+        raise InertialOverrideError("unknown field in inertial override")
 
     def number(value):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -84,7 +85,7 @@ def normalize_inertial_override(fields):
         else:
             result[key] = number(value)
     if "mass" in result and result["mass"] <= 0:
-        raise InertialOverrideError("mass must be positive")
+        raise InertialOverrideError(f"mass {result['mass']:g} is not positive")
     return result
 
 

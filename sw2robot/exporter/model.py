@@ -11809,8 +11809,12 @@ def apply_link_overrides(comps, config, warn=True, index=None):
     if config and "inertial" in config:
         if not isinstance(config["inertial"], dict):
             raise InertialOverrideError("inertial must map link names to overrides")
-        validated = {key: normalize_inertial_override(fields)
-                     for key, fields in config["inertial"].items()}
+        validated = {}
+        for key, fields in config["inertial"].items():
+            try:
+                validated[key] = normalize_inertial_override(fields)
+            except InertialOverrideError as exc:
+                raise InertialOverrideError(f"inertial: {key!r}: {exc}") from exc
         for key, values in index.resolve_map(validated, "inertial", report=report).items():
             if key in by_ln:
                 by_ln[key].cad_inertial = values

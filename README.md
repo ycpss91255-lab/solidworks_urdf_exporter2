@@ -651,7 +651,8 @@ as expected); add a dome light with an HDRI before judging the metals.
 three.js and trimesh read the glb materials directly.
 
 **Naming a link in the joint config.** Every per-link entry names its link
-the same way: `colors:`, `materials:`, `densities:`, `masses:`, `mass_only:`,
+the same way: `colors:`, `materials:`, `densities:`, `masses:`, `inertial:`,
+`mass_only:`,
 `frame_only:`, `mass_reviewed:`, `collision:`, a port's `parent:`, a
 `mirror_limbs:` entry's `root:` / `attach_to:` and a `gazebo_sensors:`
 entry's `link:`. The canonical name is the link's component key (the `key=`
@@ -1377,6 +1378,54 @@ a tenfold difference either way. Outside 0.1–10 it reports the measured
 collision/visual ratio. Primitive collisions are excluded. An oversized
 visual by a factor of 25.4 can escape the inertia check when its collision
 shares that scale. An isolated 25.4-fold collision error warns in either direction.
+
+## Sharing repeated meshes
+
+The ROS package options accept `--share-part-meshes` for compatibility.
+This fork already shares repeated compatible parts by default. Scaled or
+reflected instances keep separate files. With `--combine-link-meshes`, a
+combined STL visual takes the first part’s colour and warns if colours differ.
+Use DAE, OBJ or GLB to keep multiple colours.
+
+## Measured mass, centre of mass and inertia
+
+When a part's real mass properties are known (weighed, or a motor added that
+the CAD does not model), give them with `inertial:`, or in the mass editor's
+inertial fields. Any of `mass` (kg), `com` (`[x, y, z]`, metres) and
+`ixx`, `iyy`, `izz`, `ixy`, `ixz`, `iyz` (kg·m², about the centre of mass):
+
+```yaml
+inertial:
+  arm:
+    mass: 0.005854
+    com: [-0.016585, 0.011098, 0.009721]
+    ixx: 4.366e-7
+    iyy: 1.018e-6
+    izz: 8.498e-7
+```
+
+- The values are in the **link frame of the URDF the build writes** (the
+  frame the editor shows): after re-rooting and limb mirroring. They come out
+  unchanged in the URDF. The ROS packages keep the centre of mass at the same
+  physical point, also where they move a fixed link's frame. The editor's
+  make-root re-expresses a stored centre of mass and inertia in the new link
+  frame, as it does ports and sensors. A mirrored link takes only an entry
+  that names it.
+- The products of inertia use URDF's sign convention: `ixy` is the tensor's
+  off-diagonal entry, `-∫xy dm`.
+- An omitted field keeps the value the build computes without the entry.
+  A `mass` given without the tensor entries replaces the mass only: unlike
+  `masses:`, it does not rescale the inertia tensor.
+  Clearing the entry restores the computed values.
+- This fork first applies `masses:` and rescales the tensor, then replaces
+  only the fields supplied in `inertial:`. A centre-only entry keeps the
+  target mass. Optional `rpy` angles (radians) specify the tensor axes.
+- In CAD mode, POST `{"link":"arm","inertial":{"mass":0.25}}` to
+  `/api/set_link_inertial` to replace the entry, or use `null` to clear it.
+  The existing `/api/set_inertial` endpoint updates individual fields.
+- A mass that is not positive, or an inertia that is not positive definite or
+  breaks the triangle inequality, stops the build with an error naming the
+  link.
 
 ## Layout
 

@@ -363,11 +363,16 @@ visual mesh and, with **Mesh copy** selected, its collision mesh. Mass and
 inertia stay the same. OBJ writes the visual colours as material groups in one
 companion MTL file. STL uses one colour for the entire visual, taken from the
 first part's colour override or URDF material, with grey as the fallback.
+The exporter warns when a combined STL visual loses different part colours.
+Use DAE, OBJ or GLB to retain them.
 Combined DAE and OBJ meshes bake texture colours into the mesh. Primitive
 shapes and mesh collisions named by contact sensors keep their own geometry
 entries.
 
 The option defaults to off, which preserves sharing between repeated parts.
+The fork already shares compatible meshes, so the upstream CLI flag
+`--share-part-meshes` is optional. With both flags, combining takes precedence
+and sharing still applies to separate blocks such as contact collisions.
 To enable it through the HTTP API, pass `combine_link_meshes=1` to
 `/api/export/zip` or `/api/export/zip/start`, for example
 `/api/export/zip?ros=2&mergefixed=1&combine_link_meshes=1`.

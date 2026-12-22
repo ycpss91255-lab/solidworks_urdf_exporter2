@@ -264,7 +264,7 @@
     'subasm.collapsedTag': { en: 'collapsed', ja: '畳み込み' },
     'subasm.parentChoicesTitle': { en: 'Attach parent choices',
                                    ja: '接続先parent候補' },
-    'subasm.parentAuto': { en: 'auto', ja: '自動 (auto)' },
+    'subasm.parentAuto': { en: 'auto', ja: '自動' },
     'subasm.parentUnavailable': {
       en: 'saved choice is unavailable', ja: '保存済みの選択を利用できません' },
     'subasm.parentSetOk': { en: a => `${a.name}: attach parent ${a.parent} ✓`,
@@ -303,7 +303,7 @@
     'subasm.driverJointChoicesHelp': {
       en: 'Choose the expanded joint that becomes the joint into each variant link. When a link is only screwed on, the movable joint inside the parent that drives the mount is used, and the parts it moves join the link.',
       ja: '各variant linkへのjointになる全展開側のjointを選びます。固定で取り付けられているだけの場合は、親の中で取り付け部を動かす可動jointが使われ、それが動かす部品はlink側に入ります。' },
-    'subasm.driverJointAuto': { en: 'auto', ja: '自動 (auto)' },
+    'subasm.driverJointAuto': { en: 'auto', ja: '自動' },
     'subasm.driverJointAmbiguous': {
       en: 'Ambiguous: choose a boundary joint',
       ja: '候補が曖昧です: 境界jointを選択してください' },
@@ -351,7 +351,7 @@
     'subasm.typeUpper': { en: 'upper', ja: 'upper' },
     'subasm.cycleBreakChoicesTitle': { en: 'Cycle break joints',
                                        ja: 'cycle解消joint' },
-    'subasm.cycleBreakAuto': { en: 'auto', ja: '自動 (auto)' },
+    'subasm.cycleBreakAuto': { en: 'auto', ja: '自動' },
     'subasm.details': { en: 'details', ja: '詳細' },
     'subasm.cycleBreakStale': {
       en: 'saved drop is not on an active cycle; reset to auto if no longer needed',
@@ -365,19 +365,13 @@
     'subasm.backSubasm': { en: '← sub-assemblies', ja: '← サブアセンブリ' },
     'subasm.stateExpanded': { en: 'expanded', ja: '展開' },
     'subasm.stateKept': { en: 'kept as one link', ja: '1リンク保持' },
-    'subasm.overrideAuto': { en: 'auto', ja: '自動 (auto)' },
-    'subasm.overrideExpand': { en: 'expand', ja: '展開 (expand)' },
-    'subasm.overrideNoExpand': { en: 'no_expand', ja: '展開しない (no_expand)' },
+    'subasm.overrideAuto': { en: 'auto', ja: '自動' },
+    'subasm.overrideExpand': { en: 'expand', ja: '展開' },
+    'subasm.overrideNoExpand': { en: 'no_expand', ja: '展開しない' },
     'jointDof.roll': { en: 'Roll (rad)', ja: 'ロール (rad)' },
     'jointDof.pitch': { en: 'Pitch (rad)', ja: 'ピッチ (rad)' },
     'jointDof.yaw': { en: 'Yaw (rad)', ja: 'ヨー (rad)' },
     'jointDof.rotation': { en: 'Rotation (rad)', ja: '回転 (rad)' },
-    'jointType.planar': { en: 'planar', ja: '平面 (planar)' },
-    'jointType.floating': { en: 'floating', ja: '浮動 (floating)' },
-    'jointType.fixed': { en: 'fixed', ja: '固定 (fixed)' },
-    'jointType.revolute': { en: 'revolute', ja: '回転 (revolute)' },
-    'jointType.continuous': { en: 'continuous', ja: '連続回転 (continuous)' },
-    'jointType.prismatic': { en: 'prismatic', ja: '直動 (prismatic)' },
     'jointDof.rx': { en: 'rx (rad)', ja: 'rx (rad)' },
     'jointDof.ry': { en: 'ry (rad)', ja: 'ry (rad)' },
     'jointDof.rz': { en: 'rz (rad)', ja: 'rz (rad)' },
@@ -1101,6 +1095,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     'sw2urdf.fail': { en: a => `SW2URDF mode change failed: ${a.e}`, ja: a => `SW2URDFモードの切替に失敗: ${a.e}` },
     'ui.selroot': { en: '⌂ make root', ja: '⌂ ルート化' },
     'ui.bulkArrow': { en: '→ bulk set:', ja: '→ 一括設定:' },
+    'ui.btPlanar': { en: 'planar', ja: '平面' },
+    'ui.btFloating': { en: 'floating', ja: '浮動' },
     'ui.btFixed': { en: 'fixed', ja: '固定' },
     'ui.btRevolute': { en: 'revolute', ja: '回転' },
     'ui.btContinuous': { en: 'continuous', ja: '連続回転' },
@@ -1250,8 +1246,8 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
                   ja: 'ポータブルな ROS 1 (catkin) パッケージ (<name>_description): package:// URL、選択した形式のメッシュ（RViz/Gazebo で読込可）' },
     'ui.expdae': { en: '⬇ ROS1 package', ja: '⬇ ROS1 パッケージ' },
     'ui.combinelinkmeshes': { en: 'one mesh per link', ja: 'リンクごとにメッシュを統合' },
-    't.combinelinkmeshes': { en: 'Bake one visual mesh per link and one collision mesh in Mesh copy mode. Applies to ROS 1 and ROS 2 packages.',
-      ja: 'リンクごとに表示用メッシュを1つに統合します。衝突形状が「ビジュアルメッシュ」の場合は、衝突用メッシュも1つに統合します。ROS 1／ROS 2パッケージに適用されます。' },
+    't.combinelinkmeshes': { en: 'Bake one visual mesh per link and one collision mesh in Mesh copy mode. Applies to ROS 1 and ROS 2 packages. An STL visual holds one colour: a link whose parts differ takes the first part\'s colour, so use dae, obj or glb to keep them.',
+      ja: 'リンクごとに表示用メッシュを1つに統合します。衝突形状が「ビジュアルメッシュ」の場合は、衝突用メッシュも1つに統合します。ROS 1／ROS 2パッケージに適用されます。STL の表示用メッシュは1色しか持てないため、部品の色が異なるリンクは最初の部品の色になります。色を保つには dae、obj、glb を使ってください。' },
     't.expros2': { en: 'portable ROS 2 (ament_cmake) package (<name>_description): package:// URLs, meshes in the chosen format, plus launch/display.launch.py + rviz config (run: ros2 launch <name>_description display.launch.py)',
                   ja: 'ポータブルな ROS 2 (ament_cmake) パッケージ (<name>_description): package:// URL、選択した形式のメッシュ、launch/display.launch.py + rviz 設定付き（実行: ros2 launch <name>_description display.launch.py）' },
     'ui.expdescriptiononly': {
@@ -1515,6 +1511,14 @@ ${a.n} 個のリンク: 名前をクリックで全選択、矢印で折りた�
     });
   }
   window.applyStaticI18n = applyStaticI18n;
+
+  // a menu choice whose value is an English keyword (joint type, sub-assembly
+  // mode, auto): English shows the keyword alone, every other language the
+  // translation with the keyword in brackets, e.g. "自動 (auto)"
+  function tKeyword(key, keyword) {
+    return window.__lang === 'en' ? keyword : `${t(key)} (${keyword})`;
+  }
+  window.tKeyword = tKeyword;
 
   // one option per language in the #langbar drop-down; diagnostics.js wires
   // its change event to setLang

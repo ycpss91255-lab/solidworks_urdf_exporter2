@@ -150,7 +150,8 @@ def _inertial_xml(comp, mesh_dir, density):
         com, rpy = matrix_to_xyz_rpy(transform @ pose)
     problems = validate_inertia(mass, tensor)
     if cad and problems:
-        raise InertialOverrideError(f"{comp.link_name}: " + "; ".join(problems))
+        raise InertialOverrideError(
+            f"inertial: link {comp.link_name!r} is not physically valid: " + "; ".join(problems))
     # 6 significant digits is plenty for a value we computed; an AUTHORED one
     # is copied, not derived, so print enough digits to round-trip it.
     g = ".12g" if info["method"] == "sw2urdf" else ".6g"
