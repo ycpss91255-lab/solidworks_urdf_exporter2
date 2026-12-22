@@ -55,7 +55,7 @@
     'cadMotion.override': { en: 'Override', ja: '上書き' },
     'cadMotion.rigid': { en: 'Rigid', ja: '剛体' },
     'cadMotion.flexible': { en: 'Flexible', ja: 'フレキシブル' },
-    'cadMotion.locked': { en: 'Locked', ja: 'ロック' },
+    'cadMotion.locked': { en: 'Locked (fixed pair)', ja: 'ロック（ペアを固定）' },
     'cadMotion.free': { en: 'Free', ja: '自由' },
     'cadMotion.unknown': { en: 'Unspecified', ja: '未指定' },
     'cadMotion.empty': { en: 'No settings available.', ja: '利用できる設定はありません。' },

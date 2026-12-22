@@ -987,24 +987,21 @@ too; list its parts under `actuators:` to keep it.
 
 **SolidWorks' Solve as Rigid and Lock rotation.** The extraction records how
 SolidWorks solves each sub-assembly (Solve as Rigid / Flexible) and whether a
-concentric mate has Lock rotation ticked. Both settings are off by default. Enable them in
-`joints.yaml` to apply the recorded values. The fork's explicit `solving:`
-and `lock_rotation:` overrides still take priority for individual occurrences
-and mates, even when the corresponding switch is off.
+concentric mate has Lock rotation ticked. This fork applies both recorded settings by default.
+To ignore either setting, use the corresponding line in `joints.yaml`:
 
 ```yaml
-honor_solve_as_rigid: true   # a rigid sub-assembly stays one link in auto
-honor_lock_rotation: true    # a concentric mate with Lock rotation does not turn
+honor_solve_as_rigid: false   # allow auto to inspect internal motion
+honor_lock_rotation: false    # ignore recorded concentric locks
 ```
 
-With `honor_solve_as_rigid`, a sub-assembly SolidWorks solves as rigid (or one
-inside a rigid one) is kept whole when `expand:` does not name it; expanded,
-its parts are welded where they sit, and its mates to the parts around it
-still make joints. With `honor_lock_rotation`, a concentric mate with Lock
-rotation holds its pair from turning about the axis, and a limit-angle joint
-takes its pivot from an unlocked concentric mate of the pair when there is
-one. If an older graph lacks the requested setting on every relevant instance
-or mate, explicit `true` stops the build and asks for a fresh extraction.
+A rigid instance stays whole in auto. If expanded, its parts are welded in
+place. Mates to surrounding parts can still make joints. A locked concentric
+pair is fixed against both rotation and axial travel. A limit-angle joint
+uses an unlocked concentric pivot when available. Missing records fall back
+to flexible instances and unlocked mates, including with explicit `true`.
+Per-instance `solving:` and per-mate `lock_rotation:` overrides take priority
+even when the corresponding switch is off.
 
 **Collision geometry per link.** By default a link's `<collision>` is the same
 CAD mesh as its `<visual>`, and simulators reduce that mesh to its convex

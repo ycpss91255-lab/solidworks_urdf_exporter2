@@ -104,8 +104,8 @@ try {
   assert.equal(stored.effective, 'flexible');
   assert.equal(stored.source, 'override');
   for (const [lang, expected] of Object.entries({
-    'zh-TW': ['預設', '剛性', '彈性', '已鎖定', '自由旋轉'],
-    'zh-CN': ['默认', '刚性', '柔性', '已锁定', '自由旋转'],
+    'zh-TW': ['沿用 CAD', '剛性', '彈性', '已鎖定（固定配合）', '自由旋轉'],
+    'zh-CN': ['沿用 CAD', '刚性', '柔性', '已锁定（固定配合）', '自由旋转'],
   })) {
     await page.goto(base + '?lang=' + lang, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#cadmotionbtn:enabled');

@@ -92,11 +92,8 @@ def _row_rot(u):
 
 _GEOMETRY_ERRORS = (LookupError, AttributeError, TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError)
 
-# The key of a build mate record whose concentric mate keeps the pair from
-# turning about its axis: SolidWorks' Lock rotation, applied when the joint
-# config sets ``honor_lock_rotation: true`` (see mate_records).  The graph
-# records the CAD option itself as ``MateGeo.lock_rotation`` whether or not a
-# build applies it; only this key changes how a pair moves.
+# The key of a build mate record that fixes a concentric pair. The graph
+# retains the raw CAD setting independently of the build policy.
 ROTATION_LOCKED = "rotation_locked"
 
 
@@ -108,11 +105,8 @@ def mate_records(mates, lock_rotation=False):
     mates : list of MateGeo or None
         The edge's mates, as graph.json records them.
     lock_rotation : bool
-        Apply SolidWorks' Lock rotation: a CONCENTRIC mate the CAD locks
-        gets :data:`ROTATION_LOCKED`, so the pair does not turn about its
-        axis.  False (the default) reads every concentric mate as free to
-        turn, as SolidWorks' option is often ticked only to hold a part's
-        displayed angle.
+        Treat a recorded concentric lock as a fixed pair. A per-mate
+        override takes precedence over this switch.
 
     Returns
     -------
@@ -220,8 +214,9 @@ def _mate_constraints(m, axes_out, flags):
         if t == "HINGE":                      # hinge also blocks axial slide
             rows.append(_con_trans(d, p))
         if m.get(ROTATION_LOCKED):
-            # Lock rotation: no turn about the axis; the slide along it is
-            # left to the other mates, as in SolidWorks
+            # The fork treats a locked concentric pair as fixed. Block
+            # axial travel in both the twist and finite-motion solvers.
+            rows.append(_con_trans(d, p))
             rows.append(_con_dirs(d, u2, u1))
         return rows
 

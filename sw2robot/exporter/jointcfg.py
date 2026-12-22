@@ -134,20 +134,14 @@ sub-assembly one link (see :mod:`sw2robot.exporter.variant`; built with
             joint: {type: revolute, lower: -1.57, upper: 1.57}
         drop_joints: []
 
-Two SolidWorks settings the extraction records are applied only when the
-config asks for them; both are off by default::
+The build applies both recorded SolidWorks settings by default::
 
-    honor_solve_as_rigid: true   # a sub-assembly SolidWorks solves as rigid
-                                 # is kept whole unless expand: names it;
-                                 # expanded, its parts are welded in place
-    honor_lock_rotation: true    # a concentric mate with Lock rotation
-                                 # does not turn
+    honor_solve_as_rigid: true   # keep rigid instances whole in auto
+    honor_lock_rotation: true    # fix a locked concentric pair in place
 
-Sub-assemblies are rigid by default in SolidWorks, and Lock rotation is often
-ticked only to hold a part's displayed angle (a servo horn), so reading either
-by default would drop joints.  A graph.json extracted before these settings
-were recorded cannot honour them: the build refuses the switch and asks for a
-re-extraction.
+Set either switch to false to ignore that CAD setting. Missing records
+leave instances flexible and mates free to turn. Per-instance and per-mate
+overrides take priority.
 
 Module interface (robot-compiler / NejiNeji).  The emitted URDF renames the root
 link to ``base_link`` (= input port / ``from_coords``); override or disable::
@@ -378,8 +372,7 @@ class ConfigError(ValueError):
 # the joint types a ``joints:`` row (and a variant's ``joint:``) may set
 JOINT_TYPES = (*URDF_JOINT_TYPES, "from_cad")
 
-# Switches that apply a SolidWorks setting the extraction records but the
-# build ignores by default (see the module docstring).
+# Recorded CAD settings apply unless explicitly disabled.
 HONOR_SOLVE_AS_RIGID = "honor_solve_as_rigid"
 HONOR_LOCK_ROTATION = "honor_lock_rotation"
 CAD_SETTING_KEYS = (HONOR_SOLVE_AS_RIGID, HONOR_LOCK_ROTATION)
@@ -418,16 +411,16 @@ def honors(cfg, key):
     Returns
     -------
     bool
-        False when the key is absent or null.
+        True when the key is absent. An explicit null disables the setting.
 
     Raises
     ------
     ConfigError
         When the value is not true or false.
     """
-    if not isinstance(cfg, dict):
-        return False
-    value = cfg.get(key)
+    if cfg is None:
+        return True
+    value = cfg.get(key, True)
     if value is None:
         return False
     if not isinstance(value, bool):
