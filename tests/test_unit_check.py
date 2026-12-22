@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import trimesh
+import yaml
 
 from sw2robot.exporter import inertia, report
 from sw2robot.exporter.export import build
@@ -200,7 +201,9 @@ def test_abnormal_frame_listed_in_log_and_report(tmp_path, capsys):
         encoding="utf-8"))["unit_checks"]
     frame, = [r for r in rows if r["link"] == "Origin_joint1"]
     assert frame["status"] == "not_checked"
-    assert "Origin_joint1 not checked" in capsys.readouterr().out
+    skipped = [line for line in capsys.readouterr().out.splitlines() if "not checked" in line]
+    assert len(skipped) == 1 and "4 inertial" in skipped[0]
+    assert "Origin_joint1" not in skipped[0]
 
 
 @pytest.mark.parametrize("factor", [1000, 0.001])
@@ -278,3 +281,58 @@ def test_negative_documented_blind_spots(tmp_path, scale, mass_scale):
             tensor.set(key, str(float(tensor.get(key))*scale**2))
     row, notes = _check(root, tmp_path)
     assert row["status"] == "checked" and not notes
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_abnormal_primitive_visual_is_present(tmp_path, mixed):
+    root = _robot(tmp_path)
+    link = root.find("link")
+    if not mixed:
+        link.remove(link.find("visual"))
+    link.append(ET.fromstring('<visual><geometry><box size="1 1 1"/></geometry></visual>'))
+    row, notes = _check(root, tmp_path)
+    assert row["status"] == "not_checked" and not notes
+    assert row["reason"] == "non-mesh visual geometry"
+
+
+@pytest.mark.parametrize(("mass", "warn"), [(1000, False), (0.001, True)])
+def test_mass_only_mismatch(tmp_path, mass, warn):
+    root = _robot(tmp_path)
+    root.find("link/inertial/mass").set("value", str(mass))
+    row, notes = _check(root, tmp_path)
+    assert row["ratio"] == pytest.approx(1 / math.sqrt(3 * mass))
+    assert bool(notes) == warn
+    if warn:
+        assert "mismatch" in notes[0].message
+        assert "mesh likely" not in notes[0].message
+
+
+@pytest.mark.parametrize(("ratio", "warn"), [
+    (0.09999, True), (0.10001, False), (9.999, False), (10.001, True), (99, True),
+])
+def test_collision_limits(tmp_path, ratio, warn):
+    root = _robot(tmp_path)
+    root.find("link").append(ET.fromstring(f"""<collision><geometry>
+        <mesh filename="../part.stl" scale="{ratio} {ratio} {ratio}"/>
+        </geometry></collision>"""))
+    row, notes = _check(root, tmp_path)
+    assert row["collision"]["ratio"] == pytest.approx(ratio)
+    assert bool(notes) == warn
+    if warn:
+        assert "mismatch" in notes[0].message
+
+
+def test_negative_simplified_hook_collision(tmp_path):
+    pkg = tmp_path / "hook_robot"
+    shutil.copytree(EXAMPLES / pkg.name, pkg)
+    config = pkg / "hook_robot.joints.yaml"
+    settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+    settings["collision"] = {"hook_1": {"mode": "hull"}}
+    config.write_text(yaml.safe_dump(settings), encoding="utf-8", newline="\n")
+    urdf = build(str(pkg), config_path=str(config), check_geometry=False)
+    link = ET.parse(urdf).find("link[@name='hook_1']")
+    assert link.find("collision/geometry/mesh").get("filename").endswith("_hull.stl")
+    data = json.loads(Path(report.report_path(str(pkg), urdf)).read_text(encoding="utf-8"))
+    row, = [r for r in data["unit_checks"] if r["link"] == "hook_1"]
+    assert row["collision"]["status"] == "checked"
+    assert row["collision"]["ratio"] == pytest.approx(1, rel=1e-5)
