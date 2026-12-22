@@ -1,8 +1,11 @@
 """Compare the exported inertial with the placed visual geometry."""
 import json
+import lzma
 import math
 import shutil
 import xml.etree.ElementTree as ET
+import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -12,6 +15,38 @@ from sw2robot.exporter import inertia, report
 from sw2robot.exporter.export import build
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+@pytest.mark.parametrize(("compression", "error"), [
+    (zipfile.ZIP_DEFLATED, zlib.error), (zipfile.ZIP_LZMA, lzma.LZMAError),
+])
+def test_abnormal_damaged_collision_archive_still_builds(tmp_path, compression, error):
+    pkg = tmp_path / "fingertip"
+    shutil.copytree(EXAMPLES / pkg.name, pkg)
+    path = pkg / "meshes/damaged.3dxml"
+    with zipfile.ZipFile(path, "w", compression=compression) as archive:
+        archive.writestr("Manifest.xml", b"<Manifest/>")
+    # Keep the ZIP headers readable. Damage the first compressed byte after
+    # the local file header and, for LZMA, its version and properties.
+    data = bytearray(path.read_bytes())
+    start = 30 + len("Manifest.xml")
+    if compression == zipfile.ZIP_LZMA:
+        start += 4 + int.from_bytes(data[start + 2:start + 4], "little")
+    data[start] = 255
+    path.write_bytes(data)
+    with zipfile.ZipFile(path) as archive, pytest.raises(error):
+        archive.read("Manifest.xml")
+    config = pkg / "fingertip.joints.yaml"
+    with config.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write("\ncollision:\n  fingertip_back_1: {mode: file, file: meshes/damaged.3dxml}\n")
+    urdf = build(str(pkg), config_path=str(config))
+    link = ET.parse(urdf).find("link[@name='fingertip_back_1']")
+    assert link.find("collision/geometry/mesh").get("filename") == "../meshes/damaged.3dxml"
+    data = json.loads(Path(report.report_path(str(pkg), urdf)).read_text(encoding="utf-8"))
+    row, = [r for r in data["unit_checks"] if r["link"] == link.get("name")]
+    assert row["status"] == "checked"
+    assert row["collision"]["status"] == "not_checked"
+    assert "invalid collision mesh" in row["collision"]["reason"]
 
 
 def test_positive_double_mm_conversion_315(tmp_path, monkeypatch, capsys):
