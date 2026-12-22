@@ -98,8 +98,8 @@ class Representation:
         - ``no_internals``: the graph has no sub-graph for its file;
         - ``no_loaded_parts``: every part of it is suppressed or missing;
         - ``expand``: the config expands it;
-        - ``solved_rigid``: nothing names it, the joint config sets
-          ``honor_solve_as_rigid: true`` and SolidWorks solves it, or an
+        - ``solved_rigid``: nothing names it, ``honor_solve_as_rigid``
+          is enabled and SolidWorks solves it, or an
           instance above it, as rigid (:meth:`RepresentationPolicy.
           solves_rigid`);
         - ``moves``: nothing names it and a mate inside it moves;
@@ -162,14 +162,11 @@ class RepresentationPolicy:
         ``honor_solve_as_rigid:``): an instance SolidWorks solves as rigid
         is kept whole unless something names it, nothing inside a nested
         rigid one moves, and an expanded rigid one is welded (see
-        :meth:`solves_rigid`).  Off by default: sub-assemblies are rigid by
-        default in SolidWorks, and many keep a mechanism inside one that
-        was never made flexible.
+        :meth:`solves_rigid`).  Enabled by default.
     lock_rotation : bool
         Apply the Lock rotation of concentric mates (the joint config's
         ``honor_lock_rotation:``, see
-        :func:`~.mate_relation.mate_records`).  Off by default: the option
-        is often ticked only to hold a part's displayed angle.
+        :func:`~.mate_relation.mate_records`).  Enabled by default.
     tree : InstanceTree, optional
         The graph's instance tree; built when not given.
     modes : Mapping of str to str
@@ -186,8 +183,8 @@ class RepresentationPolicy:
     min_radius: float | None = None
     use_limit_joints: bool = True
     fasteners: tuple | None = (None, None)
-    solve_as_rigid: bool = False
-    lock_rotation: bool = False
+    solve_as_rigid: bool = True
+    lock_rotation: bool = True
     tree: InstanceTree | None = None
     modes: Mapping = field(default_factory=dict)
     default: str = MODE_AUTO
