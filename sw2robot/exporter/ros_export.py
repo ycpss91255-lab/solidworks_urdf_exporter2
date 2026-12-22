@@ -172,6 +172,10 @@ def _gz_placement(entry, where):
 SENSOR_FRAME_ROTATION_TOLERANCE = 1e-9
 # the frame link a rotated sensor gets is named <sensor name><suffix>
 SENSOR_FRAME_SUFFIX = "_frame"
+# the <inertial> a link with none gets on a moving joint (kg, kg m^2): a
+# simulator needs some mass on a moving body (see _weigh_moving_frames)
+NEGLIGIBLE_MASS = 1e-6
+NEGLIGIBLE_INERTIA = 1e-9
 # Gazebo sensor types that report readings in a frame (their gz_frame_id)
 _FRAMED_SENSOR_TYPES = ("imu",)
 
@@ -378,6 +382,31 @@ def _fixed_parents(root):
     return up
 
 
+def _weigh_moving_frames(root):
+    """Give each link with no ``<inertial>`` on a moving joint a negligible
+    one (:data:`NEGLIGIBLE_MASS`, :data:`NEGLIGIBLE_INERTIA`).
+
+    A ``frame_only:`` link (or a hidden part kept as a frame) has no
+    ``<inertial>`` by request.  On a fixed joint that is fine, but on a
+    moving one MuJoCo refuses the model (``mjMINVAL``) and Gazebo's
+    URDF-to-SDF converter drops the link and every link below it.  Returns
+    the names of the links given one."""
+    moving = {joint.find("child").get("link") for joint in root.findall("joint")
+              if joint.get("type") != "fixed"}
+    weighed = []
+    for link in root.findall("link"):
+        if link.get("name") not in moving or link.find("inertial") is not None:
+            continue
+        inertial = ET.SubElement(link, "inertial")
+        ET.SubElement(inertial, "origin", xyz="0 0 0", rpy="0 0 0")
+        ET.SubElement(inertial, "mass", value=f"{NEGLIGIBLE_MASS:g}")
+        i = f"{NEGLIGIBLE_INERTIA:g}"
+        ET.SubElement(inertial, "inertia", ixx=i, ixy="0", ixz="0", iyy=i,
+                      iyz="0", izz=i)
+        weighed.append(link.get("name"))
+    return weighed
+
+
 def _folded_into(name, up, kept):
     """The link ``name`` is part of once its fixed links are folded.
 
@@ -401,6 +430,55 @@ def _folded_into(name, up, kept):
         target, step = up[target]
         offset = step @ offset
     return target, offset
+
+
+def root_loop_closures(closures, root):
+    """The loop-closure config with each ``point`` and ``axis`` in the frame
+    of the URDF's root link.
+
+    build() gives them in the frame of the model's base link, named by the
+    config's ``frame``; the relay (``loop_closure_relay.py``) reads them in
+    the frame its forward kinematics start from, the root.  The two differ
+    under a ``world_link:`` root.  The root is no fixed child, so neither a
+    fold nor the re-centring of fixed links (:func:`_bake_origins`) moves
+    it, and the result holds for the URDF as shipped.  Without ``frame``
+    they are taken to be in the root's frame already.
+
+    Parameters
+    ----------
+    closures : dict
+        ``{closures, dependent, independent, frame}`` as build() writes it.
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, before any fold or re-centring.
+
+    Returns
+    -------
+    dict
+        The config with ``frame`` the root link.
+
+    Raises
+    ------
+    ValueError
+        When ``frame`` names a link the URDF does not have.
+    """
+    top = urdf_root_link(root)
+    frame = closures.get("frame") or top
+    poses = urdf_link_world_poses(root)
+    if frame not in poses:
+        raise ValueError(
+            f"loop_closures: frame {frame!r} is no link of the URDF; the "
+            "relay cannot place the closures")
+    M = np.linalg.inv(np.asarray(poses[top], float)) @ np.asarray(
+        poses[frame], float)
+    out = []
+    for closure in closures.get("closures") or []:
+        point = M @ np.append(np.asarray(closure["point"], float), 1.0)
+        axis = M[:3, :3] @ np.asarray(closure["axis"], float)
+        # + 0.0 writes a rounded -0.0 as 0.0
+        out.append(dict(closure,
+                        point=[round(float(x), 8) + 0.0 for x in point[:3]],
+                        axis=[round(float(x), 8) + 0.0 for x in axis]))
+    return dict(closures, closures=out, frame=top)
 
 
 def fold_loop_closures(closures, links, up, kept):
@@ -2875,6 +2953,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             # fold ONLY the mass-only links, leaving the rest of the fixed
             # tree intact
             merge_fixed_links(root, only=mass_only)
+    if loop_closures and ros_version == 2:
+        # the relay reads each closure from the root, which neither the fold
+        # nor the re-centring below moves
+        loop_closures = root_loop_closures(loop_closures, root)
     links_before = {el.get("name") for el in root.findall("link")}
     fixed_before = _fixed_parents(root)
     if gz_sensors:
@@ -2884,6 +2966,11 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         gz_placements = gz_sensor_placements(gazebo_sensors)
     else:
         _fold()
+    weighed = _weigh_moving_frames(root)
+    if weighed:
+        print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
+              f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
+              f"{', '.join(weighed)}")
     if loop_closures and ros_version == 2:
         # a closure end on a folded link moves onto the link it becomes part
         # of, which the shipped relay finds in the URDF

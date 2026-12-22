@@ -926,7 +926,8 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
 
 def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
     """The runtime-IK relay config from ``model.loop_closures``, its links and
-    joints named as the URDF names them.
+    joints named as the URDF names them, and ``frame`` the URDF name of the
+    base link, the frame of each closure's ``point`` and ``axis``.
 
     Parameters
     ----------
@@ -939,7 +940,8 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
     Returns
     -------
     dict or None
-        ``{closures, dependent, independent}``; None without a closed loop.
+        ``{closures, dependent, independent, frame}``; None without a
+        closed loop.
 
     Raises
     ------
@@ -949,7 +951,7 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
     lc = getattr(model, "loop_closures", None)
     if not lc:
         return None
-    from .model import loop_closure_link_keys, safe_name
+    from .model import CLOSURE_ROOT_LINK, loop_closure_link_keys, safe_name
     from .names import component_output_names
     jo = joint_overrides or {}
 
@@ -975,6 +977,7 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
                      for c in lc["closures"]],
         "dependent": [jn(n) for n in lc["dependent"]],
         "independent": [jn(n) for n in lc["independent"]],
+        "frame": ln(CLOSURE_ROOT_LINK),
     }
 
 

@@ -1058,7 +1058,7 @@ def test_package_mapping_and_loop_closures(tmp_path):
     _ros2_package(tmp_path, _graph(_parent_payload()))
     closures = {
         "closures": [{"link_a": "slider_group_2__slider_base", "link_b": "slider_group_2__wheel",
-                      "p_a": [0, 0, 0], "p_b": [0, 0, 0]}],
+                      "point": [0.1, -0.2, 0.3], "axis": [0, 0, 1]}],
         "independent": ["slider_group_2__wheel_joint"],
         "dependent": [],
     }
@@ -1068,7 +1068,9 @@ def test_package_mapping_and_loop_closures(tmp_path):
     launch = files["line_description/launch/display.launch.py"].decode()
     compile(launch, "display.launch.py", "exec")
     assert "xacro.process_file" in launch and "loop_closure_relay.py" in launch
-    assert yaml.safe_load(files["line_description/config/loop_closures.yaml"]) == closures
+    # Without an input frame, the relay coordinates are already in the URDF root.
+    shipped = yaml.safe_load(files["line_description/config/loop_closures.yaml"])
+    assert shipped == {**closures, "frame": "base_link"}
 
     with pytest.raises(ValueError, match=r"loop_closures.*slider_group_2__wheel"):
         build_ros_description(tmp_path, "line", ros_version=2,

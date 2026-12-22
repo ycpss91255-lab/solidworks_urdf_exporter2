@@ -63,6 +63,8 @@ def lowercase_closures(config, links, joints):
     if not config or not config.get("closures"):
         return config
     out = dict(config)
+    if "frame" in out:
+        out["frame"] = links.get(out["frame"], out["frame"])
     for key in ("dependent", "independent"):
         if key in out:
             out[key] = [joints.get(name, name) for name in out[key]]
