@@ -66,12 +66,10 @@ function logBuildReport(notes) {
   shownNotes = key;
   for (const n of notes) {
     const u = n.unit_check;
-    if (u?.collision_h_m != null) {
-      log(t('build.collisionUnits', { link: n.subject, c: u.collision_h_m.toPrecision(6),
-        h: u.h_m.toPrecision(6), factor: u.likely_mesh_factor }), 'wrn');
-    } else if (u) {
-      log(t('build.unitCheck', { link: n.subject, k: u.k_m.toPrecision(6),
-        h: u.h_m.toPrecision(6), factor: u.likely_mesh_factor }), 'wrn');
+    if (u?.display) {
+      const key = u.collision_h_m != null ? 'build.collisionUnits' : 'build.unitCheck';
+      log(t(key, { ...u.display, link: n.subject,
+        factor: u.likely_mesh_factor }), 'wrn');
     } else {
       log(t('build.note', n), 'wrn');
     }

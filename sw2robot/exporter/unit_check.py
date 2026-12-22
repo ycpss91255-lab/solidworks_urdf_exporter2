@@ -1,6 +1,8 @@
 """Advisory comparisons of inertial, visual and collision lengths in the built URDF."""
+import lzma
 import math
 import struct
+import zlib
 from zipfile import BadZipFile
 
 import numpy as np
@@ -31,7 +33,7 @@ def _placements(link, tag):
         mesh = element.find("geometry/mesh")
         if mesh is None:
             if tag == "visual":
-                return []  # a partial visual bound would be misleading
+                return None  # a partial visual bound would be misleading
             continue  # only mesh collisions are in scope
         origin = element.find("origin")
         placements.append((mesh.get("filename"), mesh.get("scale"),
@@ -49,7 +51,8 @@ def _half_diagonal(link, pkg_dir, tag):
     # Mesh readers also report malformed archives, binary headers and XML
     # (including a trimesh assertion on the 3DXML colour type).
     except (OSError, ValueError, ArithmeticError, LookupError, TypeError,
-            AttributeError, EOFError, BadZipFile, SyntaxError, struct.error,
+            AttributeError, EOFError, BadZipFile, zlib.error, lzma.LZMAError,
+            SyntaxError, struct.error,
             AssertionError, ImportError, RuntimeError) as exc:
         return None, f"invalid {tag} mesh ({type(exc).__name__})"
     if not h or not math.isfinite(h):
@@ -72,10 +75,12 @@ def _inertial_check(link, h):
     # approximate tensors and hidden parts, far from a three-decade shift.
     if ratio < 0.01 or ratio > 10:
         factor = 1000 if ratio < 0.01 else 0.001
-        result.update(status="warning", likely_mesh_factor=factor)
+        result.update(status="warning", likely_mesh_factor=factor,
+                      display={"k": f"{k:.6g}", "h": f"{h:.6g}"})
         name = link.get("name")
         report.note("physics", f"{name}: unit check: k={k:.6g} m, h={h:.6g} m. "
-                    f"visual mesh likely {factor:g}x relative to inertia (mm/m).",
+                    f"Size mismatch (possible mm/m factor {factor:g}x). "
+                    "Check mass, inertia and visual scale.",
                     subject=name, unit_check=result)
     return result
 
@@ -93,14 +98,16 @@ def _collision_check(link, pkg_dir, visuals, h):
     if not ratio or not math.isfinite(ratio):
         return {"status": "not_checked", "reason": "invalid collision ratio"}
     result = {"status": "checked", "collision_h_m": c, "h_m": h, "ratio": ratio}
-    # Allow for simplified collision shapes, in either direction.
-    if ratio < 0.01 or ratio > 100:
-        factor = 1000 if ratio > 100 else 0.001
-        result.update(status="warning", likely_mesh_factor=factor)
+    # The hook's convex hull preserves h within 1e-5 relative error. Allow
+    # one decade either way for proxies that omit or extend geometry.
+    if ratio < 0.1 or ratio > 10:
+        result.update(status="warning", likely_mesh_factor=ratio,
+                      display={"c": f"{c:.6g}", "h": f"{h:.6g}", "ratio": f"{ratio:.6g}"})
         name = link.get("name")
         report.note("physics", f"{name}: unit check: collision h={c:.6g} m, "
-                    f"visual h={h:.6g} m. Collision mesh likely {factor:g}x "
-                    "relative to visual (mm/m).", subject=name, unit_check=result)
+                    f"visual h={h:.6g} m. Size mismatch "
+                    f"(collision/visual={ratio:.6g}x). Check both scales.",
+                    subject=name, unit_check=result)
     return result
 
 
@@ -109,17 +116,21 @@ def check_units(root, pkg_dir):
     rows = []
     for link in root.findall("link"):
         visuals = _placements(link, "visual")
-        h, reason = (_half_diagonal(link, pkg_dir, "visual") if visuals
-                     else (None, "missing visual mesh"))
+        if visuals is None:
+            reason = "non-mesh visual geometry"
+        elif not visuals:
+            reason = "missing visual mesh"
+        else:
+            h, reason = _half_diagonal(link, pkg_dir, "visual")
         if reason:
             inertial = collision = {"status": "not_checked", "reason": reason}
         else:
             inertial = _inertial_check(link, h)
             collision = _collision_check(link, pkg_dir, visuals, h)
-        row = {"link": link.get("name"), **inertial, "collision": collision}
-        if row["status"] == "not_checked":
-            print(f"      unit check: {row['link']} not checked ({row['reason']})")
-        if not reason and collision["status"] == "not_checked":
-            print(f"      unit check: {row['link']} collision not checked ({collision['reason']})")
-        rows.append(row)
+        rows.append({"link": link.get("name"), **inertial, "collision": collision})
+    skipped = sum(row["status"] == "not_checked" for row in rows)
+    collision_skipped = sum(row["collision"]["status"] == "not_checked" for row in rows)
+    if skipped or collision_skipped:
+        print(f"      unit check: {skipped} inertial and {collision_skipped} collision "
+              "comparisons not checked (see build report for reasons)")
     return rows

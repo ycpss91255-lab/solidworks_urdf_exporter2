@@ -336,3 +336,19 @@ def test_negative_simplified_hook_collision(tmp_path):
     row, = [r for r in data["unit_checks"] if r["link"] == "hook_1"]
     assert row["collision"]["status"] == "checked"
     assert row["collision"]["ratio"] == pytest.approx(1, rel=1e-5)
+
+
+def test_negative_primitive_collisions_have_one_summary(tmp_path, capsys):
+    from sw2robot.exporter.unit_check import check_units
+
+    root = ET.Element("robot")
+    for name in ("one", "two", "three"):
+        link = _robot(tmp_path).find("link")
+        link.set("name", name)
+        link.append(ET.fromstring('<collision><geometry><box size="1 1 1"/></geometry></collision>'))
+        root.append(link)
+    rows = check_units(root, str(tmp_path))
+    assert len(rows) == 3
+    assert all(row["collision"]["reason"] == "no collision mesh" for row in rows)
+    line, = capsys.readouterr().out.splitlines()
+    assert "0 inertial and 3 collision comparisons not checked" in line
