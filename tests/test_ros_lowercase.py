@@ -80,7 +80,10 @@ def test_ros2_material_names(tmp_path, example):
 def test_negative_keep_cad_case(tmp_path):
     source, text = arm(tmp_path)
     old = export(source, text, keep_cad_case=True)
-    assert b"_0000FF_a49" in old["arm_description/meshes/Arm_base_1.mtl"]
+    # The fixture's alpha 0.4980392 rounds to 127/255, or 50 percent.
+    mtl = old["arm_description/meshes/Arm_base_1.mtl"]
+    assert b"newmtl Arm_base_1_0000FF_a50" in mtl
+    assert b"d 0.498039\n" in mtl
     assert robot(old).find("link[@name='Arm_link_3']") is not None
     lower = export(source, text)
     assert robot(lower).find("link[@name='arm_link_3']") is not None
