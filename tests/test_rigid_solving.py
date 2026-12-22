@@ -13,7 +13,7 @@ from sw2robot.exporter.cad_motion import inventory, read_overrides
 from sw2robot.exporter.jointcfg import ConfigError, validate
 from sw2robot.exporter.mate_relation import (
     LOOSE,
-    SLIDING,
+    RIGID,
     mate_records,
     mate_relation,
 )
@@ -274,14 +274,15 @@ def test_motion_overrides_are_per_nested_instance(kind):
 HONOR = {"honor_solve_as_rigid": True, "honor_lock_rotation": True}
 
 
-def test_recorded_motion_is_opt_in_and_overrides_still_apply():
+def test_explicit_switches_control_inventory_and_build():
     graph = _graph("rigid", True)
     overrides = read_overrides({})
-    rows = inventory(graph, overrides)
+    off = dict.fromkeys(HONOR, False)
+    rows = inventory(graph, overrides, off)
     assert rows["solving"][0]["effective"] == "flexible"
     lock = next(r for r in rows["lock_rotation"] if r["instance"] == "servo-1")
     assert lock["cad"] is True and lock["effective"] is False
-    assert any(j.jtype == "revolute" for j in build_model(graph, config={"base": "plate-1"}).joints)
+    assert any(j.jtype == "revolute" for j in build_model(graph, config={"base": "plate-1", **off}).joints)
     rows = inventory(graph, overrides, HONOR)
     assert rows["solving"][0]["effective"] == "rigid"
     assert next(r for r in rows["lock_rotation"] if r["key"] == lock["key"])["effective"] is True
@@ -307,10 +308,11 @@ def test_switches_can_be_turned_off(tmp_path, solving, locked):
 
 
 @pytest.mark.parametrize("key", list(HONOR))
-def test_switch_without_recorded_setting_stops_the_build(key):
-    # a graph from before the settings were recorded has none to apply
-    with pytest.raises(ConfigError, match=key):
-        build_model(make_graph(), config={"base": "plate-1", key: True})
+def test_abnormal_switch_without_recorded_setting_keeps_legacy_motion(key):
+    with report.collecting() as notes:
+        model = build_model(make_graph(), config={"base": "plate-1", key: True})
+    assert any(j.jtype == "revolute" for j in model.joints)
+    assert any(key in n.message for n in notes)
 
 
 def test_switch_with_some_settings_unknown_notes_them():
@@ -350,15 +352,14 @@ def test_auto_does_not_look_into_a_nested_rigid_unit(nested, movable):
                for c in model.components) is movable
 
 
-def test_lock_rotation_stops_the_turn_and_leaves_the_slide():
+def test_lock_rotation_stops_the_turn_and_the_slide():
     mates = [MateGeo(**m, lock_rotation=True) for m in dup(conc(O, Z))]
     free = mate_relation({"types": ["CONCENTRIC"] * 2, "axis": None,
                           "mates": mate_records(mates)})
     locked = mate_relation({"types": ["CONCENTRIC"] * 2, "axis": None,
                             "mates": mate_records(mates, lock_rotation=True)})
     assert free.dof == LOOSE and free.jtype == "revolute"
-    # a slide along a concentric axis alone is read as a face contact
-    assert locked.dof == SLIDING and locked.jtype == "fixed"
+    assert locked.dof == RIGID and locked.jtype == "fixed"
 
 
 def test_extraction_records_nested_solving_in_root_context(monkeypatch,
