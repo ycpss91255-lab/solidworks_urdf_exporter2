@@ -50,6 +50,31 @@ def _tube_frame(seamed):
     return trimesh.util.concatenate([*rails, *crossbars])
 
 
+def _assert_tube_sizes(sizes):
+    # All tubes share a square section. Match by length before applying
+    # the tolerance to all three dimensions of each individual box.
+    by_length = sorted((sorted(size) for size in sizes), key=lambda size: size[-1])
+    assert by_length == pytest.approx(
+        np.array([[0.1, 0.1, length] for length in (0.69, 0.69, 0.69, 1.2, 1.2)]),
+        abs=1e-6,
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_tube_sizes_ignore_cross_section_roundoff(reverse):
+    # A slightly wider crossbar must still match a short tube, even when
+    # the long rails have smaller widths and different local axis order.
+    width = np.nextafter(0.1, np.inf)
+    sizes = [(1.2, 0.1, 0.1)] * 2 + [(width, 0.69, width)] * 3
+    _assert_tube_sizes(sizes[::-1] if reverse else sizes)
+
+
+@pytest.mark.parametrize("bad", [(0.1, 0.1, 1.2), (0.100002, 0.1, 0.69), (0.1, np.nan, 0.69)])
+def test_tube_sizes_reject_wrong_dimensions(bad):
+    with pytest.raises(AssertionError):
+        _assert_tube_sizes([(0.1, 0.1, 1.2)] * 2 + [(0.1, 0.1, 0.69)] * 2 + [bad])
+
+
 @pytest.mark.parametrize("seamed", [False, True], ids=["welded", "duplicated-seams"])
 def test_multi_box_fits_one_box_per_tube(seamed):
     reference_solids = _tube_frame(False).split()
@@ -72,10 +97,7 @@ def test_multi_box_fits_one_box_per_tube(seamed):
     assert overreach_ratio <= 1.01
     assert blocked_fraction <= 0.001
     assert union_signed_distance(boxes, mesh.vertices).max() <= 1e-6
-    assert sorted([sorted(box.size) for box in boxes]) == pytest.approx(
-        np.array([[0.1, 0.1, length] for length in (0.69, 0.69, 0.69, 1.2, 1.2)]),
-        abs=1e-6,
-    )
+    _assert_tube_sizes([box.size for box in boxes])
     np.testing.assert_array_equal(mesh.vertices, original_vertices)
     np.testing.assert_array_equal(mesh.faces, original_faces)
 
