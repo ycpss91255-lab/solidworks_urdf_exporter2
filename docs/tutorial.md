@@ -381,8 +381,12 @@ It downloads the ROS 2 package from the editor, builds it with `colcon` and
 starts `display.launch.py`: `robot_state_publisher`, the joint slider GUI and
 RViz2.
 
+For a remote ROS 2 machine or WSL with NAT, start the editor with
+`--host` and a reachable IPv4 address on a trusted network. Open the editor
+at that address before copying the command. The default is local access only.
+
 ```bash
-bash -c 'for H in localhost:8090 $(ip route show default 2>/dev/null | cut -d" " -f3):8090; do curl -fs http://$H/api/launch_it.sh && break; done' | bash
+bash -c 'for H in 127.0.0.1:8090 localhost:8090 $(ip route show default 2>/dev/null | cut -d" " -f3):8090; do curl -fs http://$H/api/launch_it.sh && break; done' | bash
 ```
 
 (The port is the editor's; copy the line from the panel rather than typing it.)

@@ -28,7 +28,7 @@ The prebuilt editor needs no Python. It installs as `sw2robot-web` on your
     powershell -ExecutionPolicy ByPass -c "irm https://jsk-ros-pkg.github.io/solidworks_urdf_exporter2/install.ps1 | iex"
     ```
 
-Then run `sw2robot-web`; it opens the editor at `http://localhost:8090`.
+Then run `sw2robot-web`; it opens the editor at `http://127.0.0.1:8090`.
 
 For the command-line tools (`sw2urdf`, `python -m sw2robot.exporter.build`):
 

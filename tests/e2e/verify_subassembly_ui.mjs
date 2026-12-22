@@ -68,18 +68,36 @@ check('package has collapsed sub-assemblies',
       String((api.collapsed_subassemblies || []).length));
 
 // ---- tree panel: the collapsed tree only ---------------------------------
+// A redraw replaces the rows with a loading message until the preview arrives.
+// Read the rendered panel in the same browser task that detects its rows.
+const readTree = async () => {
+  const snapshot = await page.waitForFunction(sels => {
+    const panel = document.querySelector('#joints');
+    const rows = panel.querySelectorAll('.subasmrow').length;
+    return rows && {
+      rows,
+      mode: document.querySelector('#treemode').value,
+      choices: Object.fromEntries(sels.map(s => [s, panel.querySelectorAll(s).length])),
+      pointers: panel.querySelectorAll('.subasm-issues-pointer').length,
+    };
+  }, { timeout: 30000 }, CHOICE_SELECTORS);
+  return snapshot.jsonValue();
+};
+const expectedRows = api.tree_rows.length;
 await page.select('#treemode', 'subassembly');
-await page.waitForSelector('#joints .subasmrow', { timeout: 30000 })
-  .catch(() => {});
-const treeRows = await page.$$eval('#joints .subasmrow', els => els.length);
+await page.waitForSelector('#joints .subasmrow', { timeout: 30000 });
+// Exercise a late components response after the first preview has rendered.
+// The metadata refresh redraws the tree and requests a fresh preview.
+await page.evaluate(async () => {
+  const { refreshCompMeta } = await import('/capture-progress.js');
+  await refreshCompMeta();
+});
+const tree = await readTree();
 check('tree panel lists every collapsed tree row',
-      treeRows === (api.tree_rows || []).length,
-      `${treeRows} vs ${(api.tree_rows || []).length}`);
-const treeCounts = await countIn('#joints');
-check('tree panel renders no choice rows or Apply', sum(treeCounts) === 0,
-      JSON.stringify(treeCounts));
-const treePointer = await page.$$eval('#joints .subasm-issues-pointer',
-  els => els.length);
+      tree.rows === expectedRows, `${tree.rows} vs ${expectedRows}`);
+check('tree panel renders no choice rows or Apply', sum(tree.choices) === 0,
+      JSON.stringify(tree.choices));
+const treePointer = tree.pointers;
 const issueCount = (api.validation?.issues || []).length;
 check('tree panel points at the card only when there are issues',
       treePointer === (issueCount ? 1 : 0), `${treePointer} / ${issueCount}`);
@@ -94,11 +112,10 @@ await page.waitForFunction(() => [...document.querySelectorAll('#renamelist butt
 await page.evaluate(() => [...document.querySelectorAll('#renamelist button')]
   .find(b => b.textContent.includes('preview')).click());
 await page.waitForSelector('#renamelist .subasm-preview-apply', { timeout: 30000 });
-await page.waitForSelector('#joints .subasmrow', { timeout: 30000 })
-  .catch(() => {});
+const cardTree = await readTree();
 check('opening the card shows the collapsed tree in the tree panel',
-      await page.$eval('#treemode', e => e.value) === 'subassembly'
-      && await page.$$eval('#joints .subasmrow', els => els.length) === treeRows);
+      cardTree.mode === 'subassembly' && cardTree.rows === expectedRows,
+      `${cardTree.mode}: ${cardTree.rows} vs ${expectedRows}`);
 
 const cardCounts = await countIn('#renamelist');
 check('card renders a frame row per collapsed link',
@@ -117,7 +134,7 @@ check('card shows one summary table, one row per collapsed sub-assembly',
 check('card does not repeat the collapsed tree',
       await page.$$eval('#renamelist .subasmrow', els => els.length) === 0);
 check('tree panel still renders no choice rows with the card open',
-      sum(await countIn('#joints')) === 0);
+      sum(cardTree.choices) === 0);
 
 // ---- card layout: short names, folded details, no sideways scroll --------
 const longJoint = (api.joint_type_choices || [])

@@ -22,7 +22,7 @@ if (process.argv[3] === '--collision-preview') {
 
 // force Japanese so the suite's display-text assertions are deterministic
 // regardless of the test machine's browser locale (?lang= overrides detection)
-const BASE = process.argv[2] ?? 'http://localhost:8090';
+const BASE = process.argv[2] ?? 'http://127.0.0.1:8090';
 const URL = BASE + (BASE.includes('?') ? '&' : '?') + 'lang=ja';
 
 // Smoke mode (E2E_SMOKE=1, used by CI against the tiny bundled fingertip
