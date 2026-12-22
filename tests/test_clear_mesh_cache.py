@@ -62,7 +62,7 @@ def _pkg(tmp_path, source_assembly=None, configuration=None):
         graph["configuration"] = configuration
     (pkg / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
     (pkg / "m.joints.yaml").write_text("joints: {}\n", encoding="utf-8")
-    for name in ("a.3dxml", "a.3dxml.glb", "b.glb", "cache_manifest.json"):
+    for name in ("a.3dxml", "a.3dxml.v2.glb", "b.glb", "cache_manifest.json"):
         (pkg / "meshes" / name).write_bytes(b"x" * 100)
     return pkg
 
@@ -79,7 +79,7 @@ def test_invalidates_the_cache_without_destroying_it(server, tmp_path):
     assert r["removed"] == 3 and r["bytes"] == 300      # the meshes, counted
     # ONLY the manifest is gone -- a failed re-extract must still have meshes
     assert sorted(p.name for p in (pkg / "meshes").iterdir()) == [
-        "a.3dxml", "a.3dxml.glb", "b.glb"]
+        "a.3dxml", "a.3dxml.v2.glb", "b.glb"]
     # ... and the things that are NOT cache survived
     assert (pkg / "graph.json").is_file()
     assert (pkg / "m.joints.yaml").read_text(encoding="utf-8") == "joints: {}\n"

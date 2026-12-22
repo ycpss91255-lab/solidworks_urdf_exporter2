@@ -21,14 +21,15 @@ import sys
 import tempfile
 
 from sw2robot._text_io import open_lf
+from sw2robot.exporter.package_paths import GLB_CACHE_SUFFIX
 
 
 def _fast_urdf(urdf):
-    """Return a URDF path whose mesh refs prefer the ``.3dxml.glb`` caches.
+    """Return a URDF path whose mesh refs prefer the cached GLBs.
 
     skrobot loads the SolidWorks ``.3dxml`` (mm, slow XML parse -- the heavy
     ones are ~135 ms each and dominate load) and scales mm->m.  The web server
-    already converts each to a ``.3dxml.glb`` (metres) on package open; loading
+    already converts each to a GLB (metres) on package open; loading
     those is ~5x faster and skrobot reads them at native scale, so the geometry
     is identical.  We rewrite the URDF to point at the .glb wherever the cache
     exists (falling back to .3dxml otherwise) and write it beside the original
@@ -40,7 +41,7 @@ def _fast_urdf(urdf):
     def repl(m):
         fn = m.group(1)
         full = os.path.normpath(os.path.join(base, fn))
-        return f'filename="{fn}.glb"' if os.path.exists(full + ".glb") \
+        return f'filename="{fn}{GLB_CACHE_SUFFIX}"' if os.path.exists(full + GLB_CACHE_SUFFIX) \
             else m.group(0)
 
     txt2 = re.sub(r'filename="([^"]+\.3dxml)"', repl, txt)

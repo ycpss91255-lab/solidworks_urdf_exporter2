@@ -25,6 +25,7 @@ from pathlib import Path
 import yaml
 
 from .cad_source import MANIFEST_FILE
+from .package_paths import GLB_CACHE_SUFFIX
 from .ros_export import _atomic_write
 
 INDEX = "configurations.yaml"
@@ -168,6 +169,12 @@ def load_graph(source, name):
     return graph
 
 
+def _invalidate_viewer_cache(mesh):
+    # Snapshot mtimes can predate the previous configuration's cached GLB.
+    for suffix in (GLB_CACHE_SUFFIX, ".glb"):
+        mesh.with_name(mesh.name + suffix).unlink(missing_ok=True)
+
+
 def activate(pkg, index):
     """Copy the active configuration's products into the package root, where
     every graph and mesh reader looks."""
@@ -178,11 +185,13 @@ def activate(pkg, index):
     # Only publish extraction products. Never copy settings or generated URDFs.
     for path in source.iterdir():
         if path.name == "meshes":
-            for mesh in path.rglob("*.3dxml"):
-                (pkg / mesh.relative_to(source)).with_suffix(".3dxml.glb").unlink(missing_ok=True)
             shutil.copytree(path, pkg / "meshes", dirs_exist_ok=True)
+            for mesh in path.rglob("*.3dxml", case_sensitive=False):
+                _invalidate_viewer_cache(pkg / mesh.relative_to(source))
         elif path.name in _SIDE_FILES or path.name == graph["robot_name"] + "_assembly.3dxml":
             _atomic_write(pkg / path.name, path.read_bytes())
+            if path.suffix == ".3dxml":
+                _invalidate_viewer_cache(pkg / path.name)
     if not (source / MANIFEST_FILE).exists():
         (pkg / MANIFEST_FILE).unlink(missing_ok=True)
     _atomic_write(pkg / GRAPH_FILE, (source / GRAPH_FILE).read_bytes())

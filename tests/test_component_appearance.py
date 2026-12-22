@@ -354,18 +354,16 @@ def test_composed_sub_assembly_mesh_paints_overridden_children(
 
     accent = (10, 20, 40)
 
-    def fake_load(path, **kwargs):
-        if not str(path).endswith(".3dxml"):
-            return real_load(path, **kwargs)
+    def fake_load(path):
+        assert str(path).endswith(".3dxml")
         box = trimesh.creation.box((10.0, 10.0, 10.0))       # mm
         colors = np.tile([*PART_GREEN, 255], (len(box.faces), 1))
         colors[0] = (*accent, 255)
         box.visual.face_colors = colors
         return box
 
-    real_load = trimesh.load
     monkeypatch.setattr(mesh, "_save_3dxml", lambda *_: True)
-    monkeypatch.setattr(trimesh, "load", fake_load)
+    monkeypatch.setattr("sw2robot.exporter.textures.load_3dxml", fake_load)
     sub_doc = _AssemblyDoc([
         _Component("panel-1", _PartDoc(), (0.0, 0.0, 0.0)),
         _Component("panel-2", _PartDoc(), (1.0, 0.0, 0.0),

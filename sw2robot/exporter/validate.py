@@ -18,6 +18,7 @@ import numpy as np
 
 from .inertia import mesh_scale_to_metres
 from .instance_tree import InstanceTree, instances_subassembly
+from .package_paths import GLB_CACHE_SUFFIX
 from .pbr import provenance
 from .posed_mesh import file_mesh_stem
 from .state import package_path
@@ -101,8 +102,9 @@ def _load_glb_verts(path):
         import trimesh
     except Exception:
         return None
-    stem = os.path.splitext(path)[0]
-    for cand in (path, stem + ".3dxml.glb", stem + ".glb", path + ".glb"):
+    stem, ext = os.path.splitext(path)
+    source = path if ext.lower() == ".3dxml" else stem + ".3dxml"
+    for cand in (path, source + GLB_CACHE_SUFFIX, stem + ".glb", path + ".glb"):
         if os.path.exists(cand):
             try:
                 m = trimesh.load(cand, force="mesh")

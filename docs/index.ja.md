@@ -28,7 +28,7 @@
     powershell -ExecutionPolicy ByPass -c "irm https://jsk-ros-pkg.github.io/solidworks_urdf_exporter2/install.ps1 | iex"
     ```
 
-`sw2robot-web` を実行すると、ブラウザで `http://localhost:8090` が開きます。
+`sw2robot-web` を実行すると、ブラウザで `http://127.0.0.1:8090` が開きます。
 
 コマンドラインツール（`sw2urdf`、`python -m sw2robot.exporter.build`）を
 使う場合:

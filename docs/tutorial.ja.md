@@ -283,8 +283,12 @@ python -m sw2robot.exporter.build examples/quadruped \
 ROS 2 パッケージを取ってきて `colcon` でビルドし、`display.launch.py`
 （`robot_state_publisher`、関節スライダーの GUI、RViz2）を起動します。
 
+別の ROS 2 マシンや NAT モードの WSL から接続する場合は、信頼できるネットワークで
+`--host` に接続可能な IPv4 アドレスを指定して起動し、そのアドレスでエディタを開いてから
+コマンドをコピーしてください。既定ではローカルからのみ接続できます。
+
 ```bash
-bash -c 'for H in localhost:8090 $(ip route show default 2>/dev/null | cut -d" " -f3):8090; do curl -fs http://$H/api/launch_it.sh && break; done' | bash
+bash -c 'for H in 127.0.0.1:8090 localhost:8090 $(ip route show default 2>/dev/null | cut -d" " -f3):8090; do curl -fs http://$H/api/launch_it.sh && break; done' | bash
 ```
 
 （ポート番号はエディタのものです。手で打たずに、Export 欄からコピーしてください。）

@@ -162,11 +162,11 @@ def test_editor_3dxml_cache_keeps_face_colours(tmp_path):
     shutil.copyfile(source, path)
     original = _to_single_mesh(trimesh.load(path))
     assert original.visual.kind == "face"
+    # A newer pre-fix sidecar must not mask the corrected colour.
+    (tmp_path / (source.name + ".glb")).write_bytes(b"old cache")
     scene = trimesh.load(_convert_3dxml_to_glb(str(path)), file_type="glb")
     actual = np.vstack([_geometry_colours(g) for g in scene.geometry.values()])
     actual_colors, actual_counts = np.unique(actual, axis=0, return_counts=True)
-    expected_colors, expected_counts = np.unique(
-        original.visual.face_colors, axis=0, return_counts=True)
-    np.testing.assert_array_equal(actual_colors, expected_colors)
-    np.testing.assert_array_equal(actual_counts, expected_counts)
+    np.testing.assert_array_equal(actual_colors, [[76, 76, 76, 255]])
+    np.testing.assert_array_equal(actual_counts, [len(original.faces)])
     np.testing.assert_allclose(scene.bounds, original.bounds * 0.001, atol=1e-7)
