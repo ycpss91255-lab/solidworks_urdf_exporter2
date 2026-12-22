@@ -49,7 +49,7 @@
   'cadMotion.override': '覆盖',
   'cadMotion.rigid': '刚性',
   'cadMotion.flexible': '柔性',
-  'cadMotion.locked': '已锁定',
+  'cadMotion.locked': '已锁定（固定配合）',
   'cadMotion.free': '自由旋转',
   'cadMotion.unknown': '未指定',
   'cadMotion.empty': '没有可用的设置。',

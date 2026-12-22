@@ -12035,54 +12035,29 @@ class AllLinksExcludedError(ValueError):
 
 
 def _check_cad_settings_recorded(graph, config):
-    """Refuse a CAD-setting switch the graph has nothing to apply from.
+    """Report missing records for explicit requests or partial CAD data.
 
-    ``honor_solve_as_rigid:`` reads each sub-assembly's recorded Solve as
-    mode and ``honor_lock_rotation:`` each concentric mate's recorded Lock
-    rotation.  A graph extracted before they were recorded (or by an
-    extractor that does not record them) has none: turning the switch on
-    would change nothing while looking applied, so the build stops and
-    asks for a re-extraction.  When only some are missing (SolidWorks did
-    not say for those), the build notes them and reads them as flexible /
-    free to turn.
-
-    Parameters
-    ----------
-    graph : GraphState
-        The extracted graph.
-    config : dict or None
-        The joint config.
-
-    Raises
-    ------
-    ConfigError
-        When a switch is on and the graph records the setting nowhere.
+    Legacy graphs with no recorded values use flexible / free defaults.
     """
     from .jointcfg import HONOR_LOCK_ROTATION, HONOR_SOLVE_AS_RIGID, honors
 
     levels = [graph, *(getattr(graph, "subassemblies", None) or {}).values()]
     checks = []
     if honors(config, HONOR_SOLVE_AS_RIGID):
-        checks.append((HONOR_SOLVE_AS_RIGID, "sub-assembly's Solve as mode",
+        checks.append((HONOR_SOLVE_AS_RIGID,
                        "sub-assemblies", "read as flexible",
                        [cs.solving for level in levels
                         for cs in level.components if cs.is_subassembly]
                        + list((getattr(graph, "deep_solving", None) or {}).values())))
     if honors(config, HONOR_LOCK_ROTATION):
         checks.append((HONOR_LOCK_ROTATION,
-                       "concentric mate's Lock rotation",
                        "concentric mates", "read as free to turn",
                        [m.lock_rotation for level in levels
                         for e in level.edges for m in e.mates or ()
                         if m.type == "CONCENTRIC"]))
-    for key, what, plural, unknown, values in checks:
+    for key, plural, unknown, values in checks:
         missing = sum(v is None for v in values)
-        if values and missing == len(values):
-            raise _config_error(
-                f"{key}: graph.json records no {what} (it was extracted "
-                "before sw2robot recorded it, or by an extractor that does "
-                "not); re-extract the assembly, or remove the setting")
-        if missing:
+        if missing and (missing < len(values) or key in (config or {})):
             _report.note("cad", f"{key}: {missing} of {len(values)} "
                          f"{plural} have no recorded setting; {unknown}",
                          subject=key)
