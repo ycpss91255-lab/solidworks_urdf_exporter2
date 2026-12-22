@@ -148,16 +148,24 @@ def test_variant_joint_source_matches_the_selected_axis(joint, sources, tmp_path
     assert _comments(result, "joint-axis") == sources
 
 
-def test_marker_provenance_leaves_configured_mate_axis_unchanged(tmp_path):
+def test_configured_row_axis_precedence_and_marker_provenance(tmp_path):
     graph = _welded_graph()
-    graph.reference_axes = [_axis("unused", [0, 0, 0], [1, 0, 0])]
+    graph.reference_axes = [_axis("elbow", [0, 0, 0], [1, 0, 0])]
     row = {"parent": "frame-1", "child": "arm-1", "type": "revolute"}
     config = {"joints": [row]}
-    original = _urdf(build_model(graph, config=config), tmp_path).find("joint[child]")
-    config["axis_joints"] = [{"axis": "unused", "parent": "frame-1", "child": "arm-1"}]
-    annotated = _urdf(build_model(graph, config=config), tmp_path).find("joint[child]")
-    assert annotated.find("axis").attrib == original.find("axis").attrib
-    assert _comments(annotated, "joint-axis") == []
+
+    def check_axis(expected):
+        joint = _urdf(build_model(graph, config=config), tmp_path).find("joint[child]")
+        assert joint.get("type") == "revolute"
+        assert joint.find("axis").get("xyz") == expected
+        # The row does not declare a marker source, even when it inherits the axis.
+        assert _comments(joint, "joint-axis") == []
+
+    check_axis("0 0 1")
+    config["axis_joints"] = [{"axis": "elbow", "parent": "frame-1", "child": "arm-1"}]
+    check_axis("1 0 0")
+    row["axis_dir"] = [0, 1, 0]
+    check_axis("0 1 0")
 
 
 def test_ros_package_keeps_reference_axes_in_working_folder(tmp_path):
