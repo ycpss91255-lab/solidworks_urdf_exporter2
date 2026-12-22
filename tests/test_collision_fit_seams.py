@@ -51,7 +51,10 @@ def _tube_frame(seamed):
 
 
 def _assert_tube_sizes(sizes):
-    assert sorted([sorted(size) for size in sizes]) == pytest.approx(
+    # All tubes share a square section. Match by length before applying
+    # the tolerance to all three dimensions of each individual box.
+    by_length = sorted((sorted(size) for size in sizes), key=lambda size: size[-1])
+    assert by_length == pytest.approx(
         np.array([[0.1, 0.1, length] for length in (0.69, 0.69, 0.69, 1.2, 1.2)]),
         abs=1e-6,
     )
