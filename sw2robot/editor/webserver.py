@@ -7350,7 +7350,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # writes requires a header browsers cannot send cross-origin
                 # without a CORS preflight, and a host served by this editor.
                 host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
-                allowed_hosts = {"localhost", socket.gethostname().lower(),
+                # A port forward can preserve a loopback Host even when the
+                # accepted socket has the container's network address.
+                allowed_hosts = {"localhost", DEFAULT_HOST, socket.gethostname().lower(),
                                  self.connection.getsockname()[0]}
                 if (self.headers.get("X-Sw2robot-Export-Layout") != "1"
                         or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
@@ -9688,8 +9690,8 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     request_queue_size = 128
 
     def server_bind(self):
-        # Winsock otherwise lets a wildcard listener coexist with a service
-        # on 127.0.0.1, which would still answer the editor's localhost URL.
+        # Keep another Winsock listener from sharing the editor's address
+        # and port, including overlapping wildcard and specific binds.
         if sys.platform == "win32":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
@@ -9798,7 +9800,7 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
     name the package's joint config does not define raises ValueError
     before anything is served."""
     global BOUND_PORT
-    if host == "localhost":
+    if host.lower() == "localhost":
         host = DEFAULT_HOST
     try:
         address = ipaddress.IPv4Address(host)
