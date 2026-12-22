@@ -71,6 +71,12 @@ check('package has collapsed sub-assemblies',
 await page.select('#treemode', 'subassembly');
 await page.waitForSelector('#joints .subasmrow', { timeout: 30000 })
   .catch(() => {});
+// Exercise a late components response after the first preview has rendered.
+// The metadata refresh redraws the tree and requests a fresh preview.
+await page.evaluate(async () => {
+  const { refreshCompMeta } = await import('/capture-progress.js');
+  await refreshCompMeta();
+});
 const treeRows = await page.$$eval('#joints .subasmrow', els => els.length);
 check('tree panel lists every collapsed tree row',
       treeRows === (api.tree_rows || []).length,
