@@ -156,9 +156,10 @@ def test_abnormal_colours_warn_once_per_file(tmp_path, caplog):
         src = tmp_path / name
         _part(src, 'red="bad" green="NaN" alpha="-1"', "bad")
         assert _load_mesh_metres(str(src)).visual.face_colors.tolist() == [[255, 255, 255, 0]]
-        warnings = [r.message for r in caplog.records if name in r.message]
+        warnings = [r.message for r in caplog.records if name in r.message and r.levelname == "WARNING"]
         assert len(warnings) == 1
-        for detail in ("red", "green", "alpha", "DiffuseColor", "128", "1", "0"):
+        for detail in ("red replaced with 1", "green replaced with 1", "alpha clamped to 0",
+                       "DiffuseColor replaced with grey (128, 128, 128)"):
             assert detail in warnings[0]
 
 

@@ -67,12 +67,12 @@ from sw2robot.exporter.names import (
     served_link_index,
     served_urdf_path,
 )
+from sw2robot.exporter.package_paths import GLB_CACHE_SUFFIX, link_mirror_sources
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import graph_origin as _graph_origin
-from sw2robot.exporter.package_paths import link_mirror_sources
 from sw2robot.exporter.package_paths import resolve_package as _resolve_package
 
-from . import GLB_CACHE_SUFFIX, vendor_fetch
+from . import vendor_fetch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE_ROOT = os.path.dirname(HERE)

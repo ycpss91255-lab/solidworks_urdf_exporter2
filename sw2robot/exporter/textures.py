@@ -22,9 +22,12 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import math
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
+from pathlib import Path
 
 import numpy as np
 
@@ -188,15 +191,18 @@ def read_3dxml_textures(path):
         return out
 
 
-def _channel(value):
+def _channel(value, name, replacements):
     """Snap to n/255 so both truncating and rounding readers return n."""
     value = float(value)
     if not math.isfinite(value):
         raise ValueError("non-finite colour")
-    return round(min(1.0, max(0.0, value)) * 255) / 255
+    if not 0 <= value <= 1:
+        value = 0 if value < 0 else 1
+        replacements[f"out-of-range {name} clamped to {value}"] += 1
+    return round(value * 255) / 255
 
 
-def _prepare_xml(data, strip_textures):
+def _prepare_xml(data, strip_textures, replacements):
     from lxml import etree
 
     if b"Color" not in data and b"RenderingFeature" not in data and b"TextureImage" not in data:
@@ -207,13 +213,15 @@ def _prepare_xml(data, strip_textures):
         return data  # trimesh also skips non-XML archive members
     for colour in root.findall(".//{*}Color"):
         if "RGBAColorType" not in colour.attrib.values():
+            replacements["invalid Color type ignored, using inherited or default colour"] += 1
             colour.getparent().remove(colour)
             continue
         for channel in ("red", "green", "blue", "alpha"):
             if channel in colour.attrib:
                 try:
-                    colour.set(channel, str(_channel(colour.get(channel))))
+                    colour.set(channel, str(_channel(colour.get(channel), channel, replacements)))
                 except ValueError:
+                    replacements[f"invalid {channel} replaced with 1"] += 1
                     del colour.attrib[channel]  # reader defaults missing channels to 1
     for attr in root.findall(".//{*}Attr"):
         if strip_textures and attr.get("Name") == "TextureImage":
@@ -223,8 +231,14 @@ def _prepare_xml(data, strip_textures):
                 rgb = json.loads(attr.get("Value", ""))
                 if not isinstance(rgb, list) or len(rgb) < 3:
                     raise ValueError("missing RGB")
-                attr.set("Value", json.dumps([_channel(c) for c in rgb[:3]]))
+                # Only report clamps if the entire material is usable.
+                clamps = Counter()
+                rgb = [_channel(c, f"DiffuseColor {name}", clamps)
+                       for c, name in zip(rgb, ("red", "green", "blue"))]
+                replacements.update(clamps)
+                attr.set("Value", json.dumps(rgb))
             except (ValueError, TypeError, OverflowError):
+                replacements["invalid DiffuseColor replaced with grey (128, 128, 128)"] += 1
                 attr.getparent().remove(attr)
     # An instance of a material with no diffuse colour otherwise inherits
     # None in trimesh, bypassing the usual [128, 128, 128] fallback.
@@ -246,12 +260,16 @@ def load_3dxml(path, *, strip_textures=False):
     import trimesh
 
     out = io.BytesIO()
+    replacements = Counter()
     with zipfile.ZipFile(path) as archive, zipfile.ZipFile(out, "w") as copy:
         for info in archive.infolist():
             data = archive.read(info)
             if info.filename.lower().endswith((".3drep", ".3dxml", ".xml")):
-                data = _prepare_xml(data, strip_textures)
+                data = _prepare_xml(data, strip_textures, replacements)
             copy.writestr(info.filename, data)
+    if replacements:
+        details = ", ".join(f"{what} ({count}x)" for what, count in replacements.items())
+        logging.getLogger(__name__).warning("%s: %s", Path(path).name, details)
     out.seek(0)
     return trimesh.load(out, file_type="3dxml")
 

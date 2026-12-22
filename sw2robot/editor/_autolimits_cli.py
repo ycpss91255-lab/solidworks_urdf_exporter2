@@ -21,6 +21,7 @@ import sys
 import tempfile
 
 from sw2robot._text_io import open_lf
+from sw2robot.exporter.package_paths import GLB_CACHE_SUFFIX
 
 
 def _fast_urdf(urdf):
@@ -34,8 +35,6 @@ def _fast_urdf(urdf):
     exists (falling back to .3dxml otherwise) and write it beside the original
     so the ``../meshes`` relative paths still resolve.  Returns (path, is_temp).
     """
-    from . import GLB_CACHE_SUFFIX
-
     txt = open(urdf, encoding="utf-8").read()
     base = os.path.dirname(urdf)
 

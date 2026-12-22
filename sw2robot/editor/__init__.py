@@ -18,5 +18,3 @@ from . import core
 from .state import JointEdit, RobotCompilerState
 
 __all__ = ["JointEdit", "RobotCompilerState", "core"]
-
-GLB_CACHE_SUFFIX = ".v2.glb"  # v1 (.glb) truncated 3DXML channels
