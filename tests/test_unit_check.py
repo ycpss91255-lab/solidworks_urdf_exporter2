@@ -50,6 +50,51 @@ def test_abnormal_damaged_collision_archive_still_builds(tmp_path, compression, 
     assert "invalid collision mesh" in row["collision"]["reason"]
 
 
+def test_shared_mesh_loaded_once_per_check(tmp_path, monkeypatch):
+    from sw2robot.exporter import ros_export
+
+    loads = []
+    load = ros_export._load_mesh_metres
+
+    def counted(path):
+        loads.append(path)
+        return load(path)
+
+    monkeypatch.setattr(ros_export, "_load_mesh_metres", counted)
+    root = _robot(tmp_path)
+    link = root.find("link")
+    link.append(ET.fromstring("""
+        <collision><geometry><mesh filename="../part.stl" scale="2 2 2"/></geometry></collision>
+    """))
+    row, _ = _check(root, tmp_path)
+    assert row["collision"]["ratio"] == pytest.approx(2)
+    assert len(loads) == 1
+    # Replacing the mesh between checks must invalidate the old dimensions.
+    trimesh.creation.box(extents=(3, 3, 3)).export(tmp_path / "part.stl")
+    fresh, _ = _check(root, tmp_path)
+    assert fresh["h_m"] == pytest.approx(3 * row["h_m"])
+    assert len(loads) == 2
+
+
+def test_build_reuses_validated_meshes(tmp_path, monkeypatch):
+    from sw2robot.exporter import ros_export
+
+    pkg = tmp_path / "hook_robot"
+    shutil.copytree(EXAMPLES / pkg.name, pkg)
+    loads = []
+    load = ros_export._load_mesh_metres
+
+    def counted(path):
+        loads.append(Path(path).name)
+        return load(path)
+
+    monkeypatch.setattr(ros_export, "_load_mesh_metres", counted)
+    urdf = build(str(pkg), config_path=str(pkg / "hook_robot.joints.yaml"))
+    data = json.loads(Path(report.report_path(str(pkg), urdf)).read_text(encoding="utf-8"))
+    assert sum(row["status"] == "checked" for row in data["unit_checks"]) == 4
+    assert loads == []
+
+
 def test_positive_double_mm_conversion_315(tmp_path, monkeypatch, capsys):
     # Reintroduce the extra mm conversion for a mesh already tagged as mm.
     pkg = tmp_path / "fingertip"
