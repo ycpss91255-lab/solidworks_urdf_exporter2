@@ -83,7 +83,9 @@ def _half_diagonal(link, pkg_dir, tag, vertices):
                 placed = points @ pose[:3, :3].T + pose[:3, 3]
                 low = np.minimum(low, placed.min(axis=0))
                 high = np.maximum(high, placed.max(axis=0))
-            h = math.hypot(*(high - low)) / 2
+            # As with mesh transforms, reject extents whose squared length
+            # overflows instead of reporting a scale factor for unusable geometry.
+            h = float(np.linalg.norm(high - low)) / 2
     # Mesh readers also report malformed archives, binary headers and XML
     # (including a trimesh assertion on the 3DXML colour type).
     except (OSError, ValueError, ArithmeticError, LookupError, TypeError,
