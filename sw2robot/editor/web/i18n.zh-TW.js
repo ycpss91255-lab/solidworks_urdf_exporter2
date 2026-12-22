@@ -49,7 +49,7 @@
   'cadMotion.override': '覆寫',
   'cadMotion.rigid': '剛性',
   'cadMotion.flexible': '彈性',
-  'cadMotion.locked': '已鎖定',
+  'cadMotion.locked': '已鎖定（固定配合）',
   'cadMotion.free': '自由旋轉',
   'cadMotion.unknown': '未指定',
   'cadMotion.empty': '沒有可用的設定。',
