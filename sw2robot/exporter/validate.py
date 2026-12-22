@@ -97,11 +97,20 @@ def _load_glb_verts(path):
 
     Returned read-only: callers memoise this (see :func:`warn_dropped_geometry`)
     so the array is shared, and a mutation would corrupt every other user."""
-    verts = None
+    from .unit_check import remember_vertices
+
+    source, verts = _read_vertices(path)
+    if verts is not None:
+        remember_vertices(source, verts)
+    return verts
+
+
+def _read_vertices(path):
+    """Return the actual source too, so a fallback GLB never masks a broken mesh."""
     try:
         import trimesh
     except Exception:
-        return None
+        return None, None
     stem, ext = os.path.splitext(path)
     source = path if ext.lower() == ".3dxml" else stem + ".3dxml"
     for cand in (path, source + GLB_CACHE_SUFFIX, stem + ".glb", path + ".glb"):
@@ -112,10 +121,10 @@ def _load_glb_verts(path):
                     verts = (np.asarray(m.vertices, float)
                              * mesh_scale_to_metres(cand))
                     verts.setflags(write=False)
-                    break
+                    return cand, verts
             except Exception:
                 pass
-    return verts
+    return None, None
 
 
 def _origin_mat(el):
@@ -193,10 +202,12 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
             ctx = multiprocessing.get_context("spawn")
             with ProcessPoolExecutor(max_workers=workers,
                                      mp_context=ctx) as pool:
-                for path, verts in zip(want, pool.map(_load_glb_verts, want)):
+                from .unit_check import remember_vertices
+                for path, (source, verts) in zip(want, pool.map(_read_vertices, want)):
                     if verts is not None:
-                        # pickling drops the read-only flag _load_glb_verts set
+                        # Pickling drops the read-only flag. Collect in the parent.
                         verts.setflags(write=False)
+                        remember_vertices(source, verts)
                     _seen[path] = verts
         except Exception as e:
             print(f"      note: mesh decode fell back to one core ({e!r})")

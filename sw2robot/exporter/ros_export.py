@@ -1674,7 +1674,10 @@ class _MeshCache:
         key = os.path.abspath(src)
         m = self._meshes.get(key)
         if m is None:
+            from .unit_check import remember_vertices
             m = self._meshes[key] = _load_mesh_metres(src)
+            # Converters mutate copies, so the original stays in mesh coordinates.
+            remember_vertices(key, m.vertices)
         return m
 
     def copy(self, src):

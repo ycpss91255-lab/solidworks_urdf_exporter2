@@ -132,6 +132,8 @@
   'mesh.allLoaded': '所有网格已加载 ✓',
   'excl.chip': a => `🗑 已排除：${a.n} ↩`,
   'build.note': a => `构建 ${a.kind}：${a.message}`,
+  'build.collisionUnits': a => `${a.link} 单位检查（碰撞 h=${a.c} m、视觉 h=${a.h} m）。尺寸不符（碰撞/视觉=${a.ratio}x）。请检查两者的缩放比例。`,
+  'build.unitCheck': a => `${a.link} 单位检查（k=${a.k} m、h=${a.h} m）。尺寸不符（可能有 ${a.factor}x 的 mm/m 换算差异）。请检查质量、惯量与视觉网格的缩放比例。`,
   'excl.restoreAll': '（点击恢复）',
   'excl.popTitle': a => `已删除 ${a.n} 个连杆——点击 ↩ 恢复`,
   'excl.restoreAllBtn': '↩ 全部恢复',

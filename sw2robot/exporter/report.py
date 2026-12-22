@@ -20,7 +20,7 @@ import contextvars
 import json
 import os
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 from sw2robot._text_io import open_lf
 
@@ -51,6 +51,7 @@ class Note:
     kind: str
     message: str
     subject: str | None = None
+    unit_check: dict | None = field(default=None, hash=False)
 
 
 _notes: contextvars.ContextVar[list[Note] | None] = contextvars.ContextVar(
@@ -58,7 +59,7 @@ _notes: contextvars.ContextVar[list[Note] | None] = contextvars.ContextVar(
 
 
 def note(kind: str, message: str, subject: str | None = None,
-         indent: str = "      ", echo: bool = True) -> None:
+         indent: str = "      ", echo: bool = True, *, unit_check=None) -> None:
     """Print ``WARN: message`` and record it in the open report.
 
     Parameters
@@ -74,6 +75,8 @@ def note(kind: str, message: str, subject: str | None = None,
     echo : bool
         False when the caller has already told the console (a Python
         warning, a longer block of lines).
+    unit_check : dict, optional
+        Numeric warning details for the editor's translated message.
 
     Raises
     ------
@@ -87,7 +90,7 @@ def note(kind: str, message: str, subject: str | None = None,
         print(f"{indent}WARN: {message}")
     notes = _notes.get()
     if notes is not None:
-        notes.append(Note(kind, message, subject))
+        notes.append(Note(kind, message, subject, unit_check))
 
 
 @contextlib.contextmanager
@@ -140,7 +143,7 @@ def report_path(pkg_dir: str, urdf_path: str) -> str:
     return os.path.splitext(path)[0] + ".build_report.json"
 
 
-def write_report(pkg_dir: str, urdf_path: str, notes: list[Note]) -> str:
+def write_report(pkg_dir: str, urdf_path: str, notes: list[Note], *, unit_checks=None) -> str:
     """Write the report of the build of ``urdf_path``; return its path.
 
     Notes repeated word for word (the same decision reached by two passes of
@@ -151,18 +154,22 @@ def write_report(pkg_dir: str, urdf_path: str, notes: list[Note]) -> str:
     for n in notes:
         if n not in seen:
             seen.add(n)
-            unique.append(n)
+            item = asdict(n)
+            if n.unit_check is None:
+                del item["unit_check"]
+            unique.append(item)
     path = report_path(pkg_dir, urdf_path)
     rel = os.path.relpath(os.path.abspath(urdf_path), os.path.abspath(pkg_dir))
+    data = {"urdf": rel.replace(os.sep, "/"), "notes": unique}
+    if unit_checks is not None:
+        data["unit_checks"] = unit_checks
     with open_lf(path) as f:
-        json.dump({"urdf": rel.replace(os.sep, "/"),
-                   "notes": [asdict(n) for n in unique]},
-                  f, indent=1, ensure_ascii=False)
+        json.dump(data, f, indent=1, ensure_ascii=False)
         f.write("\n")
     return path
 
 
-def read_report(pkg_dir: str, urdf_path: str) -> list[dict[str, str | None]]:
+def read_report(pkg_dir: str, urdf_path: str) -> list[dict]:
     """The notes of the last build of ``urdf_path``; empty when there is no
     report (a package built before reports existed, or a URDF-mode one)."""
     path = report_path(pkg_dir, urdf_path)
