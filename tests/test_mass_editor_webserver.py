@@ -482,9 +482,9 @@ def test_set_link_inertial_writes_the_entry_and_clear_restores_cad(server):
 ])
 def test_set_link_inertial_rejects_an_invalid_entry(server, entry, match):
     base, pkg = server
-    before = (pkg / "demo.joints.yaml").read_text()
+    before = (pkg / "demo.joints.yaml").read_text(encoding="utf-8")
     code, r = _post(base, "/api/set_link_inertial",
                     {"link": "guess", "inertial": entry})
     assert code in (400, 409) and match in r["error"]
     assert "guess" in r["error"]
-    assert (pkg / "demo.joints.yaml").read_text() == before
+    assert (pkg / "demo.joints.yaml").read_text(encoding="utf-8") == before

@@ -2677,7 +2677,7 @@ def test_shared_part_meshes_keep_every_part_in_place(tmp_path, fmt, fold):
                        DeclaredJoint(parent="base", child="mirror", type="fixed")],
                ).save(tmp_path / "graph.json")
     urdf = Path(build(str(tmp_path)))
-    text = urdf.read_text()
+    text = urdf.read_text(encoding="utf-8")
     # scale the tool's meshes, as a hand-edited URDF may
     head, tool = text.split('<link name="tool"', 1)
     tool, tail = tool.split("</link>", 1)
@@ -2746,7 +2746,7 @@ def test_combined_and_shared_part_meshes_together(tmp_path, fold):
                        DeclaredJoint(parent="arm", child="hand", type="fixed")],
                ).save(tmp_path / "graph.json")
     urdf = Path(build(str(tmp_path)))
-    root = ET.fromstring(urdf.read_text())
+    root = ET.fromstring(urdf.read_text(encoding="utf-8"))
     touched = [root.find("link").get("name"), "arm"]
     for link in root.findall("link"):
         if link.get("name") in touched:

@@ -161,12 +161,12 @@ def test_entry_on_a_re_rooted_link_is_written_in_its_new_frame(tmp_path):
     """With the plate as the root the arm's frame moves to the joint above
     it; the entry is written in that frame, as given."""
     pkg = _package(tmp_path, {"inertial": {"arm": ENTRY}})
-    cfg = yaml.safe_load((pkg / "demo.joints.yaml").read_text())
+    cfg = yaml.safe_load((pkg / "demo.joints.yaml").read_text(encoding="utf-8"))
     cfg["base"] = "plate"
     cfg["joints"] = [{"parent": "plate", "child": "arm", "type": "fixed"},
                      {"parent": "arm", "child": "base", "type": "revolute",
                       "axis_dir": [0, 0, 1], "lower": -1, "upper": 1}]
-    (pkg / "demo.joints.yaml").write_text(yaml.safe_dump(cfg))
+    (pkg / "demo.joints.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     _assert_entry(_inertial(_build(pkg), "arm"), ENTRY)
 
 
@@ -219,7 +219,7 @@ def test_make_root_re_expresses_the_entry_in_the_new_link_frame(tmp_path):
 
     entry = {"mass": 0.4, "com": [0.01, 0.002, -0.003], "ixx": 2e-4}
     pkg = _package(tmp_path, {"inertial": {"arm": entry}})
-    before = yaml.safe_load((pkg / "demo.joints.yaml").read_text())
+    before = yaml.safe_load((pkg / "demo.joints.yaml").read_text(encoding="utf-8"))
     before["joints"][0]["axis_point"] = [0.05, 0, 0.1]
     after = dict(before, base="plate", joints=[
         {"parent": "plate", "child": "arm", "type": "fixed"},
@@ -261,8 +261,8 @@ def test_make_root_preserves_measured_tensor_in_new_link_frame(tmp_path, roll, e
     from sw2robot.exporter.variant import _pose_matrix
 
     rotation = [roll, -0.3, 0.4]
-    entry = dict(ixx=0.002, ixy=0.0001, ixz=-0.0002, iyy=0.003, iyz=0.0003,
-                 izz=0.004, com=POSE[:3])
+    entry = {"ixx": 0.002, "ixy": 0.0001, "ixz": -0.0002, "iyy": 0.003,
+             "iyz": 0.0003, "izz": 0.004, "com": POSE[:3]}
     if explicit_axes:
         entry["rpy"] = POSE[3:]
     pkg = _package(tmp_path, yaml.safe_dump({
