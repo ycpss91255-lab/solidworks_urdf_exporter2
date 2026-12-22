@@ -3562,6 +3562,13 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
                 R = T[:3, :3]
                 if not np.allclose(R, np.eye(3), atol=1e-12, rtol=0):
                     if "rpy" in entry:
+                        # Freeze omitted terms in the old axes. Recomputing them
+                        # in the new link frame would rotate them a second time.
+                        if not set(INERTIA_KEYS).issubset(entry):
+                            info = link_inertial(comp_of[link], pkg_dir, before.get("density"))
+                            for term, value in zip(INERTIA_KEYS, info["inertia"]):
+                                if term not in entry:
+                                    entry[term] = format_number(float(value), None)
                         # A tensor authored in its own axes turns with those axes.
                         _, angles = matrix_to_xyz_rpy(T @ rpy2homogeneous(*entry["rpy"]))
                         entry["rpy"] = Flow([format_number(float(x), ".16g") for x in angles])

@@ -328,7 +328,7 @@ def test_partial_tensor_rejects_nonfinite_axes(tmp_path):
     from sw2robot.exporter.inertia import InertialOverrideError
 
     pkg = _package(tmp_path, {"inertial": {"arm": {"ixx": 0.002, "rpy": [0, np.nan, 0]}}})
-    with pytest.raises(InertialOverrideError, match="arm.*finite"):
+    with pytest.raises(InertialOverrideError, match=r"arm.*finite"):
         _build(pkg)
 
 
