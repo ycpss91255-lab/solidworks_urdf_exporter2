@@ -1225,7 +1225,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
           collision_format="stl", package_revision=None, combine_link_meshes=False,
           ros_pkg_dir=None, colcon_ignore=False,
-          description_only=False, allow_incomplete_meshes=False, refresh_ros2=False):
+          description_only=False, allow_incomplete_meshes=False, refresh_ros2=False,
+          share_part_meshes=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
@@ -1314,6 +1315,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "coacd_quality": coacd_quality,
         "merge_fixed": merge_fixed,
         "combine_link_meshes": combine_link_meshes,
+        "share_part_meshes": share_part_meshes,
         "ros_mesh_dir": ros_mesh_dir,
         "mujoco": mujoco,
         "mujoco_pkg_name": mujoco_pkg_name,
@@ -1494,7 +1496,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
                     package_revision=None, combine_link_meshes=False,
-                    ros_pkg_dir=None, colcon_ignore=False,
+                    share_part_meshes=False, ros_pkg_dir=None, colcon_ignore=False,
                     description_only=False, allow_incomplete_meshes=False,
                     refresh_ros2=False, variant_base=None):
     """Write the requested ROS / Isaac Sim / MuJoCo packages for the URDF
@@ -1534,6 +1536,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             "robot_tag": ros_robot_name, "collision": collision,
             "coacd_quality": coacd_quality, "merge_fixed": merge_fixed,
             "combine_link_meshes": combine_link_meshes,
+            "share_part_meshes": share_part_meshes,
             "description_only": description_only,
             "allow_incomplete_meshes": allow_incomplete_meshes,
             "mesh_dir": ros_mesh_dir, "glb_up": glb_up,
@@ -1714,7 +1717,8 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
            collision_format="stl", package_revision=None, combine_link_meshes=False,
-           ros_pkg_dir=None, colcon_ignore=False, single_configuration=False, all_configurations=False):
+           ros_pkg_dir=None, colcon_ignore=False, single_configuration=False,
+           all_configurations=False, share_part_meshes=False):
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames, single_configuration=single_configuration,
@@ -1745,6 +1749,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  isaac_pkg_name=isaac_pkg_name, world_link=world_link,
                  glb_up=glb_up, variant=variant, package_revision=package_revision,
                  combine_link_meshes=combine_link_meshes,
+                 share_part_meshes=share_part_meshes,
                  ros_pkg_dir=ros_pkg_dir, colcon_ignore=colcon_ignore)
 
 
@@ -1753,6 +1758,9 @@ def _exclude_list(s):
 
 
 def _add_ros_mesh_format_args(parser):
+    parser.add_argument("--share-part-meshes", action="store_true",
+                        help="share compatible repeated part meshes in ROS packages "
+                             "(already enabled by default in this fork)")
     parser.add_argument("--combine-link-meshes", action="store_true",
                         help="write one visual mesh and one mesh-copy collision "
                              "mesh per link in ROS packages")
@@ -2000,6 +2008,7 @@ def main():
                    isaac_pkg_name=args.isaac_pkg_name, world_link=args.world_link,
                    glb_up=args.glb_up, variant=args.variant, package_revision=args.package_revision,
                    combine_link_meshes=args.combine_link_meshes,
+                   share_part_meshes=args.share_part_meshes,
                    ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore)
         except SolidWorksUnavailable as e:
             print(f"error: {e}", file=sys.stderr)

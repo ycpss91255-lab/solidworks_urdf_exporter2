@@ -3417,7 +3417,7 @@ def _drop_root_variant_settings(doc, graph):
 def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     """Re-express the poses joints.yaml gives in a link's frame after a
     re-root (``/api/set_base``) moved that frame: each ``collision:``
-    primitive, each ``ports:`` entry and each ``gazebo_sensors:`` pose.
+    primitive, each ``ports:`` entry, each ``gazebo_sensors:`` pose and measured inertia.
 
     A link's frame sits at the joint above it, so the links between the new
     root and the old one get new frames while their parts stay where they
@@ -3443,7 +3443,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     -------
     list of str
         What was moved: ``collision <key>`` / ``port <i>`` /
-        ``sensor <name>``.
+        ``sensor <name>`` / ``inertial <key>``.
     """
     import io
 
@@ -3459,7 +3459,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
 
     after = doc.data or {}
     if not any(after.get(k) for k in (C.COLLISION_KEY, "ports",
-                                      "gazebo_sensors")):
+                                      "gazebo_sensors", "inertial")):
         return []
     with contextlib.redirect_stdout(io.StringIO()):  # model log
         mb = build_model(graph, config=before, meshes_dir=meshes_dir)
@@ -3538,6 +3538,47 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
             doc.set_value(("gazebo_sensors", i, "link"), link)
         if T is not None or repoint:
             out.append(f"sensor {entry.get('name', i)}")
+    raw = after.get("inertial")
+    if isinstance(raw, dict):
+        from sw2robot.exporter.geometry import rpy2homogeneous
+        from sw2robot.exporter.inertia import INERTIA_KEYS
+        from sw2robot.exporter.mass_model import link_inertial
+
+        comp_of = {c.link_name: c for c in mb.components}
+        pkg_dir = os.path.dirname(meshes_dir) if meshes_dir else None
+        entries, changed = {}, False
+        for key, entry in raw.items():
+            link = ib.match(str(key)).key
+            if link not in fb or not isinstance(entry, dict):
+                entries[key] = entry
+                continue
+            new_key = key if ia.match(str(key)).key == link else link
+            T = moved(link)
+            if T is not None and entry.keys() & {"com", "rpy", *INERTIA_KEYS}:
+                entry = dict(entry)
+                if "com" in entry:
+                    entry["com"] = Flow([format_number(float(x), ".16g") for x in
+                                         (T @ np.append(entry["com"], 1.0))[:3]])
+                R = T[:3, :3]
+                if not np.allclose(R, np.eye(3), atol=1e-12, rtol=0):
+                    if "rpy" in entry:
+                        # A tensor authored in its own axes turns with those axes.
+                        _, angles = matrix_to_xyz_rpy(T @ rpy2homogeneous(*entry["rpy"]))
+                        entry["rpy"] = Flow([format_number(float(x), ".16g") for x in angles])
+                    elif entry.keys() & set(INERTIA_KEYS):
+                        # Fill omitted terms in the old link frame before rotating.
+                        info = link_inertial(comp_of[link], pkg_dir, before.get("density"))
+                        xx, xy, xz, yy, yz, zz = (
+                            entry.get(k, v) for k, v in zip(INERTIA_KEYS, info["inertia"]))
+                        tensor = R @ np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]]) @ R.T
+                        for k, value in zip(INERTIA_KEYS, tensor[np.triu_indices(3)]):
+                            entry[k] = format_number(float(value), ".16g")
+            if entry is not raw[key] or new_key != key:
+                changed = True
+                out.append(f"inertial {key}")
+            entries[new_key] = entry
+        if changed:
+            doc.set_section("inertial", entries)
     return out
 
 
@@ -6105,7 +6146,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         _remember_snapshot(cls.pkg_dir, label, txt)
         return None
 
-    def _set_cad_inertial(self, body):
+    def _set_cad_inertial(self, body, *, replace=False):
         from sw2robot.exporter.inertia import (
             INERTIA_KEYS,
             normalize_inertial_override,
@@ -6139,7 +6180,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         stored = overrides.pop(alias)
                 if (link not in active or not known) and not (clear and stored):
                     raise ValueError("choose an editable CAD link with an inertial")
-                fields = {k: v for k, v in body.items() if k not in ("link", "clear")}
+                if replace:
+                    if set(body) != {"link", "inertial"}:
+                        raise ValueError("expected link and inertial")
+                    entry = body["inertial"]
+                    clear = entry is None
+                    stored = {}
+                    fields = {} if clear else normalize_inertial_override(entry)
+                else:
+                    fields = {k: v for k, v in body.items() if k not in ("link", "clear")}
                 if "inertia" in fields:
                     tensor = fields.pop("inertia")
                     if not isinstance(tensor, list) or len(tensor) != len(INERTIA_KEYS):
@@ -6164,7 +6213,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     overrides[key] = stored
                 new_txt = _replace_cad_inertial_block(txt, config, overrides)
             except (TypeError, ValueError, OSError) as exc:
-                return self._send_json({"error": str(exc)}, 400)
+                message = f"{body.get('link')!r}: {exc}" if isinstance(body, dict) else str(exc)
+                return self._send_json({"error": message}, 400)
 
             error = self._rebuild_cad_inertial_edit(yml, txt, new_txt, f"inertial of {link[:30]}")
             if error:
@@ -7016,6 +7066,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                         "sw_mass": c.sw_mass if c else None,
                         "current_mass": cur,
                         "current_inertial": current_inertials.get(dl),
+                        "urdf_inertial": current_inertials.get(dl),
                         "inertial": inertial_overrides.get(canonical.get(key, key)),
                         "inertial_editable": dl in current_inertials and bool(
                             dl in inertial_keys or c or dl in mirror_sources),
@@ -9317,14 +9368,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 print(f"[sw2robot.web] set_color: {comp} -> {norm}")
                 self._refresh_live_ros2_package()
                 return self._send_json({"link": comp, "color": norm})
-            if parsed.path == "/api/set_inertial":
+            if parsed.path in ("/api/set_inertial", "/api/set_link_inertial"):
                 cls = type(self)
                 n = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 if not cls.pkg_dir:
                     return self._send_json({"error": "no package open"}, 400)
                 if _cad_mode(cls.pkg_dir):
-                    return self._set_cad_inertial(body)
+                    return self._set_cad_inertial(
+                        body, replace=parsed.path == "/api/set_link_inertial")
+                if parsed.path == "/api/set_link_inertial":
+                    return self._send_json({"error": "use set_inertial in URDF-input mode"}, 400)
                 return self._um_reply(_um_set_inertial, body)
             if parsed.path == "/api/rename":
                 # rename a link or joint to a user-chosen name.  Stored as a
