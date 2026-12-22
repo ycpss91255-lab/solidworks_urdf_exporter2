@@ -160,6 +160,14 @@
     // exclude chip
     'excl.chip': { en: a => `🗑 excluded: ${a.n} ↩`, ja: a => `🗑 除外: ${a.n} ↩` },
     'build.note': { en: a => `build ${a.kind}: ${a.message}`, ja: a => `ビルドの${a.kind}: ${a.message}` },
+    'build.collisionUnits': {
+      en: a => `${a.link}: unit check: collision h=${a.c} m, visual h=${a.h} m. Size mismatch (collision/visual=${a.ratio}x). Check both scales.`,
+      ja: a => `${a.link} の単位チェック（衝突 h=${a.c} m、表示 h=${a.h} m）。寸法が一致しません（衝突/表示=${a.ratio}x）。両方の尺度を確認してください。`,
+    },
+    'build.unitCheck': {
+      en: a => `${a.link}: unit check: k=${a.k} m, h=${a.h} m. Size mismatch (possible mm/m factor ${a.factor}x). Check mass, inertia and visual scale.`,
+      ja: a => `${a.link} の単位チェック（k=${a.k} m、h=${a.h} m）。寸法が一致しません（mm/m 換算で ${a.factor}x の可能性）。質量、慣性、表示メッシュの尺度を確認してください。`,
+    },
     'excl.restoreAll': { en: '(click to restore)', ja: '(クリックで復元)' },
     'excl.popTitle': { en: a => `${a.n} deleted link(s) — ↩ to restore`,
                        ja: a => `削除済み ${a.n} 件 — ↩ で復元` },

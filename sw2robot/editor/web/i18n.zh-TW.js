@@ -132,6 +132,8 @@
   'mesh.allLoaded': '所有網格已載入 ✓',
   'excl.chip': a => `🗑 已排除：${a.n} ↩`,
   'build.note': a => `建置 ${a.kind}：${a.message}`,
+  'build.collisionUnits': a => `${a.link} 單位檢查（碰撞 h=${a.c} m、視覺 h=${a.h} m）。尺寸不符（碰撞/視覺=${a.ratio}x）。請檢查兩者的縮放比例。`,
+  'build.unitCheck': a => `${a.link} 單位檢查（k=${a.k} m、h=${a.h} m）。尺寸不符（可能有 ${a.factor}x 的 mm/m 換算差異）。請檢查質量、慣量與視覺網格的縮放比例。`,
   'excl.restoreAll': '（按一下還原）',
   'excl.popTitle': a => `已刪除 ${a.n} 個連桿——按一下 ↩ 還原`,
   'excl.restoreAllBtn': '↩ 全部還原',

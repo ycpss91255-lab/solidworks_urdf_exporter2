@@ -1350,6 +1350,34 @@ masses:
   cabinet_body: 0.84    # kg; the inertia is rescaled to match
 ```
 
+### Checking mesh and inertia units
+
+Each build compares the radius of gyration `k = sqrt((ixx + iyy + izz) / (2 * mass))`
+with half the diagonal `h` of the bounding box of all visual meshes in the link
+frame. Both lengths are in metres. A ratio below 0.01 or above 10 prints a
+warning about a possible mm/m mismatch. Check both sources before correcting
+either one. The build leaves the URDF unchanged. Scaling mass and inertia
+together preserves the ratio. A shared length error in both sources is invisible.
+With the tensor fixed, multiplying mass alone by 1000 divides the ratio by
+√1000. The measured range of 0.45–0.69 becomes 0.014–0.022, so this error
+is missed. Dividing mass alone by 1000 raises the ratio to 14–22 and warns.
+The comparison cannot identify which input is wrong.
+
+The adjacent `<name>.build_report.json` lists every link under `unit_checks`.
+Measured rows contain `k_m`, `h_m`, `ratio` and a status of `checked` or
+`warning`. For inertia, `likely_mesh_factor` is a possible mm/m conversion
+factor, not a diagnosis. Missing or unusable inputs and primitive or mixed
+visuals produce `not_checked` with a reason. The log summarizes skipped checks.
+
+Each row's `collision` object independently compares the collision meshes'
+combined half-diagonal (`collision_h_m`) to the visual half-diagonal (`h_m`).
+The hook example's convex hull preserves the half-diagonal within 0.001%.
+To allow simplified shapes to omit or extend geometry, the check tolerates
+a tenfold difference either way. Outside 0.1–10 it reports the measured
+collision/visual ratio. Primitive collisions are excluded. An oversized
+visual by a factor of 25.4 can escape the inertia check when its collision
+shares that scale. An isolated 25.4-fold collision error warns in either direction.
+
 ## Layout
 
 ```
