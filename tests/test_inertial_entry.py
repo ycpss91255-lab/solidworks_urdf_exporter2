@@ -52,7 +52,7 @@ def _package(tmp_path, config):
                        "axis_dir": [0, 0, 1], "lower": -1, "upper": 1},
                       {"parent": "arm", "child": "plate", "type": "fixed"}],
            **config}
-    (pkg / "demo.joints.yaml").write_text(yaml.safe_dump(cfg),
+    (pkg / "demo.joints.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False),
                                          encoding="utf-8")
     return pkg
 
@@ -252,6 +252,12 @@ def test_variant_preserves_measured_properties_on_its_carrier():
     assert entries["chassis_1"] == {"mass": 0.5}
 
 
+def _tensor_in_frame(frame, fields):
+    R = frame[:3, :3]
+    return R @ np.array([[float(fields["i" + "".join(sorted((a, b)))])
+                          for b in "xyz"] for a in "xyz"]) @ R.T
+
+
 @pytest.mark.parametrize("roll", [-0.72, 0.72])
 @pytest.mark.parametrize("explicit_axes", [True, False])
 def test_make_root_preserves_measured_tensor_in_new_link_frame(tmp_path, roll, explicit_axes):
@@ -278,10 +284,62 @@ def test_make_root_preserves_measured_tensor_in_new_link_frame(tmp_path, roll, e
     actual = urdf_origin_matrix(item.find("origin"))
     np.testing.assert_allclose(actual[:3, 3], pose[:3, 3], rtol=0, atol=1e-9)
 
-    def tensor_in_frame(frame, fields):
-        R = frame[:3, :3]
-        return R @ np.array([[float(fields["i" + "".join(sorted((a, b)))])
-                              for b in "xyz"] for a in "xyz"]) @ R.T
+    np.testing.assert_allclose(_tensor_in_frame(actual, item.find("inertia").attrib),
+                               _tensor_in_frame(pose, entry), rtol=0, atol=1e-11)
 
-    np.testing.assert_allclose(tensor_in_frame(actual, item.find("inertia").attrib),
-                               tensor_in_frame(pose, entry), rtol=0, atol=1e-11)
+
+@pytest.mark.parametrize("fields", [
+    pytest.param({}, id="rpy-only"),
+    pytest.param({"ixx": 0.002}, id="ixx-rpy"),
+    pytest.param({"com": [0.01, 0.02, 0.03]}, id="com-rpy"),
+    pytest.param({"ixx": 0.002, "iyy": 0.003, "izz": 0.004,
+                  "ixy": 0.0001, "ixz": -0.0002, "iyz": 0.0003}, id="complete-rpy"),
+])
+def test_make_root_keeps_tensor_on_explicit_axes(tmp_path, fields):
+    from test_make_root_sensor_pose import _config, _make_root, _package
+
+    from sw2robot.exporter.geometry import urdf_origin_matrix
+    from sw2robot.exporter.inertia import INERTIA_KEYS
+    from sw2robot.exporter.variant import _pose_matrix
+
+    rotation = [0.72, -0.3, 0.4]
+    entry = {**fields, "rpy": [0.5, 0.4, 0.3]}
+    pkg = _package(tmp_path, yaml.safe_dump({
+        "root_rpy": rotation, "inertial": {"base_link": entry},
+    }))
+
+    def built_tensor(link):
+        item = ET.parse(pkg / "urdf/quadruped.urdf").find(f"link[@name='{link}']/inertial")
+        return _tensor_in_frame(urdf_origin_matrix(item.find("origin")),
+                                item.find("inertia").attrib)
+
+    before = built_tensor("base_link")
+    _make_root(pkg)
+    R = _pose_matrix([0, 0, 0], rotation)[:3, :3]
+    # Computed terms in the original URDF have six significant digits.
+    np.testing.assert_allclose(built_tensor("body_1"), R @ before @ R.T, rtol=0, atol=1e-8)
+    saved = _config(pkg)["inertial"]["body_1"]
+    for key in INERTIA_KEYS:
+        if key in fields:
+            assert saved[key] == fields[key]
+
+
+def test_partial_tensor_rejects_nonfinite_axes(tmp_path):
+    from sw2robot.exporter.inertia import InertialOverrideError
+
+    pkg = _package(tmp_path, {"inertial": {"arm": {"ixx": 0.002, "rpy": [0, np.nan, 0]}}})
+    with pytest.raises(InertialOverrideError, match="arm.*finite"):
+        _build(pkg)
+
+
+@pytest.mark.parametrize("inertial_first", [True, False])
+def test_measured_mass_keeps_tensor_scaled_for_target_mass(tmp_path, inertial_first):
+    target = {"masses": {"arm": 2.0}}
+    measured = {"inertial": {"arm": {"mass": 3.0}}}
+    reference = _inertial(_build(_package(tmp_path / "target", target)), "arm")
+    assert reference["mass"] == 2.0
+    config = measured | target if inertial_first else target | measured
+    pkg = _package(tmp_path / "both", config)
+    text = (pkg / "demo.joints.yaml").read_text(encoding="utf-8")
+    assert (text.index("inertial:") < text.index("masses:")) == inertial_first
+    assert _inertial(_build(pkg), "arm") == dict(reference, mass=3.0)
