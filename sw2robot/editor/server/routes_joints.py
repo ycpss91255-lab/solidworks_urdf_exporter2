@@ -1,8 +1,8 @@
 """Requests about joints: range, effort, axis, type, mimic, and the search for ranges."""
 import hashlib
 import json
+import logging
 import os
-import subprocess
 import threading
 from pathlib import Path
 
@@ -156,7 +156,7 @@ class JointRoutes:
                         _atomic_write(path, original)
 
                     try:
-                        with _rollback_on_failure(restore):
+                        with _rollback_on_failure(restore, editor=self):
                             _rebuild_cad(pkg, config_path=str(path), check_geometry=False)
                     except BUILD_ERRORS as error:
                         try:
@@ -228,19 +228,21 @@ class JointRoutes:
         # `_job` (the extraction job) across this whole method and breaks
         # the /api/extract* handlers with an UnboundLocalError.
         def _sweep_job():
+            results, err = None, None
             try:
                 results, err = _run_auto_limits(
                     pkg, rel, step, mx, margin_deg, margin_mm)
-            except (OSError, RuntimeError, ValueError, ImportError, subprocess.SubprocessError) as e:           # never leave it "running"
-                results, err = None, f"{type(e).__name__}: {e}"
-            cancelled = err == "__cancelled__"
-            with _limjob_lock:
-                _limjob.update(results=results,
-                               error=None if cancelled else err,
-                               running=False)
-            _prog_finish(error=None if cancelled else err,
-                         cancelled=cancelled,
-                         result={"results": results})
+            except Exception as exc:
+                # Thread boundary: no caller can recover the sweep or free either guard.
+                results, err = None, f"{type(exc).__name__}: {exc}"
+                logging.exception("Limit sweep failed")
+            finally:
+                cancelled = err == "__cancelled__"
+                with _limjob_lock:
+                    _limjob.update(results=results, error=None if cancelled else err,
+                                   running=False, proc=None)
+                _prog_finish(error=None if cancelled else err, cancelled=cancelled,
+                             result={"results": results})
 
         try:
             threading.Thread(target=_sweep_job, daemon=True).start()

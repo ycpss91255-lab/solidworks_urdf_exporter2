@@ -2,6 +2,7 @@
 import os
 import re
 from contextlib import contextmanager
+from pathlib import Path
 
 from sw2robot._text_io import open_lf
 from sw2robot.exporter.jointcfg import ConfigError
@@ -9,19 +10,36 @@ from sw2robot.exporter.jointcfg import ConfigError
 from .jobs import _ros2_package_lock
 
 # File, config and geometry failures reported by the exporter and its optional readers.
-BUILD_ERRORS = (OSError, ValueError, RuntimeError, TypeError, LookupError, ImportError, ArithmeticError)
+BUILD_ERRORS = (OSError, ValueError, RuntimeError, TypeError, LookupError, ImportError)
 
 
 @contextmanager
-def _rollback_on_failure(restore):
+def _rollback_on_failure(restore, *, editor=None):
     """Restore edits even when an unexpected build failure must propagate."""
+    # Some routes restore YAML without rebuilding. A backend can fail after
+    # writing the new URDF, so preserve the served files on those routes too.
+    originals = {}
     succeeded = False
     try:
+        if editor is not None:
+            from sw2robot.exporter.export import ROOT_FRAME_FILE
+            from sw2robot.exporter.ros_export import _atomic_write
+
+            for rel in (editor.urdf_rel, ROOT_FRAME_FILE):
+                path = Path(editor.pkg_dir, rel)
+                originals[path] = path.read_bytes() if path.is_file() else None
         yield
         succeeded = True
     finally:
         if not succeeded:
-            restore()
+            try:
+                restore()
+            finally:
+                for path, data in originals.items():
+                    if data is None:
+                        path.unlink(missing_ok=True)
+                    elif not path.exists() or path.read_bytes() != data:
+                        _atomic_write(path, data)
 
 
 def _rebuild_cad(pkg_dir, **kwargs):

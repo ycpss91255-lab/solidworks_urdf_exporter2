@@ -62,28 +62,20 @@ class LinkRoutes:
 
     def _rebuild_cad_inertial_edit(self, yml, txt, new_txt, label):
         """Commit a mass-property edit, or restore the working files on failure."""
-        from sw2robot.exporter.export import ROOT_FRAME_FILE
         from sw2robot.exporter.inertia import InertialOverrideError
         from sw2robot.exporter.ros_export import _atomic_write
 
         if new_txt == txt:
             return None
         cls = type(self)
-        originals = {}
-        for path in (Path(yml), Path(cls.pkg_dir, cls.urdf_rel),
-                     Path(cls.pkg_dir, ROOT_FRAME_FILE)):
-            originals[path] = path.read_bytes() if path.is_file() else None
+        original = Path(yml).read_bytes()
         _atomic_write(yml, new_txt.encode("utf-8"))
 
         def restore():
-            for path, data in originals.items():
-                if data is None:
-                    path.unlink(missing_ok=True)
-                elif not path.exists() or path.read_bytes() != data:
-                    _atomic_write(path, data)
+            _atomic_write(yml, original)
 
         try:
-            with _rollback_on_failure(restore):
+            with _rollback_on_failure(restore, editor=self):
                 _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
         except BUILD_ERRORS as exc:
             if isinstance(exc, InertialOverrideError):

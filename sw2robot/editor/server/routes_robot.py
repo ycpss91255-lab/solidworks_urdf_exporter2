@@ -24,7 +24,6 @@ from .commit import (
     _remember_snapshot,
     _restore_yaml,
     _rollback_on_failure,
-    _snapshot,
 )
 from .export import _read_root_pose
 from .jobs import _cad_config_lock, _invalidate_preview_parts, _job, _ros2_package_lock
@@ -198,7 +197,7 @@ class RobotRoutes:
                     _atomic_write(yml, original)
 
             try:
-                with _rollback_on_failure(restore):
+                with _rollback_on_failure(restore, editor=self):
                     _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
             except BUILD_ERRORS as e:
                 return self._send_json({"error": f"rebuild failed: {e}"}, 500)
@@ -307,7 +306,6 @@ class RobotRoutes:
             pkg = os.path.dirname(yml)
             with open(yml, "rb") as f:
                 original = f.read()
-            _snapshot(pkg, yml, "CAD frame links")
             with open_lf(yml, "w") as f:
                 f.write(_set_top_level_block(txt, "coordinate_system_links", block))
 
@@ -316,7 +314,7 @@ class RobotRoutes:
                     f.write(original)
 
             try:
-                with _rollback_on_failure(restore):
+                with _rollback_on_failure(restore, editor=self):
                     _rebuild_cad(pkg, config_path=yml, check_geometry=False)
             except BUILD_ERRORS as e:
                 message = f"rebuild failed: {e}"
@@ -326,6 +324,7 @@ class RobotRoutes:
                     message += f"; could not regenerate the previous export: {restore_error}"
                 return self._send_json({"error": message}, 500)
             _invalidate_preview_parts()
+            _remember_snapshot(pkg, "CAD frame links", txt)
             payload["names"] = sorted(names)
             return self._send_json(payload)
 
@@ -547,7 +546,7 @@ class RobotRoutes:
                         raise
 
                 try:
-                    with _rollback_on_failure(restore):
+                    with _rollback_on_failure(restore, editor=self):
                         _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                 except BUILD_ERRORS as error:
                     if restore_failure is not None:
@@ -797,7 +796,7 @@ class RobotRoutes:
                     _atomic_write(yml, original.encode("utf-8"))
 
                 try:
-                    with _rollback_on_failure(restore):
+                    with _rollback_on_failure(restore, editor=self):
                         _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
                 except BUILD_ERRORS as e:
                     try:

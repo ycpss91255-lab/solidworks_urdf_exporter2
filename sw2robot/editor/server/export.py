@@ -1,4 +1,5 @@
 """Build the ROS / MuJoCo package zip."""
+import logging
 import os
 import secrets
 import threading
@@ -655,17 +656,17 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
     """Background ZIP export; stashes the bytes for /api/export/zip/download.
     ``gen`` is this job's progress generation: cancelling abandons in-flight
     CoACD parts, so their late progress reports must not touch a newer job."""
-    from sw2robot.exporter.ros_export import ExportCancelled, MeshPreflightError
-    _stage_map = {"collision": "collision", "meshes": "convert meshes",
-                  "mjcf": "build MJCF", "zip": "package + zip"}
-    started = time.monotonic()
-    lines = [f"Export started: {robot_name} ({', '.join(_export_stages(params))})"]
-    if capture_log:
-        lines.extend(f"Hidden component omitted: {name}"
-                     for name in params.get("dropped_hidden_components", []))
-    last_stage = None
-
-    def finish(message, *, result=None, **status):
+    lines = []
+    try:
+        message, status = _export_result(pkg_dir, robot_name, urdf_rel, params, gen,
+                                         capture_log, lines)
+    except Exception as exc:
+        # Thread boundary: a backend can raise outside the expected export errors.
+        # Keep the diagnostic in the optional transcript and release the guard.
+        message = f"{type(exc).__name__}: {exc}"
+        status = {"error": message}
+        logging.exception("Export worker failed")
+    try:
         if capture_log:
             lines.append(message)
             token = secrets.token_urlsafe()
@@ -674,9 +675,27 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
             expiry = threading.Timer(_EXPORT_LOG_SECONDS, _discard_export_log, args=(token,))
             expiry.daemon = True
             expiry.start()
-            result = {**(result or {}), "log_download": f"/api/export/log?token={token}",
-                      "log_expires_at": time.time() + _EXPORT_LOG_SECONDS}
-        _prog_finish(result=result, **status)
+            status.setdefault("result", {}).update(
+                log_download=f"/api/export/log?token={token}",
+                log_expires_at=time.time() + _EXPORT_LOG_SECONDS)
+    except Exception as exc:
+        # Log publication also runs on the worker. Keep an earlier export error.
+        status.setdefault("error", f"{type(exc).__name__}: {exc}")
+        logging.exception("Export log publication failed")
+    finally:
+        _prog_finish(**status)
+
+
+def _export_result(pkg_dir, robot_name, urdf_rel, params, gen, capture_log, lines):
+    from sw2robot.exporter.ros_export import ExportCancelled, MeshPreflightError
+    _stage_map = {"collision": "collision", "meshes": "convert meshes",
+                  "mjcf": "build MJCF", "zip": "package + zip"}
+    started = time.monotonic()
+    lines.append(f"Export started: {robot_name} ({', '.join(_export_stages(params))})")
+    if capture_log:
+        lines.extend(f"Hidden component omitted: {name}"
+                     for name in params.get("dropped_hidden_components", []))
+    last_stage = None
 
     def _bp(stage, done, total, detail=""):
         nonlocal last_stage
@@ -718,19 +737,12 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
             result["geometry_diagnostics"] = geometry_diagnostics
         with _export_lock:
             _export_out.update(data=data, fname=fname)
-        finish(f"Export complete: {fname} ({len(data)} bytes)", result=result)
         print(f"[sw2robot.web] export ready: {fname} ({len(data)} bytes)")
+        return f"Export complete: {fname} ({len(data)} bytes)", {"result": result}
     except ExportCancelled:
-        finish("Export cancelled", cancelled=True)
         print("[sw2robot.web] export CANCELLED by user")
+        return "Export cancelled", {"cancelled": True}
     except MeshPreflightError as e:
         if capture_log:
             lines.extend(f"{issue['reason']}: {issue['filename']}" for issue in e.issues)
-        finish(str(e), result={"mesh_issues": e.issues, "can_continue": e.can_continue})
-    except ValueError as e:
-        finish(str(e), error=str(e))
-    except (OSError, RuntimeError, TypeError, LookupError, ImportError, ArithmeticError) as e:
-        import traceback
-        traceback.print_exc()
-        message = f"{type(e).__name__}: {e}"
-        finish(message, error=message)
+        return str(e), {"result": {"mesh_issues": e.issues, "can_continue": e.can_continue}}

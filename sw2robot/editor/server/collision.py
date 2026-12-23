@@ -1,4 +1,5 @@
 """The collision model behind the live check and the preview."""
+import logging
 import os
 
 from .jobs import (
@@ -134,8 +135,6 @@ def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
 
 
 def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
-    from sw2robot.exporter.ros_export import collision_preview_glbs
-
     def _on_start(link):                  # a link's decomposition began
         with _coll_preview_lock:
             if link not in _coll_preview_job["inflight"]:
@@ -165,6 +164,8 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
         with _coll_preview_lock:
             return _coll_preview_job["cancel"]
     try:
+        from sw2robot.exporter.ros_export import collision_preview_glbs
+
         # materialise URDF-mode edits to disk for the job (no-op in CAD mode),
         # restoring the pristine base when it ends
         with _um_materialized(pkg_dir, urdf_rel):
@@ -180,12 +181,15 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
         # the current one so the next /api/collision/init rebuilds with them
         with _coll_lock:
             _coll.update(key=None, ctx=None)
-        _prog_finish(result={"parts": parts, "mode": mode}, cancelled=stopped)
         print(f"[sw2robot.web] collision preview "
               f"{'cancelled' if stopped else 'ready'}: "
               f"{len(parts)} links")
-    except (ImportError, OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as e:
+    except Exception as exc:
+        # Thread boundary: a backend failure must not strand either job guard.
+        error = f"{type(exc).__name__}: {exc}"
         with _coll_preview_lock:
-            _coll_preview_job.update(running=False, error=repr(e))
-        _prog_finish(error=repr(e))
-        print(f"[sw2robot.web] collision preview FAILED: {e!r}")
+            _coll_preview_job.update(running=False, error=error, current=None, inflight=[])
+        _prog_finish(error=error)
+        logging.exception("Collision preview failed")
+    else:
+        _prog_finish(result={"parts": parts, "mode": mode}, cancelled=stopped)

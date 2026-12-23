@@ -31,6 +31,7 @@ import http.server
 import importlib
 import ipaddress
 import json
+import logging
 import os
 import posixpath
 import socket
@@ -919,10 +920,12 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 print(f"[sw2robot.web] {self.path}: joints.yaml not edited: {e}")
                 return self._send_json(
                     {"error": f"joints.yaml cannot be edited: {e}"}, 400)
-            except (OSError, ValueError, TypeError, LookupError, RuntimeError, ImportError, AttributeError) as e:
-                print(f"[sw2robot.web] {self.path}: {e!r}")
+            except Exception as e:
+                # HTTP boundary: rollback has unwound. Give the editor a JSON error
+                # even for an unexpected exception instead of dropping the connection.
+                logging.exception("POST %s failed", parsed.path)
                 try:
-                    self.send_error(500, str(e))
+                    self._send_json({"error": f"{type(e).__name__}: {e}"}, 500)
                 except OSError:
                     pass
 
