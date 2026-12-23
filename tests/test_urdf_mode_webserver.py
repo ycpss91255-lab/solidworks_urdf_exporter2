@@ -1288,12 +1288,13 @@ def test_async_export_progress_and_download(server, monkeypatch, capture_log):
 def test_failed_export_offers_a_log_without_a_zip(server, monkeypatch):
     import time
 
-    from sw2robot.editor import webserver
 
     def fail(*args, **kwargs):
         raise ValueError("example export failed")
 
-    monkeypatch.setattr(webserver, "_export_target", fail)
+    from sw2robot.editor.server import export
+
+    monkeypatch.setattr(export, "_export_target", fail)
     assert _get_json(server, "/api/export/zip/start?log=1")["started"]
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
