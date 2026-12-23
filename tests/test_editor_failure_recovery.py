@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from queue import Queue
 
 import pytest
+import yaml
 from test_expand import _get_json, _post_json, _server, make_coordinate_frame_graph
 
 from sw2robot.editor.server import commit, export, jobs, routes_joints
@@ -105,6 +106,8 @@ def test_abnormal_post_restores_edit_and_history_before_positive_retry(
         with yml.open("a", encoding="utf-8", newline="\n") as f:
             f.write("packages: {removed-1: missing_description}\n")
     before = yml.read_bytes()
+    outputs = [yml.parent / "urdf/t.urdf", yml.parent / builder.ROOT_FRAME_FILE]
+    original = [p.read_bytes() if p.exists() else None for p in outputs]
     history = copy.deepcopy(commit._hist(str(yml.parent)))
     build = builder.build
     attempted = []
@@ -121,6 +124,7 @@ def test_abnormal_post_restores_edit_and_history_before_positive_retry(
     assert attempted and attempted[0] != before
     assert yml.read_bytes() == before
     assert commit._hist(str(yml.parent)) == history
+    assert [p.read_bytes() if p.exists() else None for p in outputs] == original
     assert status == 500 and body["error"] == "AssertionError: after rebuild"
     assert _post_json(base, path, edit)[0] == 200
     assert yml.read_bytes() == attempted[0]
@@ -136,13 +140,14 @@ def test_negative_invalid_frame_never_rebuilds(editor, monkeypatch):
     assert commit._hist(str(yml.parent)) == {"undo": [], "redo": []}
 
 
-def test_abnormal_parse_error_returns_json(editor, monkeypatch):
+@pytest.mark.parametrize("failure", [ET.ParseError, ArithmeticError, yaml.YAMLError])
+def test_abnormal_parse_error_returns_json(editor, monkeypatch, failure):
     base, _ = editor
 
     def broken(*args, **kwargs):
-        raise ET.ParseError("broken XML")
+        raise failure("unexpected failure")
 
     monkeypatch.setattr(builder, "build", broken)
     status, body = _post_json(base, "/api/set_inertial", {"link": "base_link", "mass": 0.42})
-    assert status == 500 and body["error"] == "ParseError: broken XML"
+    assert status == 500 and body["error"] == f"{failure.__name__}: unexpected failure"
 
