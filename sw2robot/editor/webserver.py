@@ -137,7 +137,7 @@ from .server.package import (  # noqa: F401
     _urdf_link_mesh_bytes,
     _urdf_root_link,
 )
-from .server.paths import (  # noqa: F401
+from .server.paths import (
     _DATA_DIR,
     WEB_DIR,
 )
@@ -887,7 +887,9 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                     return self._post_set_mirror_limb(parsed)
                 if parsed.path == "/api/set_color":
                     return self._post_set_color(parsed, read_json)
-                if parsed.path in ("/api/set_inertial", "/api/set_link_inertial"):
+                if parsed.path == "/api/set_link_inertial":
+                    return self._post_set_link_inertial(parsed)
+                if parsed.path == "/api/set_inertial":
                     return self._post_set_inertial(parsed)
                 if parsed.path == "/api/rename":
                     return self._post_rename(parsed, read_json)
@@ -917,11 +919,11 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 print(f"[sw2robot.web] {self.path}: joints.yaml not edited: {e}")
                 return self._send_json(
                     {"error": f"joints.yaml cannot be edited: {e}"}, 400)
-            except Exception as e:
+            except (OSError, ValueError, TypeError, LookupError, RuntimeError, ImportError, AttributeError) as e:
                 print(f"[sw2robot.web] {self.path}: {e!r}")
                 try:
                     self.send_error(500, str(e))
-                except Exception:
+                except OSError:
                     pass
 
     def log_message(self, fmt, *args):   # quiet; errors print above
@@ -1054,7 +1056,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         try:
             threading.Thread(target=_run_extract, args=(target, cfg),
                              daemon=True).start()
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             # release the guard the never-started worker can't (see the
             # export /start handler for why)
             with _job_lock:
@@ -1100,11 +1102,6 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
               f"{'' if _cad_mode(pkg) else ' [urdf-input mode]'}")
         _preconvert_meshes(pkg)
         return self._send_json(self._info())
-
-    def _get_collision_preview_status(self, path, query, cls):
-        """GET /api/collision/preview/status"""
-        with _coll_preview_lock:
-            return self._send_json(dict(_coll_preview_job))
 
     def _get_pkg(self, path, query, cls):
         """GET /pkg/"""

@@ -23,7 +23,6 @@ from sw2robot.exporter.package_paths import resolve_package as _resolve_package
 from .commit import JointsYamlRefused, _rebuild_cad
 from .yamldoc import (
     _ROOT_CAD_FRAME_KEYS,
-    _cad_inertial_aliases,
     _package_joint_settings,
     _read_cfg,
 )
@@ -258,7 +257,7 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     inv = _names_inverse(yml_txt, "link_names", pkg_dir)
     try:
         cfg = _effective_joint_config(yml_txt, pkg_dir)
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return inv
     base = cfg.get("base")
     root_name = cfg.get("root_link_name", "base_link")
@@ -317,7 +316,7 @@ def _read_frame_only(pkg_dir, urdf_rel):
         return set()
     try:
         cfg = _package_joint_settings(yml, pkg_dir)
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return set()
     return {str(x) for x in (cfg.get("frame_only") or [])}
 
@@ -333,7 +332,7 @@ def _read_colors(pkg_dir, urdf_rel):
         return {}
     try:
         cfg = _package_joint_settings(yml, pkg_dir)
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return {}
     colors = cfg.get("colors")
     return colors if isinstance(colors, dict) else {}
@@ -398,7 +397,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
     from sw2robot.exporter.state import GraphState
     try:
         gs = GraphState.load(gj)
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return set()
     name = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, name + ".joints.yaml")
@@ -408,7 +407,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
         try:
             txt = Path(yml).read_text(encoding="utf-8")
             cfg = _read_cfg(txt, pkg_dir)
-        except Exception:
+        except (OSError, ValueError, TypeError):
             cfg = {}
     index = config_link_index(pkg_dir, urdf_rel, gs.components)
     inverse = _cad_inertial_link_keys(pkg_dir, urdf_rel, txt if cfg else "")
@@ -497,7 +496,7 @@ def _urdf_link_names(pkg_dir, urdf_rel):
     import xml.etree.ElementTree as ET
     try:
         root = ET.parse(path).getroot()
-    except Exception:
+    except (OSError, ET.ParseError, ValueError):
         return []
     return [ln.get("name") for ln in root.findall("link") if ln.get("name")]
 
@@ -587,7 +586,7 @@ def _urdf_link_inertials(pkg_dir, urdf_rel):
     out = {}
     try:
         root = ET.parse(path).getroot()
-    except Exception:
+    except (OSError, ET.ParseError, ValueError):
         return {}
     for ln in root.findall("link"):
         item = ln.find("inertial")
@@ -628,7 +627,7 @@ def _urdf_link_mesh_bytes(pkg_dir, urdf_rel):
     from ..package_uri import resolve_package_uri
     try:
         root = ET.parse(path).getroot()
-    except Exception:
+    except (OSError, ET.ParseError, ValueError):
         return {}, []
     urdf_dir = os.path.dirname(path)
     sizes, missing = {}, []
@@ -707,7 +706,7 @@ def _joint_notes_from_urdf(pkg_dir, urdf_rel):
     try:
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
         root = ET.parse(path, parser=parser).getroot()
-    except Exception:
+    except (OSError, ET.ParseError, ValueError):
         return {}
     for j in root.findall("joint"):
         child = j.find("child")
@@ -738,7 +737,7 @@ def _joint_drives_from_urdf(pkg_dir, urdf_rel):
     try:
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
         root = ET.parse(path, parser=parser).getroot()
-    except Exception:
+    except (OSError, ET.ParseError, ValueError):
         return {}
     out = {}
     for j in root.findall("joint"):
@@ -773,7 +772,7 @@ def _joint_reviewed_ids(yml_txt):
 
     try:
         cfg = _jointcfg.loads(yml_txt) or {}
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return {}
     entries = cfg.get("joint_reviewed")
     if not isinstance(entries, list):
@@ -812,7 +811,7 @@ def _read_mirror_limbs(pkg_dir, urdf_rel):
         return []
     try:
         specs = _package_joint_settings(yml, pkg_dir).get("mirror_limbs") or []
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return []
     return [s for s in specs if isinstance(s, dict) and s.get("root")]
 
@@ -836,7 +835,7 @@ def _link_mirror_sources(pkg_dir, urdf_rel):
     try:
         parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
         root = ET.parse(path, parser=parser).getroot()
-    except Exception:
+    except (OSError, ET.ParseError, ValueError):
         return {}
     return link_mirror_sources(root)
 
@@ -854,7 +853,7 @@ def _urdf_child_joint_types(pkg_dir, urdf_rel):
     out = {}
     try:
         root = ET.parse(path).getroot()
-    except Exception:
+    except (OSError, ET.ParseError, ValueError):
         return {}
     for j in root.findall("joint"):
         child = j.find("child")
@@ -939,7 +938,7 @@ def _parse_urdf(pkg_dir, urdf_rel):
     try:
         with open(os.path.join(pkg_dir, urdf_rel), encoding="utf-8") as f:
             return parse_urdf_content(f.read())
-    except Exception:
+    except (OSError, ValueError, SyntaxError, LookupError, TypeError):
         return None
 
 

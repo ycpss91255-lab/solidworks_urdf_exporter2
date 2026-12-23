@@ -449,7 +449,7 @@ def test_default_mass_links_of_renamed_expanded_parts(tmp_path, renamed):
     config = yaml.safe_dump({"link_names": renamed}) if renamed else ""
     pkg = _expanded_arm_pkg(tmp_path, config)
     for name in renamed.values():
-        assert f'name="{name}"' in (pkg / "urdf" / "demo.urdf").read_text()
+        assert f'name="{name}"' in (pkg / "urdf" / "demo.urdf").read_text(encoding="utf-8")
     assert (_default_mass_links(str(pkg), "urdf/demo.urdf")
             == {"arm_1__upper_1", "arm_1__fore_1"})
     # and are listed under the names the URDF gives them

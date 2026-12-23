@@ -126,7 +126,7 @@ def _warn_dropped_geometry_on_export(pkg_dir, diagnostic=None):
             print("      -> add the parent sub-assembly to the joint config's "
                   "`expand:` list to bring these parts into the exported "
                   "package.")
-    except Exception as e:
+    except (OSError, ValueError, TypeError, LookupError, RuntimeError, ImportError) as e:
         message = f"Dropped-geometry check skipped on export: {e!r}"
         print(f"      ({message})")
         if diagnostic:
@@ -729,7 +729,7 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
         finish(str(e), result={"mesh_issues": e.issues, "can_continue": e.can_continue})
     except ValueError as e:
         finish(str(e), error=str(e))
-    except Exception as e:
+    except (OSError, RuntimeError, TypeError, LookupError, ImportError, ArithmeticError) as e:
         import traceback
         traceback.print_exc()
         message = f"{type(e).__name__}: {e}"

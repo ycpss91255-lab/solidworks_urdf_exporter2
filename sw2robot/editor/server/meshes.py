@@ -63,7 +63,7 @@ def _preconvert_meshes(pkg_dir):
                                 < os.path.getmtime(src):
                             _convert_3dxml_to_glb(src)
                             n += 1
-                    except Exception as e:
+                    except (OSError, ValueError, RuntimeError, ImportError) as e:
                         print(f"[sw2robot.web] preconvert {f}: {e!r}")
         if n:
             print(f"[sw2robot.web] preconverted {n} meshes to glb")

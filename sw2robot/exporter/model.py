@@ -3083,9 +3083,9 @@ def _face_normal_world(face):
     if not name or normal is None or tdata is None:
         return None
     try:
-        n = transform_to_matrix(tdata.ArrayData)[:3, :3] @ np.asarray(
+        n = transform_to_matrix(safe_prop(tdata, "ArrayData"))[:3, :3] @ np.asarray(
             list(normal)[:3], float)
-    except Exception:
+    except COM_ERRORS:
         return None
     norm = float(np.linalg.norm(n))
     if norm < 1e-9:

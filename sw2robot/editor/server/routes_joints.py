@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import threading
 from pathlib import Path
 
@@ -14,11 +15,13 @@ from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 
 from .autolimits import _limjob, _limjob_cancel, _limjob_lock, _run_auto_limits
 from .commit import (
+    BUILD_ERRORS,
     _commit_and_build,
     _commit_yaml,
     _rebuild_cad,
     _rebuilt_joints,
     _remember_snapshot,
+    _rollback_on_failure,
 )
 from .jobs import _cad_config_lock, _invalidate_preview_parts, _prog_finish, _prog_start
 from .joint_rows import (
@@ -148,13 +151,17 @@ class JointRoutes:
                     )}:
                         raise ValueError("settings must be a single YAML mapping without document markers")
                     _atomic_write(path, updated.encode("utf-8"))
-                    try:
-                        _rebuild_cad(pkg, config_path=str(path), check_geometry=False)
-                    except Exception as error:
+
+                    def restore():
                         _atomic_write(path, original)
+
+                    try:
+                        with _rollback_on_failure(restore):
+                            _rebuild_cad(pkg, config_path=str(path), check_geometry=False)
+                    except BUILD_ERRORS as error:
                         try:
                             _rebuild_cad(pkg, config_path=str(path), check_geometry=False)
-                        except Exception as restore_error:
+                        except BUILD_ERRORS as restore_error:
                             print(f"[sw2robot.web] restoring joint settings failed: {restore_error!r}")
                         raise ValueError(f"joint settings rebuild failed: {error}") from error
                     if updated != txt:
@@ -200,7 +207,7 @@ class JointRoutes:
         try:
             pkg = cls.pkg_dir
             _, rel = _um_live_urdf(cls.pkg_dir, cls.urdf_rel)
-        except Exception as e:
+        except BUILD_ERRORS as e:
             return self._send_json(
                 {"error": f"could not prepare URDF: {e}"}, 500)
         with _limjob_lock:
@@ -224,7 +231,7 @@ class JointRoutes:
             try:
                 results, err = _run_auto_limits(
                     pkg, rel, step, mx, margin_deg, margin_mm)
-            except Exception as e:           # never leave it "running"
+            except (OSError, RuntimeError, ValueError, ImportError, subprocess.SubprocessError) as e:           # never leave it "running"
                 results, err = None, f"{type(e).__name__}: {e}"
             cancelled = err == "__cancelled__"
             with _limjob_lock:
@@ -237,7 +244,7 @@ class JointRoutes:
 
         try:
             threading.Thread(target=_sweep_job, daemon=True).start()
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             # release the guard the never-started worker can't (see the
             # export /start handler for why)
             with _limjob_lock:
@@ -257,7 +264,7 @@ class JointRoutes:
             if proc is not None:
                 try:
                     proc.kill()
-                except Exception:
+                except OSError:
                     pass
         return self._send_json({"cancelling": running})
 

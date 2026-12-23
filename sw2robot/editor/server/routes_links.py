@@ -15,11 +15,13 @@ from sw2robot.exporter.names import (
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 
 from .commit import (
+    BUILD_ERRORS,
     _commit_and_build,
     _commit_yaml,
     _rebuild,
     _rebuild_cad,
     _remember_snapshot,
+    _rollback_on_failure,
 )
 from .jobs import _cad_config_lock, _invalidate_preview_parts
 from .joint_rows import _model_parts
@@ -72,14 +74,18 @@ class LinkRoutes:
                      Path(cls.pkg_dir, ROOT_FRAME_FILE)):
             originals[path] = path.read_bytes() if path.is_file() else None
         _atomic_write(yml, new_txt.encode("utf-8"))
-        try:
-            _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
-        except Exception as exc:
+
+        def restore():
             for path, data in originals.items():
                 if data is None:
                     path.unlink(missing_ok=True)
                 elif not path.exists() or path.read_bytes() != data:
                     _atomic_write(path, data)
+
+        try:
+            with _rollback_on_failure(restore):
+                _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
+        except BUILD_ERRORS as exc:
             if isinstance(exc, InertialOverrideError):
                 return 400, str(exc)
             return 500, f"rebuild failed: {exc}"
@@ -916,16 +922,22 @@ class LinkRoutes:
         self._refresh_live_ros2_package()
         return self._send_json({"link": comp, "color": norm})
 
+    def _post_set_link_inertial(self, parsed):
+        """POST /api/set_link_inertial replaces the complete CAD entry."""
+        return self._inertial_edit(replace=True)
+
     def _post_set_inertial(self, parsed):
-        """POST /api/set_inertial"""
+        """POST /api/set_inertial edits only the supplied fields."""
+        return self._inertial_edit(replace=False)
+
+    def _inertial_edit(self, *, replace):
         cls = type(self)
         n = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(n) or b"{}")
         if not cls.pkg_dir:
             return self._send_json({"error": "no package open"}, 400)
         if _cad_mode(cls.pkg_dir):
-            return self._set_cad_inertial(
-                body, replace=parsed.path == "/api/set_link_inertial")
-        if parsed.path == "/api/set_link_inertial":
+            return self._set_cad_inertial(body, replace=replace)
+        if replace:
             return self._send_json({"error": "use set_inertial in URDF-input mode"}, 400)
         return self._um_reply(_um_set_inertial, body)

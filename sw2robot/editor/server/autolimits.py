@@ -76,7 +76,7 @@ def _run_auto_limits(pkg_dir, urdf_rel, step_deg, max_deg,
                 continue
             try:
                 ev = json.loads(line)
-            except Exception:
+            except ValueError:
                 with _limjob_lock:        # non-JSON (skrobot warnings): keep a tail
                     _limjob["log"].append(line)
                     del _limjob["log"][:-50]
@@ -137,7 +137,7 @@ def _run_auto_limits(pkg_dir, urdf_rel, step_deg, max_deg,
         return None, "sweep failed: " + " | ".join(tail)
     try:
         out = json.loads(out_txt)["results"]
-    except Exception as e:
+    except (ValueError, KeyError, TypeError) as e:
         return None, f"bad sweep output: {e}"
     print(f"[sw2robot.web] auto_limits sweep: {time.time() - _t0:.1f}s "
           f"({len(out)} joints, subprocess)", flush=True)

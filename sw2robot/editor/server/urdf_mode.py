@@ -68,7 +68,7 @@ def _sw2urdf_status(pkg_dir, urdf_rel):
         from sw2robot.exporter.state import GraphState
         try:
             gs = GraphState.load(gj)
-        except Exception:
+        except (OSError, ValueError, TypeError):
             gs = None
         if gs is not None:
             out["marker"] = str(
@@ -80,7 +80,7 @@ def _sw2urdf_status(pkg_dir, urdf_rel):
     if os.path.exists(yml):
         try:
             cfg = _package_joint_settings(yml, pkg_dir)
-        except Exception:
+        except (OSError, ValueError, TypeError):
             cfg = {}
         raw = cfg.get("sw2urdf_config") if isinstance(cfg, dict) else None
         if raw is not None:

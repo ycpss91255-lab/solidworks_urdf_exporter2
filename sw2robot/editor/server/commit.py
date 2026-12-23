@@ -1,11 +1,27 @@
 """Write joints.yaml, rebuild, and put it back when the build refuses it."""
 import os
 import re
+from contextlib import contextmanager
 
 from sw2robot._text_io import open_lf
 from sw2robot.exporter.jointcfg import ConfigError
 
 from .jobs import _ros2_package_lock
+
+# File, config and geometry failures reported by the exporter and its optional readers.
+BUILD_ERRORS = (OSError, ValueError, RuntimeError, TypeError, LookupError, ImportError, ArithmeticError)
+
+
+@contextmanager
+def _rollback_on_failure(restore):
+    """Restore edits even when an unexpected build failure must propagate."""
+    succeeded = False
+    try:
+        yield
+        succeeded = True
+    finally:
+        if not succeeded:
+            restore()
 
 
 def _rebuild_cad(pkg_dir, **kwargs):
@@ -133,7 +149,7 @@ def _restore_yaml(pkg_dir, yml, text, history):
     h["redo"][:] = history["redo"]
     try:
         _rebuild(pkg_dir, yml)
-    except Exception as e:
+    except BUILD_ERRORS as e:
         print(f"[sw2robot.web] the restored joints.yaml did not build "
               f"either: {e!r}")
         return False
@@ -205,17 +221,23 @@ def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,
     h = _hist(pkg_dir)
     history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
     _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel)
+    restored = False
+
+    def restore():
+        nonlocal restored
+        restored = _restore_yaml(pkg_dir, yml, old_text, history)
+
     try:
-        if build is None:
-            _rebuild(pkg_dir, yml)
-        else:
-            build()
+        with _rollback_on_failure(restore):
+            if build is None:
+                _rebuild(pkg_dir, yml)
+            else:
+                build()
     except ConfigError as e:
-        if _restore_yaml(pkg_dir, yml, old_text, history):
+        if restored:
             raise JointsYamlRefused([str(e)]) from e
         return e
-    except Exception as e:
-        _restore_yaml(pkg_dir, yml, old_text, history)
+    except BUILD_ERRORS as e:
         return e
     return None
 

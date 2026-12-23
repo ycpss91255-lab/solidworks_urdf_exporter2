@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 
+from .commit import BUILD_ERRORS
 from .export import (
     _LAUNCH_IT_SH,
     _export_cancel,
@@ -60,7 +61,7 @@ class ExportRoutes:
                 result = regenerate_package(pkg_dir, Path(urdf_rel).stem)
             except RosPackageLayoutError as e:
                 return self._send_json({"error": str(e)}, 400)
-            except Exception as e:
+            except BUILD_ERRORS as e:
                 return self._send_json({"error": str(e)}, 500)
             if result is None:
                 return self._send_json({"error": "No ROS 2 export is configured"}, 409)
@@ -73,7 +74,7 @@ class ExportRoutes:
         cls = type(self)
         try:
             regenerate_package(cls.pkg_dir, Path(cls.urdf_rel).stem)
-        except Exception as e:
+        except BUILD_ERRORS as e:
             # Keep the applied edit. The package status and manual retry
             # expose a failed export separately.
             print(f"[sw2robot.web] ROS 2 package refresh failed: {e}", file=sys.stderr)
@@ -177,7 +178,7 @@ class ExportRoutes:
                 args=(cls.pkg_dir, robot_name, cls.urdf_rel,
                       params, gen, query.get("log") == ["1"]),
                 daemon=True).start()
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             # the worker never ran, so it can't release the guard --
             # do it here, else _prog stays "running" and wedges every
             # later job with no way back short of a restart

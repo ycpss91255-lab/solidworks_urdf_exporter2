@@ -113,7 +113,7 @@ def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
             if type(j).__name__ in ("RotationalJoint", "LinearJoint"):
                 try:    # widen limits: the page may preview beyond them
                     j.min_angle, j.max_angle = -4 * np.pi, 4 * np.pi
-                except Exception:
+                except (AttributeError, ValueError, TypeError):
                     pass
                 joints[j.name] = j
             elif j.name in (multi_dof or {}):
@@ -126,7 +126,7 @@ def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
               f"{len(parts)} CoACD-part links + "
               f"{len(meshes) - len(parts)} hulls, "
               f"{len(sc.baseline)} baseline pairs")
-    except Exception as e:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as e:
         with _coll_lock:
             if _coll["key"] == key:
                 _coll.update(ctx=None, building=False, error=repr(e))
@@ -184,7 +184,7 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
         print(f"[sw2robot.web] collision preview "
               f"{'cancelled' if stopped else 'ready'}: "
               f"{len(parts)} links")
-    except Exception as e:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as e:
         with _coll_preview_lock:
             _coll_preview_job.update(running=False, error=repr(e))
         _prog_finish(error=repr(e))

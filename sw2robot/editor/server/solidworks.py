@@ -4,6 +4,7 @@ import sys
 import time
 
 from sw2robot._text_io import open_lf
+from sw2robot.exporter.swcom import COM_ERRORS
 
 from .jobs import _job
 from .paths import _DATA_DIR
@@ -107,7 +108,7 @@ def _reap_pid_file(path):
             subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
                            capture_output=True, timeout=10)
             print(f"[sw2robot.web] reaped leftover spawned SolidWorks (pid {pid})")
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
     try:
         os.remove(path)
@@ -172,7 +173,7 @@ def _warm_sw(progress):
         progress("previous SolidWorks session died; starting a new one ...")
         try:
             sess.shutdown()          # avoid leaving a zombie behind
-        except Exception:
+        except COM_ERRORS:
             pass
         _sw["sess"] = None
     return None
@@ -204,7 +205,7 @@ def _keepalive_loop():
         except SolidWorksBusy:
             fails = 0
             continue
-        except Exception:
+        except COM_ERRORS:
             alive = False
         if alive:
             fails = 0
@@ -218,7 +219,7 @@ def _keepalive_loop():
               "next extraction starts a fresh one")
         try:
             sess.shutdown()          # avoid leaving a zombie behind
-        except Exception:
+        except COM_ERRORS:
             pass
         _sw["sess"] = None
         fails = 0
@@ -229,7 +230,7 @@ def _shutdown_sw():
     if sess is not None:
         try:
             sess.shutdown()        # attach mode leaves the user's SW alone
-        except Exception:
+        except COM_ERRORS:
             pass
         _sw["sess"] = None
     _reap_spawned_sw()             # belt-and-suspenders: kill any we spawned
@@ -255,7 +256,7 @@ def _acquire_sw(progress):
         progress("attaching to the running SolidWorks ...")
         sw = SolidWorks(attach=True)
         progress("attached to the running SolidWorks ✓ (reusing it)")
-    except Exception:
+    except COM_ERRORS:
         progress("no attachable SolidWorks; starting a private instance "
                  "(this can take a minute; later extractions reuse it) ...")
         # Create the COM object in THIS thread.  SolidWorks is STA-bound:
@@ -301,15 +302,15 @@ def _configurations_of_locked(cad_path):
         try:
             if sess.app is not None and sess._responds():
                 return configuration_names(cad_path, sw=sess), "warm"
-        except Exception:
+        except COM_ERRORS:
             pass
     try:
         own = SolidWorks(attach=True)
-    except Exception:
+    except COM_ERRORS:
         return [], "unavailable"
     try:
         return configuration_names(cad_path, sw=own), "attached"
-    except Exception as e:
+    except COM_ERRORS as e:
         print(f"[sw2robot.web] configuration list failed: {e!r}")
         return [], "unavailable"
     finally:

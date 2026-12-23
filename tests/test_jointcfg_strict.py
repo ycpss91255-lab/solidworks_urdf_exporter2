@@ -274,3 +274,18 @@ def test_invalid_configuration_leaves_editor_metadata_available(server, endpoint
         field = "rpy" if endpoint == "root_pose" else "links"
         assert payload[field]
     assert yml.read_text(encoding="utf-8") == invalid
+
+
+def test_abnormal_unexpected_build_error_restores_yaml_and_history(pkg, monkeypatch):
+    directory, yml = pkg
+    before = yml.read_bytes()
+    monkeypatch.setattr(commit, "_rebuild", lambda *args: None)
+
+    def unexpected():
+        raise AssertionError("unexpected build failure")
+
+    with pytest.raises(AssertionError, match="unexpected build failure"):
+        commit._commit_and_build(str(directory), str(yml), _GOOD + "# edit\n",
+                                 "edit", build=unexpected)
+    assert yml.read_bytes() == before
+    assert commit._hist(str(directory)) == {"undo": [], "redo": []}

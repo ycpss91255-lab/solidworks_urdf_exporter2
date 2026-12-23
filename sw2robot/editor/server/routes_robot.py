@@ -15,6 +15,7 @@ from sw2robot.exporter.names import package_names, rename_inverse
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 
 from .commit import (
+    BUILD_ERRORS,
     _commit_and_build,
     _commit_yaml,
     _hist,
@@ -22,6 +23,7 @@ from .commit import (
     _rebuild_cad,
     _remember_snapshot,
     _restore_yaml,
+    _rollback_on_failure,
     _snapshot,
 )
 from .export import _read_root_pose
@@ -190,11 +192,15 @@ class RobotRoutes:
                 with open(yml, "rb") as f:
                     original = f.read()
                 _atomic_write(yml, new_txt.encode("utf-8"))
-            try:
-                _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
-            except Exception as e:
+
+            def restore():
                 if changed:
                     _atomic_write(yml, original)
+
+            try:
+                with _rollback_on_failure(restore):
+                    _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
+            except BUILD_ERRORS as e:
                 return self._send_json({"error": f"rebuild failed: {e}"}, 500)
             if changed:
                 _invalidate_preview_parts()
@@ -304,15 +310,19 @@ class RobotRoutes:
             _snapshot(pkg, yml, "CAD frame links")
             with open_lf(yml, "w") as f:
                 f.write(_set_top_level_block(txt, "coordinate_system_links", block))
-            try:
-                _rebuild_cad(pkg, config_path=yml, check_geometry=False)
-            except Exception as e:
+
+            def restore():
                 with open(yml, "wb") as f:
                     f.write(original)
+
+            try:
+                with _rollback_on_failure(restore):
+                    _rebuild_cad(pkg, config_path=yml, check_geometry=False)
+            except BUILD_ERRORS as e:
                 message = f"rebuild failed: {e}"
                 try:
                     _rebuild_cad(pkg, config_path=yml, check_geometry=False)
-                except Exception as restore_error:
+                except BUILD_ERRORS as restore_error:
                     message += f"; could not regenerate the previous export: {restore_error}"
                 return self._send_json({"error": message}, 500)
             _invalidate_preview_parts()
@@ -525,20 +535,30 @@ class RobotRoutes:
                 section = yaml.safe_dump({kind: block}, allow_unicode=True) if block else None
                 updated = _set_top_level_block(txt, kind, section)
                 _atomic_write(yml, updated.encode("utf-8"), retry_permission_error=True)
-                try:
-                    _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
-                except Exception as error:
+
+                restore_failure = None
+
+                def restore():
+                    nonlocal restore_failure
                     try:
                         _atomic_write(yml, original, retry_permission_error=True)
-                    except PermissionError as restore_error:
-                        detail = restore_error.strerror or str(restore_error)
+                    except PermissionError as exc:
+                        restore_failure = exc
+                        raise
+
+                try:
+                    with _rollback_on_failure(restore):
+                        _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
+                except BUILD_ERRORS as error:
+                    if restore_failure is not None:
+                        detail = restore_failure.strerror or str(restore_failure)
                         return self._send_json({
-                            "error": f"CAD motion rebuild failed: {error}. "
+                            "error": f"CAD motion rebuild failed: {error.__context__}. "
                                      f"Could not restore the previous settings: {detail}",
                         }, 500)
                     try:
                         _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
-                    except Exception as restore_error:
+                    except BUILD_ERRORS as restore_error:
                         print(f"[sw2robot.web] restoring CAD motion build failed: {restore_error!r}")
                     raise ValueError(f"CAD motion rebuild failed: {error}") from error
                 _invalidate_preview_parts()
@@ -772,13 +792,17 @@ class RobotRoutes:
                 return self._send_json({"error": str(e)}, 400)
             if updated != original:
                 _atomic_write(yml, updated.encode("utf-8"))
-                try:
-                    _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
-                except Exception as e:
+
+                def restore():
                     _atomic_write(yml, original.encode("utf-8"))
+
+                try:
+                    with _rollback_on_failure(restore):
+                        _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
+                except BUILD_ERRORS as e:
                     try:
                         _rebuild_cad(pkg_dir, config_path=str(yml), check_geometry=False)
-                    except Exception as rollback_error:
+                    except BUILD_ERRORS as rollback_error:
                         return self._send_json({"error": f"rebuild failed: {e}; "
                                                 f"restoring export failed: {rollback_error}"}, 500)
                     return self._send_json({"error": f"rebuild failed: {e}"}, 500)
@@ -1269,11 +1293,15 @@ class RobotRoutes:
         h[dst].append((label, current))
         with open_lf(yml) as f:
             f.write(snap)
-        try:
-            _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
-        except Exception as e:
+
+        def restore():
             # the step did not take: file and history as they were
             _restore_yaml(cls.pkg_dir, yml, current, history)
+
+        try:
+            with _rollback_on_failure(restore):
+                _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
+        except BUILD_ERRORS as e:
             return self._send_json(
                 {"error": f"rebuild failed, {src} not done: {e}"},
                 500)

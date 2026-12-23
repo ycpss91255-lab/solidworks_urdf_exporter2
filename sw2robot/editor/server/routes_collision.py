@@ -111,7 +111,7 @@ class CollisionRoutes:
                 args=(cls.pkg_dir, cls.robot_name, cls.urdf_rel, quality,
                       mode),
                 daemon=True).start()
-        except Exception as e:
+        except (RuntimeError, OSError) as e:
             # release the guard the never-started worker can't (see the
             # export /start handler for why)
             with _coll_preview_lock:
@@ -130,6 +130,11 @@ class CollisionRoutes:
             if _coll_preview_job["running"]:
                 _coll_preview_job["cancel"] = True
         return self._send_json({"cancelling": True})
+
+    def _get_collision_preview_status(self, path, query, cls):
+        """GET /api/collision/preview/status"""
+        with _coll_preview_lock:
+            return self._send_json(dict(_coll_preview_job))
 
     def _post_collision(self, parsed):
         """POST /api/collision"""
