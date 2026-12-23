@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from sw2robot.editor import webserver as ws
+from sw2robot.editor.server import commit
 from sw2robot.exporter import jointcfg
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -143,7 +144,7 @@ def test_display_name_owned_by_two_keys_is_no_master():
 
 @pytest.fixture
 def pkg(tmp_path, monkeypatch):
-    monkeypatch.setattr(ws, "_history", {})
+    monkeypatch.setattr(commit, "_history", {})
     yml = tmp_path / "r.joints.yaml"
     yml.write_text(_GOOD, encoding="utf-8")
     return tmp_path, yml
@@ -273,3 +274,18 @@ def test_invalid_configuration_leaves_editor_metadata_available(server, endpoint
         field = "rpy" if endpoint == "root_pose" else "links"
         assert payload[field]
     assert yml.read_text(encoding="utf-8") == invalid
+
+
+def test_abnormal_unexpected_build_error_restores_yaml_and_history(pkg, monkeypatch):
+    directory, yml = pkg
+    before = yml.read_bytes()
+    monkeypatch.setattr(commit, "_rebuild", lambda *args: None)
+
+    def unexpected():
+        raise AssertionError("unexpected build failure")
+
+    with pytest.raises(AssertionError, match="unexpected build failure"):
+        commit._commit_and_build(str(directory), str(yml), _GOOD + "# edit\n",
+                                 "edit", build=unexpected)
+    assert yml.read_bytes() == before
+    assert commit._hist(str(directory)) == {"undo": [], "redo": []}
