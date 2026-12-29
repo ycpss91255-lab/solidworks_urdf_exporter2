@@ -160,7 +160,8 @@ def test_a_wrong_type_is_refused_naming_the_field(base, built, tmp_path,
             status, text = _post(base, f"/api/{route}", data)
         error = json.loads(text).get("error", "")
         assert status == 400, (route, path, body, text)
-        if isinstance(way, str):        # the side does not take the edit
+        # CAD partial inertial edits validate fields in the HTTP dispatcher.
+        if isinstance(way, str) and (route, mode) != ("set_inertial", "cad"):        # the side does not take the edit
             assert error == way, (route, path, text)
         else:
             assert (f"'{path}'" in error if path != "the request"

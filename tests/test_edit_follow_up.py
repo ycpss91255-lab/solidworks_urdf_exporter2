@@ -301,8 +301,10 @@ NOT_EDITS = {
     "_post_configuration": "writes no joints.yaml",
     # wipes meshes/; joints.yaml is not written
     "_post_clear_mesh_cache": "writes no joints.yaml",
-    # URDF-input mode only: no joints.yaml
-    "_post_set_inertial": "writes no joints.yaml",
+    # Fork CAD changes use atomic replacement and restore the served files
+    # on failure. Neither changes link-local frames or variant membership.
+    "_post_set_inertial": "partial CAD inertial or URDF sidecar",
+    "_post_root_cad_frame": "changes the world attachment above the base",
 }
 # the functions of sw2robot/editor that write files, and what they write
 RAW_WRITERS = {"_commit_yaml", "_commit_and_build", "replace_text",
