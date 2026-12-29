@@ -511,7 +511,6 @@ def _root_frame_metadata(pkg_dir, urdf_rel):
 
 
 # --- joint/link rename overlay (joints.yaml link_names / joint_names) --------
-_VALID_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
 
 
 def _link_components(graph, cfg, pkg_dir=None):
@@ -714,7 +713,7 @@ def _links_without_inertial(pkg_dir, urdf_rel):
             if link.find("inertial") is None]
 
 
-def _default_mass_links(pkg_dir, urdf_rel):
+def _default_mass_links(pkg_dir, urdf_rel, view=None):
     """Link names whose mass looks like an unreviewed SolidWorks *default*.
 
     A part with no material assigned still gets a mass from SolidWorks' default
@@ -750,13 +749,14 @@ def _default_mass_links(pkg_dir, urdf_rel):
     index = config_link_index(pkg_dir, urdf_rel, gs.components)
     inverse = _cad_inertial_link_keys(pkg_dir, urdf_rel, txt if cfg else "")
     try:
-        emitted = _urdf_link_inertials(pkg_dir, urdf_rel)
+        emitted = (_urdf_link_inertials(pkg_dir, urdf_rel) if view is None
+                   else _root_link_masses(view[0]))
     except PackageFileError:
         # Review requires a readable build. Direct package reads report the error.
         return set()
     inertial_links = {inverse.get(name, index.match(name).key or name)
                       for name in emitted}
-    inertial = cfg.get("inertial") or {}
+    inertial = sectioncfg.link_map(cfg, "inertial")
     # override / acknowledgement keys name a link as any per-link key does
     settled = config_link_keys(
         config_link_index(pkg_dir, urdf_rel, gs.components), cfg,
@@ -808,7 +808,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
     flagged = set()
     # A single add-in link may contain several components. A mass
     # source on one component cannot settle the rest of the group.
-    table = _link_table(pkg_dir, urdf_rel)
+    table = _link_table(pkg_dir, urdf_rel) if view is None else view[1]
     if table:
         for name, (key, members) in _table_nodes(table, gs).items():
             if not members or key in settled or name not in emitted:
@@ -818,6 +818,11 @@ def _default_mass_links(pkg_dir, urdf_rel):
                    and (i == 0 or n.record.link_name not in settled)
                    for i, n in enumerate(members)):
                 flagged.add(key)
+
+    # A preview may collapse or rename links differently from the base.
+    # Its table already enumerates every emitted link and its members.
+    if view is not None:
+        return flagged
 
     def _visit(node, link):
         # Nested expansions may emit only grandchildren. _resolved filters
@@ -1341,10 +1346,15 @@ def _list_packages(root):
     return out
 
 
-def _default_mass_names(pkg_dir, urdf_rel, keys):
+def _default_mass_names(pkg_dir, urdf_rel, keys, table=None):
     """``keys`` (as :func:`_default_mass_links` returns them) under the names
     the built URDF gives their links, sorted: a renamed link is listed as the
-    row the user sees, not by its key.  A key with no URDF name stays itself."""
+    row the user sees, not by its key.  A key with no URDF name stays itself.
+    With the link ``table`` of another URDF, the names are that URDF's."""
+    if table is not None:
+        names = {e.get("key") or n: n
+                 for n, e in (table.get("links") or {}).items()}
+        return sorted(names.get(k, k) for k in keys)
     index = served_link_index(pkg_dir, served_urdf_path(pkg_dir, urdf_rel)) \
         if keys else None
     names = ({key: name for name, key in index.outputs().items()}

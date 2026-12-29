@@ -5,7 +5,6 @@ import os
 import urllib.parse
 from pathlib import Path
 
-from sw2robot._text_io import open_lf
 from sw2robot.editor.core import name_is_valid
 from sw2robot.exporter.jointcfg_text import (
     effective_joint_config as _effective_joint_config,
@@ -23,14 +22,13 @@ from .commit import (
     BUILD_ERRORS,
     Robot,
     Want,
-    _commit_and_build,
-    _commit_yaml,
     _hist,
-    _rebuild,
     _rebuild_cad,
     _remember_snapshot,
-    _restore_yaml,
     _rollback_on_failure,
+    edit_package,
+    rebuild_cad_edit,
+    step_history,
     want_ports,
     want_root,
     want_root_frame,
@@ -56,6 +54,7 @@ from .link_edits import (
     decide_rename,
     decide_reset_names,
     invalid_name_message,
+    mass_only_lists,
     rename_reply,
     rename_request,
     reset_names_reply,
@@ -69,13 +68,12 @@ from .mirror import (
     settings_naming,
 )
 from .package import (
-    _VALID_NAME,
     _frame_links_payload,
     _link_names_inverse,
     _root_cad_frame_payload,
     _root_frame_metadata,
     _urdf_names,
-    _urdf_root_link,
+    _urdf_view_tables,
 )
 from .urdf_mode import (
     SW2URDF_MODES,
@@ -92,8 +90,6 @@ from .urdf_mode import (
 )
 from .variant_edits import (
     _apply_variant_body,
-    _drop_root_variant_settings,
-    _move_link_frame_settings,
     _tidy_spec,
 )
 from .variants import (
@@ -243,7 +239,9 @@ def _set_root_pose(ctx, body):
     from sw2robot.exporter.jointsdoc import Flow, format_number
     txt = ctx.txt
     doc = ctx.doc
-    rpy0, xyz0, z0 = _read_root_pose(doc.data or {})
+    if not _root_frame_metadata(ctx.pkg_dir, ctx.urdf_rel).get("editable", True):
+        raise refuse("The exported root frame is fixed by the model.")
+    rpy0, xyz0, z0 = _read_root_pose(_effective_joint_config(txt, ctx.pkg_dir))
     M_old = rpy2homogeneous(*rpy0)
     M_old[:3, 3] = (M_old[:3, :3]
                     @ (np.asarray(xyz0, float)
@@ -278,7 +276,7 @@ def _set_root_pose(ctx, body):
     _, rpy_new = matrix_to_xyz_rpy(M_new)
     for key, val in (("root_rpy", rpy_new), ("root_xyz", xyz_new)):
         doc.set_section(
-            key, Flow([format_number(x, ".6g") for x in val]), at="start")
+            key, Flow([format_number(x, ".12g") for x in val]), at="start")
     doc.remove_section("root_z_offset")
     # a mirrored limb is reflected through a plane of the root
     # frame: turning or shifting that frame would move the copy
@@ -799,12 +797,14 @@ class RobotRoutes:
                     if child is None:
                         doc.remove_section("mass_only")
                     else:
-                        doc.update_list("mass_only", remove=[child])
+                        for key, (add, remove) in mass_only_lists([], [child]).items():
+                            if add or remove:
+                                doc.update_list(key, add=add, remove=remove)
                 else:
                     for key in keys:
                         doc.remove_section(key)
                 updated = doc.text
-                error = self._rebuild_cad_inertial_edit(yml, txt, updated, f"Reset {section}")
+                error = rebuild_cad_edit(self, yml, txt, updated, f"Reset {section}")
                 if error:
                     status, message = error
                     return self._send_json({"error": message}, status)
@@ -844,28 +844,16 @@ class RobotRoutes:
 
             block = yaml.safe_dump({"coordinate_system_links": sorted(names)},
                                    allow_unicode=True)
-            pkg = os.path.dirname(yml)
-            with open(yml, "rb") as f:
-                original = f.read()
-            with open_lf(yml, "w") as f:
-                f.write(_set_top_level_block(txt, "coordinate_system_links", block))
-
-            def restore():
-                with open(yml, "wb") as f:
-                    f.write(original)
-
-            try:
-                with _rollback_on_failure(restore, editor=self):
-                    _rebuild_cad(pkg, config_path=yml, check_geometry=False)
-            except BUILD_ERRORS as e:
-                message = f"rebuild failed: {e}"
+            updated = _set_top_level_block(txt, "coordinate_system_links", block)
+            error = rebuild_cad_edit(self, yml, txt, updated, "CAD frame links")
+            if error:
+                status, message = error
                 try:
-                    _rebuild_cad(pkg, config_path=yml, check_geometry=False)
+                    _rebuild_cad(self.pkg_dir, config_path=yml, check_geometry=False)
                 except BUILD_ERRORS as restore_error:
                     message += f"; could not regenerate the previous export: {restore_error}"
-                return self._send_json({"error": message}, 500)
+                return self._send_json({"error": message}, status)
             _invalidate_preview_parts()
-            _remember_snapshot(pkg, "CAD frame links", txt)
             payload["names"] = sorted(names)
             return self._send_json(payload)
 
@@ -915,7 +903,12 @@ class RobotRoutes:
             "ok": True, "variant": preview["name"],
             "urdf": "/pkg/" + urllib.parse.quote(rel),
             "collapse_plan": payload["collapse_plan"],
-            "preview_counts": payload["preview_counts"]})
+            "preview_counts": payload["preview_counts"],
+            # what the views that speak about the robot on screen (mass
+            # total, heat map) read, of THIS URDF, not of the built one
+            "mass_only": sorted(preview["mass_only"]),
+            **_urdf_view_tables(cls.pkg_dir, cls.urdf_rel, rel,
+                                preview["urdf"], preview["model"])})
 
     def _variant_post(self, path):
         from sw2robot.exporter.variant import (
@@ -959,9 +952,9 @@ class RobotRoutes:
                              preview["known_links"])
                 variant_robot_name(graph.robot_name, preview["name"],
                                    _yaml_config(new_txt, graph))
-                _commit_yaml(cls.pkg_dir, yml, new_txt,
+                edit_package(cls.pkg_dir, yml, new_txt,
                              f"variant {preview['name']}: "
-                             f"{path.rsplit('/', 1)[-1]}", cls.urdf_rel)
+                             f"{path.rsplit('/', 1)[-1]}", cls.urdf_rel, kind="variant")
             fresh = _variant_preview_cached(cls.pkg_dir, graph, yml, new_txt,
                                             preview["name"], cls.urdf_rel)
         except (ValueError, VariantError) as e:
@@ -1205,135 +1198,8 @@ class RobotRoutes:
              "redo": [l for l, _t in h["redo"]]})
 
     def _post_set_base(self, parsed):
-        if not _cad_mode(type(self).pkg_dir):
-            return run_edit(self, ROBOT_EDITS["set_base"])
         """POST /api/set_base"""
-        cls = type(self)
-        body = json.loads(self.body_bytes() or b"{}")
-        new_root = body.get("link")
-        if not cls.pkg_dir or not new_root:
-            return self._send_json({"error": "no package/link"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        # a renamed link comes back as its display name -> component
-        inv = package_names(txt, cls.pkg_dir).link_row_refs
-        new_root = inv.get(new_root, new_root)
-        if _cad_mode(cls.pkg_dir):
-            try:
-                parts = _model_parts(cls.pkg_dir, txt)
-                limb = _mirrored_limb_holding(cls.pkg_dir, txt,
-                                              new_root)
-            except ValueError as e:
-                return self._send_json({"error": str(e)}, 400)
-            if new_root not in parts:
-                # a link the build makes without a part of its own
-                # (a mirrored copy, a port, a frame): `base:` names a
-                # part, and the build would keep the old root
-                return self._send_json(
-                    {"error": f"'{body.get('link')}' is not a part "
-                              f"of the assembly (a generated link, "
-                              f"a port or a frame), so it cannot be "
-                              f"the root"}, 400)
-            if limb is not None:
-                return self._send_json(
-                    {"error": f"'{body.get('link')}' is in the limb "
-                              f"mirror_limbs copies from '{limb}': "
-                              f"as the root, that limb would hold "
-                              f"the rest of the robot and the copy "
-                              f"with it.  Turn that mirrored limb "
-                              f"off first"}, 409)
-        # a directed joints list must stay a tree rooted at `base:`
-        # or _config_parent_map drops edges.  FIRST compute the
-        # path new_root -> old_root from the original text, THEN
-        # flip those entries (flipping while walking ping-pongs on
-        # the entry just flipped)
-        doc = _parse_doc(txt)
-        up = {str(r.child): str(r.parent) for r in doc.rows()
-              if r.parent is not None and r.child is not None}
-        path, cur, seen = [], new_root, set()
-        while cur in up and cur not in seen:
-            seen.add(cur)
-            path.append((up[cur], cur))      # original (parent,child)
-            cur = up[cur]
-        # each row keeps its joint id (pinned with `name:`) and
-        # the relative motion its range allows
-        graph_path = (os.path.join(cls.pkg_dir, "graph.json")
-                      if _cad_mode(cls.pkg_dir) else None)
-        try:
-            flips, ranges_reversed = _reroot_rows(graph_path, doc,
-                                                  path)
-        except ValueError as e:
-            return self._send_json({"error": str(e)}, 400)
-        if flips != len(path):
-            return self._send_json(
-                {"error": f"re-root inconsistent: {flips}/"
-                          f"{len(path)} edges flipped"}, 500)
-        # a commented-out `# base:` line becomes the entry
-        doc.set_section("base", new_root, at="start", uncomment=True)
-        # root_rpy/root_xyz were authored relative to the OLD base;
-        # carrying them onto a new base puts the origin in a
-        # nonsense place -- re-rooting starts from the new
-        # component's own frame (undo restores the whole yaml)
-        for key in ("root_rpy", "root_xyz", "root_z_offset"):
-            doc.remove_section(key)
-        planes = []
-        if graph_path:
-            try:
-                planes = _keep_mirror_planes(
-                    graph_path, _yaml_config(txt), doc)
-            except ValueError as e:
-                return self._send_json(
-                    {"error": f"{e}; joints.yaml not changed"}, 409)
-        dropped, frame_moved = [], []
-        if graph_path:
-            from sw2robot.exporter.state import GraphState
-
-            gs = GraphState.load(graph_path)
-            try:
-                frame_moved = _move_link_frame_settings(
-                    doc, gs, _yaml_config(txt),
-                    meshes_dir=os.path.join(
-                        os.path.dirname(graph_path), "meshes"))
-            except ValueError as e:
-                return self._send_json(
-                    {"error": f"re-root: {e}; joints.yaml not "
-                              f"changed"}, 400)
-            dropped = _drop_root_variant_settings(doc, gs)
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, f"re-root to {new_root}",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_base: {new_root} "
-              f"({flips} edges re-rooted)")
-        if ranges_reversed:
-            print("[sw2robot.web] set_base: range and mimic turned "
-                  "around to keep the motion of: "
-                  + ", ".join(ranges_reversed))
-        if dropped:
-            print("[sw2robot.web] set_base: dropped the parent/joint "
-                  "settings of variant root links: "
-                  + ", ".join(dropped))
-        if frame_moved:
-            print("[sw2robot.web] set_base: re-expressed in the new "
-                  "link frames: " + ", ".join(frame_moved))
-        if planes:
-            print("[sw2robot.web] set_base: mirror planes renamed "
-                  "for the new base link: " + ", ".join(planes))
-        return self._send_json({"base": new_root, "flipped": flips,
-                                "ranges_reversed": ranges_reversed,
-                                "variant_root_settings_dropped": dropped,
-                                "frame_settings_moved": frame_moved,
-                                "mirror_planes_renamed": planes})
+        return run_edit(self, ROBOT_EDITS["set_base"])
 
     def _post_root_cad_frame(self, parsed):
         """POST /api/root_cad_frame"""
@@ -1380,107 +1246,8 @@ class RobotRoutes:
                 _root_cad_frame_payload(graph, _yaml_config(updated, graph)))
 
     def _post_set_root_pose(self, parsed):
-        if not _cad_mode(type(self).pkg_dir):
-            return run_edit(self, ROBOT_EDITS["set_root_pose"])
         """POST /api/set_root_pose"""
-        # click-to-align: origin at `xyz`, +Z along `zdir` (both in
-        # the CURRENT root frame).  Compose with the existing
-        # root_rpy/root_xyz/root_z_offset and write back.
-        # Keep up_axis as authored and write root_rpy relative to it.
-        cls = type(self)
-        body = json.loads(self.body_bytes() or b"{}")
-        if not cls.pkg_dir:
-            return self._send_json({"error": "no package open"}, 400)
-        if not _root_frame_metadata(cls.pkg_dir, cls.urdf_rel).get("editable", True):
-            return self._send_json(
-                {"error": "The exported root frame is fixed by the model."}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": f"{name}.joints.yaml not found. Rebuild this "
-                          "package with the original --config to enable "
-                          "root-frame edits."}, 400)
-        import numpy as np
-        from skrobot.coordinates.math import rpy2homogeneous
-
-        from sw2robot.exporter.geometry import matrix_to_xyz_rpy
-        from sw2robot.exporter.jointsdoc import Flow, format_number
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        doc = _parse_doc(txt)
-        rpy0, xyz0, z0 = _read_root_pose(_effective_joint_config(txt, cls.pkg_dir))
-        M_old = rpy2homogeneous(*rpy0)
-        M_old[:3, 3] = (M_old[:3, :3]
-                        @ (np.asarray(xyz0, float)
-                           + np.asarray([0, 0, z0], float)))
-        p = np.asarray(body.get("xyz") or [0, 0, 0], float)
-        zdir = body.get("zdir")
-        D = np.eye(4)
-        if body.get("absolute"):
-            # numeric fields: replace instead of composing.  yaml
-            # semantics: rotate first, then translate in the
-            # rotated frame (matches _finalize_tree)
-            M_old = np.eye(4)
-            D = rpy2homogeneous(*(body["absolute"].get("rpy")
-                                  or [0, 0, 0]))
-            D[:3, 3] = D[:3, :3] @ np.asarray(
-                body["absolute"].get("xyz") or [0, 0, 0], float)
-            p = D[:3, 3].copy()     # the late D[:3,3]=p must not
-            zdir = None             # clobber the absolute shift
-        elif body.get("rpy") is not None:
-            # +-90 deg style rotation delta about the CURRENT axes
-            D = rpy2homogeneous(*body["rpy"])
-        if zdir is not None:
-            # MINIMAL rotation taking +Z onto zdir (Rodrigues), so
-            # an already-aligned normal changes nothing -- a basis
-            # built from an arbitrary 'up' would add a surprise yaw
-            # (shared with /api/add_port via _rot_z_to)
-            D[:3, :3] = _rot_z_to(zdir)
-        D[:3, 3] = p
-        M_new = M_old @ D
-        R_new = M_new[:3, :3]
-        xyz_new = R_new.T @ M_new[:3, 3]
-        _, rpy_new = matrix_to_xyz_rpy(M_new)
-        for key, val in (("root_rpy", rpy_new), ("root_xyz", xyz_new)):
-            doc.set_section(
-                key, Flow([format_number(x, ".12g") for x in val]),
-                at="start")
-        doc.remove_section("root_z_offset")
-        # a mirrored limb is reflected through a plane of the root
-        # frame: turning or shifting that frame would move the copy
-        # against the side it mirrors, though a root frame change
-        # moves no link against another (the viewer only re-seats
-        # the robot) -- name the same plane in the new frame
-        planes = []
-        if _cad_mode(cls.pkg_dir):
-            try:
-                planes = _keep_mirror_planes(
-                    os.path.join(cls.pkg_dir, "graph.json"),
-                    _yaml_config(txt), doc,
-                    instead="keep the root frame",
-                    atol=_ROOT_POSE_PLANE_ATOL)
-            except ValueError as e:
-                return self._send_json(
-                    {"error": f"{e}; joints.yaml not changed"}, 409)
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, "root frame change",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_root_pose: xyz={p.tolist()} "
-              f"zdir={zdir}")
-        if planes:
-            print("[sw2robot.web] set_root_pose: mirror planes "
-                  "renamed for the new root frame: "
-                  + ", ".join(planes))
-        return self._send_json({"rpy": list(rpy_new),
-                                "xyz": list(xyz_new),
-                                "mirror_planes_renamed": planes})
+        return run_edit(self, ROBOT_EDITS["set_root_pose"])
 
     def _post_set_sw2urdf_mode(self, parsed):
         """POST /api/set_sw2urdf_mode"""
@@ -1535,9 +1302,9 @@ class RobotRoutes:
                 # refuses it with the reason, as without a mirror
                 planes = []
         txt = doc.text
-        err = _commit_and_build(
+        err = edit_package(
             cls.pkg_dir, yml, txt, f"sw2urdf_config: {mode}",
-            cls.urdf_rel)
+            cls.urdf_rel, kind="sw2urdf").error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -1554,113 +1321,9 @@ class RobotRoutes:
             {"sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
              "mirror_planes_renamed": planes})
 
-    def _post_rename(self, parsed, read_json):
-        if not _cad_mode(type(self).pkg_dir):
-            return run_edit(self, ROBOT_EDITS["rename"])
+    def _post_rename(self, parsed):
         """POST /api/rename"""
-        # rename a link or joint to a user-chosen name.  Stored as a
-        # component->display overlay in joints.yaml (link_names /
-        # joint_names; the root uses root_link_name), applied at build.
-        cls = type(self)
-        body = read_json()
-        kind = body.get("kind")
-        old = (body.get("old") or "").strip()
-        new = (body.get("new") or "").strip()
-        if not cls.pkg_dir:
-            return self._send_json({"error": "no package open"}, 400)
-        # an empty `new` means "reset this name to its default"
-        reset = (new == "")
-        if kind not in ("link", "joint") or not old:
-            return self._send_json(
-                {"error": "kind ('link'|'joint') and old required"}, 400)
-        if not reset and not _VALID_NAME.match(new):
-            return self._send_json(
-                {"error": f"invalid name '{new}' -- letters / digits / "
-                          f"underscore, not starting with a digit"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._um_reply(_um_rename, kind, old, new)
-        pkg = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, pkg + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found -- re-extract once"},
-                400)
-        tag = "link" if kind == "link" else "joint"
-        cur = _urdf_names(cls.pkg_dir, cls.urdf_rel, tag)
-        if old not in cur:
-            return self._send_json({"error": f"no {kind} '{old}'"}, 400)
-        names = set(cur) - {old}
-        clashes = (new.casefold() in {name.casefold() for name in names}
-                   if kind == "link" else new in names)
-        if not reset and clashes:
-            return self._send_json(
-                {"error": f"'{new}' already names another {kind}"}, 400)
-        if old == new:
-            return self._send_json(
-                {"ok": True, "kind": kind, "old": old, "new": new})
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        doc = _parse_doc(txt)
-        if kind == "joint":
-            # a mimic an older editor stored by the master's URDF name
-            # would keep that name through the rename / reset; give it
-            # the joint key, which neither changes
-            _repoint_mimic_masters(doc, package_names(txt).stale_joint_displays())
-        is_root = (kind == "link"
-                   and old == _urdf_root_link(cls.pkg_dir, cls.urdf_rel))
-        mapkey = "link_names" if kind == "link" else "joint_names"
-        key = rename_inverse(_read_cfg(txt), mapkey).get(old, old)
-        port = _port_named(doc, kind, old)
-        if kind == "link" and port is None and not is_root and new == key and old != key:
-            # Returning to the CAD name must release the mesh alias too.
-            # An explicit identity mapping still requests a renamed copy.
-            reset = True
-        if port is not None:
-            # a port's link and joint are named by its `ports:`
-            # entry, which `link_names:` / `joint_names:` do not reach
-            commit_label = (f"{'reset' if reset else 'rename'} "
-                            f"{kind} name {old}")
-            _rename_port(doc, port, kind, None if reset else new)
-        elif reset:
-            commit_label = f"reset {kind} name {old}"
-            if is_root:
-                # the template's commented line stays
-                doc.remove_section("root_link_name")
-            else:
-                doc.remove_map_entry(mapkey, key)
-        else:
-            commit_label = f"rename {kind} {old}->{new}"
-            if is_root:
-                # the root's display name; the template's commented
-                # `# root_link_name:` line becomes the entry
-                doc.set_section("root_link_name", new, at="start",
-                                uncomment=True)
-            else:
-                doc.set_map_entry(mapkey, key, new, at="start")
-        txt = doc.text
-
-        def _build_and_check():
-            # the rebuilt URDF must carry the new name: a rename the
-            # build does not apply is not kept
-            _rebuild(cls.pkg_dir, yml)
-            if not reset and new not in _urdf_names(
-                    cls.pkg_dir, cls.urdf_rel, tag):
-                raise ValueError(f"the build did not name a {kind} "
-                                 f"'{new}'")
-
-        err = _commit_and_build(cls.pkg_dir, yml, txt, commit_label,
-                                cls.urdf_rel, build=_build_and_check)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        if kind == "link":
-            _invalidate_preview_parts()
-        print(f"[sw2robot.web] "
-              f"{'reset' if reset else 'rename'} {kind}: {old}"
-              f"{'' if reset else ' -> ' + new}")
-        return self._send_json(
-            {"ok": True, "kind": kind, "old": old, "new": new})
+        return run_edit(self, ROBOT_EDITS["rename"])
 
     def _post_add_port(self, parsed):
         return run_edit(self, ROBOT_EDITS["add_port"])
@@ -1694,29 +1357,16 @@ class RobotRoutes:
                  **({"notes": notes} if notes else {})})
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        h = _hist(cls.pkg_dir)
-        if not h[src]:
+        label, err = step_history(cls.pkg_dir, yml, src)
+        if label is None:
             return self._send_json({"error": f"nothing to {src}"},
                                    400)
-        history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
-        with open(yml, encoding="utf-8") as f:
-            current = f.read()
-        label, snap = h[src].pop()
-        h[dst].append((label, current))
-        with open_lf(yml) as f:
-            f.write(snap)
-
-        def restore():
+        if err is not None:
             # the step did not take: file and history as they were
-            _restore_yaml(cls.pkg_dir, yml, current, history)
-
-        try:
-            with _rollback_on_failure(restore):
-                _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
-        except BUILD_ERRORS as e:
             return self._send_json(
-                {"error": f"rebuild failed, {src} not done: {e}"},
+                {"error": f"rebuild failed, {src} not done: {err}"},
                 500)
+        h = _hist(cls.pkg_dir)
         _invalidate_preview_parts()
         print(f"[sw2robot.web] {src}: {label}")
         return self._send_json(

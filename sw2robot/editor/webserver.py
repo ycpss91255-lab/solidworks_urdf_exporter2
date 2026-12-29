@@ -1111,7 +1111,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 if parsed.path == "/api/set_inertial":
                     return self._post_set_inertial(parsed)
                 if parsed.path == "/api/rename":
-                    return self._post_rename(parsed, read_json)
+                    return self._post_rename(parsed)
                 if parsed.path == "/api/add_port":
                     return self._post_add_port(parsed)
                 if parsed.path == "/api/remove_port":
