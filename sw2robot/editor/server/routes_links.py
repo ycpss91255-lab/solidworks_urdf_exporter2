@@ -35,7 +35,7 @@ from .commit import (
     want_mirror,
     want_setting,
 )
-from .edit_front import SAME_AS_CAD, Edit, Save, refuse, run_edit, with_requests
+from .edit_front import SAME_AS_CAD, Answer, Edit, Save, refuse, run_edit, with_requests
 from .jobs import _cad_config_lock, _invalidate_preview_parts
 from .joint_rows import (
     _built_model,
@@ -175,7 +175,14 @@ def _set_exclude(ctx, body):
             print("[sw2robot.web] set_exclude: mirror planes renamed "
                   "for the new root: " + ", ".join(planes))
         return {"excluded": excluded, "mirror_planes_renamed": planes}
-    return Save(commit_label, "exclude", wants, reply)
+
+    def checked(result):
+        from sw2robot.exporter.model import AllLinksExcludedError
+
+        if isinstance(result.error, AllLinksExcludedError):
+            raise Answer({"code": "all_links_excluded", "error": str(result.error)}, 400)
+
+    return Save(commit_label, "exclude", wants, reply, checked=checked)
 
 
 def _set_material(ctx, body):
