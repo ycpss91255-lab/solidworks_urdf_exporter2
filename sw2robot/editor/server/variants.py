@@ -105,7 +105,13 @@ def _copied_collisions(cfg, names, pkg_dir, urdf_rel, own):
     )
     from sw2robot.exporter.names import config_link_index
 
-    from .package import _link_mirror_signs, _link_mirror_sources, _load_graph
+    from .package import (
+        _link_mirror_signs,
+        _link_mirror_sources,
+        _load_graph,
+        _urdf_child_joint_types,
+        _urdf_link_names,
+    )
 
     sources = _link_mirror_sources(pkg_dir, urdf_rel)
     copies = {dl: src for dl, src in sources.items() if dl not in own}
