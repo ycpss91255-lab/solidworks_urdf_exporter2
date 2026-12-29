@@ -37,9 +37,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+from ._coacd import convex_decomposition
 from skrobot.utils.convex_decomposition import (
     COACD_PRESETS,
-    convex_decomposition,
     is_coacd_available,
 )
 
