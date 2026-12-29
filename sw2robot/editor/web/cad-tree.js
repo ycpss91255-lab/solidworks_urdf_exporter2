@@ -218,7 +218,18 @@ function allKeys() {
   return out;
 }
 
-function rebuild() { if (viewer.robot) { buildJointRows(viewer.robot); } }
+function rebuild() {
+  if (viewer.robot) { buildJointRows(viewer.robot, { keepPicks: true }); }
+}
+
+// the depth the groups are unfolded to: Infinity when all are open, null when
+// single groups were folded or unfolded by hand
+function shownDepth(levels) {
+  const nLinks = Object.keys(viewer.robot.links).length;
+  const keys = allKeys();
+  return [Infinity, ...levels, 0].find(
+    n => keys.every(({ key, depth }) => isOpen(key, nLinks) === depth < n)) ?? null;
+}
 
 // open the groups above `depth` levels and fold the rest (Infinity: all)
 export function foldToDepth(depth) {
@@ -233,44 +244,38 @@ const toolsEl = document.getElementById('cadtools');
 const depthEl = document.getElementById('treedepth');
 const framesBtn = document.getElementById('treehideframes');
 
-export function syncCadTools(active) {
-  if (!toolsEl) { return; }
+// `usable`: the grouped list is on screen, so folding it shows
+export function syncCadTools(active, usable = false) {
   toolsEl.style.display = active ? 'flex' : 'none';
-  if (!active) { return; }
-  if (depthEl) {
-    let max = 1;
-    for (const { depth } of allKeys()) { max = Math.max(max, depth + 1); }
-    const want = ['', ...Array.from({ length: Math.min(max, 6) }, (_, i) => String(i + 1))];
-    depthEl.innerHTML = '';
-    for (const v of want) {
-      const o = document.createElement('option');
-      o.value = v;
-      o.textContent = v ? t('tree.depthN', { n: v }) : t('tree.depthAll');
-      depthEl.appendChild(o);
-    }
-    depthEl.value = '';
+  for (const el of toolsEl.children) { el.disabled = !usable; }
+  if (!active || !usable) { return; }
+  const deepest = Math.max(0, ...allKeys().map(({ depth }) => depth + 1));
+  const levels = Array.from({ length: Math.min(deepest, 6) }, (_, i) => i + 1);
+  const depth = shownDepth(levels);
+  const option = (value, label) => new Option(label, value, false, value === depth);
+  depthEl.replaceChildren(option(Infinity, t('tree.depthAll')),
+                          ...[0, ...levels].map(n => option(n, t('tree.depthN', { n }))));
+  if (depth === null) {
+    const custom = new Option(t('tree.depthN', { n: '–' }), '', false, true);
+    custom.hidden = true;
+    depthEl.append(custom);
   }
-  if (framesBtn) {
-    framesBtn.classList.toggle('active', hideFrames());
-    framesBtn.style.opacity = hideFrames() ? '1' : '.6';
-  }
+  framesBtn.style.display =
+    [...lastLayout.groups.values()].some(g => g.frames.length) ? '' : 'none';
+  framesBtn.classList.toggle('active', hideFrames());
+  framesBtn.style.opacity = hideFrames() ? '1' : '.6';
 }
 
-document.getElementById('treecollapseall')?.addEventListener('click',
+document.getElementById('treecollapseall').addEventListener('click',
   () => foldToDepth(0));
-document.getElementById('treeexpandall')?.addEventListener('click',
+document.getElementById('treeexpandall').addEventListener('click',
   () => foldToDepth(Infinity));
-depthEl?.addEventListener('change', () => {
-  const v = depthEl.value;
-  foldToDepth(v ? Number(v) : Infinity);
-});
-framesBtn?.addEventListener('click', () => {
+depthEl.addEventListener('change', () => foldToDepth(Number(depthEl.value)));
+framesBtn.addEventListener('click', () => {
   readPrefs();
   prefs.hideFrames = !prefs.hideFrames;
   savePrefs();
   rebuild();
 });
 
-// Metadata can arrive after the initial render and supplies both group
-// paths and row state such as frame-only and review flags.
 treeState.onCompMeta = rebuild;

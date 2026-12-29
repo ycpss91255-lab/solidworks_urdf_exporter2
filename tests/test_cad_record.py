@@ -334,7 +334,7 @@ class _Doc:
 def _fakes(monkeypatch):
     monkeypatch.setattr(swcom, "ensure_typelibs", _typelib())
     monkeypatch.setattr(cad_record, "COM_ERRORS", (_ComError,))
-    monkeypatch.setattr(swcom, "COM_ERRORS", (_ComError,))
+    monkeypatch.setattr(swcom, "COM_ERRORS", (*swcom.COM_ERRORS, _ComError))
     monkeypatch.setattr(com_parts, "_document_features",
                         lambda doc: list(doc._top))
 

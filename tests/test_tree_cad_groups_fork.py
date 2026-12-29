@@ -29,8 +29,6 @@ from pathlib import Path
 
 import pytest
 
-from sw2robot.exporter.swcom import COM_ERRORS
-
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -181,7 +179,7 @@ async def _drive(base, browser):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/json") as r:
                     page = next(t for t in json.load(r) if t["type"] == "page")
                 break
-            except COM_ERRORS:
+            except (OSError, ValueError, KeyError, StopIteration):
                 time.sleep(0.2)
         assert page, "browser did not start"
         async with websockets.connect(page["webSocketDebuggerUrl"], max_size=2**26) as ws:

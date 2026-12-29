@@ -43,6 +43,7 @@ from skrobot.utils.convex_decomposition import (
     is_coacd_available,
 )
 
+from sw2robot._cached_file import make_once, write_bytes
 from sw2robot._text_io import open_lf
 
 from . import pbr as _pbr
@@ -1315,6 +1316,8 @@ def _gz_spawn_z(files, urdf_arc, pkg, existing_package=None):
     by_arc = dict(files)
     prefix = f"package://{pkg}/"
 
+    parsed = {}
+
     def vertices(filename):
         if not filename.startswith(prefix):
             return None
@@ -1326,11 +1329,14 @@ def _gz_spawn_z(files, urdf_arc, pkg, existing_package=None):
             if not path.is_file():
                 return None
             data = path.read_bytes()
-        mesh = trimesh.load(io.BytesIO(data), force="mesh",
-                            file_type=os.path.splitext(filename)[1][1:].lower())
+        file_type = os.path.splitext(filename)[1][1:].lower()
+        if (data, file_type) in parsed:
+            return parsed[data, file_type]
+        mesh = trimesh.load(io.BytesIO(data), force="mesh", file_type=file_type)
         # gz_spawn_height wants metres before <mesh scale>
         if mesh.units:
             mesh = mesh.convert_units("meter")
+        parsed[data, file_type] = mesh.vertices
         return mesh.vertices
 
     return gz_spawn_height(by_arc[urdf_arc].decode("utf-8"), any_pose=True,
@@ -1352,7 +1358,8 @@ def _loop_closures_yaml(closures):
     import yaml
     head = ("# Closed-loop closures for loop_closure_relay (runtime IK).\n"
             "# independent = driven joints (sliders); dependent = solved by IK\n"
-            "# so each closure's two link points (the cut hinge) coincide.\n")
+            "# so each closure's cut joint (of its type: revolute or\n"
+            "# prismatic) closes again.\n")
     return head + yaml.safe_dump(closures, sort_keys=False,
                                  default_flow_style=None)
 
@@ -1971,31 +1978,51 @@ class _MeshCache:
         a different colour/transform, so they cannot share one object)."""
         return self._ensure(src).copy()
 
-    def measure(self, src):
+    def measure(self, src, scale=None):
         """``(size, centroid)`` -- ``size`` = bounding-box diagonal in metres,
-        ``centroid`` a 3-vector -- disk-cached by source content so a re-export's
+        ``centroid`` a 3-vector -- of the source mesh times ``scale`` (a
+        :func:`mesh_scale`), disk-cached by source content so a re-export's
         origin baking needs no trimesh load.  ``None`` if the mesh won't load."""
         import numpy as np
+        scaled = "" if scale is None else hashlib.sha1(
+            json.dumps([float(v) for v in scale]).encode()).hexdigest()[:12]
         path = os.path.join(
-            self._cache_dir, f"{self.sha(src)}.measure{_MESH_CACHE_VERSION}.json")
-        try:
-            with open(path, encoding="utf-8") as f:
-                d = json.load(f)
-            return float(d[0]), np.asarray(d[1:4], float)
-        except (OSError, ValueError, IndexError, TypeError):
-            pass
-        try:
+            self._cache_dir,
+            f"{self.sha(src)}{'.' + scaled if scaled else ''}"
+            f".measure{_MESH_CACHE_VERSION}.json")
+
+        def read(p):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    d = json.load(f)
+                return float(d[0]), np.asarray(d[1:4], float)
+            except (OSError, ValueError, IndexError, TypeError):
+                return None
+
+        made = []
+
+        def write(tmp):
             m = self._ensure(src)
-        except Exception:
-            return None
-        size = float(np.linalg.norm(m.extents))
-        centroid = np.asarray(m.centroid, float)
+            if scale is not None:
+                m = apply_mesh_scale(m.copy(), scale)
+            made.append((float(np.linalg.norm(m.extents)),
+                         np.asarray(m.centroid, float)))
+            size, centroid = made[0]
+            write_bytes(tmp, json.dumps([size, *centroid.tolist()])
+                        .encode("utf-8"))
+
         try:
-            _atomic_write(path,
-                          json.dumps([size, *centroid.tolist()]).encode("utf-8"))
+            make_once(path, write, fresh=lambda p: read(p) is not None)
         except OSError:
-            pass
-        return size, centroid
+            if not made:
+                return None
+        except Exception:
+            # the mesh won't load (trimesh raises many kinds): it is measured
+            # as absent here, and its conversion reports the failure
+            return None
+        if made:
+            return made[0]
+        return read(path)
 
     def convert(self, src, fmt, color, transform, pbr=None, stem=None, *, lowercase=False):
         """Converted mesh bytes (``_CONVERT[fmt]``), disk-cached by source content
@@ -2066,7 +2093,7 @@ def _coacd_key_lock(key):
         return lk
 
 
-def _coacd_part_stls(src, quality, cache_dir, overrides=None, *, reuse_only=False):
+def _coacd_part_stls(src, quality, cache_dir, overrides=None, scale=None, *, reuse_only=False):
     """``[stl_bytes, ...]`` -- the source mesh ``src`` decomposed into convex
     collision parts (each a watertight STL in metres) per the ``quality`` preset.
 
@@ -2084,6 +2111,8 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None, *, reuse_only=Fals
     keyed = [quality, params, _COACD_CACHE_VERSION]
     if overrides:
         keyed.append(overrides)
+    if scale is not None:
+        keyed.append({"scale": list(scale)})
     h.update(json.dumps(keyed, sort_keys=True).encode())
     key = h.hexdigest()[:16]
     part_dir = os.path.join(cache_dir, key)
@@ -2112,7 +2141,7 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None, *, reuse_only=Fals
         cached = _read_cache()          # another thread may have built it first
         if cached is not None:
             return cached
-        parts = convex_decomposition(_load_mesh_metres(src), quality,
+        parts = convex_decomposition(scaled_mesh_metres(src, scale), quality,
                                      **overrides)
         os.makedirs(part_dir, exist_ok=True)
         out, names = [], []
@@ -2129,23 +2158,24 @@ def _coacd_part_stls(src, quality, cache_dir, overrides=None, *, reuse_only=Fals
         return out
 
 
-def _hull_part_stls(src):
-    """``[stl_bytes]`` -- the source mesh ``src`` reduced to a SINGLE watertight
-    convex hull (one STL in metres). """
-    hull = _load_mesh_metres(src).convex_hull
+def _hull_part_stls(src, scale=None):
+    """``[stl_bytes]`` -- the source mesh ``src`` times ``scale`` (a
+    :func:`mesh_scale`) reduced to a SINGLE watertight convex hull (one STL in
+    metres). """
+    hull = scaled_mesh_metres(src, scale).convex_hull
     hull.units = "meter"
     return [hull.export(file_type="stl")]
 
 
-def _collision_part_stls(src, mode, quality, cache_dir):
+def _collision_part_stls(src, mode, quality, cache_dir, scale=None):
     """``[stl_bytes, ...]`` -- the convex collision part(s) for ``src`` per the
     selected ``mode``: ``"coacd"`` runs CoACD approximate convex decomposition
     (many parts, slow, disk-cached under ``cache_dir``); ``"hull"`` returns a
     single convex hull (fast, no optional dep).  The single-vs-many distinction
     is the only difference downstream consumers see."""
     if mode == "hull":
-        return _hull_part_stls(src)
-    return _coacd_part_stls(src, quality, cache_dir)
+        return _hull_part_stls(src, scale)
+    return _coacd_part_stls(src, quality, cache_dir, scale=scale)
 
 
 # ------------------------------------------------ primitive collision shapes
@@ -2178,8 +2208,9 @@ def skrobot_primitive_available():
         return False
 
 
-def _fit_collision_primitive(src, primitive_type):
-    """``(params, M)`` for the source mesh ``src`` fitted to a URDF primitive:
+def _fit_collision_primitive(src, primitive_type, scale=None):
+    """``(params, M)`` for the source mesh ``src`` times ``scale`` (a
+    :func:`mesh_scale`) fitted to a URDF primitive:
     ``params`` is scikit-robot's primitive dict (type + dimensions) and ``M`` is
     the 4x4 primitive-origin transform in the mesh (source) frame.  ``oriented=
     None`` lets scikit-robot pick the tighter of an axis-aligned / oriented fit
@@ -2187,7 +2218,7 @@ def _fit_collision_primitive(src, primitive_type):
     voxel IoU."""
     from skrobot.coordinates.math import rpy2homogeneous
     from skrobot.utils import fit_primitive_to_mesh, primitive_params_to_origin
-    mesh = _load_mesh_metres(src)
+    mesh = scaled_mesh_metres(src, scale)
     params = fit_primitive_to_mesh(mesh, primitive_type=primitive_type,
                                    oriented=None)
     xyz, rpy = primitive_params_to_origin(params)
@@ -2215,18 +2246,21 @@ def _primitive_geometry_el(params):
     return geo
 
 
-def _collision_preview_meshes(src, mode, quality, cache_dir):
-    """``[trimesh, ...]`` in the source frame for a link's collision preview:
+def _collision_preview_meshes(src, mode, quality, cache_dir, scale=None):
+    """``[trimesh, ...]`` for a link's collision preview, in the frame of the
+    source mesh times ``scale`` (a :func:`mesh_scale`):
     the convex STL part(s) for ``coacd``/``hull``, or the single fitted primitive
     mesh for a primitive mode."""
     import trimesh
 
     if mode in _PRIMITIVE_MODES:
         from skrobot.utils.primitive_fitting import create_primitive_mesh
-        params, _M = _fit_collision_primitive(src, _PRIMITIVE_MODES[mode])
+        params, _M = _fit_collision_primitive(src, _PRIMITIVE_MODES[mode],
+                                              scale)
         return [create_primitive_mesh(params)]
     return [trimesh.load(io.BytesIO(d), file_type="stl")
-            for d in _collision_part_stls(src, mode, quality, cache_dir)]
+            for d in _collision_part_stls(src, mode, quality, cache_dir,
+                                          scale)]
 
 
 # a fixed high-contrast palette so adjacent convex parts read apart in the viewer.
@@ -2253,7 +2287,7 @@ def _tf_marker_scale(root, pkg_dir, own_pkgs, cache):
                                     own_pkgs=own_pkgs)
         if src is None:
             continue
-        res = cache.measure(src)
+        res = cache.measure(src, mesh_scale(me))
         if res is not None and res[0] > 0.0:
             sizes.append(res[0])
     if not sizes:
@@ -2280,7 +2314,8 @@ def _rviz_view(root, pkg_dir, own_pkgs, cache):
                 continue
             _b, src, _e = _resolve_mesh(pkg_dir, me.get("filename"),
                                         own_pkgs=own_pkgs)
-            res = cache.measure(src) if src is not None else None
+            res = cache.measure(src, mesh_scale(me)) \
+                if src is not None else None
             if res is None or res[0] <= 0.0:
                 continue
             size, centroid = res
@@ -2301,10 +2336,7 @@ def _rviz_view(root, pkg_dir, own_pkgs, cache):
 
 
 def _is_scaled(mesh):
-    try:
-        return tuple(map(float, mesh.get("scale", "1 1 1").split())) != (1, 1, 1)
-    except ValueError:
-        return True
+    return mesh_scale(mesh) is not None
 
 
 def _mesh_aliases(root, pkg_dir, own_pkgs, cache):
@@ -2396,7 +2428,7 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=(),
                 _b, src, _e = _resolve_mesh(pkg_dir, me.get("filename"),
                                             own_pkgs=own_pkgs)
                 if src is not None:
-                    res = cache.measure(src)   # size + centroid, once (disk-cached)
+                    res = cache.measure(src, mesh_scale(me))   # size + centroid, once (disk-cached)
                     if res is not None:
                         size, centroid = res
                         sizes.append(size)
@@ -2525,7 +2557,7 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
             _b, src, _e = _resolve_mesh(pkg_dir, ms[0].get("filename"),
                                         own_pkgs=own_pkgs)
             if src:
-                blocks.append((src, urdf_origin_matrix(block.find("origin"))))
+                blocks.append((src, mesh_scale(ms[0]), urdf_origin_matrix(block.find("origin"))))
         (mesh_links if blocks else plain_links).append((name, blocks))
 
     out = {}
@@ -2549,8 +2581,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
             on_start(name)
         scene = trimesh.Scene()
         part_i = 0
-        for src, mat in blocks:
-            for part in _collision_preview_meshes(src, mode, quality, cache_dir):
+        for src, scale, mat in blocks:
+            for part in _collision_preview_meshes(src, mode, quality, cache_dir, scale):
                 part.apply_transform(mat)
                 rgb = _COLLISION_PALETTE[part_i % len(_COLLISION_PALETTE)]
                 part.visual = trimesh.visual.ColorVisuals(
@@ -3373,10 +3405,13 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         if key in coll_done:
             return coll_done[key]
         source_rel = _source_rel(src)
-        coacd_key = json.dumps([source_rel, coacd_quality], separators=(",", ":"))
+        scale = mesh_scale(mesh)
+        layout_key = [source_rel, coacd_quality] + ([scale] if scale else [])
+        coacd_key = json.dumps(layout_key, separators=(",", ":"))
         try:
             if existing_package is None:
-                blobs = _collision_part_stls(src, collision, coacd_quality, coacd_cache_dir)
+                blobs = _collision_part_stls(src, collision, coacd_quality, coacd_cache_dir,
+                                             **({"scale": scale} if scale else {}))
             elif collision == "hull":
                 blobs = (None,)
             else:
@@ -3384,7 +3419,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 if isinstance(count, int) and count > 0:
                     blobs = [None] * count
                 elif src is not None:
-                    blobs = _coacd_part_stls(src, coacd_quality, coacd_cache_dir, reuse_only=True)
+                    blobs = _coacd_part_stls(src, coacd_quality, coacd_cache_dir, scale=scale, reuse_only=True)
                 else:
                     raise ValueError("collision source is missing")
         except Exception as e:
@@ -3443,15 +3478,17 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 if m_bake is not None:         # parts are in the source frame:
                     set_urdf_origin(nb, m_bake)  # carry the bake transform here
                 next(nb.iter("mesh")).set("filename", _mesh_url(name))
+                next(nb.iter("mesh")).attrib.pop("scale", None)
                 link.insert(idx + k, nb)
 
-    def _fit_primitive_cached(base, src):
+    def _fit_primitive_cached(base, src, scale):
         # fit (once per source+mode) the primitive for `src`; (params, M) or None
-        key = (os.path.abspath(src), collision)
+        key = (os.path.abspath(src), collision, scale)
         if key in prim_done:
             return prim_done[key]
         try:
-            res = _fit_collision_primitive(src, _PRIMITIVE_MODES[collision])
+            res = _fit_collision_primitive(src, _PRIMITIVE_MODES[collision],
+                                           **({"scale": scale} if scale else {}))
         except Exception as e:
             errors.append(f"{base}: {collision} collision failed ({e!r})")
             return None
@@ -3483,7 +3520,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     layout_issues.append({"filename": meshes[0].get("filename"),
                                           "reason": "missing source"})
                 continue
-            res = _fit_primitive_cached(base, src)
+            res = _fit_primitive_cached(base, src, mesh_scale(meshes[0]))
             if res is None:
                 continue
             params, M = res
@@ -3563,7 +3600,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         def _warm_prim(src):
             if should_cancel and should_cancel():
                 return                      # drain the pool fast once cancelled
-            key = (os.path.abspath(src), collision)
+            key = (os.path.abspath(src), collision, None)
             if key not in prim_done:
                 try:
                     prim_done[key] = _fit_collision_primitive(

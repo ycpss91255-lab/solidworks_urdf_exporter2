@@ -336,3 +336,13 @@ def test_data_dir_follows_the_environment(monkeypatch, tmp_path):
     else:
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     assert sw_user_prefs.data_dir() == os.path.join(str(tmp_path), "sw2robot")
+
+
+@pytest.fixture(autouse=True)
+def register_com_error(monkeypatch):
+    """Register the fake HRESULT with the typed Windows COM handlers."""
+    from sw2robot.exporter import swcom
+    from sw2robot.exporter.modelparts import com_document, com_parts
+
+    for module in (swcom, com_document, com_parts):
+        monkeypatch.setattr(module, "COM_ERRORS", (*module.COM_ERRORS, _ComError))

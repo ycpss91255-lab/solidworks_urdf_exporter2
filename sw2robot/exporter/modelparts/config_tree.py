@@ -4,7 +4,6 @@ config tree, finalizing it and build_tree.
 
 from __future__ import annotations
 
-from ..mass_model import in_frame
 import dataclasses
 
 import numpy as np
@@ -38,6 +37,7 @@ from ..jointcfg import (
 )
 from ..jointref import JointIdentity
 from ..linkref import keyed_link_sections, unknown_line, unknown_stops
+from ..mass_model import in_frame
 from ..mate_relation import (
     _BEARING_RADIAL_TOL,
     _ET_PLANE,

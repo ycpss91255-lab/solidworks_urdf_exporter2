@@ -199,7 +199,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None, models=None):
     if not any(after.get(k) for k in (C.COLLISION_KEY, "ports",
                                       "gazebo_sensors", "inertial")):
         return []
-    mb, ma = models or _frame_models(graph, before, after, meshes_dir)
+    mb, ma = models() if models is not None else _frame_models(graph, before, after, meshes_dir)
     fb, fa = link_frames(mb), link_frames(ma)
     ib = model_index(mb, before.get("link_names"))
     ia = model_index(ma, after.get("link_names"))

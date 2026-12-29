@@ -9,6 +9,7 @@ along that axis once every mate is accounted for, it is a real prismatic -- the
 twin-rail carriage welding) so it cannot silently regress.
 """
 import numpy as np
+import pytest
 
 from sw2robot.exporter.model import build_model
 from sw2robot.exporter.state import ComponentState, GraphState, MateEdge, MateGeo
@@ -238,3 +239,63 @@ def test_carriage_on_one_rod_with_a_left_out_face_still_turns():
     model = build_model(_stop_on_carriage(g))
     j = next(j for j in model.joints if j.child == "carriage")
     assert j.jtype == "revolute"
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param("planes", id="positive-guided-slide"),
+        pytest.param("locked", id="negative-rotation-locked"),
+        pytest.param("perpendicular", id="abnormal-cross-axis-limit"),
+    ],
+)
+def test_travel_on_another_pair(mode):
+    """A remote limit alone must not undo the configured concentric lock."""
+    from test_carry_mate_limits import _comp, _geo_edge
+    from test_classify_geo import conc
+    from test_limit_across_slide import _screwed
+
+    from sw2robot.exporter.state import LimitJoint
+
+    base = _comp("base")
+    base.fixed = True
+    rail = _comp("rail", (0, 0, 0.02))
+    carriage = _comp("carriage", (0, 0, 0.02))
+    mate = conc([0, 0, 0.02], [1, 0, 0])
+    mate["lock_rotation"] = True
+    mates = [mate]
+    if mode == "planes":
+        from test_classify_geo import Y, Z, coinc_planes
+
+        mates = [coinc_planes([0, 0, 0.02], Y), coinc_planes([0, 0, 0.02], Z)]
+    edges = [
+        _screwed("base", "rail", (0, 0, 0.02)),
+        _geo_edge("rail", "carriage", mates),
+    ]
+    travel = LimitJoint(
+        a="carriage",
+        b="base",
+        type="prismatic",
+        axis_point=[0, 0, 0.02],
+        axis_dir=[0, 1, 0] if mode == "perpendicular" else [1, 0, 0],
+        lower=-0.03,
+        upper=0.07,
+    )
+    graph = GraphState(
+        robot_name="t",
+        source_assembly="t.SLDASM",
+        components=[base, rail, carriage],
+        edges=edges,
+        ground=["base"],
+        limit_joints=[travel],
+    )
+    for m in edges[0].mates:
+        if m.type == "CONCENTRIC":
+            m.lock_rotation = False
+    model = build_model(graph)
+    joint = next(j for j in model.joints if j.child == "carriage")
+    if mode == "planes":
+        assert joint.jtype == "prismatic"
+        assert (joint.lower, joint.upper) == pytest.approx((-0.03, 0.07), abs=1e-9)
+    else:
+        assert joint.jtype == "fixed"

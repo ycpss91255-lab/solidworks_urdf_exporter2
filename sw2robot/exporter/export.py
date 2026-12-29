@@ -408,7 +408,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
             logger.warning(f"      WARN: could not switch configuration ({e!r})")
     return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir,
                              robot_name, _say, _part, scan_part_frames, doc,
-                             cfgs, used_cfg)
+                             cfgs, manifest_root, used_cfg)
 
 
 def _activate_configuration(sw, doc, md, names, name):

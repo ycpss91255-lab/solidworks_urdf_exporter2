@@ -48,9 +48,8 @@ export function syncTreeModeControls() {
     treeMode.disabled = treeState.robotViewMode === 'collapsed_preview'
       || !subassemblyModeAvailable;
   }
-  syncCadTools(effectiveMode === 'subassembly' && !readonly);
   labelTypeOptions(document.getElementById('bulktype'));
-  syncCadTools(effectiveMode === 'cad');
+  syncCadTools(effectiveMode === 'cad', !document.getElementById('jfilter').value);
   for (const id of ['selall', 'bulktype', 'bulkset', 'bulkdel']) {
     const el = document.getElementById(id);
     if (el) { el.disabled = readonly; }
@@ -65,13 +64,8 @@ export function syncTreeModeControls() {
   gateControl(document.getElementById('bulk_mat'), 'set_material', preview);
 }
 
-function previewCardOpen() {
-  return !!document.querySelector('#renamelist [data-subasm-view="preview"]');
-}
-
 function showingPreviewTree() {
-  return effectiveTreeViewMode() === 'subassembly'
-    && (treeState.robotViewMode === 'collapsed_preview' || previewCardOpen());
+  return effectiveTreeViewMode() === 'subassembly';
 }
 
 export function effectiveTreeViewMode() {

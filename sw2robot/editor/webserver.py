@@ -47,7 +47,7 @@ from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import graph_origin as _graph_origin
-from sw2robot.exporter.package_paths import resolve_package as _resolve_package
+from .server.package import _resolve_package
 
 from . import vendor_fetch
 

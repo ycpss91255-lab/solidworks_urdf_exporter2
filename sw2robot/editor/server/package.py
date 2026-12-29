@@ -22,7 +22,6 @@ from sw2robot.exporter.names import (
 from sw2robot.exporter.package_file import PackageFileError
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import link_mirror_sources
-from sw2robot.exporter.package_paths import resolve_package as _resolve_package
 
 from .commit import JointsYamlRefused, _rebuild_cad
 from .yamldoc import (
@@ -1435,3 +1434,46 @@ def _default_mass_names(pkg_dir, urdf_rel, keys):
     names = ({key: name for name, key in index.outputs().items()}
              if index is not None else {})
     return sorted(names.get(k, k) for k in keys)
+
+
+def _resolve_package(path):
+    """Accept a package dir, a dir containing urdf/, or a .urdf path; return
+    ``(pkg_dir, urdf_rel)`` or raise ValueError.
+
+    A CAD package (one with graph.json) is the robot graph.json names:
+    ``urdf/<robot_name>.urdf``, whichever other URDFs (build variants)
+    ``urdf/`` holds, and whether or not that one has been built yet (see
+    :func:`_build_missing_base_urdf`).  Its other ``.urdf`` files are
+    refused (:func:`_require_cad_robot_urdf`).  Any other directory opens
+    its alphabetically first URDF."""
+    path = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
+    if path.lower().endswith(".urdf") and not os.path.isdir(path):
+        urdf_dir = os.path.dirname(path)
+        pkg = os.path.dirname(urdf_dir) \
+            if os.path.basename(urdf_dir).lower() == "urdf" else urdf_dir
+        rel = os.path.relpath(path, pkg).replace("\\", "/")
+        if not os.path.isfile(path) and not _cad_mode(pkg):
+            raise ValueError(f"not a package dir or .urdf file: {path}")
+        if _cad_mode(pkg):
+            # the base robot's URDF opens before it is built, as the folder
+            # does (_build_missing_base_urdf)
+            _require_cad_robot_urdf(pkg, rel)
+            # the base robot's own path, as the folder opens it
+            return pkg, posixpath.join("urdf", _cad_robot_name(pkg) + ".urdf")
+        return pkg, rel
+    if os.path.isdir(path):
+        for sub in ("urdf", "."):
+            d = os.path.normpath(os.path.join(path, sub))
+            if os.path.isdir(d):
+                # skip dotfiles -- e.g. the hidden .<name>.live.urdf overlay copy
+                urdfs = sorted(f for f in os.listdir(d)
+                               if f.lower().endswith(".urdf")
+                               and not f.startswith("."))
+                if urdfs:
+                    if _cad_mode(path):
+                        return path, posixpath.join(
+                            "urdf", _cad_robot_name(path) + ".urdf")
+                    rel = os.path.relpath(os.path.join(d, urdfs[0]), path)
+                    return path, rel.replace("\\", "/")
+        raise ValueError(f"no *.urdf under {path}")
+    raise ValueError(f"not a package dir or .urdf file: {path}")

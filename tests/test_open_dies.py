@@ -204,3 +204,13 @@ def test_a_dead_solidworks_reading_suppression_stops_the_resolve():
     doc = _AsmDoc("asm.SLDASM", [arm])
     with pytest.raises(SolidWorksDied):
         swcom.resolve_lightweight_components(doc)
+
+
+@pytest.fixture(autouse=True)
+def register_com_error(monkeypatch):
+    """Register the fake HRESULT with the typed Windows COM handlers."""
+    from sw2robot.exporter import swcom
+    from sw2robot.exporter.modelparts import com_document, com_parts
+
+    for module in (swcom, com_document, com_parts):
+        monkeypatch.setattr(module, "COM_ERRORS", (*module.COM_ERRORS, FakeComError))
