@@ -75,7 +75,9 @@ def test_every_editor_rebuild_passes_the_flag():
 
     # Fork rebuilds share a checked wrapper. Include rollback and import paths
     # regardless of variable names, line breaks or nested str(path) calls.
-    tree = ast.parse(Path("sw2robot/editor/webserver.py").read_text(encoding="utf-8"))
+    editor = Path("sw2robot/editor")
+    files = [editor / "webserver.py", *(editor / "server").glob("*.py")]
+    tree = ast.parse("\n".join(p.read_text(encoding="utf-8") for p in files))
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
              and isinstance(node.func, ast.Name) and node.func.id == "_rebuild_cad"]
     assert calls
@@ -90,10 +92,11 @@ def test_the_export_path_runs_it(tmp_path, monkeypatch):
     still checks."""
     # The fork forwards an optional export-log diagnostic to the warning hook.
     from sw2robot.editor import webserver
+    from sw2robot.editor.server import export
 
     pkg, _cfg = _pkg(tmp_path)
     called = {}
-    monkeypatch.setattr(webserver, "_warn_dropped_geometry_on_export",
+    monkeypatch.setattr(export, "_warn_dropped_geometry_on_export",
                         lambda p, diagnostic=None: called.setdefault("pkg", p))
     webserver._export_zip(str(pkg), "demo")
     assert called.get("pkg") == str(pkg)

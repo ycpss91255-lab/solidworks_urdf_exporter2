@@ -1039,7 +1039,9 @@ def test_physics_edits_update_actuator_diagnostics_after_rebuild(server, monkeyp
         rebuilds.append(args[0])
         return rebuild(*args, **kwargs)
 
-    monkeypatch.setattr(webserver, "_rebuild_cad", track)
+    from sw2robot.editor.server import commit
+
+    monkeypatch.setattr(commit, "_rebuild_cad", track)
     for physics, remaining, values in [
         ({"effort": 10, "velocity": None}, {"velocity": 3.14}, (10, 3.14)),
         ({"effort": 42, "velocity": 7}, {}, (42, 7)),
@@ -1069,7 +1071,9 @@ def test_continuous_limit_edit_clears_actuator_diagnostics_after_rebuild(
         rebuilds.append(args[0])
         return rebuild(*args, **kwargs)
 
-    monkeypatch.setattr(webserver, "_rebuild_cad", track)
+    from sw2robot.editor.server import commit
+
+    monkeypatch.setattr(commit, "_rebuild_cad", track)
     assert _get_json(base, "/api/diagnostics")["default_actuator_limits"]
     status, result = _post(base, "/api/set_limits", {
         "limits": [{"child": TIP_LINK, "lower": 0, "upper": 0, "continuous": True}],
@@ -1109,7 +1113,9 @@ def test_joint_rename_updates_actuator_diagnostics_after_rebuild(server, monkeyp
         rebuilds.append(args[0])
         return rebuild(*args, **kwargs)
 
-    monkeypatch.setattr(webserver, "_rebuild_cad", track)
+    from sw2robot.editor.server import commit
+
+    monkeypatch.setattr(commit, "_rebuild_cad", track)
     status, result = _post(base, "/api/rename", {
         "kind": "joint", "old": REV_JOINT, "new": "tip_hinge",
     })

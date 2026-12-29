@@ -319,8 +319,9 @@ def test_fork_frame_edits_invalidate_only_committed_previews(server, monkeypatch
     parts = {"base_link": "/pkg/old.glb"}
     job = dict(web._coll_preview_job, running=True, parts=parts.copy(),
                cancel=False, invalidated=False)
-    monkeypatch.setattr(web, "_coll_preview_job", job)
-    monkeypatch.setattr(web, "_coll", dict(web._coll, key="previous"))
+    _set_state(monkeypatch, web._coll_preview_job, **job)
+    job = web._coll_preview_job
+    _set_state(monkeypatch, web._coll, key="previous")
     if edit == "configuration":
         config = _get(base, "/api/joint_config")
         status, result = _post(base, "/api/joint_config", {
@@ -354,7 +355,8 @@ def test_fork_rebuild_drops_preview_parts(tmp_path, monkeypatch, endpoint, body)
         config += "packages: {removed-1: missing_description}\n"
     with _server(tmp_path, make_coordinate_frame_graph(), config) as (base, path):
         job = dict(web._coll_preview_job, running=False, parts={"base_link": "/pkg/old.glb"})
-        monkeypatch.setattr(web, "_coll_preview_job", job)
+        _set_state(monkeypatch, web._coll_preview_job, **job)
+        job = web._coll_preview_job
         status, result = _post_json(base, "/api/" + endpoint, body)
         assert status == 200, result
         assert path.read_text(encoding="utf-8") != config
@@ -369,12 +371,15 @@ def test_failed_pose_reset_preserves_preview(server, monkeypatch):
     config = pkg / "fingertip.joints.yaml"
     original = config.read_bytes()
     job = dict(web._coll_preview_job, running=False, parts={"base_link": "/pkg/old.glb"})
-    monkeypatch.setattr(web, "_coll_preview_job", job)
+    _set_state(monkeypatch, web._coll_preview_job, **job)
+    job = web._coll_preview_job
 
     def fail(*args, **kwargs):
         raise RuntimeError("injected pose rebuild failure")
 
-    monkeypatch.setattr(web, "_rebuild_cad", fail)
+    from sw2robot.editor.server import routes_links
+
+    monkeypatch.setattr(routes_links, "_rebuild_cad", fail)
     status, result = _post(base, "/api/reset_overrides", {"section": "root_pose"})
     assert status == 500 and "injected pose rebuild failure" in result["error"]
     assert config.read_bytes() == original
@@ -407,7 +412,8 @@ def test_enabling_embedded_frames_discards_previous_preview(tmp_path, monkeypatc
 
         before = hip_origin()
         job = dict(web._coll_preview_job, running=False, parts={"hip_link": "/pkg/old.glb"})
-        monkeypatch.setattr(web, "_coll_preview_job", job)
+        _set_state(monkeypatch, web._coll_preview_job, **job)
+        job = web._coll_preview_job
         assert _post(base, "/api/set_sw2urdf_mode", {"mode": "off"})[0] == 200
         assert hip_origin() == before
         assert job["parts"] == {"hip_link": "/pkg/old.glb"}
@@ -415,6 +421,13 @@ def test_enabling_embedded_frames_discards_previous_preview(tmp_path, monkeypatc
         assert status == 200, result
         assert hip_origin() != before
         assert job["parts"] == {}
+
+
+def _set_state(monkeypatch, state, **new):
+    """Set ``new`` in a job's state and put all of it back after the test: the
+    server's modules share the one dict, so it is changed in place."""
+    for k, v in dict(state, **new).items():
+        monkeypatch.setitem(state, k, v)
 
 
 def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
@@ -430,8 +443,8 @@ def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
         progress(2, 2, "base_link", "late.glb")
 
     monkeypatch.setattr(ros_export, "collision_preview_glbs", generate)
-    monkeypatch.setattr(web, "_coll_preview_job", dict(
-        web._coll_preview_job, running=True, parts={}, inflight=[]))
+    _set_state(monkeypatch, web._coll_preview_job,
+               running=True, parts={}, inflight=[])
     web._run_coll_preview_job(str(pkg), "fingertip", "urdf/fingertip.urdf", "balanced")
     status = _get(base, "/api/collision/preview/status")
     assert not status["error"]
@@ -448,9 +461,9 @@ def test_invalidated_glbs_are_not_used_by_self_collision(server, monkeypatch):
     from sw2robot.editor import webserver as web
 
     base, pkg = server
-    monkeypatch.setattr(web, "_coll", dict(web._coll, key="preview"))
-    monkeypatch.setattr(web, "_coll_preview_job", dict(
-        web._coll_preview_job, parts={BACK: "/pkg/back.glb"}))
+    _set_state(monkeypatch, web._coll, key="preview")
+    _set_state(monkeypatch, web._coll_preview_job,
+               parts={BACK: "/pkg/back.glb"})
     assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
     requested = []
     monkeypatch.setattr(urdf, "RobotModelFromURDF", lambda **kw: SimpleNamespace(joint_list=[]))

@@ -3025,10 +3025,16 @@ def _limit_joint_from_feature(sfi, name_set):
         if float((pa - pb) @ na) < 0:
             axis = -axis
     else:
-        # a hinge rotates about the intersection line of the two faces
+        # a hinge rotates about the intersection line of the two faces,
+        # ORIENTED so component `a` turning +axis grows the mate angle.
+        # Turning na about cross(na, nb) moves it toward nb: that closes an
+        # angle saved below 180 deg and opens one saved past it (there the
+        # unsigned angle between the normals is 360 deg - angle).
         axis = np.cross(na, nb)
         if np.linalg.norm(axis) < 1e-9:
             axis = na.copy()
+        elif cur < np.pi:
+            axis = -axis
     n = float(np.linalg.norm(axis))
     if n < 1e-9:
         return None
@@ -3057,6 +3063,107 @@ def _limit_distance_travel(lo, hi, cur):
     -- reading that as ``[0, max]`` would forbid half the travel."""
     d_lo = -hi if lo <= 1e-9 else lo
     return d_lo - cur, hi - cur
+
+
+SW_MATE_HINGE = 22            # swMateType_e.swMateHINGE
+SW_HINGE_ANGLE_ENTITIES = 2   # swHingeMateEntityType_e: the angle faces
+
+
+def _face_normal_world(face):
+    """``(top-level Name2, full Name2, world unit normal)`` of a planar face
+    selected in a mate, or None.
+
+    ``IFace2.Normal`` is in the part's own frame; the owning component's
+    ``Transform2`` takes it to the assembly."""
+    comp = as_iface(safe_call(as_iface(face, "IEntity"), "GetComponent"),
+                    "IComponent2")
+    name = safe_prop(comp, "Name2") if comp is not None else None
+    normal = safe_prop(as_iface(face, "IFace2"), "Normal")
+    tdata = safe_prop(comp, "Transform2") if comp is not None else None
+    if not name or normal is None or tdata is None:
+        return None
+    try:
+        n = transform_to_matrix(safe_prop(tdata, "ArrayData"))[:3, :3] @ np.asarray(
+            list(normal)[:3], float)
+    except COM_ERRORS:
+        return None
+    norm = float(np.linalg.norm(n))
+    if norm < 1e-9:
+        return None
+    return _top_level(name), name, n / norm
+
+
+def _hinge_joint_from_feature(sfi, name_set):
+    """A Hinge mate FEATURE with angle limits -> a revolute joint spec, or None.
+
+    A Hinge's pin already makes a revolute joint; with *Specify angle limits*
+    on, its own angle, maximum and minimum bound it the way a LimitAngle
+    between the same two faces does.  ``IHingeMateFeatureData`` holds the
+    saved ``Angle`` and the limits ``MaxVal`` / ``MinVal`` as offsets from it,
+    ``AngleSelection`` says whether the limits are on, and
+    ``EntitiesToMate(2)`` gives the two angle faces.  The axis is the pin's,
+    ORIENTED as :func:`_limit_joint_from_feature` orients a LimitAngle's, so
+    component ``a`` (the first face's) turning +axis grows the mate angle.
+    A hinge without limits gives None and stays free; one whose limits cannot
+    be read gives None with a warning."""
+    mate2 = as_iface(safe_call(sfi, "GetSpecificFeature2"), "IMate2")
+    if mate2 is None or _com_int(safe_prop(mate2, "Type")) != SW_MATE_HINGE:
+        return None
+    label = safe_prop(sfi, "Name") or "Hinge"
+    d = as_iface(safe_call(sfi, "GetDefinition"), "IHingeMateFeatureData")
+    on = safe_prop(d, "AngleSelection") if d is not None else None
+    if on is None:
+        print(f"      WARN: hinge mate {label!a}: its definition could "
+              "not be read; its angle limits are not applied")
+        return None
+    if not on:
+        return None
+    try:
+        cur = float(safe_prop(d, "Angle"))
+        lo = cur + float(safe_prop(d, "MaxVal"))
+        hi = cur + float(safe_prop(d, "MinVal"))
+    except (TypeError, ValueError):
+        print(f"      WARN: hinge mate {label!a}: its angle limits could "
+              "not be read; they are not applied")
+        return None
+    if not (hi - lo) > 1e-9:
+        print(f"      WARN: hinge mate {label!a}: its angle limits give "
+              f"an empty range [{lo:.4f}, {hi:.4f}] rad; they are not applied")
+        return None
+    faces = [_face_normal_world(f) for f in
+             (safe_call(d, "EntitiesToMate", SW_HINGE_ANGLE_ENTITIES) or ())]
+    pins = []
+    for i in range(safe_call(mate2, "GetMateEntityCount") or 0):
+        geo = _entity_geo(as_iface(safe_call(mate2, "MateEntity", i),
+                                   "IMateEntity2"))
+        if geo is not None and geo[0] in _AXIS_ENTITY_TYPES:
+            pins.append(geo)
+    if (len(faces) != 2 or any(f is None for f in faces)
+            or faces[0][0] == faces[1][0]
+            or not {faces[0][0], faces[1][0]} <= name_set or not pins):
+        print(f"      WARN: hinge mate {label!a}: its angle faces or pin "
+              "could not be read; its angle limits are not applied")
+        return None
+    (a, a_owner, na), (b, b_owner, nb) = faces
+    # the LimitAngle orientation (see _limit_joint_from_feature) gives the
+    # sense; the pin gives the line.  Faces parallel at the saved pose leave
+    # the sense open.
+    turn = np.cross(na, nb)
+    if cur < np.pi:
+        turn = -turn
+    axis = np.asarray(pins[0][2], float)
+    s = float(turn @ axis)
+    if abs(s) < 1e-6:
+        print(f"      WARN: hinge mate {label!a}: its angle faces are "
+              "parallel at the saved pose, so the sense of its angle is "
+              "unknown; its angle limits are not applied")
+        return None
+    axis = axis if s > 0 else -axis
+    return {"a": a, "b": b, "type": "revolute",
+            "axis_point": [float(x) for x in pins[0][1]],
+            "axis_dir": [float(x) for x in axis],
+            "lower": lo - cur, "upper": hi - cur,
+            "a_owner": a_owner, "b_owner": b_owner}
 
 
 SW_MATE_WIDTH = 11            # swMateType_e.swMateWIDTH
@@ -3193,7 +3300,8 @@ def extract_limit_joints(doc, comps):
             while sub is not None:
                 sfi = as_iface(sub, "IFeature")
                 try:
-                    spec = _limit_joint_from_feature(sfi, name_set)
+                    spec = (_limit_joint_from_feature(sfi, name_set)
+                            or _hinge_joint_from_feature(sfi, name_set))
                     width = (None if spec else
                              _width_joint_from_feature(sfi, name_set))
                 except Exception as e:
@@ -5910,6 +6018,11 @@ def _auto_parent_map(comps, adjacency, base):
             hi = hi if lhi is None else lhi
         edge_info[(child, parent)] = {"type": jt, "axis": ax, "note": note,
                                       "lower": lo, "upper": hi,
+                                      "limit_source": (
+                                          f"limit mate {lj.get('mate') or ''}"
+                                          .strip()
+                                          if lj and jt == lj["type"]
+                                          else None),
                                       "axis_follows_child": bool(
                                           lj and jt == lj["type"]
                                           and lj.get("ref")),
@@ -6629,9 +6742,34 @@ def _collect_loop_closures(comps, adjacency, parent_of, edge_info, base):
     def lname(comp):
         return loop_closure_link_name(link_of[comp], base.link_name)
 
+    def link_of_comp(name):                   # up through fixed joints
+        seen = set()
+        while name in parent_of and name not in seen:
+            seen.add(name)
+            if (name, parent_of[name]) in movable_tree:
+                break
+            name = parent_of[name]
+        return name
+
+    def limits_a_joint(lj, a, b):
+        """The limit mate on ``a``--``b`` is the travel of the tree joint
+        between their links (see :func:`_carry_limits`): no loop."""
+        la, lb = link_of_comp(a), link_of_comp(b)
+        for c, other in ((la, lb), (lb, la)):
+            info = movable_tree.get((c, parent_of.get(c)))
+            if info is None or link_of_comp(parent_of[c]) != other:
+                continue
+            if _carried_limit_misfit(lj["type"], lj["axis"][1], info["type"],
+                                     info["axis"]) is None:
+                return True
+        return False
+
     closures, dependent = [], set()
     for key, rec in adjacency.items():
         if key in tree_pairs:
+            continue
+        if len(key) == 2 and rec.get("limit_joint") \
+                and limits_a_joint(rec["limit_joint"], *sorted(key)):
             continue
         jt, ax, _n = mate_relation(rec).joint
         if jt not in _MOVABLE_TYPES or ax is None:
@@ -7505,12 +7643,13 @@ _CARRY_PARALLEL_COS = 0.9999
 
 
 def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
-    """Give configured movable joints the limit mates between their links.
+    """Give movable joints the limit mates between their links.
 
     A limit mate between two components reaches the joint that now joins the
     links holding them: one side was excluded and moved to its rigid host
     (see :func:`_attach_limit_joints`), or was folded by fixed joints into the
-    link of a configured joint's parent or child (#72).  The joint takes the
+    link of a joint's parent or child (#72), as parts screwed on either side
+    of a slide are in the automatic tree too (#686).  The joint takes the
     travel when its type matches and its axis is parallel to the mate's
     (:func:`_carried_limit_misfit`); a reversed axis flips the sign.  A joint
     with limits in the config keeps them.  Each carried limit is logged with
@@ -7549,7 +7688,7 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
         if info["type"] not in _MOVABLE_TYPES or info["type"] == "continuous":
             continue
         source = info.get("limit_source")
-        given_lo, given_hi = info["configured_bounds"]
+        given_lo, given_hi = info.get("configured_bounds", (False, False))
         if source and (source != "joint config" or (given_lo and given_hi)):
             continue
         pl = link_of(parent)
@@ -8108,6 +8247,7 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
         if not rigid:
             _auto_mimic(comps, adjacency, parent_of, edge_info)
             _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base)
+            _carry_limits(adjacency, parent_of, edge_info, {c.name: c for c in comps})
     if rigid:
         # Keep the tree's links and authored topology, welded at the saved poses.
         for info in edge_info.values():
