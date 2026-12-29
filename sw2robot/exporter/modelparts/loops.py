@@ -8,6 +8,7 @@ from .. import report as _report
 from ..joint_types import (
     RANGE_COMPUTED,
     can_mimic,
+    is_multi_dof,
     is_rotary,
     is_single_dof,
     range_origin,
@@ -823,7 +824,7 @@ def resolve_mimic_masters(joints, joint_names=None, index=None):
     if index is None:
         from ..jointref import JointIndex
         index = JointIndex.from_joints(joints, joint_names)
-    multi_dof = {j.name for j in joints if j.jtype in ("planar", "floating")}
+    multi_dof = {j.name for j in joints if is_multi_dof(j.jtype)}
     dangling = []
     by_id = {j.name: j for j in joints}
     for j in joints:

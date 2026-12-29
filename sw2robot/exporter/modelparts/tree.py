@@ -19,6 +19,7 @@ from ..joint_types import (
     RANGE_DECLARED,
     RANGE_LIMIT_MATE,
     RANGE_NONE,
+    has_range,
     is_single_dof,
     placeholder_origin,
     placeholder_range,
@@ -970,7 +971,7 @@ def _read_group_relations(comps, adjacency):
     for key, (kind, axis, _) in edge.items():
         rec = adjacency[key]
         pending = rec.get("assembly_limit")
-        if pending and not rec.get("limit_joint") and kind in {"prismatic", "revolute"} and axis is not None:
+        if pending and not rec.get("limit_joint") and has_range(kind) and axis is not None:
             _attach_assembly_limit(adjacency, *pending, joint_axis=axis, joint_type=kind)
     # A fixed edge the classifier is CONFIDENT about (a bolted/fastener mount, an
     # explicit weld, a fully-constrained pair) is rigid STRUCTURE even when the

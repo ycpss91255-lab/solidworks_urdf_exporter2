@@ -23,7 +23,6 @@ from ..joint_types import (
     is_single_dof,
     placeholder_range,
     range_end,
-    range_origin,
     takes_axis,
     turned_origin,
 )

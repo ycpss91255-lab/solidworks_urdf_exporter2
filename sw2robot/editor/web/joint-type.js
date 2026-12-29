@@ -5,7 +5,7 @@ import {
 import { viewer } from './dom.js';
 import { queueEdit, editsSettled } from './edit-queue.js';
 import { isMultiDof, playRows, rows } from './joint-rows.js';
-import { atMostOneDof, takesAxis } from './joint-types.js';
+import { atMostOneDof, hasRange, takesAxis } from './joint-types.js';
 import { selectLink } from './link-info.js';
 import { loadRobot, servedUrdfUrl } from './load.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
@@ -66,7 +66,7 @@ function patchJointTypeLive(j, type) {
   if (!j.axis) { j.axis = new THREE.Vector3(); }
   j.axis.set(arr[0], arr[1], arr[2]).normalize();
   j.jointType = type;
-  if (type === 'revolute' || type === 'prismatic') {
+  if (hasRange(type)) {
     const lo = Number(j.limit?.lower), hi = Number(j.limit?.upper);
     // un-fixed joints have no <limit>; default to +-pi like the exporter does.
     // the background rebuild persists the authoritative range for next reload.

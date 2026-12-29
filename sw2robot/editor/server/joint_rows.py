@@ -4,7 +4,7 @@ import os
 import re
 
 from sw2robot.exporter.instance_tree import instanced_file
-from sw2robot.exporter.joint_types import URDF_JOINT_TYPES, takes_axis
+from sw2robot.exporter.joint_types import URDF_JOINT_TYPES, has_range, takes_axis
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.namecfg import name_map, shown_name
 from sw2robot.exporter.names import config_names
@@ -338,7 +338,7 @@ def _reset_joint_rows(graph, config, pkg_dir, doc, rows):
         doc.set_type(row, joint.jtype if joint is not None else "from_cad")
         if joint is None:
             continue
-        if joint.jtype in ("revolute", "prismatic"):
+        if has_range(joint.jtype):
             doc.set_limits(row, joint.lower, joint.upper)
         if joint.axis_for_config and joint.sw_axis_dir is not None:
             doc.set_row_value(row, "axis_dir", joint.sw_axis_dir)

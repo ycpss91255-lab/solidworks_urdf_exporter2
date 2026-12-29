@@ -20,6 +20,7 @@ from .geometry import (
     urdf_link_world_poses,
     urdf_origin_matrix,
 )
+from .joint_types import has_range
 from .jointcfg import ConfigError, loads
 from .linkref import link_key
 from .model import (
@@ -476,7 +477,7 @@ def extract_package_mounts(root, pkg_dir, parent_package, packages,
             members.add(stem)
         boundary = [joint for joint in joints if _joint_link(joint, "child") in members
                     and _joint_link(joint, "parent") not in members]
-        if len(boundary) != 1 or boundary[0].get("type") not in ("fixed", "prismatic", "revolute"):
+        if len(boundary) != 1 or not (boundary[0].get("type") == "fixed" or has_range(boundary[0].get("type"))):
             raise ValueError(
                 f"packages: {instance!r} needs one fixed, prismatic or revolute attachment in the parent")
         attachment = boundary[0]
