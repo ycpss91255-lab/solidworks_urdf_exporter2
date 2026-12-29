@@ -32,21 +32,20 @@ import os
 import re
 import tempfile
 import threading
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
-from ._coacd import convex_decomposition
 from skrobot.utils.convex_decomposition import (
     COACD_PRESETS,
     is_coacd_available,
 )
 
-from sw2robot._cached_file import make_once, write_bytes
+from sw2robot._cached_file import make_once, replace_bytes, write_bytes
 from sw2robot._text_io import open_lf
 
 from . import pbr as _pbr
+from ._coacd import convex_decomposition
 from .actuators import read_actuators
 from .collision import (
     CAPSULE,
@@ -77,9 +76,6 @@ from .urdf_writer import (
     DISPLAY_LAUNCH_ROS2_COUPLED,
     LOOP_COUPLING_RELAY_PY,
     LOOP_RELAY_LAUNCH,
-    loop_relay_controllers_yaml,
-    loop_relay_fields,
-    loop_relay_launch,
     PACKAGE_XML,
     PACKAGE_XML_ROS2,
     PACKAGE_XML_ROS2_COUPLED,
@@ -88,6 +84,9 @@ from .urdf_writer import (
     ROS2_CONTROL_XACRO,
     RVIZ_CONFIG_ROS2,
     SOURCE_MESH_VISUAL_PREFIX,
+    loop_relay_controllers_yaml,
+    loop_relay_fields,
+    loop_relay_launch,
     read_cad_markers,
     root_axis_path,
     strip_cad_marker_comments,
@@ -1922,36 +1921,6 @@ def _parallel_cancellable(func, items, should_cancel=None, max_workers=None):
         ex.shutdown(wait=False, cancel_futures=True)
 
 
-def _atomic_write(path, data, *, retry_permission_error=False):
-    """Write ``data`` (bytes) to ``path`` via a unique temp + ``os.replace`` so a
-    concurrent writer (another export hitting the same cache key) can't see a
-    half-written file or race on the temp name."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = Path(f"{path}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_bytes(data)
-        # A Windows reader can briefly deny replacement until it closes.
-        delays = (0.01, 0.02, 0.04, 0.08) if retry_permission_error else ()
-        for delay in delays:
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                time.sleep(delay)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-# bump when the converted-bytes / measurement cache layout changes (stale caches
-# under a previous version are then ignored rather than mis-read)
-# -- v2: glb visuals carry per-colour PBR materials instead of COLOR_0
-# -- v3: faces textured in SolidWorks keep their image in the glb
-# -- v4: a part with textured faces keeps its other faces' colours
-# -- v5: a mesh with no colour gets the default grey in a dae, not black
-# -- v6: regenerate cached DAE meshes that still declare Y_UP
-# -- v7: obj entries are an .obj + .mtl pair keyed by the output stem
-# -- v8: round 3DXML colours before conversion
 _MESH_CACHE_VERSION = 8
 
 
@@ -2065,23 +2034,42 @@ class _MeshCache:
                             sort_keys=True).encode())
         base = os.path.join(self._cache_dir, h.hexdigest()[:16])
         exts = (".obj", ".mtl") if fmt == "obj" else (f".{fmt}",)
+
+        def read():
+            try:
+                parts = []
+                for ext in exts:
+                    with open(base + ext, "rb") as f:
+                        parts.append(f.read())
+                return tuple(parts) if fmt == "obj" else parts[0]
+            except OSError:
+                return None
+
+        cached = read()
+        if cached is not None:
+            return cached
+        made = []
+
+        def converted():
+            if not made:
+                kwargs = {"stem": stem, "lowercase": lowercase} if fmt == "obj" else {}
+                made.append(_CONVERT[fmt](
+                    src, color=color, transform=transform,
+                    mesh=self.copy(src), pbr=pbr, **kwargs))
+            return made[0]
+
+        # each file is made once: a thread asking for the same conversion
+        # waits for the first and reads its files
         try:
-            parts = []
-            for ext in exts:
-                with open(base + ext, "rb") as f:
-                    parts.append(f.read())
-            return tuple(parts) if fmt == "obj" else parts[0]
+            for i, ext in enumerate(exts):
+                make_once(base + ext, lambda tmp, i=i: write_bytes(
+                    tmp, converted()[i] if fmt == "obj" else converted()))
         except OSError:
             pass
-        kwargs = {"stem": stem, "lowercase": lowercase} if fmt == "obj" else {}
-        data = _CONVERT[fmt](src, color=color, transform=transform,
-                             mesh=self.copy(src), pbr=pbr, **kwargs)
-        try:
-            for ext, part in zip(exts, data if fmt == "obj" else (data,)):
-                _atomic_write(base + ext, part)
-        except OSError:
-            pass
-        return data
+        if made:
+            return made[0]
+        cached = read()
+        return cached if cached is not None else converted()
 
 
 # ----------------------------------------------------- CoACD collision meshes
@@ -4130,7 +4118,7 @@ def save_package_revision(pkg_dir, robot_name, enabled=None):
     if enabled is True:
         revision = revision_metadata(pkg_dir)
         if revision is not None:
-            _atomic_write(target, revision)
+            replace_bytes(target, revision)
         else:
             target.unlink(missing_ok=True)
     elif enabled is False:
@@ -4217,7 +4205,7 @@ def save_ros_package_destination(pkg_dir, destination):
             saved = os.path.relpath(destination, Path(pkg_dir).resolve())
         except ValueError:  # Windows: a relative path cannot cross drives
             saved = str(destination)
-        _atomic_write(path, saved.encode("utf-8"))
+        replace_bytes(path, saved.encode("utf-8"))
     else:
         path.unlink(missing_ok=True)
 
@@ -4257,7 +4245,7 @@ def set_colcon_ignore(pkg_dir, enabled):
     try:
         # Store the identity of the exact file created by this export. A plain
         # marker predating ownership tracking is indistinguishable from a user's.
-        _atomic_write(owner, json.dumps(_colcon_marker_identity(marker)).encode("utf-8"))
+        replace_bytes(owner, json.dumps(_colcon_marker_identity(marker)).encode("utf-8"))
     except OSError:
         marker.unlink(missing_ok=True)
         raise
@@ -4395,7 +4383,7 @@ def _update_generated_manifest(manifest, files, *, retained_mesh_dir=None):
                 parent.rmdir()
             except OSError:  # a nonempty directory may contain user files
                 break
-    _atomic_write(manifest, json.dumps(generated, sort_keys=True).encode("utf-8"))
+    replace_bytes(manifest, json.dumps(generated, sort_keys=True).encode("utf-8"))
     return retained
 
 

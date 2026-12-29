@@ -22,11 +22,9 @@ import json
 import os
 import re
 import shutil
-import tempfile
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
 
@@ -35,6 +33,7 @@ from skrobot.utils.inertia import (
     validate_inertia,
 )
 
+from sw2robot._cached_file import make_once, replace_text
 from sw2robot._text_io import open_lf
 
 from . import names as _names
@@ -711,59 +710,6 @@ def _remap_cad_axes(root, fold, axes):
             continue
 
 
-# How often, and how long apart, replace_text retries a replace that Windows
-# refuses because a reader has the file open (os.replace raises
-# PermissionError there; POSIX never does).
-REPLACE_ATTEMPTS = 40
-REPLACE_WAIT_S = 0.05
-
-
-def replace_text(path, text):
-    """Write ``text`` to ``path`` so a concurrent reader sees the old file or
-    the new one, never a truncated one.
-
-    Opening the target with ``"w"`` empties it before the new text lands; a
-    reader in that window (the editor's collision fit or auto-limits reading
-    the URDF while a save rebuilds it) parses an empty file.  The text goes
-    to a temporary file in the same directory instead, then ``os.replace``
-    swaps it in.  The temporary name starts with ``.`` and ends in ``.tmp``,
-    so nothing that looks for ``*.urdf`` picks it up.
-
-    Parameters
-    ----------
-    path : str
-        The file to write.
-    text : str
-        Its new content.
-
-    Raises
-    ------
-    PermissionError
-        Windows still refused the replace after :data:`REPLACE_ATTEMPTS`
-        tries, because a reader kept the file open; the target is unchanged.
-    """
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
-    try:
-        with open_lf(fd) as f:
-            f.write(text)
-        for attempt in range(REPLACE_ATTEMPTS):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == REPLACE_ATTEMPTS - 1:
-                    raise
-                time.sleep(REPLACE_WAIT_S)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
-
-
 def emitted_joint_names(model, joint_overrides=None):
     """Map model joint keys to the names the URDF writer emits."""
     _, joints = _names.emitted_names(model, list(getattr(model, "ports", [])), {},
@@ -810,7 +756,6 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
             print(f"      WARN: mesh '{dst.name}' already belongs to an extracted "
                   f"mesh or another link; keeping '{src.name}'")
             continue
-        tmp = None
         try:
             if dst.exists():
                 # A previous configuration can assign the same display name
@@ -823,16 +768,10 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
                           f"keeping the source reference and leaving '{dst.name}' intact")
                     continue
             else:
-                with NamedTemporaryFile(dir=dst.parent, delete=False) as f:
-                    tmp = Path(f.name)
-                shutil.copy2(src, tmp)
-                tmp.replace(dst)
+                make_once(str(dst), lambda tmp: shutil.copy2(src, tmp))
         except OSError as exc:
             print(f"      WARN: cannot copy '{src.name}' to '{dst.name}': {exc}")
             continue
-        finally:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
         protected.add(key)
         renamed[link] = os.path.relpath(dst, mesh_dir).replace(os.sep, "/")
     return renamed
