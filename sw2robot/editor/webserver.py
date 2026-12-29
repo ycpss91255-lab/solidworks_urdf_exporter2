@@ -1471,6 +1471,7 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     """
 
     request_queue_size = 128
+    allow_reuse_address = sys.platform != "win32"
 
     def server_bind(self):
         # Keep another Winsock listener from sharing the editor's address
