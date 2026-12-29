@@ -47,6 +47,7 @@ from pathlib import Path
 import numpy as np
 
 from .collision import BOX, CAPSULE, CYLINDER, SPHERE, Primitive
+from .linalg import svd as _svd
 
 # sphere fit: the tolerance search for a target count
 SPHERE_SEARCH_STEPS = 14
@@ -419,7 +420,7 @@ def fit_multi_box(mesh, taken=()):
     leftovers.extend(vertices[~mesh.referenced_vertices, None, :])
 
     if not groups:
-        _, _, axes = np.linalg.svd(vertices - vertices.mean(axis=0), full_matrices=False)
+        _, _, axes = _svd(vertices - vertices.mean(axis=0), full_matrices=False)
         # Complete the basis for inputs with fewer than three vertices.
         axes, _ = np.linalg.qr(axes.T, mode="complete")
         if np.linalg.det(axes) < 0:
