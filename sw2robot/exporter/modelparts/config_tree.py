@@ -23,6 +23,7 @@ from ..joint_types import (
     is_single_dof,
     placeholder_range,
     range_end,
+    range_origin,
     takes_axis,
     turned_origin,
 )
@@ -1157,6 +1158,8 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
                     if info["range_origin"][end]["source"] == RANGE_CONFIG:
                         info["range_origin"][end] = found[end]
                 break
+            if not info.get("range_origin"):
+                info["range_origin"] = range_origin(carried)
             for end, given, value in (("lower", given_lo, lo), ("upper", given_hi, up)):
                 if not given:
                     info[end] = value
