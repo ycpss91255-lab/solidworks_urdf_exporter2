@@ -90,23 +90,27 @@ def test_a_copy_without_its_own_value_is_told_apart(server):  # noqa: F811
     assert row["mirrored_from"] == "right_arm_1" and row["mass"] is None
 
 
-def test_a_row_that_does_not_hold_is_not_shown_as_a_setting(server):  # noqa: F811
+@pytest.mark.parametrize("tensor", [False, True])
+def test_target_mass_holds_only_when_scaling_the_cad_tensor(server, tensor):  # noqa: F811
     base, _pkg = server
     _post(base, "/api/set_mirror_limb",
           {"link": "right_arm_0", "on": True, "plane": "xz",
            "rename_from": "right", "rename_to": "left"})
     _post(base, "/api/set_masses", {"link": "right_arm_1", "mass": 0.5})
-    _post(base, "/api/set_link_inertial",
-          {"link": "right_arm_1", "inertial": {"mass": 0.7}})
-    # `inertial:` wins over `masses:` on the source; only what holds there,
-    # the `inertial:` entry, reaches the copy (a mass, which the mirror
-    # leaves as it is)
+    entry = {"mass": 0.7}
+    if tensor:
+        entry.update(ixx=3e-4, iyy=3e-4, izz=3e-4, ixy=0, ixz=0, iyz=0)
+    code, result = _post(base, "/api/set_link_inertial",
+                         {"link": "right_arm_1", "inertial": entry})
+    assert code == 200, result
     src = _row(base, "right_arm_1")
     assert src["mass"] == 0.5                  # the row is still there
-    assert set(src["settings"]) == {"inertial"}
-    assert src["settings"]["inertial"]["from"] == "own"
-    assert _row(base, "left_arm_1")["settings"] == {
-        "inertial": {"value": {"mass": 0.7}, "from": "source"}}
+    for row, origin in [(src, "own"), (_row(base, "left_arm_1"), "source")]:
+        expected = {"inertial": {"value": entry, "from": origin}}
+        if not tensor:
+            expected["masses"] = {"value": 0.5, "from": origin}
+        assert row["settings"] == expected
+        assert row["urdf_inertial"]["mass"] == pytest.approx(0.7)
 
 
 def test_a_copy_shows_the_source_inertial_as_the_urdf_holds_it(server):  # noqa: F811
