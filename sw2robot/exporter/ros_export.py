@@ -76,6 +76,10 @@ from .urdf_writer import (
     DISPLAY_LAUNCH_ROS2,
     DISPLAY_LAUNCH_ROS2_COUPLED,
     LOOP_COUPLING_RELAY_PY,
+    LOOP_RELAY_LAUNCH,
+    loop_relay_controllers_yaml,
+    loop_relay_fields,
+    loop_relay_launch,
     PACKAGE_XML,
     PACKAGE_XML_ROS2,
     PACKAGE_XML_ROS2_COUPLED,
@@ -1053,7 +1057,7 @@ def _set_macro_origin_defaults(xacro_root, xyz, rpy):
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                         gz_sensors=(), gz_placements=None, actuator_profile=None,
                         subassembly_instances=(), package_mounts=(),
-                        up_axis=None, cad_root=None, cad_from_root=None):
+                        up_axis=None, cad_root=None, cad_from_root=None, looped=False):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -1177,6 +1181,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
         controllers, controller_names = _actuator_controllers(
             ros2_control, controllers, actuator_profile)
     ET.indent(ros2_control, space="  ", level=2)
+    if looped:
+        controllers += loop_relay_controllers_yaml(_JOINT_STATE_BROADCASTER)
     spawn = "".join(f', "{name}"' for name in controller_names)
     unsupported = [f"{j.get('name')} ({j.get('type')})"
                    for j in root.findall("joint")
@@ -1194,7 +1200,8 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
             controllers=["joint_state_broadcaster", *controller_names]
             if has_movable_joints else [],
             bridge_config=_GZ_BRIDGE_YAML,
-            rviz_config=f"rviz/{urdf_stem}.rviz")
+            rviz_config=f"rviz/{urdf_stem}.rviz",
+            after_controllers_launch=LOOP_RELAY_LAUNCH if looped else None)
         # Jazzy's spawner can exit successfully on SIGINT before activating
         # any controllers. Ignore that exit once launch has begun shutting down.
         gz_launch = gz_launch.replace(
@@ -1233,13 +1240,21 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
          control_entry.encode("utf-8")),
         (f"{pkg}/{_CONTROLLERS_YAML}", controllers.encode("utf-8")),
         (f"{pkg}/launch/control.launch.py",
-         CONTROL_LAUNCH_ROS2.format(name=pkg, robot=urdf_stem, spawn=spawn)
+         CONTROL_LAUNCH_ROS2.format(name=pkg, robot=urdf_stem, spawn=spawn,
+                                    **loop_relay_fields(looped, pkg, urdf_stem,
+                                                        broadcaster=_JOINT_STATE_BROADCASTER))
          .encode("utf-8")),
         (f"{pkg}/launch/gz_sim.launch.py", gz_launch.encode("utf-8")),
         (f"{pkg}/{_GZ_BRIDGE_YAML}",
          generate_ros_gz_bridge_yaml(gz_sensor_bridge_topics(gz_sensors))
          .encode("utf-8")),
     ]
+    if looped:
+        # what gz_sim.launch.py includes once the controllers are active
+        files.append((f"{pkg}/{LOOP_RELAY_LAUNCH}",
+                      loop_relay_launch(pkg, urdf_stem,
+                                        _JOINT_STATE_BROADCASTER)
+                      .encode("utf-8")))
     # xacro opens entry points and includes with the locale's default encoding.
     # Character references preserve Unicode in XML attributes and text.
     return [
@@ -4011,7 +4026,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                               for j in root.findall("joint"))
         spawn_z = (_gz_spawn_z(spawn_files, urdf_arc, pkg, existing_package)
                    if supports_gz else 0.0)
-        files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem,
+        files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem, looped=coupled,
                                          spawn_z=spawn_z, gz_sensors=gz_sensors,
                                          gz_placements=gz_placements,
                                          actuator_profile=actuator_profile,
