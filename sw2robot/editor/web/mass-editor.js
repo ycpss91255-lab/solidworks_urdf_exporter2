@@ -1,5 +1,6 @@
+import { queueEdit } from './edit-queue.js';
 import { showMassNotice } from './notices.js';
-import { refreshCompMeta } from './capture-progress.js';
+import { fetchComponents, refreshCompMeta } from './capture-progress.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
 import { replacePanel } from './panel-state.js';
@@ -132,53 +133,28 @@ export function postArgs(path, body) { return [path, body]; }
 
 const tensorKeys = ['ixx', 'ixy', 'ixz', 'iyy', 'iyz', 'izz'];
 
-function _inertialRow(ln, m, esc) {
-  const entry = m.inertial ?? {};
-  const now = m.urdf_inertial ?? {};
-  const cur = m.current_mass ?? null;
-  const num = (k, val, ph) =>
-    `<label class="mass-note">${k} <input class="rn-input mass-num ie" data-k="${k}" `
-    + `type="number" step="any" style="width:7em" value="${val ?? ''}" `
-    + `placeholder="${ph != null ? esc(Number(ph).toPrecision(4)) : ''}"></label> `;
-  const com = (entry.com ?? [null, null, null]);
-  const comNow = now.com ?? [null, null, null];
-  // the help wraps at the width of the table instead of stretching it
-  return `<tr class="ie-row" data-link="${esc(ln)}" data-panel-toggle hidden><td colspan="8" `
-    + `style="white-space:normal" title="${esc(t('mass.inertialTitle'))}">`
-    + `<div class="mass-note" style="max-width:640px">${t('mass.inertialTitle')}</div>`
-    // a mirrored copy without a weight row of its own: its source's entry
-    // holds, reflected; the greyed values are the ones the build wrote
-    + (m.settings?.inertial?.from === 'source'
-      ? `<div class="mass-note ie-from-source" style="max-width:640px">`
-        + `${t('mass.inertialFromSource', { src: esc(m.mirrored_from) })}</div>`
-      : '')
-    + `<div>${t('mass.inertialMass')}: ${num('mass', entry.mass, cur)}</div>`
-    + `<div>${t('mass.inertialCom')}: `
-    + ['x', 'y', 'z'].map((a, i) => num(`com.${a}`, com[i], comNow[i])).join('')
-    + `</div><div>${t('mass.inertialTensor')}: `
-    + _TENSOR.map(k => num(k, entry[k], now[k])).join('')
-    + `</div><div style="margin-top:4px"><button class="ie-apply">`
-    + `${t('mass.inertialApply')}</button> <button class="ie-clear" `
-    + `${m.inertial ? '' : 'disabled'}>${t('mass.inertialClear')}</button></div>`
-    + `</td></tr>`;
-}
-
-// the entry the fields give, or null (logged) when they cannot be one
-function _readInertial(row) {
-  const out = {};
-  const com = [];
-  for (const inp of row.querySelectorAll('input.ie')) {
-    const v = inp.value.trim();
-    const k = inp.dataset.k;
-    if (v === '') { if (k.startsWith('com.')) { com.push(null); } continue; }
-    const n = Number(v);
-    if (!Number.isFinite(n)) { log(t('mass.inertialBadNum'), 'err'); return null; }
-    if (k.startsWith('com.')) { com.push(n); } else { out[k] = n; }
-  }
-  const given = com.filter(v => v !== null).length;
-  if (given === 3) { out.com = com; }
-  else if (given) { log(t('mass.inertialComPartial'), 'err'); return null; }
-  return Object.keys(out).length ? out : null;
+function inertialEditor(meta) {
+  if (!meta.inertial_editable) { return ''; }
+  const active = meta.inertial ?? {};
+  const current = meta.current_inertial;
+  const input = (key, value, fallback, label) =>
+    `<input class="rn-input mass-num" name="${key}" type="number" step="any" `
+    + `aria-label="${label}" placeholder="${value == null ? fallback ?? '' : ''}" value="${value ?? ''}">`;
+  const vector = (key, axes) => axes.map((axis, i) =>
+    input(`${key}${i}`, active[key]?.[i], current[key]?.[i], axis)).join('');
+  return '<details class="mass-inertial">'
+    + `<summary>${t('mass.inertial')} · ${t(meta.inertial ? 'li.override' : 'mass.inertialCad')}</summary>`
+    + '<form>'
+    + `<p class="mass-note">${t('mass.inertialHelp')}</p>`
+    + `<label>${t('li.editMass')}${input('mass', active.mass, current.mass, 'kg')}</label>`
+    + `<div>${t('li.editCom')}<div class="inertial-values">${vector('com', ['x', 'y', 'z'])}</div></div>`
+    + `<div>RPY (rad)<div class="inertial-values">${vector('rpy', ['roll', 'pitch', 'yaw'])}</div></div>`
+    + `<div>${t('li.editInertia')}<div class="inertial-values">`
+    + tensorKeys.map(key => `<label>${key}${input(key, active[key], current[key], key)}</label>`).join('')
+    + '</div></div>'
+    + `<button type="submit">${t('li.inertialApply')}</button>`
+    + ` <button type="button" class="inertial-clear"${meta.inertial ? '' : ' disabled'}>`
+    + `${t('mass.inertialReset')}</button></form></details>`;
 }
 
 function _renderMassList(data) {
@@ -293,6 +269,26 @@ function _renderMassList(data) {
 
   card.querySelectorAll('tr[data-link]').forEach(tr => {
     const ln = tr.dataset.link;
+    const form = tr.querySelector('.mass-inertial form');
+    form?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const field = key => form.elements.namedItem(key);
+      const scalar = key => field(key).value === '' ? null : field(key).valueAsNumber;
+      const com = [0, 1, 2].map(i => scalar(`com${i}`));
+      const rpy = [0, 1, 2].map(i => scalar(`rpy${i}`));
+      const empty = values => values.every(value => value === null);
+      if ([com, rpy].some(values => !empty(values) && values.includes(null))) {
+        log(t('mass.inertialVector'), 'err');
+        return;
+      }
+      const body = { link: ln, mass: scalar('mass'),
+        com: empty(com) ? null : com, rpy: empty(rpy) ? null : rpy };
+      for (const key of tensorKeys) { body[key] = scalar(key); }
+      await apply(post('/api/set_inertial', body), { rebuild: true });
+    });
+    form?.querySelector('.inertial-clear')?.addEventListener('click', () => {
+      apply(post('/api/set_inertial', { link: ln, clear: true }), { rebuild: true });
+    });
     gateControl(tr.querySelector('.md'), 'set_material');
     // the source toggle: check -> pin an explicit target mass at the current
     // computed mass (user then edits it); uncheck -> clear it, back to material

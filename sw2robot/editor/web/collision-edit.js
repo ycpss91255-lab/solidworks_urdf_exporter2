@@ -651,9 +651,9 @@ function wirePanel(el) {
   on('cl-reset-all', 'click', () => {
     if (!confirm(t('reset.confirm', { scope: t('reset.collision') }))) return;
     pendingSaves += 1;
-    saveChain = saveChain.then(async () => {
+    lastSave = queueEdit(async post => {
       try {
-        await resetOverrides('collision');
+        await post('/api/reset_overrides', { section: 'collision' });
         refreshHistory();
       } catch (e) {
         log(t('coll.saveFail', { e: e.message }), 'err');

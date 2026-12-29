@@ -49,7 +49,7 @@ export function syncTreeModeControls() {
       || !subassemblyModeAvailable;
   }
   labelTypeOptions(document.getElementById('bulktype'));
-  syncCadTools(effectiveMode === 'cad', !document.getElementById('jfilter').value);
+  syncCadTools(effectiveMode === 'cad');
   for (const id of ['selall', 'bulktype', 'bulkset', 'bulkdel']) {
     const el = document.getElementById(id);
     if (el) { el.disabled = readonly; }
