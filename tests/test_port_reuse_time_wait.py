@@ -8,8 +8,6 @@ listens on is still refused when named and skipped when not.
 
 import os
 import socket
-import socketserver
-import sys
 
 import pytest
 
@@ -20,8 +18,7 @@ def _server_with_time_wait_connections(n=6):
     """Bind an editor server, accept ``n`` connections and close them from
     the server side first (as the editor does on exit), then close the
     server.  Returns the port, now with connections in TIME_WAIT."""
-    httpd, port = webserver._bind(webserver._Handler, 0, explicit=True,
-                                  reclaim_port=False)
+    httpd, port = webserver._bind_free_port(webserver._Handler, 0)
     port = httpd.server_address[1]
     clients = []
     try:
@@ -59,54 +56,23 @@ def test_unnamed_port_does_not_drift_after_close():
     assert bound == port
 
 
-# Where another program may listen.  ``localhost`` leads to 127.0.0.1 and
-# ::1; the wildcards take every address; 127.0.0.2 is another loopback
-# address (Linux and Windows have all of 127.0.0.0/8, macOS only 127.0.0.1 by
-# default).
-_LISTEN_ON = [
-    (socket.AF_INET, "", None),
-    (socket.AF_INET, "127.0.0.1", None),
-    (socket.AF_INET, "127.0.0.2", None),
-    (socket.AF_INET6, "::1", None),
-    (socket.AF_INET6, "::", 1),         # IPv6 only: takes ::1, not 127.0.0.1
-]
-
-
-def _listener(family, host, v6only, reuse):
-    """A live listener of another program on ``host``, or a skip when the
-    system has no such address."""
-    if host == "127.0.0.2" and not sys.platform.startswith("linux"):
-        pytest.skip("on macOS and Windows a wildcard socket may be bound "
-                    "beside a listener on a loopback address localhost does "
-                    "not lead to; only those it leads to are asked")
-    try:
-        s = socket.socket(family, socket.SOCK_STREAM)
-    except OSError as e:
-        pytest.skip(f"no {family!r} sockets here: {e!r}")
-    try:
-        if reuse:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if v6only is not None:
-            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, v6only)
-        s.bind((host, 0))
-    except OSError as e:
-        s.close()
-        pytest.skip(f"cannot listen on {host!r} here: {e!r}")
+# The default editor owns only its IPv4 loopback endpoint (#430).
+def _listener(reuse):
+    s = socket.socket()
+    if reuse:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 0))
     s.listen(1)
     return s, s.getsockname()[1]
 
 
-_listeners = pytest.mark.parametrize(
-    "family,host,v6only", _LISTEN_ON,
-    ids=[repr(h) for _f, h, _v in _LISTEN_ON])
 _reuse = pytest.mark.parametrize("reuse", [False, True],
                                  ids=["plain", "SO_REUSEADDR"])
 
 
-@_listeners
 @_reuse
-def test_live_listener_still_refused_when_named(family, host, v6only, reuse):
-    held, port = _listener(family, host, v6only, reuse)
+def test_live_listener_still_refused_when_named(reuse):
+    held, port = _listener(reuse)
     try:
         with pytest.raises(webserver.PortInUse):
             httpd, _ = webserver._bind(webserver._Handler, port,
@@ -116,11 +82,9 @@ def test_live_listener_still_refused_when_named(family, host, v6only, reuse):
         held.close()
 
 
-@_listeners
 @_reuse
-def test_live_listener_still_skipped_when_unnamed(family, host, v6only,
-                                                  reuse):
-    held, port = _listener(family, host, v6only, reuse)
+def test_live_listener_still_skipped_when_unnamed(reuse):
+    held, port = _listener(reuse)
     try:
         httpd, bound = webserver._bind(webserver._Handler, port,
                                        explicit=False, reclaim_port=False)
@@ -130,55 +94,12 @@ def test_live_listener_still_skipped_when_unnamed(family, host, v6only,
     assert bound != port
 
 
-def test_localhost_addresses_are_asked_before_the_wildcard_bind(monkeypatch):
-    """Every address localhost leads to is asked, with the port, before
-    the server binds the wildcard."""
-    asked = []
-    ask = webserver._EditorServer._refuse_if_taken
-    bind = socketserver.TCPServer.server_bind
-
-    def record(self, family, host, port):
-        asked.append((family, host, port))
-        return ask(self, family, host, port)
-
-    def wildcard_bind(self):
-        asked.append(("wildcard", self.server_address))
-        bind(self)
-
-    monkeypatch.setattr(webserver._EditorServer, "_refuse_if_taken", record)
-    monkeypatch.setattr(socketserver.TCPServer, "server_bind", wildcard_bind)
-    port = _server_with_time_wait_connections(n=0)
-    asked.clear()
-    try:
-        httpd, _ = webserver._bind(webserver._Handler, port, explicit=True,
-                                   reclaim_port=False)
-    except webserver.PortInUse:
-        pytest.skip("another program took the port just freed")
-    httpd.server_close()
-    assert asked == [
-        (socket.AF_INET, "127.0.0.1", port),
-        (socket.AF_INET6, "::1", port),
-        (socket.AF_INET6, "::", port),
-        ("wildcard", ("", port)),
-    ]
+def test_default_server_binds_only_ipv4_loopback():
+    with webserver._bind_free_port(webserver._Handler, 0)[0] as server:
+        assert server.socket.getsockname()[0] == "127.0.0.1"
+        assert server.server_address[0] == "127.0.0.1"
 
 
-def test_loopback_listener_refused_where_the_wildcard_bind_passes(
-        monkeypatch):
-    """macOS (BSD rules) binds the wildcard beside another program's
-    listener on 127.0.0.1 when SO_REUSEADDR is set.  The editor must still
-    refuse that port: localhost would answer from the other program.  The
-    wildcard bind is made to pass here as it does there."""
-    def bsd_wildcard_bind(self):
-        pass                    # as on macOS: the wildcard bind passes
-
-    held, port = _listener(socket.AF_INET, "127.0.0.1", None, reuse=False)
-    monkeypatch.setattr(socketserver.TCPServer, "server_bind",
-                        bsd_wildcard_bind)
-    try:
-        with pytest.raises(webserver.PortInUse, match=r"127\.0\.0\.1"):
-            httpd, _ = webserver._bind(webserver._Handler, port,
-                                       explicit=True, reclaim_port=False)
-            httpd.server_close()
-    finally:
-        held.close()
+def test_explicit_zero_is_not_a_named_port():
+    with pytest.raises(ValueError, match="between 1 and 65535"):
+        webserver._bind(webserver._Handler, 0, explicit=True, reclaim_port=False)

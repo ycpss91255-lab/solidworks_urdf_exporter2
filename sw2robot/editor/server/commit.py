@@ -5,6 +5,8 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
+from yaml import YAMLError
+
 from sw2robot._cached_file import replace_text
 from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg import ConfigError
@@ -983,7 +985,7 @@ def _build_input(text):
     doc = _parse_doc(text)
     for section in sorted(_unbuilt_sections()):
         doc.remove_section(section)
-    return doc.text
+    return doc.text.replace("\r\n", "\n")
 
 
 class Followed:
@@ -1162,7 +1164,7 @@ def edit_package(pkg_dir, yml, new_text, label, urdf_rel=None, *, kind,
     EditRefused
         The rebuilt robot was not what the edit asked; nothing was kept.
     """
-    with open(yml, encoding="utf-8") as f:
+    with open(yml, encoding="utf-8", newline="") as f:
         old_text = f.read()
     if kind in UNBUILT_SECTIONS:
         # nothing is built: the items are checked on the saved text
@@ -1204,7 +1206,7 @@ def _edit_built(pkg_dir, yml, old_text, new_text, label, urdf_rel, kind,
         # with it, the edit would own changes it did not make
         try:
             _build_with(pkg_dir, yml, build)
-        except BUILD_ERRORS as e:
+        except (*BUILD_ERRORS, YAMLError) as e:
             logger.warning(f"[sw2robot.web] joints.yaml does not build as it is "
                   f"({e!r}); the edit is checked on its own")
             comparable = False
@@ -1321,7 +1323,7 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
 
     try:
         table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
-    except BUILD_ERRORS as e:
+    except (*BUILD_ERRORS, YAMLError) as e:
         logger.warning(f"[sw2robot.web] {urdf_rel} is not known to be the build of "
               f"joints.yaml: its link table cannot be made ({e!r})")
         return False
@@ -1329,7 +1331,10 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
         return True
     # a table of a build that read no joints.yaml records none
     digest = table.get("config")
-    if digest == config_digest(yml_txt):
+    # Some package writers read with universal newlines, others record
+    # the original CRLF bytes. Both describe the same YAML input.
+    if digest == config_digest(yml_txt) or (
+            "\r\n" in yml_txt and digest == config_digest(yml_txt.replace("\r\n", "\n"))):
         return True
     noted = _served_input.get(pkg_dir)
     return noted is not None and noted[0] == digest \
@@ -1355,11 +1360,15 @@ def step_history(pkg_dir, yml, src):
     with open(yml, encoding="utf-8") as f:
         current = f.read()
     h[dst].append((label, current))
-    replace_text(yml, snap)
-    try:
-        _rebuild(pkg_dir, yml)
-    except BUILD_ERRORS as e:
+
+    def restore():
         _restore_yaml(pkg_dir, yml, current, history)
+
+    try:
+        with _rollback_on_failure(restore):
+            replace_text(yml, snap)
+            _rebuild(pkg_dir, yml)
+    except BUILD_ERRORS as e:
         return label, e
     return label, None
 
@@ -1394,6 +1403,31 @@ def _rollback_on_failure(restore, *, editor=None):
                         path.unlink(missing_ok=True)
                     elif not path.exists() or path.read_bytes() != data:
                         _atomic_write(path, data)
+
+
+def rebuild_cad_edit(editor, yml, txt, new_txt, label):
+    """Commit a CAD edit, or restore the working files on failure."""
+    from sw2robot.exporter.inertia import InertialOverrideError
+    from sw2robot.exporter.ros_export import _atomic_write
+
+    if new_txt == txt:
+        return None
+    cls = type(editor)
+    original = Path(yml).read_bytes()
+    _atomic_write(yml, new_txt.encode("utf-8"))
+
+    def restore():
+        _atomic_write(yml, original)
+
+    try:
+        with _rollback_on_failure(restore, editor=editor):
+            _rebuild(cls.pkg_dir, yml)
+    except BUILD_ERRORS as exc:
+        if isinstance(exc, InertialOverrideError):
+            return 400, str(exc)
+        return 500, f"rebuild failed: {exc}"
+    _remember_snapshot(cls.pkg_dir, label, txt)
+    return None
 
 
 def _rebuild_cad(pkg_dir, **kwargs):

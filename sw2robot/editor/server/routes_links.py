@@ -4,7 +4,6 @@ import io
 import json
 import os
 import re
-from pathlib import Path
 
 from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg import ConfigError
@@ -21,19 +20,16 @@ from sw2robot.exporter.names import (
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 
 from .commit import (
-    BUILD_ERRORS,
     Robot,
     Want,
     _close,
-    _commit_and_build,
     _rebuild,
-    _rebuild_cad,
-    _remember_snapshot,
-    _rollback_on_failure,
     bare,
+    edit_package,
     inertial_is,
     link_el,
     package_instance_names,
+    rebuild_cad_edit,
     want_link,
     want_links,
     want_mirror,
@@ -43,7 +39,6 @@ from .edit_front import SAME_AS_CAD, Edit, Save, refuse, run_edit, with_requests
 from .jobs import _cad_config_lock, _invalidate_preview_parts
 from .joint_rows import (
     _built_model,
-    _model_parts,
     _part_names,
     frames_riding_on,
 )
@@ -52,6 +47,7 @@ from .mirror import (
     _keep_mirror_planes,
     _MirrorPlaneMoved,
     drop_limb_copy_settings,
+    mirror_limbs_for_page,
 )
 from .package import (
     _cad_inertial_link_keys,
@@ -654,31 +650,7 @@ LINK_EDITS = with_requests({
 
 class LinkRoutes:
 
-    def _rebuild_cad_inertial_edit(self, yml, txt, new_txt, label):
-        """Commit a mass-property edit, or restore the working files on failure."""
-        from sw2robot.exporter.inertia import InertialOverrideError
-        from sw2robot.exporter.ros_export import _atomic_write
-
-        if new_txt == txt:
-            return None
-        cls = type(self)
-        original = Path(yml).read_bytes()
-        _atomic_write(yml, new_txt.encode("utf-8"))
-
-        def restore():
-            _atomic_write(yml, original)
-
-        try:
-            with _rollback_on_failure(restore, editor=self):
-                _rebuild_cad(cls.pkg_dir, config_path=yml, check_geometry=False)
-        except BUILD_ERRORS as exc:
-            if isinstance(exc, InertialOverrideError):
-                return 400, str(exc)
-            return 500, f"rebuild failed: {exc}"
-        _remember_snapshot(cls.pkg_dir, label, txt)
-        return None
-
-    def _set_cad_inertial(self, body, *, replace=False):
+    def _set_cad_inertial(self, body):
         from sw2robot.exporter.inertia import (
             INERTIA_KEYS,
             normalize_inertial_override,
@@ -712,15 +684,7 @@ class LinkRoutes:
                         stored = overrides.pop(alias)
                 if (link not in active or not known) and not (clear and stored):
                     raise ValueError("choose an editable CAD link with an inertial")
-                if replace:
-                    if set(body) != {"link", "inertial"}:
-                        raise ValueError("expected link and inertial")
-                    entry = body["inertial"]
-                    clear = entry is None
-                    stored = {}
-                    fields = {} if clear else normalize_inertial_override(entry)
-                else:
-                    fields = {k: v for k, v in body.items() if k not in ("link", "clear")}
+                fields = {k: v for k, v in body.items() if k not in ("link", "clear")}
                 if "inertia" in fields:
                     tensor = fields.pop("inertia")
                     if not isinstance(tensor, list) or len(tensor) != len(INERTIA_KEYS):
@@ -748,7 +712,7 @@ class LinkRoutes:
                 message = f"{body.get('link')!r}: {exc}" if isinstance(body, dict) else str(exc)
                 return self._send_json({"error": message}, 400)
 
-            error = self._rebuild_cad_inertial_edit(yml, txt, new_txt, f"inertial of {link[:30]}")
+            error = rebuild_cad_edit(self, yml, txt, new_txt, f"inertial of {link[:30]}")
             if error:
                 status, message = error
                 return self._send_json({"error": message}, status)
@@ -799,7 +763,20 @@ class LinkRoutes:
         # read joints.yaml once and reuse for every block below
         yml_txt = (open(yml, encoding="utf-8").read()
                    if os.path.exists(yml) else "")
-        ycfg = _load_joint_cfg(cls.pkg_dir, cls.urdf_rel)
+        from sw2robot.exporter.jointcfg import ConfigError
+
+        try:
+            ycfg = _load_joint_cfg(cls.pkg_dir, cls.urdf_rel)
+        except ConfigError as exc:
+            # The last served URDF still has usable metadata. Do not guess
+            # which overrides are active or silently rewrite the bad file.
+            inertials = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
+            return self._send_json({
+                "links": {name: {"urdf_inertial": inertials.get(name)}
+                          for name in _urdf_link_names(cls.pkg_dir, cls.urdf_rel)},
+                "urdf_masses": {name: row["mass"] for name, row in inertials.items()},
+                "config_error": str(exc),
+            })
         effective_txt = _effective_joint_text(yml_txt, cls.pkg_dir) if ycfg else ""
         yml_txt = effective_txt
 
@@ -980,111 +957,17 @@ class LinkRoutes:
                                 # the `mirror_limbs:` entries, so a link
                                 # panel can show "this limb is mirrored"
                                 # and offer to undo it
-                                "mirror_limbs": _read_mirror_limbs(
-                                    cls.pkg_dir, cls.urdf_rel),
+                                "mirror_limbs": mirror_limbs_for_page(
+                                    _read_mirror_limbs(cls.pkg_dir, cls.urdf_rel),
+                                    Robot.served(cls.pkg_dir, cls.urdf_rel)) if ycfg else [],
                                 # what the last build inferred or
                                 # corrected on its own
                                 "build_report": read_report(
                                     cls.pkg_dir, cls.urdf_rel)})
 
     def _post_set_exclude(self, parsed):
-        if not _cad_mode(type(self).pkg_dir):
-            return run_edit(self, LINK_EDITS["set_exclude"])
         """POST /api/set_exclude"""
-        from sw2robot.exporter.model import AllLinksExcludedError
-
-        # exclude COMPONENT(s) from the built URDF entirely (yaml
-        # `exclude:` list), or restore.  {name} or {names: [...]} (a
-        # whole subtree, deleted in one rebuild); {clear: true} restores.
-        cls = type(self)
-        body = json.loads(self.body_bytes() or b"{}")
-        names = body.get("names")
-        if names is None and body.get("name") is not None:
-            names = [body.get("name")]
-        names = [x for x in (names or []) if x]
-        if not cls.pkg_dir or (not names and not body.get("clear")):
-            return self._send_json({"error": "no package/name"}, 400)
-        pkg = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, pkg + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        linv = package_names(txt, cls.pkg_dir).link_keys    # renamed link -> component
-        names = [linv.get(x, x) for x in names]
-        if body.get("on", True) and not body.get("clear"):
-            names = link_parts(_link_table(cls.pkg_dir, cls.urdf_rel),
-                               names, package_instance_names(cls.pkg_dir))
-        if (_cad_mode(cls.pkg_dir) and body.get("on", True)
-                and not body.get("clear")):
-            from sw2robot.exporter.state import GraphState
-
-            try:
-                known = _model_parts(cls.pkg_dir, txt)
-            except ValueError as e:
-                return self._send_json({"error": str(e)}, 400)
-            gs = GraphState.load(
-                os.path.join(cls.pkg_dir, "graph.json"))
-            known |= {c.name for c in gs.components}
-            known |= {c.link_name for c in gs.components}
-            unknown = [x for x in names if x not in known]
-            if unknown:
-                # a link the build makes without a part (a mirrored
-                # copy, a port, a frame): `exclude:` names parts, so
-                # the link would stay
-                return self._send_json(
-                    {"error": f"not a part of the assembly (a "
-                              f"generated link, a port or a "
-                              f"frame), so it cannot be excluded: "
-                              f"{', '.join(unknown)}"}, 400)
-        commit_label = (
-            "restore excluded" if body.get("clear")
-            else (f"exclude {names[0][:30]}"
-                  + (f" +{len(names) - 1}" if len(names) > 1
-                     else "")))
-        # a freshly created exclude: block goes at the top of the file
-        doc = _parse_doc(txt)
-        excluded = doc.update_list(
-            "exclude", clear=bool(body.get("clear", False)),
-            add=names if body.get("on", True) else (),
-            remove=names, at="start")
-        # without a base: the root is the mate-graph hub, which an
-        # exclusion can move to another part, and a mirrored limb is
-        # reflected through a plane of the root frame
-        planes = []
-        if _cad_mode(cls.pkg_dir):
-            try:
-                planes = _keep_mirror_planes(
-                    os.path.join(cls.pkg_dir, "graph.json"),
-                    _yaml_config(txt), doc,
-                    instead="make a part the root first")
-            except _MirrorPlaneMoved as e:
-                return self._send_json(
-                    {"error": f"{e}; joints.yaml not changed"}, 409)
-            except ValueError:
-                # the edit does not build: the rebuild below
-                # refuses it with the reason, as without a mirror
-                planes = []
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, commit_label,
-            cls.urdf_rel)
-        if isinstance(err, AllLinksExcludedError):
-            return self._send_json(
-                {"code": "all_links_excluded", "error": str(err)}, 400)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_exclude: {names} "
-              f"on={body.get('on', True)} clear={body.get('clear')}")
-        if planes:
-            print("[sw2robot.web] set_exclude: mirror planes renamed "
-                  "for the new root: " + ", ".join(planes))
-        return self._send_json({"excluded": excluded,
-                                "mirror_planes_renamed": planes})
+        return run_edit(self, LINK_EDITS["set_exclude"])
 
     def _post_set_material(self, parsed):
         if _cad_mode(type(self).pkg_dir) and "links" in self.json_body():
@@ -1122,9 +1005,10 @@ class LinkRoutes:
                 # A density override replaces the target mass.
                 _set_number_override(doc, "masses", link, None)
         label = f"material of {len(links)} links" if bulk else f"material of {links[0][:30]}"
-        err = _commit_and_build(
-            cls.pkg_dir, yml, doc.text, label,
-            cls.urdf_rel)
+        err = edit_package(
+            cls.pkg_dir, yml, doc.text, label, cls.urdf_rel, kind="link",
+            wants=[want_setting(link, link, "densities", density)
+                   for link in links]).error
         if err is not None:
             return self._send_json(
                 {"error": f"rebuild failed, joints.yaml not "
@@ -1150,162 +1034,24 @@ class LinkRoutes:
         return run_edit(self, LINK_EDITS["set_frame_only"])
 
     def _post_set_mirror_limb(self, parsed):
-        if not _cad_mode(type(self).pkg_dir):
-            return run_edit(self, LINK_EDITS["set_mirror_limb"])
         """POST /api/set_mirror_limb"""
-        # Generate the limb on the other side of the robot from this one
-        # (`mirror_limbs:`), or drop a previously generated one.  For an
-        # assembly that only models torso + one arm + one leg.
-        #
-        # The build is the only thing that can say whether generation
-        # actually worked -- a rename that collides, a plane that does
-        # not fit, a limb whose meshes cannot be written all come back as
-        # a refusal there.  So capture the build's own report and, if it
-        # refused, ROLL THE CONFIG BACK and hand the reason to the user:
-        # a green toast over a robot that did not change is exactly the
-        # kind of silent success this editor should never show.
-        cls = type(self)
-        body = json.loads(self.body_bytes() or b"{}")
-        link = body.get("link")
-        on = bool(body.get("on", True))
-        plane = str(body.get("plane") or "xz").lower()
-        src = (body.get("rename_from") or "").strip()
-        dst = (body.get("rename_to") or "").strip()
-        prefix = (body.get("prefix") or "").strip()
-        attach_to = (body.get("attach_to") or "").strip()
-        if not cls.pkg_dir or not link:
-            return self._send_json({"error": "no package/link"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._send_json(
-                {"error": "mirroring a limb needs a CAD package "
-                          "(graph.json)"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        doc = _parse_doc(txt)
-        comp = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
-        specs = _read_mirror_limbs(cls.pkg_dir, cls.urdf_rel)
-        idx = next((i for i, sp in enumerate(specs)
-                    if sp.get("root") in (link, comp)), None)
-        if on:
-            if idx is not None:
-                return self._send_json(
-                    {"error": f"'{link}' already mirrors a limb"}, 400)
-            # a prefix always yields a fresh name, so it is what a
-            # robot whose limb links carry no side marker to swap uses
-            if not prefix:
-                if not src or not dst or src == dst:
-                    return self._send_json(
-                        {"error": "give a prefix, or a rename_from / "
-                                  "rename_to pair that differs -- the "
-                                  "generated links need names of their "
-                                  "own"}, 400)
-                if src not in comp:
-                    return self._send_json(
-                        {"error": f"'{src}' does not appear in "
-                                  f"'{comp}', so the rename would leave "
-                                  f"the generated links unnamed"}, 400)
-            from sw2robot.exporter.jointsdoc import Flow
-            commit_label = f"mirror limb {comp[:30]}"
-            item = {"root": comp, "plane": plane}
-            if prefix:
-                item["prefix"] = prefix
-            else:
-                item["rename"] = Flow({src: dst})
-            if attach_to:
-                item["attach_to"] = attach_to
-            doc.append_list_item("mirror_limbs", item)
-        else:
-            if idx is None:
-                return self._send_json(
-                    {"error": f"'{link}' does not mirror a limb"}, 400)
-            commit_label = f"un-mirror limb {comp[:30]}"
-            # the position in the list as written (specs skips
-            # malformed entries)
-            raw = doc.get(("mirror_limbs",)) or []
-            pos = next(i for i, sp in enumerate(raw)
-                       if isinstance(sp, dict)
-                       and sp.get("root") in (link, comp))
-            doc.remove_list_item("mirror_limbs", pos)
-        txt = doc.text
-        import contextlib
-        import io as _io
-
-        buf = _io.StringIO()
-        refused = []
-
-        def _build_checked():
-            # a build that refuses the limb still succeeds: treat
-            # its refusal as a failed rebuild, so the file goes back
-            with contextlib.redirect_stdout(buf):
-                _rebuild(cls.pkg_dir, yml)
-            hit = re.search(
-                r"mirror_limbs '[^']*': NOT generated -- (.*)",
-                buf.getvalue())
-            if on and hit:
-                refused.append(hit.group(1).strip())
-                raise ValueError(refused[-1])
-
-        err = _commit_and_build(cls.pkg_dir, yml, txt, commit_label,
-                                cls.urdf_rel, build=_build_checked)
-        out = buf.getvalue()
-        print(out, end="")
-        if refused:
-            return self._send_json({"error": refused[-1]}, 400)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_mirror_limb: {comp} on={on} "
-              f"plane={plane} "
-              + (f"prefix={prefix}" if prefix else f"{src}->{dst}"))
-        # The limb generated fine, but it may hang off a parent that a
-        # joint already drives -- the copy then rides the original's
-        # actuator and the robot silently has half the DOF the user
-        # expected.  Pass the build's warning up so the panel can say
-        # so at the moment they press the button.
-        shared = re.search(
-            r"WARN: the copy hangs off the same parent as '"
-            + re.escape(comp)
-            + r"', which joint '([^']*)' drives"
-              r".*?set attach_to: (\S+)", out, re.S)
-        return self._send_json({"ok": True, "link": comp, "on": on,
-                                "plane": plane,
-                                "prefix": prefix or None,
-                                "attach_to": attach_to or None,
-                                "shared_joint": (shared.group(1)
-                                                 if shared else None),
-                                "suggest_attach_to": (shared.group(2)
-                                                      if shared
-                                                      else None),
-                                "rename": ({src: dst}
-                                           if on and not prefix
-                                           else None)})
+        return run_edit(self, LINK_EDITS["set_mirror_limb"])
 
     def _post_set_color(self, parsed):
         """POST /api/set_color"""
         return run_edit(self, LINK_EDITS["set_color"])
 
     def _post_set_link_inertial(self, parsed):
-        """POST /api/set_link_inertial replaces the complete CAD entry."""
-        return self._inertial_edit(replace=True)
+        """POST /api/set_link_inertial"""
+        return run_edit(self, LINK_EDITS["set_link_inertial"])
 
     def _post_set_inertial(self, parsed):
         """POST /api/set_inertial edits only the supplied fields."""
-        return self._inertial_edit(replace=False)
 
-    def _inertial_edit(self, *, replace):
         cls = type(self)
         body = json.loads(self.body_bytes() or b"{}")
         if not cls.pkg_dir:
             return self._send_json({"error": "no package open"}, 400)
         if _cad_mode(cls.pkg_dir):
-            return self._set_cad_inertial(body, replace=replace)
-        if replace:
-            return run_edit(self, LINK_EDITS["set_link_inertial"])
+            return self._set_cad_inertial(body)
         return run_edit(self, LINK_EDITS["set_inertial"])

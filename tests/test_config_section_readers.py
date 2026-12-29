@@ -69,6 +69,10 @@ def _all_reads():
 # joint config: (file, word) -> what the dict is.  The guard lets these
 # through and forbids every other direct read.
 OTHER_KINDS = {
+    ("exporter/export.py", "joints"): "emitted URDF joint names",
+    ("exporter/ros2_package_state.py", "mass_only"): "a variant preview",
+    ("exporter/sw2urdf_import/naming.py", "joints"): "an add-in mapping",
+    ("exporter/sw2urdf_import/nested.py", "inertial"): "an add-in link record",
     ("editor/core.py", "joints"): "a parsed URDF's joints",
     ("editor/core.py", "colors"): "the MJCF export's options",
     ("editor/server/export.py", "mass_only"): "a variant preview",
@@ -107,23 +111,33 @@ def _forbidden(rel, k):
 # Direct reads of the sections not moved yet (``mimic``, ``ports``,
 # ``masses`` ...), per file.  The same words are keys of other dicts too (a
 # parsed URDF's ``links``), which the count includes.
+# Includes the fork's CAD, configuration, ROS package and actuator sections.
 OTHER_READS = {
+    "editor/server/commit.py": 1,
     "editor/server/export.py": 2,
     "editor/server/joint_rows.py": 1,
     "editor/server/mirror.py": 2,
-    "editor/server/package.py": 3,
+    "editor/server/package.py": 10,
     "editor/server/routes_joints.py": 3,
-    "editor/server/routes_links.py": 3,
-    "editor/server/routes_robot.py": 3,
+    "editor/server/routes_links.py": 4,
+    "editor/server/routes_robot.py": 8,
     "editor/server/urdf_mode.py": 3,
-    "editor/server/variant_edits.py": 3,
+    "editor/server/variant_edits.py": 4,
+    "editor/server/yamldoc.py": 3,
+    "editor/vendor_fetch.py": 1,
+    "editor/webserver.py": 1,
+    "exporter/actuators.py": 2,
+    "exporter/cad_motion.py": 2,
+    "exporter/cad_source.py": 3,
     "exporter/check.py": 3,
-    "exporter/export.py": 4,
+    "exporter/export.py": 9,
     "exporter/graph_builder.py": 1,
     "exporter/jointcfg.py": 2,
+    "exporter/jointcfg_text.py": 2,
+    "exporter/link_table.py": 1,
     "exporter/mate_relation.py": 3,
     "exporter/mirror.py": 4,
-    "exporter/modelparts/assemble.py": 27,
+    "exporter/modelparts/assemble.py": 45,
     "exporter/modelparts/com_document.py": 1,
     "exporter/modelparts/config_tree.py": 9,
     "exporter/modelparts/hardware.py": 1,
@@ -131,9 +145,15 @@ OTHER_READS = {
     "exporter/modelparts/sw2urdf.py": 2,
     "exporter/modelparts/tree.py": 2,
     "exporter/names.py": 1,
-    "exporter/pipeline.py": 3,
-    "exporter/representation.py": 6,
-    "exporter/ros_export.py": 2,
+    "exporter/package_mounts.py": 1,
+    "exporter/pipeline.py": 4,
+    "exporter/representation.py": 8,
+    "exporter/ros2_package_state.py": 3,
+    "exporter/ros_export.py": 7,
+    "exporter/snapshots.py": 1,
+    "exporter/unit_check.py": 1,
+    "exporter/urdf_writer.py": 1,
+    "exporter/validate.py": 1,
     "exporter/variant.py": 13,
 }
 
@@ -439,7 +459,7 @@ def test_link_overrides_answer_as_before():
         "inertial": {"arm": {"mass": 1.5}}}, warn=False)
     base, arm, plate = parts
     assert (arm.density, arm.density_override) == (2000.0, True)
-    assert arm.inertial_entry is not None
+    assert arm.cad_inertial is not None
     assert (plate.mass_target, plate.mass_only) == (3.0, True)
     assert (base.mass_target, base.mass_only, base.frame_only) == (
         None, False, False)

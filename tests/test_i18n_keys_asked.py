@@ -43,6 +43,38 @@ _OPTIONAL = {("coacd-preview.js", "key")}
 
 #: The keys built from parts: (script, the key's text as written) -> keys.
 _BUILT = {
+    ("cad-motion.js", "label"): [
+        "cadMotion.staleTitle", "cadMotion.staleHelp", "common.close",
+        "cadMotion.title", "cadMotion.empty", "cadMotion.lockAll",
+        "reset.solving", "reset.lockRotation", "cadMotion.solving",
+        "cadMotion.lock_rotation"],
+    ("cad-motion.js", "'cadMotion.' + kind"): ["cadMotion.solving", "cadMotion.lock_rotation"],
+    ("cad-motion.js", "topLevel ? 'cadMotion.normal' : fallback"):
+        ["cadMotion.normal", "cadMotion.default", "cadMotion.fromCad"],
+    ("cad-motion.js", "'cadMotion.' + labelKey"):
+        ["cadMotion.default", "cadMotion.cad", "cadMotion.override"],
+    **{("cad-motion.js", "'cadMotion.' + " + arg):
+       ["cadMotion." + v for v in ("rigid", "flexible", "free", "locked", "unknown")]
+       for arg in ("effective", "valueLabel[value]")},
+    ("cad-source.js", "'cadSource.' + status"):
+        ["cadSource." + v for v in ("unchanged", "changed", "missing", "new",
+         "unreadable", "unverified", "no_manifest", "invalid_manifest",
+         "source_unavailable", "package_unavailable")],
+    ("capture-progress.js", "key"): ["build.collisionUnits", "build.unitCheck"],
+    **{("frame-link-picker.js", arg):
+       ["frameLinks." + v for v in ("loading", "empty", "rebuilding", "saved")]
+       for arg in ("status.dataset.message", "message")},
+    ("notices.js", "button.dataset.i18n"): ["notice.go", "notice.details"],
+    ("notices.js", "hint"): ["notice.hiddenFix", "notice.limitFix"],
+    ("notices.js", "reason"): ["notice.unavailable", "notice.partMissing",
+                                "notice.duplicate", "notice.noParent", "notice.noFields"],
+    ("notices.js", "key"): ["subasm.packageCadSourceSkipped", "notice.error",
+                            "notice.warning", "notice.info"],
+    ("root-frame.js", "title.dataset.i18n"):
+        ["root.lockedPose", "root.rebuildPose", "ui.rootframe"],
+    ("root-frame.js", "`root.mapping.${details.rule}`"):
+        ["root.mapping." + rule for rule in
+         ("assemblyAxes", "upZ", "baseFrame", "worldFrame", "worldLink")],
     ("collision-edit.js", "`coll.gizmo.${m}`"):
         [f"coll.gizmo.{m}" for m in re.findall(
             r"modeBtn\('([^']+)'\)", _read("collision-edit.js"))],

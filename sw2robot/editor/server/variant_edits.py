@@ -4,6 +4,7 @@ import copy
 import math
 import os
 
+from sw2robot.exporter import namecfg, sectioncfg
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 
 from .variants import _KIND_OF_FRAME_SOURCE, _save_variant_yaml, _variant_preview
@@ -201,8 +202,8 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None, models=None):
         return []
     mb, ma = models() if models is not None else _frame_models(graph, before, after, meshes_dir)
     fb, fa = link_frames(mb), link_frames(ma)
-    ib = model_index(mb, before.get("link_names"))
-    ia = model_index(ma, after.get("link_names"))
+    ib = model_index(mb, namecfg.names_section(before, "link_names"))
+    ia = model_index(ma, namecfg.names_section(after, "link_names"))
 
     def moved(link):
         """New frame from old for ``link``, None where it did not move."""
@@ -274,8 +275,8 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None, models=None):
             doc.set_value(("gazebo_sensors", i, "link"), link)
         if T is not None or repoint:
             out.append(f"sensor {entry.get('name', i)}")
-    raw = after.get("inertial")
-    if isinstance(raw, dict):
+    raw = sectioncfg.link_map(after, "inertial")
+    if raw:
         from sw2robot.exporter.geometry import rpy2homogeneous
         from sw2robot.exporter.inertia import INERTIA_KEYS
         from sw2robot.exporter.mass_model import link_inertial

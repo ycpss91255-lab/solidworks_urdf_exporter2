@@ -1799,8 +1799,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                 options["package_revision"] = cfg.get("package_revision")
             desc_dir = write_ros_description_package(
                 pkg_dir, stem, destination,
-                ros_version=ros_version, colors=cfg.get("colors"),
-                materials=cfg.get("materials"), colcon_ignore=colcon_ignore,
+                ros_version=ros_version, colors=colors_section(cfg),
+                materials=materials_section(cfg), colcon_ignore=colcon_ignore,
                 **options, **current)
             forget_overwritten_package(pkg_dir, stem, ros_pkg_name, destination)
     elif refresh_ros2:

@@ -86,21 +86,19 @@ async function bulkSetDensity(d) {       // set material density on all (rebuild
   log(t('bulk.densitySet', { n: links.length,
                              d: d == null ? t('li.swValue') : d }));
   statusEl.textContent = t('status.rebuilding');
-  try {
-    const resp = await fetch('/api/set_material', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ links, density: d }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('bulk.densityOk', { n: links.length }), 'ok');
-    clearBoxSelection();
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('bulk.densityFail', { e: e.message ?? e }), 'err');
-  } finally {
-    ctrls.forEach(e => { e.disabled = false; });
-  }
+  return queueEdit(async post => {
+    try {
+      await post('/api/set_material', { links, density: d });
+      log(t('bulk.densityOk', { n: links.length }), 'ok');
+      clearBoxSelection();
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('bulk.densityFail', { e: e.message ?? e }), 'err');
+    } finally {
+      ctrls.forEach(e => { e.disabled = false; });
+    }
+  });
 }
 
 document.getElementById('bulk_color')?.addEventListener('change',

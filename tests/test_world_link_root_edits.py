@@ -74,8 +74,11 @@ def test_make_root_under_a_world_link(pkg):
 def test_root_pose_under_a_world_link(pkg):
     pkg, _world = pkg
     with _serve(pkg) as url:
-        _ok(url, "/api/set_root_pose", {
+        before = (pkg / "levers.joints.yaml").read_bytes()
+        status, reply = _post(url, "/api/set_root_pose", {
             "absolute": {"rpy": [0, 0, 0.5], "xyz": [0.1, 0, 0]}})
+        assert status == 400 and "fixed" in reply["error"]
+        assert (pkg / "levers.joints.yaml").read_bytes() == before
 
 
 def test_rename_base_and_world_link(pkg):

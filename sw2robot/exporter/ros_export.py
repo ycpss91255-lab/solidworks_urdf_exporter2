@@ -2697,7 +2697,7 @@ def _dae_sidecar_images(dae_path):
     effort: ``[]`` on any parse trouble."""
     try:
         root = ET.parse(dae_path).getroot()
-    except Exception:
+    except (OSError, ET.ParseError):
         return []
     out = []
     for el in root.iter():
@@ -3173,7 +3173,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                     loop_closures = yaml.safe_load(f) or None
                 if loop_closures and not loop_closures.get("closures"):
                     loop_closures = None
-            except Exception:
+            except (OSError, ValueError, AttributeError, yaml.YAMLError) as exc:
+                logging.getLogger(__name__).warning(
+                    "Cannot read %s (%s), exporting without the loop relay", side, exc)
                 loop_closures = None
     pkg = ros_pkg_name(robot_name, pkg_name)
     urdf_stem = ros_urdf_stem(pkg, urdf_name)

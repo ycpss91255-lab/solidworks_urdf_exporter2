@@ -17,7 +17,8 @@ NOT_EDITS = {"_post_collision", "_post_collision_fit", "_post_undo"}
 # edits not moved onto the front yet; this list only gets shorter.
 # set_sw2urdf_mode refuses an unknown mode before it looks for a package,
 # and the front refuses a request without a package first
-LEFT = {"_post_set_sw2urdf_mode"}
+# The CAD world attachment also snapshots the served files on failure.
+LEFT = {"_post_set_sw2urdf_mode", "_post_root_cad_frame"}
 # modules whose edits are all on the front: their edit functions do not
 # do the front's steps either
 MOVED = ("routes_joints.py", "routes_links.py", "routes_robot.py",

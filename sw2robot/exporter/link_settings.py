@@ -30,7 +30,7 @@ loses holds nowhere (:func:`_hold`, the one place this order is written):
 1. ``densities:`` sets the density;
 2. ``masses:`` wins over ``densities:`` on the same link (the target mass
    rescales the CAD weight; the density does not hold);
-3. ``inertial:`` wins over ``masses:`` on the same link (and a density
+3. An explicit mass in ``inertial:`` wins over ``masses:`` on the same link (and a density
    ``masses:`` dropped stays dropped);
 4. ``mass_only:`` keeps the weight and drops the geometry, beside any of
    the three, but only on a FIXED child: on a link whose parent joint
@@ -150,6 +150,10 @@ def _hold(values, moves):
             drop(section, sectioncfg.FRAME_ONLY)
     if sectioncfg.MASSES in held:
         drop(sectioncfg.DENSITIES, sectioncfg.MASSES)
+    # A partial CAD override (e.g. COM alone) still uses the target mass.
+    inertial = held.get(sectioncfg.INERTIAL)
+    if isinstance(inertial, dict) and "mass" in inertial:
+        drop(sectioncfg.MASSES, sectioncfg.INERTIAL)
     if moves:
         drop(sectioncfg.MASS_ONLY, MOVES)
     return held, lost

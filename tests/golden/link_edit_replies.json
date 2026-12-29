@@ -357,20 +357,34 @@
  },
  "cad inertial all": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "347ffa663f8e4504"
   },
   "replies": [
    [
-    400,
+    200,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "inertial": {
+      "com": [
+       0.0,
+       0.0,
+       0.01
+      ],
+      "ixx": 0.01,
+      "ixy": 0.0,
+      "ixz": 0.0,
+      "iyy": 0.01,
+      "iyz": 0.0,
+      "izz": 0.01,
+      "mass": 0.5
+     },
+     "link": "{K}"
     }
    ]
   ],
   "sidecar": {},
-  "undo": 0,
+  "undo": 1,
   "urdf": {
-   "levers.urdf": "53353f44cc513826"
+   "levers.urdf": "a6f263ee399aaa2f"
   }
  },
  "cad inertial bad tensor": {
@@ -381,7 +395,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "inertial: link 'Lever_1' is not physically valid: inertia tensor is not positive definite (smallest principal moment -1 <= 0)"
     }
    ]
   ],
@@ -399,7 +413,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "inertial: link 'Lever_1' is not physically valid: inertia tensor is not positive definite (smallest principal moment -1 <= 0)"
     }
    ]
   ],
@@ -411,20 +425,27 @@
  },
  "cad inertial com only": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "115ff537ab4638bd"
   },
   "replies": [
    [
-    400,
+    200,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "inertial": {
+      "com": [
+       0.1,
+       0.0,
+       0.0
+      ]
+     },
+     "link": "{K}"
     }
    ]
   ],
   "sidecar": {},
-  "undo": 0,
+  "undo": 1,
   "urdf": {
-   "levers.urdf": "53353f44cc513826"
+   "levers.urdf": "700b3e16a93ac549"
   }
  },
  "cad inertial empty link": {
@@ -435,7 +456,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'': choose an editable CAD link with an inertial"
     }
    ]
   ],
@@ -465,20 +486,23 @@
  },
  "cad inertial mass": {
   "joints_yaml": {
-   "levers.joints.yaml": "0e67d0a4b417225f"
+   "levers.joints.yaml": "d52bf10ba728a3d9"
   },
   "replies": [
    [
-    400,
+    200,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "inertial": {
+      "mass": 0.5
+     },
+     "link": "{K}"
     }
    ]
   ],
   "sidecar": {},
-  "undo": 0,
+  "undo": 1,
   "urdf": {
-   "levers.urdf": "53353f44cc513826"
+   "levers.urdf": "4b6d0371053c28c9"
   }
  },
  "cad inertial nan mass": {
@@ -489,7 +513,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'mass' must be a finite number, not \"nan\""
     }
    ]
   ],
@@ -507,7 +531,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'Lever_1': mass -1 is not positive"
     }
    ]
   ],
@@ -525,7 +549,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "None: expected a link name"
     }
    ]
   ],
@@ -543,7 +567,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'Lever_1': provide inertial fields or clear: true"
     }
    ]
   ],
@@ -561,7 +585,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'com' must be a list of 3 finite numbers, not [0, null, 0]"
     }
    ]
   ],
@@ -579,7 +603,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "None: expected a link name"
     }
    ]
   ],
@@ -597,7 +621,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'Lever_1': inertia must be [ixx, ixy, ixz, iyy, iyz, izz]"
     }
    ]
   ],
@@ -615,7 +639,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'com' must be a list of 3 finite numbers, not [0, 0]"
     }
    ]
   ],
@@ -633,7 +657,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'inertia' must be a list of 6 finite numbers, not [1, 2]"
     }
    ]
   ],
@@ -651,7 +675,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'mass' must be a finite number, not \"x\""
     }
    ]
   ],
@@ -669,7 +693,7 @@
    [
     400,
     {
-     "error": "inertial editing is only available in URDF-input mode"
+     "error": "'nothing': choose an editable CAD link with an inertial"
     }
    ]
   ],
@@ -1247,7 +1271,7 @@
   "sidecar": {},
   "undo": 1,
   "urdf": {
-   "levers.urdf": "a8c683954c211dc7"
+   "levers.urdf": "cdcd039e6ed18a17"
   }
  },
  "cad rename link reset": {

@@ -153,8 +153,8 @@ def _difference(cad, urdf):
 
 #: case -> where the two sides differ (cad first, then urdf).
 #:
-#: By design: set_inertial on a CAD package and set_mass_only on a plain
-#: URDF (the side does not offer them), and the 409 / 400 of an unknown link in set_color with a good colour (the CAD
+#: CAD inertial edits return the stored override and validate the tensor.
+#: Other differences include mass-only on a plain URDF and the 409 / 400 of an unknown link in set_color with a good colour (the CAD
 #: side only knows it from the build).  Not decided yet: where a mass-only
 #: link's frame and centre of mass end up.
 DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
@@ -175,58 +175,38 @@ DIFFERS = {'color unknown link': {'replies': {'cad': [[409,
                                     'urdf': [[400,
                                               {'error': 'no such link: '
                                                         'nothing'}]]}},
- 'inertial all': {'links': {'{A}': {'com': [[0.03, 0.0, 0.0025],
-                                            [0.0, 0.0, 0.01]],
-                                    'inertia': [[2.83e-07,
-                                                 0.0,
-                                                 0.0,
-                                                 4.283e-06,
-                                                 0.0,
-                                                 4.533e-06],
-                                                [0.01,
-                                                 0.0,
-                                                 0.0,
-                                                 0.01,
-                                                 0.0,
-                                                 0.01]],
-                                    'mass': [0.008, 0.5]}},
-                  'replies': {'cad': [[400,
-                                       {'error': 'inertial editing is only '
-                                                 'available in URDF-input '
-                                                 'mode'}]],
+ 'inertial all': {'replies': {'cad': [[200,
+                                       {'inertial': {'com': [0.0, 0.0, 0.01],
+                                                     'ixx': 0.01,
+                                                     'ixy': 0.0,
+                                                     'ixz': 0.0,
+                                                     'iyy': 0.01,
+                                                     'iyz': 0.0,
+                                                     'izz': 0.01,
+                                                     'mass': 0.5},
+                                        'link': '{A}'}]],
                               'urdf': [[200,
                                         {'com': [0.0, 0.0, 0.01],
-                                         'inertia': [0.01,
-                                                     0.0,
-                                                     0.0,
-                                                     0.01,
-                                                     0.0,
-                                                     0.01],
+                                         'inertia': [0.01, 0.0, 0.0, 0.01, 0.0, 0.01],
                                          'link': '{A}',
                                          'mass': 0.5}]]}},
- 'inertial mass': {'links': {'{A}': {'mass': [0.008, 0.5]}},
-                   'replies': {'cad': [[400,
-                                        {'error': 'inertial editing is only '
-                                                  'available in URDF-input '
-                                                  'mode'}]],
+ 'inertial mass': {'replies': {'cad': [[200,
+                                        {'inertial': {'mass': 0.5}, 'link': '{A}'}]],
                                'urdf': [[200,
                                          {'com': None,
                                           'inertia': None,
                                           'link': '{A}',
                                           'mass': 0.5}]]}},
  'inertial refused': {'replies': {'cad': [[400,
-                                           {'error': 'inertial editing is '
-                                                     'only available in '
-                                                     'URDF-input mode'}]],
+                                           {'error': "'Lever_1': mass -1 is not "
+                                                     'positive'}]],
                                   'urdf': [[400,
-                                            {'error': 'mass must be a finite '
-                                                      'number > 0 (got '
-                                                      '-1.0)'}]]}},
+                                            {'error': 'mass must be a finite number '
+                                                      '> 0 (got -1.0)'}]]}},
  'inertial unknown link': {'replies': {'cad': [[400,
-                                                {'error': 'inertial editing '
-                                                          'is only available '
-                                                          'in URDF-input '
-                                                          'mode'}]],
+                                                {'error': "'nothing': choose an "
+                                                          'editable CAD link with an '
+                                                          'inertial'}]],
                                        'urdf': [[400,
                                                  {'error': 'no such link: '
                                                            'nothing'}]]}},

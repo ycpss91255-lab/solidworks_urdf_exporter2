@@ -58,6 +58,10 @@ CASES = {
                                   {"link": "leg_1"})),
     "_post_set_exclude": ([], ("/api/set_exclude", {"name": "leg_1"}),
                           ("/api/set_exclude", {"name": "plate_1"})),
+    "_bulk_material": ([], ("/api/set_material",
+                            {"links": ["arm_1", "leg_1"], "density": 2700}),
+                       ("/api/set_material",
+                        {"links": ["plate_1"], "density": 2700})),
     "_post_set_material": ([], ("/api/set_material",
                                 {"link": "arm_1", "density": 2700}),
                            ("/api/set_material",
@@ -184,12 +188,13 @@ def test_a_text_that_lands_elsewhere_is_refused(route, built, tmp_path,
     from sw2robot.editor.server import (
         edit_front,
         routes_collision,
+        routes_links,
         routes_robot,
     )
 
     # the modules that call edit_package: the edit front saves for the
     # handlers moved onto it
-    mods = [m for m in (edit_front, routes_collision, routes_robot)
+    mods = [m for m in (edit_front, routes_collision, routes_links, routes_robot)
             if hasattr(m, "edit_package")]
     real = commit.edit_package
     pkg = tmp_path / built.name

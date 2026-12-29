@@ -1,6 +1,6 @@
 import { originBtn, viewer } from './dom.js';
 import { originTriad } from './frames.js';
-import { queueEdit, editsSettled } from './edit-queue.js';
+import { queueEdit } from './edit-queue.js';
 import { loadGeneration, loadRobot } from './load.js';
 import { resetExportChecks } from './notices.js';
 import { resetOverrides } from './reset-overrides.js';
@@ -84,26 +84,21 @@ async function saveCadRoot(body) {
   const info = packageState.currentInfo;
   const request = ++cadRequest;
   cadSaving = cadSelect.disabled = cadName.disabled = true;
-  try {
-    await editsSettled();
-    if (request !== cadRequest || info !== packageState.currentInfo) { return; }
-    const response = await fetch('/api/root_cad_frame', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const root = await response.json();
-    if (!response.ok) { throw new Error(root.error ?? response.status); }
-    if (request !== cadRequest || info !== packageState.currentInfo) { return; }
-    cadRoot = root;
-    loadRobot(info, { keepPose: true, followCamera: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('root.fail', { e: e.message }), 'err');
-  } finally {
-    cadSaving = false;
-    renderCadRoot();
-  }
+  return queueEdit(async post => {
+    try {
+      if (request !== cadRequest || info !== packageState.currentInfo) { return; }
+      const root = await post('/api/root_cad_frame', body);
+      if (request !== cadRequest || info !== packageState.currentInfo) { return; }
+      cadRoot = root;
+      await loadRobot(info, { keepPose: true, followCamera: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('root.fail', { e: e.message }), 'err');
+    } finally {
+      cadSaving = false;
+      renderCadRoot();
+    }
+  });
 }
 
 cadSelect.addEventListener('change', () => saveCadRoot({ world_link: JSON.parse(cadSelect.value) }));

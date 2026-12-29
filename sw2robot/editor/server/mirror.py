@@ -14,9 +14,8 @@ class _MirrorPlaneMoved(ValueError):
     (:func:`_keep_mirror_planes`)."""
 
 
-# /api/set_root_pose writes root_rpy / root_xyz with 6 significant digits, so
-# a quarter turn comes back as 1.5708, 3.7e-6 rad off: the same plane after a
-# root frame change is the same to this much
+# Older root poses use six significant digits (a quarter turn was
+# 1.5708). Continue accepting the resulting rounding error.
 _ROOT_POSE_PLANE_ATOL = 1e-4
 
 
@@ -314,6 +313,11 @@ NO_LIMB_SETTING_SECTIONS = (
     *CAD_SETTING_KEYS, "fastener", "not_fastener", "use_declared_joints",
     "force_fixed", "exclude", "reference_axes", "axis_joints",
     "actuated_joints_only", "sw2urdf_config",
+    # CAD references and package options cannot identify generated copies.
+    # Configuration overlays are applied before inspecting their sections.
+    "world_link_name", "frames", "packages", "solving", "lock_rotation",
+    "keep_hidden", "keep_cad_case", "configurations", "package_revision",
+    "sw2urdf_mapping",
 )
 
 

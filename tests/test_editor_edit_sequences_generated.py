@@ -160,6 +160,8 @@ def _edits(rng, root, focus=None):
               {"link": child, "reviewed": on}),
         _Edit("_post_set_exclude", "/api/set_exclude",
               {"name": gone} if on else {"clear": True}),
+        _Edit("_bulk_material", "/api/set_material",
+              {"links": sorted({link, child}), "density": 2700}),
         _Edit("_post_set_material", "/api/set_material",
               {"link": link, "density": rng.choice([1000, 2700])}),
         _Edit("_post_set_masses", "/api/set_masses",
@@ -211,6 +213,7 @@ def _run(seed, built, tmp_path, monkeypatch):
     from sw2robot.editor.server import (
         edit_front,
         routes_collision,
+        routes_links,
         routes_robot,
     )
 
@@ -258,7 +261,7 @@ def _run(seed, built, tmp_path, monkeypatch):
 
     # the modules that call edit_package: the edit front saves for the
     # handlers moved onto it
-    mods = [m for m in (edit_front, routes_collision, routes_robot)
+    mods = [m for m in (edit_front, routes_collision, routes_links, routes_robot)
             if hasattr(m, "edit_package")]
     for m in mods:
         monkeypatch.setattr(m, "edit_package", compared)

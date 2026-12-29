@@ -7,7 +7,7 @@ import re
 import urllib.parse
 from pathlib import Path
 
-from sw2robot.exporter import sectioncfg
+from sw2robot.exporter import namecfg, sectioncfg
 from sw2robot.exporter.jointcfg_text import (
     effective_joint_config as _effective_joint_config,
 )
@@ -511,7 +511,6 @@ def _root_frame_metadata(pkg_dir, urdf_rel):
 
 
 # --- joint/link rename overlay (joints.yaml link_names / joint_names) --------
-_VALID_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
 
 
 def _link_components(graph, cfg, pkg_dir=None):
@@ -540,7 +539,7 @@ def _link_components(graph, cfg, pkg_dir=None):
 
     with contextlib.redirect_stdout(io.StringIO()):
         built, _adjacency, _ground = _M.from_graph(
-            graph, exclude=list(cfg.get("exclude") or []),
+            graph, exclude=sectioncfg.exclude_entries(cfg),
             expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
             pkg_dir=pkg_dir)
     seen = {c.link_name for c in graph.components}
@@ -626,7 +625,7 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     except (OSError, ValueError, TypeError):
         return inv
     base = cfg.get("base")
-    root_name = cfg.get("root_link_name", "base_link")
+    root_name = (namecfg.root_link_name(cfg) if namecfg.has_root_link_name(cfg) else "base_link")
     if base and root_name:
         inv[root_name] = base
     if not pkg_dir:
@@ -650,7 +649,7 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     current = {name: c.link_name for c in graph.components
                for name in (c.name, c.link_name)}
     current.update(aliases)
-    explicit = cfg.get("link_names") or {}
+    explicit = namecfg.names_section(cfg, "link_names") or {}
     inv = {display: current.get(key, key) for display, key in inv.items()
            if key not in aliases or aliases[key] not in explicit
            or display == root_name}
@@ -660,7 +659,7 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     if joint_entries:
         # A row is looked up by its child as the row spells it.
         stored = {}
-        for entry in cfg.get("joints") or []:
+        for entry in sectioncfg.joint_rows_as_written(cfg):
             between = entry.get("between") or []
             child = entry.get("child") or (between[1] if len(between) == 2 else None)
             if child in current:
@@ -714,7 +713,7 @@ def _links_without_inertial(pkg_dir, urdf_rel):
             if link.find("inertial") is None]
 
 
-def _default_mass_links(pkg_dir, urdf_rel):
+def _default_mass_links(pkg_dir, urdf_rel, view=None):
     """Link names whose mass looks like an unreviewed SolidWorks *default*.
 
     A part with no material assigned still gets a mass from SolidWorks' default
@@ -750,13 +749,14 @@ def _default_mass_links(pkg_dir, urdf_rel):
     index = config_link_index(pkg_dir, urdf_rel, gs.components)
     inverse = _cad_inertial_link_keys(pkg_dir, urdf_rel, txt if cfg else "")
     try:
-        emitted = _urdf_link_inertials(pkg_dir, urdf_rel)
+        emitted = (_urdf_link_inertials(pkg_dir, urdf_rel) if view is None
+                   else _root_link_masses(view[0]))
     except PackageFileError:
         # Review requires a readable build. Direct package reads report the error.
         return set()
     inertial_links = {inverse.get(name, index.match(name).key or name)
                       for name in emitted}
-    inertial = cfg.get("inertial") or {}
+    inertial = sectioncfg.link_map(cfg, "inertial")
     # override / acknowledgement keys name a link as any per-link key does
     settled = config_link_keys(
         config_link_index(pkg_dir, urdf_rel, gs.components), cfg,
@@ -808,7 +808,7 @@ def _default_mass_links(pkg_dir, urdf_rel):
     flagged = set()
     # A single add-in link may contain several components. A mass
     # source on one component cannot settle the rest of the group.
-    table = _link_table(pkg_dir, urdf_rel)
+    table = _link_table(pkg_dir, urdf_rel) if view is None else view[1]
     if table:
         for name, (key, members) in _table_nodes(table, gs).items():
             if not members or key in settled or name not in emitted:
@@ -818,6 +818,11 @@ def _default_mass_links(pkg_dir, urdf_rel):
                    and (i == 0 or n.record.link_name not in settled)
                    for i, n in enumerate(members)):
                 flagged.add(key)
+
+    # A preview may collapse or rename links differently from the base.
+    # Its table already enumerates every emitted link and its members.
+    if view is not None:
+        return flagged
 
     def _visit(node, link):
         # Nested expansions may emit only grandchildren. _resolved filters
@@ -1144,12 +1149,12 @@ def _cad_inertial_link_keys(pkg_dir, urdf_rel, txt):
         # In-place URDF renames update joints.yaml without rebuilding this map.
         # Explicit display names supersede the recorded names. Keep the recorded
         # identities for expanded and generated links and for default names.
-        renamed = (cfg.get("link_names") or {}).values()
+        renamed = (namecfg.names_section(cfg, "link_names") or {}).values()
         inverse = inverse | keys | {name: inverse[name] for name in renamed if name in inverse}
     if base := meta.get("base_component"):
         from sw2robot.exporter.model import safe_name
 
-        inverse[safe_name(cfg.get("root_link_name", "base_link") or base)] = base
+        inverse[safe_name((namecfg.root_link_name(cfg) if namecfg.has_root_link_name(cfg) else "base_link") or base)] = base
     return inverse
 
 
@@ -1171,7 +1176,7 @@ def _frame_links_payload(graph, cfg):
             key: value for key, value in cfg.items() if key != "coordinate_system_links"
         })
     complete = build_model(graph, config={**cfg, "coordinate_system_links": "all"})
-    overrides = cfg.get("link_names")
+    overrides = namecfg.names_section(cfg, "link_names")
     emitted = emitted_link_names(complete, overrides)
     current_emitted = emitted_link_names(current, overrides)
     frames = [p for p in complete.ports if p.cad_frame]
@@ -1341,10 +1346,15 @@ def _list_packages(root):
     return out
 
 
-def _default_mass_names(pkg_dir, urdf_rel, keys):
+def _default_mass_names(pkg_dir, urdf_rel, keys, table=None):
     """``keys`` (as :func:`_default_mass_links` returns them) under the names
     the built URDF gives their links, sorted: a renamed link is listed as the
-    row the user sees, not by its key.  A key with no URDF name stays itself."""
+    row the user sees, not by its key.  A key with no URDF name stays itself.
+    With the link ``table`` of another URDF, the names are that URDF's."""
+    if table is not None:
+        names = {e.get("key") or n: n
+                 for n, e in (table.get("links") or {}).items()}
+        return sorted(names.get(k, k) for k in keys)
     index = served_link_index(pkg_dir, served_urdf_path(pkg_dir, urdf_rel)) \
         if keys else None
     names = ({key: name for name, key in index.outputs().items()}
