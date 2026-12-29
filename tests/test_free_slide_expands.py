@@ -44,6 +44,10 @@ def _graph(stop, solving="flexible", fixed=False):
 ])
 def test_auto_expands_a_free_concentric_slide(stop, config):
     model = build_model(_graph(stop), config={"base": "base-1", **config})
+    if stop == "lock":
+        assert _piston_joint(model) is None
+        assert all(j.jtype == "fixed" for j in model.joints)
+        return
     joint, = [j for j in model.joints if j.child == "cylinder_1__piston_1"]
     assert joint.jtype == "prismatic"
 
