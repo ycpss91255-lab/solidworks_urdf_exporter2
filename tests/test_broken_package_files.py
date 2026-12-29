@@ -181,4 +181,3 @@ def test_unreadable_collision_preview_is_reported(tmp_path, caplog):
     with caplog.at_level("WARNING", logger="sw2robot.editor.autoinit"):
         assert autoinit.load_collision_parts(str(tmp_path), ["arm"]) == {}
     assert "arm.glb" in caplog.text
-

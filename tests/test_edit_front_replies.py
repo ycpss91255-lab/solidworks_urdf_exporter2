@@ -133,7 +133,18 @@ def built(tmp_path_factory):
     root = tmp_path_factory.mktemp("front")
     cad = root / "levers"
     with contextlib.redirect_stdout(io.StringIO()):
+        # Replay the original input bytes used for the upstream response
+        # digests (c7caa612, mate_graphs.levers). Our generated template
+        # documents frames and up_axis differently. Check that these are
+        # comments only before replaying, and hash every edit unmodified.
+        import yaml
+
         mg.build(mg.levers(), str(cad))
+        generated = cad / "levers.joints.yaml"
+        recorded = Path(__file__).parent / "golden" / generated.name
+        template = recorded.read_text(encoding="utf-8")
+        assert yaml.safe_load(generated.read_text(encoding="utf-8")) == yaml.safe_load(template)
+        generated.write_text(template, encoding="utf-8", newline="\n")
         commit._rebuild(str(cad), str(cad / "levers.joints.yaml"))
     urdf = root / "plain"
     (urdf / "urdf").mkdir(parents=True)

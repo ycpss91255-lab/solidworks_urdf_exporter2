@@ -212,4 +212,3 @@ def test_subassembly_view_reports_a_joint_rename_on_a_split_copy(
         st, out = _post(base, "/api/set_subassembly_mode", {
             "name": "arm-1", "mode": "auto", "variant": "open"})
         assert st == 200, out
-

@@ -1079,7 +1079,7 @@ def test_collision_preview_parts_survive_urdf_refetch(server, monkeypatch):
 
     def fake_preview(pkg_dir, robot_name, quality="balanced", progress=None,
                      urdf_path=None, should_cancel=None, on_start=None,
-                     max_workers=None, mode="coacd"):
+                     max_workers=None, mode="coacd", urdf_text=None):
         pdir = os.path.join(pkg_dir, "meshes", ".coacd_cache", "preview")
         os.makedirs(pdir, exist_ok=True)
         out = {}

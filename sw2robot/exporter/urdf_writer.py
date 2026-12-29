@@ -16,6 +16,7 @@ locally with no ROS environment.  ROS users can switch these to
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -61,6 +62,7 @@ from .model import (
     _up_axis_matrix,
     safe_name,
 )
+from .rigid_groups import lumped_holders
 from .state import package_path
 from .variant import _pose_matrix
 
@@ -111,7 +113,9 @@ def _settle_whole_links(root, whole):
                 "method": "solidworks"}
         info = with_link_mass_settings(info, comp.mass_target,
                                        comp.inertial_entry, comp.link_name)
-        new = ET.fromstring("\n".join(_inertial_lines(info)))
+        # Apply authored CAD fields to the combined mass and tensor, once.
+        lines, _, _ = _format_inertial(comp, info, comp.cad_inertial or {})
+        new = ET.fromstring("\n".join(lines))
         link[list(link).index(el)] = new
 
 
@@ -318,6 +322,10 @@ def _inertial_xml(comp, mesh_dir, density):
     reframe = getattr(comp, "cad_inertial_reframe", None)
     source, transform = reframe if reframe else (comp, None)
     info = link_inertial(source, mesh_dir, density)
+    return _format_inertial(comp, info, cad, transform)
+
+
+def _format_inertial(comp, info, cad, transform=None):
     mass = cad.get("mass", info["mass"])
     com = cad.get("com", info["com"])
     rpy = cad.get("rpy", (0, 0, 0))
@@ -1028,8 +1036,17 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     bad_inertia = {}
     mass_only_links = set()
     configured = getattr(model, "configured_components", ())
+    # a link of several parts: its target mass and `inertial:` entry are the
+    # whole link's, put on the inertial its parts fold into (_fold_lumped_links)
+    whole = {}
     for comp in model.components:
-        xml, method, problems = _link_xml(comp, ros_pkg, rn, mesh_dir=mesh_dir,
+        own = comp
+        if getattr(comp, "folds_parts", False) and (
+                comp.mass_target or comp.inertial_entry or comp.cad_inertial):
+            whole[rn(comp.link_name)] = comp
+            own = copy.copy(comp)
+            own.mass_target = own.inertial_entry = own.cad_inertial = None
+        xml, method, problems = _link_xml(own, ros_pkg, rn, mesh_dir=mesh_dir,
                                           density=density,
                                           mesh_file=renamed.get(comp.link_name),
                                           source_component=comp.name in configured)
@@ -1067,7 +1084,11 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
             for c in model.components
             if getattr(c, "collision_name", None)
             and c.collision_name != c.link_name}
-        text = _fold_lumped_links(text, lumped, part_names,
+        # each folded part is stamped with the link it is a part of, whose
+        # colors: / materials: entries then cover it too
+        link_of = {rn(rider): holder for rider, holder
+                   in lumped_holders(model).items()}
+        text = _fold_lumped_links(text, lumped, part_names, whole, link_of,
                                   axes if cad_axes is not None else None)
         mass_only_links -= set(lumped)
     if cad_axes is not None:
@@ -1075,7 +1096,8 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     return text, mass_only_links
 
 
-def _fold_lumped_links(text, lumped, part_names=None, axes=None):
+def _fold_lumped_links(text, lumped, part_names=None, whole=None,
+                       link_of=None, axes=None):
     """Fold the ``lumped`` links into their fixed parents.
 
     A model lists links in ``lumped_links`` when several of its components
@@ -1108,12 +1130,13 @@ def _fold_lumped_links(text, lumped, part_names=None, axes=None):
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
     root = ET.fromstring(text, parser=parser)
     def fold():
-        fold_keeping_parts(root, part_names, keep_frames=False, only=lumped)
+        fold_keeping_parts(root, part_names, link_of, keep_frames=False, only=lumped)
 
     if axes is None:
         remap_folded_cad_axes(root, fold)
     else:
         _remap_cad_axes(root, fold, axes)
+    _settle_whole_links(root, whole or {})
     ET.indent(root, space="  ")
     return ('<?xml version="1.0"?>\n'
             + ET.tostring(root, encoding="unicode") + "\n")

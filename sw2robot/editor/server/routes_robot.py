@@ -633,14 +633,14 @@ class RobotRoutes:
     def _variant_inputs(self):
         """``(graph, joints.yaml path, its text)`` of the open CAD package;
         ValueError when there is none."""
-        from sw2robot.exporter.state import GraphState
+        from .package import _load_graph
 
         cls = type(self)
         if not cls.pkg_dir:
             raise ValueError("no package open")
         if not _cad_mode(cls.pkg_dir):
             raise ValueError("build variants need the CAD graph.json")
-        graph = GraphState.load(os.path.join(cls.pkg_dir, "graph.json"))
+        graph = _load_graph(cls.pkg_dir)
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
         txt = ""
@@ -1611,6 +1611,10 @@ class RobotRoutes:
         mapkey = "link_names" if kind == "link" else "joint_names"
         key = rename_inverse(_read_cfg(txt), mapkey).get(old, old)
         port = _port_named(doc, kind, old)
+        if kind == "link" and port is None and not is_root and new == key and old != key:
+            # Returning to the CAD name must release the mesh alias too.
+            # An explicit identity mapping still requests a renamed copy.
+            reset = True
         if port is not None:
             # a port's link and joint are named by its `ports:`
             # entry, which `link_names:` / `joint_names:` do not reach

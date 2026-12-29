@@ -33,11 +33,13 @@ from .link_edits import (
     reset_names_reply,
 )
 from .package import (
+    PackageFileError,
     _cad_mode,
+    _load_graph,
+    _load_joint_cfg,
     _urdf_link_masses,
     _urdf_link_mesh_bytes,
 )
-from .yamldoc import _package_joint_settings
 
 logger = logging.getLogger(__name__)
 
@@ -95,31 +97,30 @@ def _sw2urdf_status(pkg_dir, urdf_rel):
     out = {"payload": False, "marker": None, "mode": "auto"}
     if not pkg_dir or not urdf_rel:
         return out
-    gj = os.path.join(pkg_dir, "graph.json")
-    if os.path.exists(gj):
-        from sw2robot.exporter.state import GraphState
-        try:
-            gs = GraphState.load(gj)
-        except (OSError, ValueError, TypeError):
-            gs = None
-        if gs is not None:
-            out["marker"] = str(
-                getattr(gs, "sw2urdf_marker", "") or "").strip() or None
-            out["payload"] = bool(str(
-                getattr(gs, "sw2urdf_config_xml", "") or "").strip())
-    name = os.path.splitext(os.path.basename(urdf_rel))[0]
-    yml = os.path.join(pkg_dir, name + ".joints.yaml")
-    if os.path.exists(yml):
-        try:
-            cfg = _package_joint_settings(yml, pkg_dir)
-        except (OSError, ValueError, TypeError):
-            cfg = {}
-        raw = cfg.get("sw2urdf_config") if isinstance(cfg, dict) else None
-        if raw is not None:
-            mode = str(raw).strip().lower()
-            mode = _SW2URDF_BOOL.get(mode, mode)
-            if mode in SW2URDF_MODES:
-                out["mode"] = mode
+    try:
+        gs = _load_graph(pkg_dir)
+    except PackageFileError as e:
+        # the package still opens; the page shows why the status is
+        # unknown instead of "not configured"
+        gs = None
+        _status_error(out, e)
+    if gs is not None:
+        out["marker"] = str(
+            getattr(gs, "sw2urdf_marker", "") or "").strip() or None
+        out["payload"] = bool(str(
+            getattr(gs, "sw2urdf_config_xml", "") or "").strip())
+    from sw2robot.exporter.jointcfg import ConfigError
+    try:
+        cfg = _load_joint_cfg(pkg_dir, urdf_rel)
+    except ConfigError as e:
+        cfg = {}
+        _status_error(out, e)
+    raw = cfg.get("sw2urdf_config")
+    if raw is not None:
+        mode = str(raw).strip().lower()
+        mode = _SW2URDF_BOOL.get(mode, mode)
+        if mode in SW2URDF_MODES:
+            out["mode"] = mode
     return out
 
 

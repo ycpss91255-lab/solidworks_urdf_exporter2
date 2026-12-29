@@ -101,4 +101,3 @@ def test_a_listed_edit_is_refused_with_the_listed_reason(server, route):
     status, reply = _post(server, "/api/" + route, _BODIES[route])
     assert status == 400
     assert reply["error"] == reason
-

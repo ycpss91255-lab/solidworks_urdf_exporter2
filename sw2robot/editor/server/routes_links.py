@@ -82,7 +82,6 @@ from .yamldoc import (
     _cad_inertial_aliases,
     _effective_joint_text,
     _parse_doc,
-    _read_cfg,
     _release_cad_inertial_mass,
     _replace_cad_inertial_block,
     _set_number_override,
@@ -793,15 +792,14 @@ class LinkRoutes:
         if not _cad_mode(cls.pkg_dir):       # URDF-input mode
             return self._send_json(_um_components(
                 _um["state"], cls.pkg_dir, cls.urdf_rel))
-        from sw2robot.exporter.state import GraphState
-        gs = GraphState.load(
-            os.path.join(cls.pkg_dir, "graph.json"))
+        from .package import _load_graph, _load_joint_cfg
+        gs = _load_graph(cls.pkg_dir)
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
         # read joints.yaml once and reuse for every block below
         yml_txt = (open(yml, encoding="utf-8").read()
                    if os.path.exists(yml) else "")
-        ycfg = _read_cfg(yml_txt, cls.pkg_dir)
+        ycfg = _load_joint_cfg(cls.pkg_dir, cls.urdf_rel)
         effective_txt = _effective_joint_text(yml_txt, cls.pkg_dir) if ycfg else ""
         yml_txt = effective_txt
 
@@ -885,10 +883,13 @@ class LinkRoutes:
             "inertial": inertial_overrides, "frame_only": dict.fromkeys(frame_only, True),
             "mass_only": dict.fromkeys(config_link_keys(link_index, ycfg, ("mass_only",)), True)}
         mirror_signs = _link_mirror_signs(cls.pkg_dir, cls.urdf_rel)
-        moving = {inv.get(dl, dl) for dl in moving_links(names, joint_types)}
+        nodes = _link_nodes(cls.pkg_dir, cls.urdf_rel, gs)
+        moving = {nodes.get(dl, (inv.get(dl, dl), []))[0]
+                  for dl in moving_links(names, joint_types)}
         for dl in names:
             key = inertial_keys.get(dl, inv.get(dl, dl))
-            c = by_ln.get(key) or by_nm.get(key)
+            key, held = nodes.get(dl, (key, []))
+            c = held[0].record if held else by_ln.get(key) or by_nm.get(key)
             cur = urdf_masses.get(dl)
             if cur is None and c is not None:
                 cur = c.sw_mass
@@ -901,7 +902,7 @@ class LinkRoutes:
                 "material": c.material if c else None,
                 "density": c.density if c else None,
                 "name": c.name if c else None,
-                "override": overrides.get(c.link_name) if c else None,
+                "override": overrides.get(key),
                 "color": colors.get(dl),
                 "sw_mass": c.sw_mass if c else None,
                 "current_mass": cur,
@@ -910,7 +911,7 @@ class LinkRoutes:
                 "inertial": inertial_overrides.get(canonical.get(key, key)),
                 "inertial_editable": dl in current_inertials and bool(
                     dl in inertial_keys or c or dl in mirror_sources),
-                "mass": mass_overrides.get(c.link_name) if c else None,
+                "mass": mass_overrides.get(key),
                 "mass_overridden_in_sw": bool(
                     getattr(c, "sw_mass_overridden", False)) if c else False,
                 # set when this link is a SolidWorks mirror copy whose
@@ -921,8 +922,8 @@ class LinkRoutes:
                 # `mirror_limbs:` -- there is no CAD part behind it, so
                 # the material/name columns are empty by nature
                 "mirrored_from": mirror_sources.get(dl),
-                "default_mass": (c.link_name in default_links) if c else False,
-                "reviewed": bool(c and c.link_name in reviewed),
+                "default_mass": key in default_links,
+                "reviewed": key in reviewed,
                 "parent_joint": joint_types.get(dl),
                 # the per-link "export this part's shape/weight" switch
                 # (off = a bare coordinate frame in the URDF)
@@ -1012,6 +1013,9 @@ class LinkRoutes:
             txt = f.read()
         linv = package_names(txt, cls.pkg_dir).link_keys    # renamed link -> component
         names = [linv.get(x, x) for x in names]
+        if body.get("on", True) and not body.get("clear"):
+            names = link_parts(_link_table(cls.pkg_dir, cls.urdf_rel),
+                               names, package_instance_names(cls.pkg_dir))
         if (_cad_mode(cls.pkg_dir) and body.get("on", True)
                 and not body.get("clear")):
             from sw2robot.exporter.state import GraphState

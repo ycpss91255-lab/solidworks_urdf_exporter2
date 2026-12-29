@@ -269,35 +269,3 @@ def __getattr__(name):
         from .modelparts import com_parts
         return com_parts._DOF_ACTIVE
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

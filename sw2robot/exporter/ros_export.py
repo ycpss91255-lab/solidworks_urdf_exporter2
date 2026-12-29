@@ -2014,6 +2014,14 @@ class _MeshCache:
 
         try:
             make_once(path, write, fresh=lambda p: read(p) is not None)
+        except AttributeError as exc:
+            # A COLLADA file can carry images without an active scene.
+            # Trimesh tries to iterate scene.nodes even then. There is
+            # nothing to measure for RViz, but the DAE can still be copied.
+            if (not str(src).lower().endswith(".dae")
+                    or exc.name != "nodes" or exc.obj is not None):
+                raise
+            return None
         except OSError:
             if not made:
                 return None
@@ -2708,17 +2716,29 @@ def _dae_sidecar_images(dae_path):
 
 def _read_mass_only(pkg_dir):
     """The mass-only link names build() persisted beside the package (final URDF
-    link names), or an empty set when there are none / no sidecar."""
+    link names), or an empty set when there are none / no sidecar.
+
+    Raises
+    ------
+    PackageFileError
+        The sidecar exists but cannot be read or is not a list of names (it
+        would otherwise ship those links with their meshes, unnoticed).
+    """
+    import yaml
     side = os.path.join(pkg_dir, "mass_only.yaml")
-    if not os.path.isfile(side):
-        return set()
     try:
-        import yaml
         with open(side, encoding="utf-8") as f:
             data = yaml.safe_load(f)
-        return set(data or ())
-    except Exception:
+    except FileNotFoundError:
         return set()
+    except (OSError, yaml.YAMLError) as e:
+        raise PackageFileError(side, e) from e
+    if data is None:
+        return set()
+    if not isinstance(data, list):
+        raise PackageFileError(side, f"it holds a {type(data).__name__}, "
+                                     "not a list of link names")
+    return {str(x) for x in data}
 
 
 def _own_pkg_names(pkg_dir):
@@ -2728,13 +2748,16 @@ def _own_pkg_names(pkg_dir):
     ours only when ``<name>`` is one of these."""
     names = {os.path.basename(os.path.normpath(pkg_dir))}
     mani = os.path.join(pkg_dir, "package.xml")
-    if os.path.exists(mani):
-        try:
-            n = ET.parse(mani).getroot().findtext("name")
-            if n and n.strip():
-                names.add(n.strip())
-        except Exception:
-            pass
+    try:
+        n = ET.parse(mani).getroot().findtext("name")
+    except FileNotFoundError:
+        return names
+    except (OSError, ET.ParseError) as e:
+        # without the manifest's name, refs to our own meshes would be
+        # taken for another package's
+        raise PackageFileError(mani, e) from e
+    if n and n.strip():
+        names.add(n.strip())
     return names
 
 

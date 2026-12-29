@@ -21,12 +21,11 @@ from sw2robot.exporter.names import (
 )
 from sw2robot.exporter.package_file import PackageFileError
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
-from sw2robot.exporter.package_paths import link_mirror_sources
+from sw2robot.exporter.sectioncfg import colors_map, frame_only_set
 
 from .commit import JointsYamlRefused, _rebuild_cad
 from .yamldoc import (
     _ROOT_CAD_FRAME_KEYS,
-    _package_joint_settings,
     _read_cfg,
     _yaml_config,
 )
@@ -208,7 +207,9 @@ def _load_joint_cfg(pkg_dir, urdf_rel):
     except OSError as e:
         from sw2robot.exporter import jointcfg as _jointcfg
         raise _jointcfg.ConfigError(f"{yml} cannot be read: {e}") from e
-    return _joint_cfg_of_text(txt, yml)
+    from .yamldoc import _effective_joint_config
+    _joint_cfg_of_text(txt, yml)
+    return _effective_joint_config(txt, pkg_dir)
 
 
 def _load_urdf_root(pkg_dir, urdf_rel, comments=False):
@@ -673,34 +674,14 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
 def _read_frame_only(pkg_dir, urdf_rel):
     """The component names listed under ``frame_only:`` in the package's
     joints.yaml; empty set when there is no package/config/block."""
-    if not pkg_dir or not urdf_rel:
-        return set()
-    name = os.path.splitext(os.path.basename(urdf_rel))[0]
-    yml = os.path.join(pkg_dir, name + ".joints.yaml")
-    if not os.path.exists(yml):
-        return set()
-    try:
-        cfg = _package_joint_settings(yml, pkg_dir)
-    except (OSError, ValueError, TypeError):
-        return set()
-    return {str(x) for x in (cfg.get("frame_only") or [])}
+    cfg = _load_joint_cfg(pkg_dir, urdf_rel)
+    return frame_only_set(cfg)
 
 
 def _read_colors(pkg_dir, urdf_rel):
     """``{component link name -> '#RRGGBB'}`` from the package's joints.yaml
     ``colors:`` block; empty when there is no package/config/block."""
-    if not pkg_dir or not urdf_rel:
-        return {}
-    name = os.path.splitext(os.path.basename(urdf_rel))[0]
-    yml = os.path.join(pkg_dir, name + ".joints.yaml")
-    if not os.path.exists(yml):
-        return {}
-    try:
-        cfg = _package_joint_settings(yml, pkg_dir)
-    except (OSError, ValueError, TypeError):
-        return {}
-    colors = cfg.get("colors")
-    return colors if isinstance(colors, dict) else {}
+    return colors_map(_load_joint_cfg(pkg_dir, urdf_rel))
 
 
 def _viewer_colors(pkg_dir, urdf_rel):
@@ -726,11 +707,8 @@ _DEFAULT_SW_DENSITY = 1000.0
 
 def _links_without_inertial(pkg_dir, urdf_rel):
     """Names of the built URDF's links that have no ``<inertial>``."""
-    import xml.etree.ElementTree as ET
-
-    try:
-        root = ET.parse(os.path.join(pkg_dir, urdf_rel)).getroot()
-    except (OSError, ET.ParseError):
+    root = _load_urdf_root(pkg_dir, urdf_rel)
+    if root is None:
         return []
     return [link.get("name") for link in root.findall("link")
             if link.find("inertial") is None]
@@ -755,15 +733,10 @@ def _default_mass_links(pkg_dir, urdf_rel):
     the CAD graph or built URDF is unavailable or unreadable."""
     if not pkg_dir or not urdf_rel:
         return set()
-    gj = os.path.join(pkg_dir, "graph.json")
-    if not os.path.exists(gj):
+    gs = _load_graph(pkg_dir)
+    if gs is None:
         return set()
     from sw2robot.exporter.instance_tree import InstanceTree
-    from sw2robot.exporter.state import GraphState
-    try:
-        gs = GraphState.load(gj)
-    except (OSError, ValueError, TypeError):
-        return set()
     name = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, name + ".joints.yaml")
     txt = ""
@@ -776,8 +749,13 @@ def _default_mass_links(pkg_dir, urdf_rel):
             cfg = {}
     index = config_link_index(pkg_dir, urdf_rel, gs.components)
     inverse = _cad_inertial_link_keys(pkg_dir, urdf_rel, txt if cfg else "")
+    try:
+        emitted = _urdf_link_inertials(pkg_dir, urdf_rel)
+    except PackageFileError:
+        # Review requires a readable build. Direct package reads report the error.
+        return set()
     inertial_links = {inverse.get(name, index.match(name).key or name)
-                      for name in _urdf_link_inertials(pkg_dir, urdf_rel)}
+                      for name in emitted}
     inertial = cfg.get("inertial") or {}
     # override / acknowledgement keys name a link as any per-link key does
     settled = config_link_keys(
@@ -828,6 +806,18 @@ def _default_mass_links(pkg_dir, urdf_rel):
                   for name in _urdf_link_names(pkg_dir, urdf_rel)}
 
     flagged = set()
+    # A single add-in link may contain several components. A mass
+    # source on one component cannot settle the rest of the group.
+    table = _link_table(pkg_dir, urdf_rel)
+    if table:
+        for name, (key, members) in _table_nodes(table, gs).items():
+            if not members or key in settled or name not in emitted:
+                continue
+            if any(_default_mass(n) and not n.record.mass_inherited_from
+                   and not n.record.sw_mass_overridden
+                   and (i == 0 or n.record.link_name not in settled)
+                   for i, n in enumerate(members)):
+                flagged.add(key)
 
     def _visit(node, link):
         # Nested expansions may emit only grandchildren. _resolved filters
@@ -852,16 +842,9 @@ def _urdf_link_names(pkg_dir, urdf_rel):
 
     ``_urdf_link_masses`` only reports links that HAVE an ``<inertial>``, so a
     frame-only link would vanish from the editor's per-link metadata (and with
-    it the checkbox that turns it back on).  Empty on any parse failure."""
-    if not pkg_dir or not urdf_rel:
-        return []
-    path = os.path.join(pkg_dir, urdf_rel)
-    if not os.path.exists(path):
-        return []
-    import xml.etree.ElementTree as ET
-    try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError, ValueError):
+    it the checkbox that turns it back on).  Empty without a built URDF."""
+    root = _load_urdf_root(pkg_dir, urdf_rel)
+    if root is None:
         return []
     return [ln.get("name") for ln in root.findall("link") if ln.get("name")]
 
@@ -942,17 +925,10 @@ def _urdf_link_inertials(pkg_dir, urdf_rel):
     """Read the effective inertials from the built URDF, keyed by link name."""
     from sw2robot.exporter.inertia import INERTIA_KEYS
 
-    if not pkg_dir or not urdf_rel:
+    root = _load_urdf_root(pkg_dir, urdf_rel)
+    if root is None:
         return {}
-    path = os.path.join(pkg_dir, urdf_rel)
-    if not os.path.exists(path):
-        return {}
-    import xml.etree.ElementTree as ET
     out = {}
-    try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError, ValueError):
-        return {}
     for ln in root.findall("link"):
         item = ln.find("inertial")
         if item is None:
@@ -980,46 +956,12 @@ def _urdf_link_mesh_bytes(pkg_dir, urdf_rel):
     A link any of whose visual meshes cannot be found is reported in the second
     list and left OUT of the sizes, rather than given a partial number that
     would rank it lighter than it is.  ``<collision>`` meshes are not counted.
-    Both empty on any parse failure.
+    Both empty without a built URDF.
     """
-    if not pkg_dir or not urdf_rel:
+    root = _load_urdf_root(pkg_dir, urdf_rel)
+    if root is None:
         return {}, []
-    path = os.path.join(pkg_dir, urdf_rel)
-    if not os.path.exists(path):
-        return {}, []
-    import xml.etree.ElementTree as ET
-
-    from ..package_uri import resolve_package_uri
-    try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError, ValueError):
-        return {}, []
-    urdf_dir = os.path.dirname(path)
-    sizes, missing = {}, []
-    for ln in root.findall("link"):
-        name = ln.get("name")
-        total, ok, any_mesh = 0, True, False
-        for mesh in ln.findall("visual/geometry/mesh"):
-            any_mesh = True
-            fn = mesh.get("filename") or ""
-            if fn.startswith("package://"):
-                local = resolve_package_uri(fn, pkg_dir)
-            elif fn.startswith("file://"):
-                from urllib.request import url2pathname
-                local = url2pathname(urllib.parse.urlsplit(fn).path)
-            else:
-                local = os.path.join(urdf_dir, fn) if fn else None
-            if not local or not os.path.isfile(local):
-                ok = False
-                continue
-            total += os.path.getsize(local)
-        if not any_mesh:
-            continue
-        if ok:
-            sizes[name] = total
-        else:
-            missing.append(name)
-    return sizes, missing
+    return _root_link_mesh_bytes(pkg_dir, urdf_rel, root)
 
 
 # Why a joint came out the way it did, and whether the user should check it.
@@ -1061,18 +1003,10 @@ def _classify_note(note):
 
 def _joint_notes_from_urdf(pkg_dir, urdf_rel):
     """``{child link -> {"note", "attention"}}`` from the built URDF."""
-    if not pkg_dir or not urdf_rel:
+    root = _load_urdf_root(pkg_dir, urdf_rel, comments=True)
+    if root is None:
         return {}
-    path = os.path.join(pkg_dir, urdf_rel)
-    if not os.path.exists(path):
-        return {}
-    import xml.etree.ElementTree as ET
     out = {}
-    try:
-        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-        root = ET.parse(path, parser=parser).getroot()
-    except (OSError, ET.ParseError, ValueError):
-        return {}
     for j in root.findall("joint"):
         child = j.find("child")
         if child is None or not child.get("link"):
@@ -1093,16 +1027,8 @@ def _joint_drives_from_urdf(pkg_dir, urdf_rel):
     movable joint, from the ``<!-- sw2robot-drive: class; reason -->``
     comment the build writes (exporter.model.review_joint_drives).  Empty for
     a URDF built before it existed."""
-    if not pkg_dir or not urdf_rel:
-        return {}
-    path = os.path.join(pkg_dir, urdf_rel)
-    if not os.path.exists(path):
-        return {}
-    import xml.etree.ElementTree as ET
-    try:
-        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-        root = ET.parse(path, parser=parser).getroot()
-    except (OSError, ET.ParseError, ValueError):
+    root = _load_urdf_root(pkg_dir, urdf_rel, comments=True)
+    if root is None:
         return {}
     out = {}
     for j in root.findall("joint"):
@@ -1133,12 +1059,7 @@ def _joint_reviewed_ids(yml_txt):
     dict
         ``{joint id: [entries naming it]}``.
     """
-    from sw2robot.exporter import jointcfg as _jointcfg
-
-    try:
-        cfg = _jointcfg.loads(yml_txt) or {}
-    except (OSError, ValueError, TypeError):
-        return {}
+    cfg = _joint_cfg_of_text(yml_txt)
     entries = cfg.get("joint_reviewed")
     if not isinstance(entries, list):
         return {}
@@ -1168,15 +1089,8 @@ def _read_mirror_limbs(pkg_dir, urdf_rel):
     which link already generates a limb, and a malformed entry would make it
     offer to "undo" something it cannot find.
     """
-    if not pkg_dir or not urdf_rel:
-        return []
-    name = os.path.splitext(os.path.basename(urdf_rel))[0]
-    yml = os.path.join(pkg_dir, name + ".joints.yaml")
-    if not os.path.exists(yml):
-        return []
-    try:
-        specs = _package_joint_settings(yml, pkg_dir).get("mirror_limbs") or []
-    except (OSError, ValueError, TypeError):
+    specs = _load_joint_cfg(pkg_dir, urdf_rel).get("mirror_limbs") or []
+    if not isinstance(specs, list):
         return []
     return [s for s in specs if isinstance(s, dict) and s.get("root")]
 
@@ -1188,38 +1102,31 @@ def _link_mirror_sources(pkg_dir, urdf_rel):
     graph.json component behind it -- so every per-link lookup in this file
     (material, SolidWorks name, default-mass flag) comes back empty for it and it
     renders as a broken extraction.  The URDF's own provenance comment is where
-    that fact survives; see urdf_writer._provenance_comment.  Empty on any parse
-    failure.
+    that fact survives; see urdf_writer._provenance_comment.  Empty without a built
+    URDF.
     """
-    if not pkg_dir or not urdf_rel:
+    root = _load_urdf_root(pkg_dir, urdf_rel, comments=True)
+    if root is None:
         return {}
-    path = os.path.join(pkg_dir, urdf_rel)
-    if not os.path.exists(path):
-        return {}
-    import xml.etree.ElementTree as ET
-    try:
-        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-        root = ET.parse(path, parser=parser).getroot()
-    except (OSError, ET.ParseError, ValueError):
-        return {}
-    return link_mirror_sources(root)
+    out = {}
+    for link in root.findall("link"):
+        for node in link:
+            if not callable(node.tag):          # comments have a callable tag
+                continue
+            m = re.search(r'mirrored_from="([^"]*)"', node.text or "")
+            if m and link.get("name"):
+                out[link.get("name")] = m.group(1)
+    return out
 
 
 def _urdf_child_joint_types(pkg_dir, urdf_rel):
     """``{child link name -> parent joint type}`` from the built URDF, so the
     mass editor can offer mass-only only on a fixed child without needing the
-    client's live robot.  Empty on any parse failure."""
-    if not pkg_dir or not urdf_rel:
+    client's live robot.  Empty without a built URDF."""
+    root = _load_urdf_root(pkg_dir, urdf_rel)
+    if root is None:
         return {}
-    path = os.path.join(pkg_dir, urdf_rel)
-    if not os.path.exists(path):
-        return {}
-    import xml.etree.ElementTree as ET
     out = {}
-    try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError, ValueError):
-        return {}
     for j in root.findall("joint"):
         child = j.find("child")
         if child is not None and child.get("link"):
@@ -1298,13 +1205,22 @@ def _parse_urdf(pkg_dir, urdf_rel):
     """Parse the served URDF via the editor's one canonical parser
     (``parse_urdf_content``) -- the same code path ``core.load_module`` uses --
     so link/joint listing and root-link detection don't drift between the
-    server and the rest of the editor.  Returns the parsed dict or None."""
+    server and the rest of the editor.  Returns the parsed dict, or None when
+    there is no such file; raises :class:`PackageFileError` when there is one
+    that cannot be read or parsed."""
     from skrobot.urdf.ros_config import parse_urdf_content
+    path = os.path.join(pkg_dir, urdf_rel)
     try:
-        with open(os.path.join(pkg_dir, urdf_rel), encoding="utf-8") as f:
-            return parse_urdf_content(f.read())
-    except (OSError, ValueError, SyntaxError, LookupError, TypeError):
+        with open(path, encoding="utf-8") as f:
+            txt = f.read()
+    except FileNotFoundError:
         return None
+    except OSError as e:
+        raise PackageFileError(path, e) from e
+    try:
+        return parse_urdf_content(txt)
+    except Exception as e:      # the parser raises whatever the XML trips
+        raise PackageFileError(path, e) from e
 
 
 def _renamed_urdf_metadata(path, old, new):

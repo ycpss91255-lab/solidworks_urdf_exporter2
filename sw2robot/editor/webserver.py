@@ -45,6 +45,7 @@ from pathlib import Path
 from sw2robot._text_io import open_lf
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
+from sw2robot.exporter.package_file import PackageFileError
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import graph_origin as _graph_origin
 
@@ -212,6 +213,7 @@ POST_CHANGES = {
     "/api/redetect_couplings": "_post_redetect_couplings",
     "/api/set_base": "_post_set_base",
     "/api/set_root_pose": "_post_set_root_pose",
+    "/api/root_cad_frame": "_post_root_cad_frame",
     "/api/set_exclude": "_post_set_exclude",
     "/api/set_sw2urdf_mode": "_post_set_sw2urdf_mode",
     "/api/set_material": "_post_set_material",
@@ -894,11 +896,23 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         except BrokenPipeError:
             pass
         except Exception as e:           # surface failures to the client
-            print(f"[sw2robot.web] {self.path}: {e!r}")
-            try:
-                self.send_error(500, str(e))
-            except Exception:
-                pass
+            self._send_failure(e)
+
+    def _send_failure(self, exc):
+        """Answer a request whose route raised ``exc``, for every route.
+
+        The answer is ``{"error": message}`` in a JSON body: the message may
+        span lines (a YAML parser's does), and a status line must hold one.
+        A package file that cannot be read (joints.yaml, graph.json, the
+        URDF, a sidecar) is the user's to repair, and the message names it:
+        400.  Anything else is the server's failure: 500."""
+        logging.error(f"[sw2robot.web] {self.path}: {exc!r}")
+        code = 400 if isinstance(exc, (ConfigError, PackageFileError)) else 500
+        try:
+            self._send_json({"error": str(exc) or type(exc).__name__}, code)
+        except OSError as e:
+            # the client is gone, or the route had begun its answer
+            logging.warning(f"[sw2robot.web] {self.path}: the error was not sent: {e!r}")
 
     def _switch_configuration(self, body):
         """Make saved configuration ``body["configuration"]`` the package's
@@ -1131,6 +1145,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 print(f"[sw2robot.web] {self.path}: joints.yaml not edited: {e}")
                 return self._send_json(
                     {"error": f"joints.yaml cannot be edited: {e}"}, 400)
+            except (json.JSONDecodeError, PackageFileError) as e:
+                self._send_failure(e)
             except Exception as e:
                 # HTTP boundary: rollback has unwound. Give the editor a JSON error
                 # even for an unexpected exception instead of dropping the connection.
