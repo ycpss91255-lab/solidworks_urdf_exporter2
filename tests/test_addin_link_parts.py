@@ -118,7 +118,7 @@ def test_a_target_mass_is_the_mass_of_the_whole_link(pkg):
 
 # each entry against what it gives on a link of one part with the computed
 # inertial of the whole link (mass_model.link_inertial): the fields given
-# replace the computed ones, the others stay; `inertial:` wins over `masses:`
+# replace the computed ones. A COM-only entry retains the target mass and scaled tensor.
 @pytest.mark.parametrize("extra,given", [
     ("inertial: {L: {mass: 0.5}}", {"mass": 0.5}),
     ("inertial: {L: {com: [0.1, 0, 0]}}", {"com": [0.1, 0.0, 0.0]}),
@@ -129,7 +129,8 @@ def test_a_target_mass_is_the_mass_of_the_whole_link(pkg):
      {"com": [0.1, 0.0, 0.0]}),
 ], ids=["mass", "com", "izz", "mass+com", "masses+com"])
 def test_an_inertial_entry_holds_for_the_whole_link(pkg, extra, given):
-    computed = _inertial(_build(pkg))
+    baseline = f"masses: {{{LINK}: 0.5}}\n" if extra.startswith("masses:") else ""
+    computed = _inertial(_build(pkg, baseline))
     got = _inertial(_build(pkg, extra.replace("L:", f"{LINK}:") + "\n"))
     _same(got, {**computed, **given})
 
