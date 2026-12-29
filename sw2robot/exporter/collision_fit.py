@@ -73,6 +73,7 @@ REPORT_PRIMITIVE_SAMPLES = 400
 REPORT_SEED = 0
 # a primitive surface point counts as inside another primitive within this
 UNION_SURFACE_EPS_M = 1e-9
+BOUNDING_SLACK_M = 1e-9
 
 DEFAULT_SPHERE_PREFIX = "fit_sphere"
 DEFAULT_CAPSULE_PREFIX = "fit_capsule"
