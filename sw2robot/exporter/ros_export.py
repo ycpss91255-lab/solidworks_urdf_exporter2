@@ -3013,6 +3013,109 @@ def urdf_root_link(root):
                  if ln.get("name") and ln.get("name") not in children), None)
 
 
+@dataclasses.dataclass(frozen=True)
+class _MeshLayout:
+    """Where a package's meshes go: the package name, its mesh directory
+    and the ``url_style`` the URDF names them with."""
+    pkg: str
+    mesh_rel: str
+    url_style: str
+
+    def url(self, name):
+        """The URDF ``<mesh filename>`` of the mesh file ``name``."""
+        if self.url_style == "relative":
+            return f"../{self.mesh_rel}/{name}"
+        return f"package://{self.pkg}/{self.mesh_rel}/{name}"
+
+    def arc(self, name):
+        """The package archive name of the mesh file ``name``."""
+        return f"{self.pkg}/{self.mesh_rel}/{name}"
+
+
+class _MeshNames:
+    """Hands out the package's mesh file names, each once.
+
+    Remembers in ``used`` every name given out, with all the files its
+    format writes (:func:`_output_names`), casefolded when ``casefold``
+    (combined link meshes); the sidecar images of a verbatim ``.dae`` add
+    their archive names there as they are."""
+
+    def __init__(self, casefold):
+        self.casefold = casefold
+        self.used = set()
+
+    def key(self, name):
+        """``name`` as ``used`` holds it."""
+        return name.casefold() if self.casefold else name
+
+    def allocate(self, base, fmt):
+        """``<base>.<fmt>``, or ``<base>_<i>.<fmt>`` with the first ``i`` from
+        2 whose files are all free; the name is taken from then on."""
+        name, i = f"{base}.{fmt}", 1
+        while any(self.key(n) in self.used for n in _output_names(name, fmt)):
+            i += 1
+            name = f"{base}_{i}.{fmt}"
+        self.used.update(self.key(n) for n in _output_names(name, fmt))
+        return name
+
+
+def _robot_materials(root):
+    """The robot-level ``<material>`` definitions of ``root`` by name: what a
+    name-only ``<material name=.../>`` of a visual refers to (URDF)."""
+    return {mat.get("name"): mat for mat in root.findall("material")}
+
+
+def _define_inline_materials(root, ctx_fmt, combine_link_meshes):
+    """The named ``<material>`` definitions a visual's material may refer to,
+    for OBJ visuals and combined link meshes (both bake the colour and drop
+    the visual's material).
+
+    Returns ``(named_materials, material_copies)``: ``{name: element}``, and
+    the definitions copied from an inline material to ``root`` (which this
+    appends them to) because some other visual refers to it by name only.
+    Neither is needed otherwise: ``({}, [])``; the colour of a dae / glb
+    visual is resolved against :func:`_robot_materials` alone."""
+    named_materials = {}
+    material_copies = []
+    if combine_link_meshes or ("visual", "obj") in ctx_fmt:
+        named_materials = _robot_materials(root)
+        inline = root.findall("link/visual/material")
+        references = {mat.get("name") for mat in inline if not len(mat)}
+        for mat in inline:
+            name = mat.get("name")
+            if name and name in references and name not in named_materials and len(mat):
+                # A primitive can still reference the definition after the OBJ visual
+                # bakes its colour and drops its inline material.
+                definition = copy.deepcopy(mat)
+                named_materials[name] = definition
+                material_copies.append(definition)
+                root.append(definition)
+    return named_materials, material_copies
+
+
+def _verbatim(job):
+    """Whether ``job`` ships its source byte-for-byte: already the target
+    format, no colour override, no bake (no trimesh round-trip, so it needs
+    no load).  Never an obj: its MTL is always written, named after the
+    output."""
+    return (job["fmt"] != "obj"
+            and job["src"].lower().endswith(f".{job['fmt']}")
+            and not job["color"] and job["transform"] is None
+            and not job.get("pbr"))
+
+
+def _drop_unused_material_copies(root, material_copies):
+    """Remove from ``root`` (in place) each definition of
+    :func:`_define_inline_materials` that nothing refers to by name any
+    more: every such reference was an OBJ visual whose colour went to the
+    MTL."""
+    referenced = {mat.get("name") for mat in root.iter("material")
+                  if not len(mat)}
+    for definition in material_copies:
+        if definition.get("name") not in referenced:
+            root.remove(definition)
+
+
 def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           ctx_fmt=_CTX_FMT, ros_version=1, pkg_name=None,
                           urdf_name=None, robot_tag=None, colors=None,
@@ -3193,12 +3296,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     pkg = ros_pkg_name(robot_name, pkg_name)
     urdf_stem = ros_urdf_stem(pkg, urdf_name)
     robot_tag_name = ros_robot_tag(urdf_stem, robot_tag)
-    mesh_rel = ros_mesh_dir(mesh_dir)
-
-    def _mesh_url(name):
-        if url_style == "relative":
-            return f"../{mesh_rel}/{name}"
-        return f"package://{pkg}/{mesh_rel}/{name}"
+    layout = _MeshLayout(pkg, ros_mesh_dir(mesh_dir), url_style)
+    mesh_rel = layout.mesh_rel
     # the opened package's own name(s) -- only package:// refs to one of these
     # are vendored/repointed; refs to other ROS packages are left untouched
     own_pkgs = _own_pkg_names(pkg_dir)
@@ -3287,20 +3386,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if mass_only is None:
         mass_only = _read_mass_only(pkg_dir)
     mass_only = set(mass_only)
-    named_materials = {mat.get("name"): mat for mat in root.findall("material")}
-    material_copies = []
-    if ("visual", "obj") in ctx_fmt:
-        inline = root.findall("link/visual/material")
-        references = {mat.get("name") for mat in inline if not len(mat)}
-        for mat in inline:
-            name = mat.get("name")
-            if name and name in references and name not in named_materials and len(mat):
-                # A primitive can still reference the definition after the OBJ visual
-                # bakes its colour and drops its inline material.
-                definition = copy.deepcopy(mat)
-                named_materials[name] = definition
-                material_copies.append(definition)
-                root.append(definition)
+    named_materials, material_copies = _define_inline_materials(
+        root, ctx_fmt, combine_link_meshes)
+    if not named_materials:
+        named_materials = _robot_materials(root)
     # `colors:` / `materials:` name a link by its canonical key, or by
     # another name of it (see exporter.linkref); resolve them once, against
     # the links as built, before any fold moves blocks between them
@@ -3395,7 +3484,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     mesh_plans = {}
     coacd_counts = {}
     layout_issues = []
-    used_names = set()
+    mesh_names = _MeshNames(casefold=True)
+    used_names = mesh_names.used
     errors = []
 
     mesh_spellings = {}
@@ -3404,14 +3494,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         original = base
         if lowercase:
             base = base.lower()
-        name, i = f"{base}.{fmt}", 1
-        while any(n.casefold() in used_names for n in _output_names(name, fmt)):
-            i += 1
-            name = f"{base}_{i}.{fmt}"
+        name = mesh_names.allocate(base, fmt)
         if lowercase and mesh_spellings.setdefault((base, fmt), original) != original:
             logging.getLogger(__name__).warning(
                 "ROS 2 mesh %r collides after lowercasing; using %r", original, name)
-        used_names.update(n.casefold() for n in _output_names(name, fmt))
         return name
 
     def _report(stage, done, total, detail=""):
@@ -3483,7 +3569,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             name = _allocate_name(stem, "stl")
             mesh_plans[name] = [source_rel, collision, coacd_quality if collision == "coacd" else None, i]
             if existing_package is None:
-                files.append((f"{pkg}/{mesh_rel}/{name}", data))
+                files.append((layout.arc(name), data))
             else:
                 reused_meshes[name] = (src,)
             names.append(name)
@@ -3520,7 +3606,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 nb = copy.deepcopy(block)
                 if m_bake is not None:         # parts are in the source frame:
                     set_urdf_origin(nb, m_bake)  # carry the bake transform here
-                next(nb.iter("mesh")).set("filename", _mesh_url(name))
+                next(nb.iter("mesh")).set("filename", layout.url(name))
                 next(nb.iter("mesh")).attrib.pop("scale", None)
                 link.insert(idx + k, nb)
 
@@ -3653,14 +3739,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             _warm_tick(src, len(_prim_srcs))
         _parallel_cancellable(_warm_prim, _prim_srcs, should_cancel)
 
-    def _verbatim(job):
-        # already the target format, no colour override, no bake: the source is
-        # shipped byte-for-byte (no trimesh round-trip), so it needs no load.
-        # Never an obj: its MTL is always written, named after the output
-        return (job["fmt"] != "obj"
-                and job["src"].lower().endswith(f".{job['fmt']}")
-                and not job["color"] and job["transform"] is None
-                and not job.get("pbr"))
 
     sensor_collisions = {
         (sensor.link, name)
@@ -3764,7 +3842,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                            "color": color, "transform": transform,
                                            "pbr": pbr, "name": name}
                         job_order.append(key)
-                    mesh.set("filename", _mesh_url(job["name"]))
+                    mesh.set("filename", layout.url(job["name"]))
                     # STL carries no colour, so a <visual> STL would render grey
                     # in RViz.  Emit a URDF <material> instead: the per-link colour
                     # override if set, else a default colour.  dae/glb keep their
@@ -3817,7 +3895,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 job_order.append(key)
                 block = ET.Element(ctx)
                 geometry = ET.SubElement(block, "geometry")
-                ET.SubElement(geometry, "mesh", filename=_mesh_url(name))
+                ET.SubElement(geometry, "mesh", filename=layout.url(name))
                 set_urdf_origin(block, np.eye(4))
                 if ctx == "visual" and fmt == "stl":
                     rgbas = [_hex_to_rgba(part[2]) for part in parts]
@@ -3850,13 +3928,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             elif name in named_materials and name not in defined:
                 root.insert(0, copy.deepcopy(named_materials[name]))
                 defined.add(name)
-    # a definition copied to the root for name-only references is dead weight
-    # once every such reference was an OBJ visual whose colour went to the MTL
-    referenced = {mat.get("name") for mat in root.iter("material")
-                  if not len(mat)}
-    for definition in material_copies:
-        if definition.get("name") not in referenced:
-            root.remove(definition)
+    _drop_unused_material_copies(root, material_copies)
 
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
