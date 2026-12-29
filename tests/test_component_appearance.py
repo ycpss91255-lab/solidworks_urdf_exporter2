@@ -123,7 +123,10 @@ class _AssemblyDoc:
 @pytest.fixture
 def assembly(monkeypatch):
     from sw2robot.exporter import mesh
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    from sw2robot.exporter.modelparts import com_document, com_parts
+
+    for reader in (com_parts, com_document):
+        monkeypatch.setattr(reader, "as_iface", lambda obj, _name: obj)
     monkeypatch.setattr(mesh, "as_iface", lambda obj, _name: obj)
     part = _PartDoc()
     return _AssemblyDoc([
@@ -254,7 +257,9 @@ def test_repeated_subassemblies_keep_their_own_overrides(assembly):
         comps, {}, set(), "module", "module.SLDASM",
         subassemblies=model.extract_subgraphs(top, comps),
     )
-    children, _, _ = model._expand_subassemblies(
+    from sw2robot.exporter.modelparts.expand import _expand_subassemblies
+
+    children, _, _ = _expand_subassemblies(
         graph, comps, {}, set(), expand=["module"])
     colors = {child.name: child.color for child in children}
 

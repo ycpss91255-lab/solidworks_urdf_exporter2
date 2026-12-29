@@ -1968,7 +1968,8 @@ class _MeshCache:
         m = self._meshes.get(key)
         if m is None:
             from .unit_check import remember_vertices
-            m = self._meshes[key] = _load_mesh_metres(src)
+            m = self._meshes[key] = (shared_mesh_metres(src)[0] if _shared_depth
+                                     else _load_mesh_metres(src))
             # Converters mutate copies, so the original stays in mesh coordinates.
             remember_vertices(key, m.vertices)
         return m
@@ -2016,7 +2017,7 @@ class _MeshCache:
         except OSError:
             if not made:
                 return None
-        except Exception:
+        except (ValueError, TypeError, RuntimeError, LookupError, ArithmeticError, ImportError):
             # the mesh won't load (trimesh raises many kinds): it is measured
             # as absent here, and its conversion reports the failure
             return None
@@ -2417,7 +2418,8 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=(),
         name = link.get("name")
         pj = child_joint.get(name)
         recenter = (pj is not None and pj.get("type") == "fixed" and name not in keep_frames
-                    and not any(block in part_frames for block in link))
+                    and not any(block in part_frames and not any(_is_scaled(m) for m in block.iter("mesh"))
+                                for block in link))
         vis = link.find("visual")
         v_mat = urdf_origin_matrix(vis.find("origin")) if vis is not None \
             else np.eye(4)

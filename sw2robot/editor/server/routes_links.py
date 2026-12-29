@@ -1303,5 +1303,5 @@ class LinkRoutes:
         if _cad_mode(cls.pkg_dir):
             return self._set_cad_inertial(body, replace=replace)
         if replace:
-            return self._send_json({"error": "use set_inertial in URDF-input mode"}, 400)
+            return run_edit(self, LINK_EDITS["set_link_inertial"])
         return run_edit(self, LINK_EDITS["set_inertial"])

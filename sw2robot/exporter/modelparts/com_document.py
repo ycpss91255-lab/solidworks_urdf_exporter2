@@ -462,7 +462,7 @@ def _mate_edge(a, b, rec):
 
 
 def _mate_edges(adjacency):
-    return [_mate_edge(*edge_ends(key), rec) for key, rec in adjacency.items()]
+    return [_mate_edge(*edge_ends(key), rec) for key, rec in (adjacency or {}).items()]
 
 
 def origin_mates(origin, limit_joints=(), unresolved=()):

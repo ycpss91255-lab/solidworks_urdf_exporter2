@@ -167,7 +167,8 @@ def render_output(out, urdf_path, settings, own_pkgs=()):
                                   emitted_names=out.emitted, cad_axes=out.markers["axes"],
                                   cad_joint_axes=out.markers["joint_axes"],
                                   cad_frames=out.markers["frames"], **kwargs)
-    require_valid(urdf_path, urdf, file_exists_resolver(urdf_path, own_pkgs))
+    require_valid(urdf_path, urdf, file_exists_resolver(urdf_path, own_pkgs),
+                  model_rules=True)
     out.urdf, out.mass_only = urdf, set(mass_only)
 
 

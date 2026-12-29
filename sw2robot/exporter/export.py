@@ -368,7 +368,7 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None,
         }
     def write(tmp):
         with open_lf(tmp) as f:
-            json.dump({"version": 1, "parts": parts}, f, indent=1)
+            json.dump({"version": PART_FRAMES_CACHE_VERSION, "parts": parts}, f, indent=1)
 
     try:
         replace_file(os.path.join(pkg_dir, PART_FRAMES_CACHE), write)
@@ -408,7 +408,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
             logger.warning(f"      WARN: could not switch configuration ({e!r})")
     return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir,
                              robot_name, _say, _part, scan_part_frames, doc,
-                             cfgs, manifest_root, used_cfg)
+                             cfgs, used_cfg, manifest_root=manifest_root)
 
 
 def _activate_configuration(sw, doc, md, names, name):
@@ -471,7 +471,7 @@ def _in_extraction_scope(fn):
 
 @_in_extraction_scope
 def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
-                      _say, _part, scan_part_frames, doc, cfgs, manifest_root, used_cfg):
+                      _say, _part, scan_part_frames, doc, cfgs, used_cfg, manifest_root=None):
     _say("reading components + mates ...")
     # frames authored INSIDE part files, collected during the per-part
     # mass-property read (no extra document loads).  Seeded from the disk cache

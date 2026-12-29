@@ -498,7 +498,7 @@ def mate_record(mf, folders=()):
     # the record is information no build reads: whatever it raises costs
     # this record only, which says so; a dead SolidWorks raises from
     # _ended
-    except COM_ERRORS as e:
+    except (*COM_ERRORS, TypeError, AttributeError, ValueError, LookupError, RuntimeError) as e:
         _ended(mf.name, e)
         return MateRecord(name=mf.name, type_name=mf.type_name,
                           folders=list(folders), error=repr(e))
@@ -624,7 +624,7 @@ def pattern_record(doc, feature, type_name):
         name = safe_prop(feature, "Name") or ""
         return _pattern_record(doc, feature, type_name, name)
     # the record is information no build reads (see mate_record)
-    except COM_ERRORS as e:
+    except (*COM_ERRORS, TypeError, AttributeError, ValueError, LookupError, RuntimeError) as e:
         _ended(name or type_name, e)
         return ComponentPatternRecord(
             name=name, type_name=type_name,
@@ -703,7 +703,7 @@ def read_component(component, ct, dofs, dofs_error=None):
     try:
         _read_component(component, ct, dofs, dofs_error)
     # the record is information no build reads (see mate_record)
-    except COM_ERRORS as e:
+    except (*COM_ERRORS, TypeError, AttributeError, ValueError, LookupError, RuntimeError) as e:
         component.cad = None
         # what _ended does, said here so the report is seen at the handler
         read_failures.record(read_failures.CAD_RECORD, component.name, e)

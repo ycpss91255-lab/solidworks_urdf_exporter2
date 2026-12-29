@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape as xml_escape
 
-from sw2robot._cached_file import remove_folder, replace_file
+from sw2robot._cached_file import remove_folder, replace_file, write_bytes
 from sw2robot._text_io import open_lf
 
 from . import read_failures, write_failure
@@ -1194,7 +1194,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             dst = mesh_out_path(meshes_dir, f"{stem}_{i}", ".glb")
         try:
             replace_file(dst, _keep_if_big(
-                lambda tmp: m_local.export(tmp, file_type="glb"), 500))
+                lambda tmp: write_bytes(tmp, mesh_to_glb(m_local)), 500))
             _persisted[dst] = key
             by_path[key] = posixpath.join("meshes", os.path.basename(dst))
             _manifest_record(meshes_dir, dst, cpath, ccfg)
@@ -1298,15 +1298,9 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     merged = trimesh.util.concatenate(meshes)
     merged.units = "meter"
     os.makedirs(os.path.dirname(out_glb), exist_ok=True)
-    tmp = out_glb + ".part.glb"
-    with open(tmp, "wb") as stream:
-        stream.write(mesh_to_glb(merged))
-    if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
-        os.replace(tmp, out_glb)
-        return True
     try:
         replace_file(out_glb, _keep_if_big(
-            lambda tmp: merged.export(tmp, file_type="glb"), 500))
+            lambda tmp: write_bytes(tmp, mesh_to_glb(merged)), 500))
     except _Rejected:
         return False
     except OSError as e:

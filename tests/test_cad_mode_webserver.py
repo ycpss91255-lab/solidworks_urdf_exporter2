@@ -1386,13 +1386,15 @@ def test_reset_joint_restores_exporter_axis(server, monkeypatch):
     base, pkg = server
     auto_parent_map = model._auto_parent_map
 
-    def inferred_axis(comps, adjacency, root):
-        parents, edges = auto_parent_map(comps, adjacency, root)
+    def inferred_axis(comps, adjacency, root, *args):
+        parents, edges = auto_parent_map(comps, adjacency, root, *args)
         edge = next(edge for edge in edges.values() if edge["type"] == "revolute")
         edge["axis"] = ([0.01, 0.02, 0.03], [1.0, 0.0, 0.0])
         return parents, edges
 
-    monkeypatch.setattr(model, "_auto_parent_map", inferred_axis)
+    from sw2robot.exporter.modelparts import config_tree
+
+    monkeypatch.setattr(config_tree, "_auto_parent_map", inferred_axis)
     graph = GraphState.load(str(pkg / "graph.json"))
     defaults = model.build_model(graph)
     path = pkg / "fingertip.joints.yaml"

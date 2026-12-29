@@ -47,7 +47,6 @@ from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import graph_origin as _graph_origin
-from .server.package import _resolve_package
 
 from . import vendor_fetch
 
@@ -138,6 +137,7 @@ from .server.package import (  # noqa: F401
     _read_colors,
     _read_frame_only,
     _rename_in_urdf,
+    _resolve_package,
     _urdf_link_mesh_bytes,
     _urdf_root_link,
 )
@@ -1019,7 +1019,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                                 }, 409)
                 route = parsed.path.removeprefix("/api/")
                 edit = (ROBOT_EDITS.get(route) or LINK_EDITS.get(route))
-                if edit and edit.reads_body and route in {
+                if edit and edit.reads_body and _cad_mode(cls.pkg_dir) and route in {
                         "set_base", "set_root_pose", "add_port", "rename",
                         "set_exclude", "set_mirror_limb", "set_inertial", "set_link_inertial"}:
                     body = read_json()
