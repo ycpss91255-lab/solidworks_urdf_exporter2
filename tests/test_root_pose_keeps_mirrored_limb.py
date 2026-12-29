@@ -37,7 +37,7 @@ from test_config_invariants import (
 
 EXAMPLE = ROOT / "examples" / "hook_robot"
 PREFIX = "mirrored_"
-# root_rpy is written with 6 significant digits: a quarter turn is 1.5708
+# Keep the pose tolerance for files authored with six significant digits.
 ATOL = 1e-4
 
 
@@ -313,7 +313,7 @@ def test_turning_the_root_keeps_a_port_on_a_mirrored_link(tmp_path):
         reply = _ok(base, "/api/set_root_pose", {"rpy": [np.pi / 2, 0, 0]})
     after = yaml.safe_load(yml.read_text(encoding="utf-8"))
     assert reply["mirror_planes_renamed"] == ["a_1: xz -> xy"]
-    assert after["root_rpy"] == [1.5708, 0, 0]
+    assert after["root_rpy"] == [1.57079632679, 0, 0]
     now = _port_places(pkg, after, "a_1")
     assert set(now) == {"tip", "tip_m"}
     for name in was:
