@@ -1034,14 +1034,17 @@
  "cad set_inertial": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "0e67d0a4b417225f"
+    "levers.joints.yaml": "d52bf10ba728a3d9"
    },
    "reply": {
-    "error": "inertial editing is only available in URDF-input mode"
+    "inertial": {
+     "mass": 0.5
+    },
+    "link": "Lever_1"
    },
    "sidecar": {},
-   "status": 400,
-   "undo": 0
+   "status": 200,
+   "undo": 1
   },
   "malformed": {
    "joints_yaml": {
@@ -1068,7 +1071,7 @@
   "no_yaml": {
    "joints_yaml": {},
    "reply": {
-    "error": "inertial editing is only available in URDF-input mode"
+    "error": "'Lever_1': joints.yaml not found"
    },
    "sidecar": {},
    "status": 400,
@@ -1079,10 +1082,10 @@
     "levers.joints.yaml": "0e67d0a4b417225f"
    },
    "reply": {
-    "error": "inertial editing is only available in URDF-input mode"
+    "error": "rebuild failed: the build refuses this joints.yaml"
    },
    "sidecar": {},
-   "status": 400,
+   "status": 500,
    "undo": 0
   },
   "unknown": {
@@ -1090,7 +1093,7 @@
     "levers.joints.yaml": "0e67d0a4b417225f"
    },
    "reply": {
-    "error": "inertial editing is only available in URDF-input mode"
+    "error": "'nothing': choose an editable CAD link with an inertial"
    },
    "sidecar": {},
    "status": 400,
@@ -1176,7 +1179,7 @@
  "cad set_limits": {
   "good": {
    "joints_yaml": {
-    "levers.joints.yaml": "555c168cae22fcbc"
+    "levers.joints.yaml": "a7c2dad019b15958"
    },
    "reply": {
     "applied": [
@@ -1933,7 +1936,7 @@
   },
   "rpy": {
    "joints_yaml": {
-    "levers.joints.yaml": "73d7600d999242d0"
+    "levers.joints.yaml": "0bfde41934cd9f4c"
    },
    "reply": {
     "mirror_planes_renamed": [],
@@ -2209,7 +2212,7 @@
  },
  "cad steps: axis of a follower and its master": {
   "joints_yaml": {
-   "levers.joints.yaml": "7f7dd15a0f5fec84"
+   "levers.joints.yaml": "df6e8f7fc4de4f01"
   },
   "replies": [
    [
@@ -2431,7 +2434,7 @@
  },
  "cad steps: limits good": {
   "joints_yaml": {
-   "levers.joints.yaml": "62577b5ba829ec8a"
+   "levers.joints.yaml": "6374d14a9349a69c"
   },
   "replies": [
    [
@@ -2451,7 +2454,7 @@
  },
  "cad steps: limits lower not sent": {
   "joints_yaml": {
-   "levers.joints.yaml": "ee372848c1c2f5a9"
+   "levers.joints.yaml": "b399d277e54b01b1"
   },
   "replies": [
    [
@@ -2514,7 +2517,7 @@
  },
  "cad steps: limits one unknown": {
   "joints_yaml": {
-   "levers.joints.yaml": "555c168cae22fcbc"
+   "levers.joints.yaml": "a7c2dad019b15958"
   },
   "replies": [
    [
@@ -2536,7 +2539,7 @@
  },
  "cad steps: limits sweep on continuous": {
   "joints_yaml": {
-   "levers.joints.yaml": "182c3d754c36b5a4"
+   "levers.joints.yaml": "a358662d635f7551"
   },
   "replies": [
    [

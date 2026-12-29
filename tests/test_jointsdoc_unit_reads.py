@@ -128,20 +128,20 @@ joints:
   - parent: base
     child:  arm      # mates: CONCENTRIC
     type:   revolute
-    lower: -0.50000
-    upper: 0.25000
+    lower: -0.5
+    upper: 0.25
 
   - parent: arm
     child: 'plate 1'
     type: prismatic  # slide
-    lower: -0.50000
-    upper: 0.25000
+    lower: -0.5
+    upper: 0.25
   - {parent: 'plate 1', child: tip, type: revolute, lower: -1, upper: 2}
   - parent: base
     child: "wheel"
     type: continuous
-    lower: -0.50000
-    upper: 0.25000
+    lower: -0.5
+    upper: 0.25
     mimic: {joint: base__arm, multiplier: 2, offset: 0.1}
 joint_names:
   base__arm: shoulder   # shown name

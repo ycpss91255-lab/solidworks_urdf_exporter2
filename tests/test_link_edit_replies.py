@@ -198,6 +198,10 @@ def _run(base, built, tmp_path, mode, steps):
         replies.append([status, reply])
     with contextlib.redirect_stdout(io.StringIO()):
         live, _rel = webserver._um_live_urdf(str(pkg), "urdf/levers.urdf")
+    if mode == "cad" and steps == CASES["rename link"]:
+        # The fork emits mesh names from the renamed link as well.
+        assert (pkg / "meshes/arm_x.stl").read_bytes() == (pkg / "meshes/Lever.stl").read_bytes()
+        assert '../meshes/arm_x.stl' in Path(live).read_text(encoding="utf-8")
     return {"replies": replies,
             "joints_yaml": _digest([yml] if yml.exists() else [], pkg),
             "sidecar": _digest(pkg.rglob("*.sw2robot.json"), pkg),
