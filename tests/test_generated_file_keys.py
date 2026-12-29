@@ -14,6 +14,7 @@ from sw2robot._cached_file import (
     key_path,
     make_keyed,
 )
+from sw2robot.exporter.package_paths import GLB_CACHE_SUFFIX
 
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "sw2robot"
 
@@ -114,11 +115,11 @@ def test_editor_glb_follows_the_source_content(tmp_path, monkeypatch):
         size = float(len(pathlib.Path(path).read_bytes()))
         return trimesh.creation.box(extents=(size, size, size))
 
-    monkeypatch.setattr(trimesh, "load", load)
+    monkeypatch.setattr("sw2robot.exporter.textures.load_3dxml", load)
     src = str(tmp_path / "base.3dxml")
 
     def extent():
-        return round(float(trimesh.load_mesh(src + ".glb").extents[0]), 6)
+        return round(float(trimesh.load_mesh(src + GLB_CACHE_SUFFIX).extents[0]), 6)
 
     _write(src, b"x" * 20, T0)
     meshes._convert_3dxml_to_glb(src)

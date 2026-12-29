@@ -236,7 +236,7 @@ async def _drive(base, browser):
                 out["reveal"] = await cdp.eval(
                     "(() => { const name = " + json.dumps(deep[0]) + ";"
                     " const row = [...document.querySelectorAll('#joints .joint')]"
-                    ".find(e => e.querySelector('.jname')?.textContent === name);"
+                    ".find(e => e.dataset.link === name);"
                     " if (!row || row.offsetParent === null) return { shown: false };"
                     " const box = document.getElementById('joints');"
                     " let sc = box; while (sc && sc.scrollHeight <= sc.clientHeight)"

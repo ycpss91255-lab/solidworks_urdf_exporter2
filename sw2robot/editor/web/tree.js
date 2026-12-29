@@ -322,6 +322,7 @@ export function buildJointRows(robot, { keepPicks = false } = {}) {
   const picks = keepPicks ? pickedJoints().map(p => p.joint.name) : [];
   const movable = keepPanelState(jointsEl, () => renderJointRows(robot));
   restorePicks(picks);
+  markSelectedRow();
   return movable;
 }
 

@@ -30,7 +30,7 @@ def _no_typelibs(monkeypatch):
                         lambda: None)
 
 
-class FakeComError(Exception):
+class FakeComError(OSError):
     def __init__(self, hresult, text="COM error"):
         super().__init__(hresult, text, None, None)
         self.hresult = hresult

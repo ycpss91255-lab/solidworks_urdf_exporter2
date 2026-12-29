@@ -172,8 +172,9 @@ def unit_density_props(part_doc):
     try:
         bodies = list(safe_call(pd, "GetBodies2", 0, False) or [])
     except COM_ERRORS as e:
-        raise_if_dead(e, "mirror check (reading bodies)",
-                      safe_prop(part_doc, "GetPathName"))
+        read_failures.record(read_failures.MIRROR,
+                             safe_prop(part_doc, "GetPathName"), e,
+                             "its bodies could not be read")
         return None
     arrays = []
     for body in bodies:
@@ -310,9 +311,11 @@ def mirror_source_path(app, part_path):
     if not part_path:
         return None
     try:
-        dep = app.GetDocumentDependencies2(part_path, False, False, False)
+        dep = app.GetDocumentDependencies2(session_path(part_path),
+                                           False, False, False)
     except COM_ERRORS as e:
-        raise_if_dead(e, "mirror check (reading references)", part_path)
+        read_failures.record(read_failures.MIRROR, part_path, e,
+                             "its references could not be read")
         return None
     if not dep:
         return None
@@ -340,8 +343,9 @@ def has_mirror_feature(part_doc):
             if safe_call(feature, "GetTypeName2") == MIRROR_FEATURE_TYPE:
                 return True
     except COM_ERRORS as e:
-        raise_if_dead(e, "mirror check (reading features)",
-                      safe_prop(part_doc, "GetPathName"))
+        read_failures.record(read_failures.MIRROR,
+                             safe_prop(part_doc, "GetPathName"), e,
+                             "its features could not be read")
         return False
     return False
 

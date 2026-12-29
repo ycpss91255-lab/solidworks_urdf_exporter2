@@ -17,6 +17,7 @@ root, or with children, it becomes a frame-only link of the tree, keyed by
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -1068,9 +1069,12 @@ def _payload_float(value):
     if value is None:
         return None
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    # NaN / inf state no value; the joints.yaml refuses them, so they must
+    # not be carried into one
+    return number if math.isfinite(number) else None
 
 
 def _payload_number_dict(data, numeric_keys, text_keys=()):
@@ -1888,42 +1892,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
                 "flipped": bool(flipped),
             })
 
-        limit = _payload_number_dict(
-            joint.get("limit"), ("lower", "upper", "effort", "velocity"))
-        if limit:
-            for key in ("lower", "upper", "effort", "velocity"):
-                if key in limit:
-                    joint_rec[key] = limit[key]
-
-        dynamics = _payload_number_dict(joint.get("dynamics"),
-                                        ("damping", "friction"))
-        mimic = _payload_number_dict(joint.get("mimic"),
-                                     ("multiplier", "offset"),
-                                     text_keys=("joint",))
-        if mimic and "joint" not in mimic:
-            # the add-in keeps a Mimic element with a multiplier and an
-            # offset but no master; <mimic> requires joint=, so there is no
-            # joint to follow and nothing to write
-            _warn(f"joint {joint_name!r}: the mimic names no joint "
-                  "(only multiplier/offset are set); it is ignored and the "
-                  "joint moves on its own -- set the mimic joint in the "
-                  "SW2URDF config to couple it")
-            mimic = None
-        safety = _payload_number_dict(
-            joint.get("safety"),
-            ("soft_lower_limit", "soft_upper_limit",
-             "k_position", "k_velocity"),
-        )
-        calibration = _payload_number_dict(joint.get("calibration"),
-                                           ("rising", "falling"))
-        if dynamics:
-            joint_rec["dynamics"] = dynamics
-        if mimic:
-            joint_rec["mimic"] = mimic
-        if safety:
-            joint_rec["safety"] = safety
-        if calibration:
-            joint_rec["calibration"] = calibration
+        _joint_values(joint_rec, joint, joint_name)
 
         joints.append(joint_rec)
 

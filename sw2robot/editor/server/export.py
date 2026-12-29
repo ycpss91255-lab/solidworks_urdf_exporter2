@@ -9,7 +9,14 @@ from pathlib import Path
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 
-from .jobs import _prog_finish, _prog_gen, _prog_stage, _prog_update, _ros2_package_lock
+from .jobs import (
+    _prog_finish,
+    _prog_gen,
+    _prog_log,
+    _prog_stage,
+    _prog_update,
+    _ros2_package_lock,
+)
 from .package import _default_mass_links, _default_mass_names, _read_colors
 from .package_lock import package_lock
 from .urdf_mode import _um, _um_colors, _um_export_urdf
@@ -223,7 +230,7 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
         colors=colors, collision=collision, coacd_quality=coacd_quality,
         floating_base=floating_base, armature=armature,
         actuator_kp=actuator_kp, progress=_stage, urdf_text=urdf_text,
-        mass_only=mass_only, loop_closures=loop_closures)
+        mass_only=mass_only, loop_closures=loop_closures, warn=_prog_log)
 
     buf = _io.BytesIO()
     n = len(files)

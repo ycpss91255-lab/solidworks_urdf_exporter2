@@ -397,18 +397,16 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         if snapshot:
             _activate_configuration(sw, doc, md, cfgs, configuration or active)
         elif configuration and configuration != active:
-            if configuration not in cfgs or not md.ShowConfiguration2(configuration):
+            if configuration not in cfgs or not show_configuration(md, configuration):
                 _say(f"WARN: configuration {configuration!r} not found; staying on {active!r}")
         used_cfg = str(md.ConfigurationManager.ActiveConfiguration.Name)
         if len(cfgs) > 1:
             _say(f"assembly configurations: {cfgs} (saved-active: {active!r})")
             _say(f"extracting configuration {used_cfg!r}")
-    except COM_ERRORS as e:
-        if configuration:
-            logger.warning(f"      WARN: could not switch configuration ({e!r})")
-    return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir,
-                             robot_name, _say, _part, scan_part_frames, doc,
-                             cfgs, used_cfg, manifest_root=manifest_root)
+        return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
+                                 _say, _part, scan_part_frames, doc, cfgs, manifest_root, used_cfg)
+    finally:
+        sw.close_doc(doc)
 
 
 def _activate_configuration(sw, doc, md, names, name):
@@ -471,7 +469,7 @@ def _in_extraction_scope(fn):
 
 @_in_extraction_scope
 def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
-                      _say, _part, scan_part_frames, doc, cfgs, used_cfg, manifest_root=None):
+                      _say, _part, scan_part_frames, doc, cfgs, manifest_root, used_cfg):
     _say("reading components + mates ...")
     # frames authored INSIDE part files, collected during the per-part
     # mass-property read (no extra document loads).  Seeded from the disk cache
@@ -517,7 +515,6 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
         # a SolidWorks that died leaves no components either: say so, not
         # that the part files are missing
         ensure_alive(sw, "reading the components")
-        sw.close_doc(doc)
         raise ValueError(
             "no usable components -- SolidWorks opened the assembly but every "
             "component is suppressed or unresolved (see the 'skipped ...' note "

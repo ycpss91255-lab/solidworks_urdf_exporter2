@@ -2634,8 +2634,12 @@ def _face_rgba(mesh):
         mesh.visual = mesh.visual.to_color()
     kind = getattr(mesh.visual, "kind", None)
     if kind == "vertex":
-        face_colors = vcolor.vertex_to_face_color(mesh.visual.vertex_colors,
-                                                  mesh.faces)
+        vertex_colors = np.asarray(mesh.visual.vertex_colors)
+        if vertex_colors.ndim == 1:
+            # a texture with no UV coordinates (a COLLADA material's one
+            # diffuse colour) bakes to a single RGBA for the whole mesh
+            return np.tile(vertex_colors.astype(np.uint8), (len(mesh.faces), 1))
+        face_colors = vcolor.vertex_to_face_color(vertex_colors, mesh.faces)
     elif kind == "face":
         face_colors = mesh.visual.face_colors
     else:
@@ -3268,10 +3272,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if mass_only is None:
         mass_only = _read_mass_only(pkg_dir)
     mass_only = set(mass_only)
-    named_materials = {}
+    named_materials = {mat.get("name"): mat for mat in root.findall("material")}
     material_copies = []
     if ("visual", "obj") in ctx_fmt:
-        named_materials = {mat.get("name"): mat for mat in root.findall("material")}
         inline = root.findall("link/visual/material")
         references = {mat.get("name") for mat in inline if not len(mat)}
         for mat in inline:
@@ -3680,7 +3683,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             combine = combine_link_meshes and (ctx == "visual" or collision == "copy")
             for block in link.findall(ctx):
                 material_color = (
-                    _material_hex(block, named_materials if fmt == "obj" else None)
+                    _material_hex(block, named_materials if fmt in ("obj", "dae", "glb") else None)
                     if ctx == "visual" else None
                 )
                 if (ctx == "collision" and collision != "copy"

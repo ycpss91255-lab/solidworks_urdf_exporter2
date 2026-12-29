@@ -1043,8 +1043,8 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     # (URDF has none); MuJoCo has a native capsule, so give it that
     _merge_capsules_file(mjcf_path)
     # before anything reads the damping back (the report, the README)
-    dynamics = _apply_joint_dynamics_file(mjcf_path, urdf_root,
-                                          backemf_damping=backemf_damping)
+    dynamics = _apply_joint_dynamics_file(
+        mjcf_path, urdf_root, backemf_damping=profile is None and backemf_damping)
     _set_model_name(mjcf_path, robot_name)
     for line in _balance_inertias_file(mjcf_path, urdf_root):
         print(f"      NOTE: {line}")

@@ -594,6 +594,8 @@ def capture_deep_worlds(doc, colors_out=None, solving_out=None, cad_sources=None
                 mode = _component_solving(ct)
                 if mode is not None:
                     solving_out[name] = mode
+        if safe_call(ct, "GetSuppression") == 0:
+            continue  # suppressed components need no placement
         if not safe_prop(ct, "Visible"):
             hidden.append(name)
             # a hidden component is left out of the build (but for an anchor,

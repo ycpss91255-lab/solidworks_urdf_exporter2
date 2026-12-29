@@ -105,6 +105,7 @@ def _sw_transform(M):
 def test_extract_coordinate_systems_uses_official_transform_directly(
         monkeypatch):
     monkeypatch.setattr(com_parts, "as_iface", lambda obj, _name: obj)
+    monkeypatch.setattr(com_document, "as_iface", lambda obj, _name: obj)
     document_from_frame = np.eye(4)
     document_from_frame[:3, :3] = np.array([
         [0.0, -1.0, 0.0],
@@ -132,6 +133,7 @@ def test_extract_coordinate_systems_uses_official_transform_directly(
 def test_extract_coordinate_systems_feature_transform_fallback_is_direct(
         monkeypatch):
     monkeypatch.setattr(com_parts, "as_iface", lambda obj, _name: obj)
+    monkeypatch.setattr(com_document, "as_iface", lambda obj, _name: obj)
     document_from_frame = np.eye(4)
     document_from_frame[:3, 3] = [-0.2, 0.08, 0.06]
     data = _CoordinateData(_sw_transform(document_from_frame))

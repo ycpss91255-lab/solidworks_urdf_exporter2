@@ -376,11 +376,14 @@ def _redetect_couplings(ctx, body):
     # detect on the AUTO tree, but rooted at the user's chosen base so the
     # joint names line up with their config
     graph = GraphState.load(os.path.join(ctx.pkg_dir, "graph.json"))
-    comps, adjacency, _gnd = _M.from_graph(
-        graph, exclude=sectioncfg.exclude_entries(cfg),
-        expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
-        pkg_dir=ctx.pkg_dir)
-    base = _M.choose_base(comps, _gnd, cfg.get("base"), adjacency)
+    base_held = []
+    comps, adjacency, ground = _M.graph_with_joint_settings(
+        graph, cfg, exclude=sectioncfg.exclude_entries(cfg),
+        base_held_out=base_held, pkg_dir=ctx.pkg_dir, check_carried=True)
+    _M.weld_configured_fasteners(comps, adjacency, cfg)
+    base = _M.choose_base(comps, ground, cfg.get("base"), adjacency)
+    if base_held:
+        _M.attach_base_held_limits(adjacency, base, base_held, check=True)
     joints = _M.build_tree(comps, adjacency, base,
                            motors=_M.actuator_names(cfg))
     by_name = {j.name: j for j in joints}

@@ -14,6 +14,7 @@ import logging
 import os
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote
+from zipfile import BadZipFile
 
 import numpy as np
 
@@ -125,7 +126,7 @@ def _read_vertices(path):
                              * mesh_scale_to_metres(cand))
                     verts.setflags(write=False)
                     return cand, verts
-            except (ImportError, ValueError, OSError, RuntimeError):
+            except (ImportError, ValueError, OSError, RuntimeError, BadZipFile):
                 # trimesh raises many kinds on a bad file: try the next
                 # candidate; with none, the part reads as dropped and the
                 # warning names it
@@ -147,7 +148,7 @@ def _decode(path):
         try:
             from .ros_export import shared_mesh_metres
             decoded = shared_mesh_metres(path)
-        except (ImportError, ValueError, OSError, RuntimeError):
+        except (ImportError, ValueError, OSError, RuntimeError, BadZipFile):
             pass    # the file is loaded directly below; a failure shows there
     if _same_verts(decoded):
         return decoded, None

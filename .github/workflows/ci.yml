@@ -151,7 +151,7 @@ jobs:
     name: pytest (scikit-robot minimum)
     runs-on: ubuntu-latest
     env:
-      SCIKIT_ROBOT_MINIMUM: '0.5.4'
+      SCIKIT_ROBOT_MINIMUM: '0.5.14'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -697,9 +697,9 @@ jobs:
             --config "$RUNNER_TEMP/broken/fingertip.joints.yaml"
           echo 'joints: [ {bad' >> "$RUNNER_TEMP/broken/fingertip.joints.yaml"
           nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/broken" \
-            --port 8096 > server-broken.log 2>&1 &
+            --port 8168 > server-broken.log 2>&1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8096/api/info >/dev/null 2>&1; then
+            if curl -fsS http://localhost:8168/api/info >/dev/null 2>&1; then
               echo "server up"; exit 0
             fi
             sleep 1
@@ -713,7 +713,7 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
-        run: node verify_broken_package.mjs http://localhost:8096
+        run: node verify_broken_package.mjs http://localhost:8168
 
       # the translated option labels include the sub-assembly menus, which
       # need a package with CAD sub-assemblies: a copy of jefy, its own port

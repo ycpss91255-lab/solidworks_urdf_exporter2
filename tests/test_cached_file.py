@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from sw2robot import _cached_file
+from sw2robot.exporter.package_paths import GLB_CACHE_SUFFIX
 
 trimesh = pytest.importorskip("trimesh")
 
@@ -31,20 +32,21 @@ class _SlowMesh:
     def apply_scale(self, _scale):
         pass
 
-    def export(self, path, file_type=None):
-        assert file_type == "glb"
-        with open(path, "wb") as f:
+    def encode(self):
+        import io
+        with io.BytesIO() as f:
             f.write(PAYLOAD[:len(PAYLOAD) // 2])
             f.flush()
             threading.Event().wait(PAUSE_S)
             if self.fail:
                 raise RuntimeError("conversion failed")
             f.write(PAYLOAD[len(PAYLOAD) // 2:])
+            return f.getvalue()
 
 
 @pytest.fixture
 def slow_load(monkeypatch):
-    """Replace ``trimesh.load`` by a slow fake; returns the list of the paths
+    """Replace ``load_3dxml`` by a slow fake; returns the list of the paths
     it loaded.  ``slow_load.fail_first`` makes the first conversion fail."""
     loaded = []
     lock = threading.Lock()
@@ -56,7 +58,8 @@ def slow_load(monkeypatch):
         return _SlowMesh(fail=first and load.fail_first)
 
     load.fail_first = False
-    monkeypatch.setattr(trimesh, "load", load)
+    monkeypatch.setattr("sw2robot.exporter.textures.load_3dxml", load)
+    monkeypatch.setattr("sw2robot.exporter.pbr.mesh_to_glb", lambda mesh: mesh.encode())
     load.loaded = loaded
     return load
 
@@ -101,7 +104,7 @@ def server(pkg, monkeypatch):
 
 
 def test_one_mesh_asked_for_at_once_is_converted_once(server, pkg, slow_load):
-    glb = pkg / "meshes" / "arm.3dxml.glb"
+    glb = pkg / "meshes" / ("arm.3dxml" + GLB_CACHE_SUFFIX)
     glb.unlink(missing_ok=True)
     url = server + "/pkg/meshes/arm.3dxml?glb=1"
 
