@@ -241,7 +241,9 @@ def _set_root_pose(ctx, body):
     from sw2robot.exporter.jointsdoc import Flow, format_number
     txt = ctx.txt
     doc = ctx.doc
-    rpy0, xyz0, z0 = _read_root_pose(doc.data or {})
+    if not _root_frame_metadata(ctx.pkg_dir, ctx.urdf_rel).get("editable", True):
+        raise refuse("The exported root frame is fixed by the model.")
+    rpy0, xyz0, z0 = _read_root_pose(_effective_joint_config(txt, ctx.pkg_dir))
     M_old = rpy2homogeneous(*rpy0)
     M_old[:3, 3] = (M_old[:3, :3]
                     @ (np.asarray(xyz0, float)
@@ -276,7 +278,7 @@ def _set_root_pose(ctx, body):
     _, rpy_new = matrix_to_xyz_rpy(M_new)
     for key, val in (("root_rpy", rpy_new), ("root_xyz", xyz_new)):
         doc.set_section(
-            key, Flow([format_number(x, ".6g") for x in val]), at="start")
+            key, Flow([format_number(x, ".12g") for x in val]), at="start")
     doc.remove_section("root_z_offset")
     # a mirrored limb is reflected through a plane of the root
     # frame: turning or shifting that frame would move the copy
@@ -1251,107 +1253,8 @@ class RobotRoutes:
                 _root_cad_frame_payload(graph, _yaml_config(updated, graph)))
 
     def _post_set_root_pose(self, parsed):
-        if not _cad_mode(type(self).pkg_dir):
-            return run_edit(self, ROBOT_EDITS["set_root_pose"])
         """POST /api/set_root_pose"""
-        # click-to-align: origin at `xyz`, +Z along `zdir` (both in
-        # the CURRENT root frame).  Compose with the existing
-        # root_rpy/root_xyz/root_z_offset and write back.
-        # Keep up_axis as authored and write root_rpy relative to it.
-        cls = type(self)
-        body = json.loads(self.body_bytes() or b"{}")
-        if not cls.pkg_dir:
-            return self._send_json({"error": "no package open"}, 400)
-        if not _root_frame_metadata(cls.pkg_dir, cls.urdf_rel).get("editable", True):
-            return self._send_json(
-                {"error": "The exported root frame is fixed by the model."}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": f"{name}.joints.yaml not found. Rebuild this "
-                          "package with the original --config to enable "
-                          "root-frame edits."}, 400)
-        import numpy as np
-        from skrobot.coordinates.math import rpy2homogeneous
-
-        from sw2robot.exporter.geometry import matrix_to_xyz_rpy
-        from sw2robot.exporter.jointsdoc import Flow, format_number
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        doc = _parse_doc(txt)
-        rpy0, xyz0, z0 = _read_root_pose(_effective_joint_config(txt, cls.pkg_dir))
-        M_old = rpy2homogeneous(*rpy0)
-        M_old[:3, 3] = (M_old[:3, :3]
-                        @ (np.asarray(xyz0, float)
-                           + np.asarray([0, 0, z0], float)))
-        p = np.asarray(body.get("xyz") or [0, 0, 0], float)
-        zdir = body.get("zdir")
-        D = np.eye(4)
-        if body.get("absolute"):
-            # numeric fields: replace instead of composing.  yaml
-            # semantics: rotate first, then translate in the
-            # rotated frame (matches _finalize_tree)
-            M_old = np.eye(4)
-            D = rpy2homogeneous(*(body["absolute"].get("rpy")
-                                  or [0, 0, 0]))
-            D[:3, 3] = D[:3, :3] @ np.asarray(
-                body["absolute"].get("xyz") or [0, 0, 0], float)
-            p = D[:3, 3].copy()     # the late D[:3,3]=p must not
-            zdir = None             # clobber the absolute shift
-        elif body.get("rpy") is not None:
-            # +-90 deg style rotation delta about the CURRENT axes
-            D = rpy2homogeneous(*body["rpy"])
-        if zdir is not None:
-            # MINIMAL rotation taking +Z onto zdir (Rodrigues), so
-            # an already-aligned normal changes nothing -- a basis
-            # built from an arbitrary 'up' would add a surprise yaw
-            # (shared with /api/add_port via _rot_z_to)
-            D[:3, :3] = _rot_z_to(zdir)
-        D[:3, 3] = p
-        M_new = M_old @ D
-        R_new = M_new[:3, :3]
-        xyz_new = R_new.T @ M_new[:3, 3]
-        _, rpy_new = matrix_to_xyz_rpy(M_new)
-        for key, val in (("root_rpy", rpy_new), ("root_xyz", xyz_new)):
-            doc.set_section(
-                key, Flow([format_number(x, ".12g") for x in val]),
-                at="start")
-        doc.remove_section("root_z_offset")
-        # a mirrored limb is reflected through a plane of the root
-        # frame: turning or shifting that frame would move the copy
-        # against the side it mirrors, though a root frame change
-        # moves no link against another (the viewer only re-seats
-        # the robot) -- name the same plane in the new frame
-        planes = []
-        if _cad_mode(cls.pkg_dir):
-            try:
-                planes = _keep_mirror_planes(
-                    os.path.join(cls.pkg_dir, "graph.json"),
-                    _yaml_config(txt), doc,
-                    instead="keep the root frame",
-                    atol=_ROOT_POSE_PLANE_ATOL)
-            except ValueError as e:
-                return self._send_json(
-                    {"error": f"{e}; joints.yaml not changed"}, 409)
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, "root frame change",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_root_pose: xyz={p.tolist()} "
-              f"zdir={zdir}")
-        if planes:
-            print("[sw2robot.web] set_root_pose: mirror planes "
-                  "renamed for the new root frame: "
-                  + ", ".join(planes))
-        return self._send_json({"rpy": list(rpy_new),
-                                "xyz": list(xyz_new),
-                                "mirror_planes_renamed": planes})
+        return run_edit(self, ROBOT_EDITS["set_root_pose"])
 
     def _post_set_sw2urdf_mode(self, parsed):
         """POST /api/set_sw2urdf_mode"""
