@@ -317,13 +317,14 @@ def test_parts_without_mesh_are_named_at_the_end(tmp_path, capsys):
 
 def test_the_sweep_writes_its_urdf_copy_beside_the_urdf(tmp_path):
     from sw2robot.editor._autolimits_cli import _fast_urdf
+    from sw2robot.exporter.package_paths import GLB_CACHE_SUFFIX
 
     (tmp_path / "urdf").mkdir()
     (tmp_path / "meshes").mkdir()
-    (tmp_path / "meshes" / "base.3dxml.glb").write_bytes(b"glb")
+    (tmp_path / "meshes" / f"base.3dxml{GLB_CACHE_SUFFIX}").write_bytes(b"glb")
     urdf = tmp_path / "urdf" / "robot.urdf"
     urdf.write_text('<mesh filename="../meshes/base.3dxml"/>', encoding="utf-8")
     path, is_temp = _fast_urdf(str(urdf))
     assert is_temp and os.path.dirname(path) == str(urdf.parent)
     with open(path, encoding="utf-8") as f:
-        assert 'filename="../meshes/base.3dxml.glb"' in f.read()
+        assert f'filename="../meshes/base.3dxml{GLB_CACHE_SUFFIX}"' in f.read()

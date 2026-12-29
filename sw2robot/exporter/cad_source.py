@@ -8,9 +8,10 @@ import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
-from tempfile import NamedTemporaryFile
 
 from yaml import YAMLError
+
+from sw2robot._cached_file import replace_bytes
 
 MANIFEST_FILE = "sw2robot_cad_source.json"
 _CAD_SUFFIXES = {".sldasm", ".sldprt"}
@@ -124,14 +125,7 @@ def manifest_bytes(manifest):
 
 def save_manifest(work_dir, manifest):
     target = Path(work_dir, MANIFEST_FILE)
-    with NamedTemporaryFile(dir=target.parent, delete=False) as stream:
-        temp = Path(stream.name)
-        try:
-            stream.write(manifest_bytes(manifest))
-            stream.close()
-            temp.replace(target)
-        finally:
-            temp.unlink(missing_ok=True)
+    replace_bytes(str(target), manifest_bytes(manifest))
 
 
 def load_manifest(path):

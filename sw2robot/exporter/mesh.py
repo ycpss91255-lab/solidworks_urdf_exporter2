@@ -804,14 +804,16 @@ def _manifest_record(meshes_dir, mesh_path, source_path, config, textures=None):
         return
     if textures is None:
         textures = _TEXTURES_OF.pop(_texture_key(mesh_path), [])
-    man = _manifest_load(meshes_dir)
-    man[os.path.basename(mesh_path)] = {"source": str(source_path),
-                                        "config": config or None,
-                                        "textures": _mtimes(textures)}
+    entry = {"source": str(source_path), "config": config or None,
+             "textures": _mtimes(textures)}
+
     if str(mesh_path).lower().endswith(".glb"):
-        man[os.path.basename(mesh_path)]["rounded_colours"] = True
+        entry["rounded_colours"] = True
 
     def write(tmp):
+        # read under the manifest's lock, so a parallel record is not lost
+        man = _manifest_load(meshes_dir)
+        man[os.path.basename(mesh_path)] = entry
         with open_lf(tmp) as f:
             json.dump(man, f, ensure_ascii=False, indent=1, sort_keys=True)
 

@@ -101,6 +101,8 @@ def _expected(pkg, name):
            "part_frames_cache.json", f"{name}_assembly.3dxml",
            f"urdf/{name}.urdf", f"urdf/{name}.links.json",
            f"urdf/{name}.build_report.json", f"{name}.joints.yaml",
+           f".root-axis/{name}.json", f"cad_axes.{name}.json",
+           "root_frame.json", f"{name}.diagnostics.json",
            "package.xml", "CMakeLists.txt"])
 
 

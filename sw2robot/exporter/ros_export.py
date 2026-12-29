@@ -32,21 +32,20 @@ import os
 import re
 import tempfile
 import threading
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 from skrobot.utils.convex_decomposition import (
     COACD_PRESETS,
-    convex_decomposition,
     is_coacd_available,
 )
 
-from sw2robot._cached_file import make_once, write_bytes
+from sw2robot._cached_file import make_once, replace_bytes, write_bytes
 from sw2robot._text_io import open_lf
 
 from . import pbr as _pbr
+from ._coacd import convex_decomposition
 from .actuators import read_actuators
 from .collision import (
     CAPSULE,
@@ -1923,35 +1922,10 @@ def _parallel_cancellable(func, items, should_cancel=None, max_workers=None):
 
 
 def _atomic_write(path, data, *, retry_permission_error=False):
-    """Write ``data`` (bytes) to ``path`` via a unique temp + ``os.replace`` so a
-    concurrent writer (another export hitting the same cache key) can't see a
-    half-written file or race on the temp name."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = Path(f"{path}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_bytes(data)
-        # A Windows reader can briefly deny replacement until it closes.
-        delays = (0.01, 0.02, 0.04, 0.08) if retry_permission_error else ()
-        for delay in delays:
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                time.sleep(delay)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    """Compatibility for package and editor writers. All replacements retry."""
+    replace_bytes(os.fspath(path), data)
 
 
-# bump when the converted-bytes / measurement cache layout changes (stale caches
-# under a previous version are then ignored rather than mis-read)
-# -- v2: glb visuals carry per-colour PBR materials instead of COLOR_0
-# -- v3: faces textured in SolidWorks keep their image in the glb
-# -- v4: a part with textured faces keeps its other faces' colours
-# -- v5: a mesh with no colour gets the default grey in a dae, not black
-# -- v6: regenerate cached DAE meshes that still declare Y_UP
-# -- v7: obj entries are an .obj + .mtl pair keyed by the output stem
-# -- v8: round 3DXML colours before conversion
 _MESH_CACHE_VERSION = 8
 
 
@@ -2065,23 +2039,42 @@ class _MeshCache:
                             sort_keys=True).encode())
         base = os.path.join(self._cache_dir, h.hexdigest()[:16])
         exts = (".obj", ".mtl") if fmt == "obj" else (f".{fmt}",)
+
+        def read():
+            try:
+                parts = []
+                for ext in exts:
+                    with open(base + ext, "rb") as f:
+                        parts.append(f.read())
+                return tuple(parts) if fmt == "obj" else parts[0]
+            except OSError:
+                return None
+
+        cached = read()
+        if cached is not None:
+            return cached
+        made = []
+
+        def converted():
+            if not made:
+                kwargs = {"stem": stem, "lowercase": lowercase} if fmt == "obj" else {}
+                made.append(_CONVERT[fmt](
+                    src, color=color, transform=transform,
+                    mesh=self.copy(src), pbr=pbr, **kwargs))
+            return made[0]
+
+        # each file is made once: a thread asking for the same conversion
+        # waits for the first and reads its files
         try:
-            parts = []
-            for ext in exts:
-                with open(base + ext, "rb") as f:
-                    parts.append(f.read())
-            return tuple(parts) if fmt == "obj" else parts[0]
+            for i, ext in enumerate(exts):
+                make_once(base + ext, lambda tmp, i=i: write_bytes(
+                    tmp, converted()[i] if fmt == "obj" else converted()))
         except OSError:
             pass
-        kwargs = {"stem": stem, "lowercase": lowercase} if fmt == "obj" else {}
-        data = _CONVERT[fmt](src, color=color, transform=transform,
-                             mesh=self.copy(src), pbr=pbr, **kwargs)
-        try:
-            for ext, part in zip(exts, data if fmt == "obj" else (data,)):
-                _atomic_write(base + ext, part)
-        except OSError:
-            pass
-        return data
+        if made:
+            return made[0]
+        cached = read()
+        return cached if cached is not None else converted()
 
 
 # ----------------------------------------------------- CoACD collision meshes
@@ -3013,6 +3006,109 @@ def urdf_root_link(root):
                  if ln.get("name") and ln.get("name") not in children), None)
 
 
+@dataclasses.dataclass(frozen=True)
+class _MeshLayout:
+    """Where a package's meshes go: the package name, its mesh directory
+    and the ``url_style`` the URDF names them with."""
+    pkg: str
+    mesh_rel: str
+    url_style: str
+
+    def url(self, name):
+        """The URDF ``<mesh filename>`` of the mesh file ``name``."""
+        if self.url_style == "relative":
+            return f"../{self.mesh_rel}/{name}"
+        return f"package://{self.pkg}/{self.mesh_rel}/{name}"
+
+    def arc(self, name):
+        """The package archive name of the mesh file ``name``."""
+        return f"{self.pkg}/{self.mesh_rel}/{name}"
+
+
+class _MeshNames:
+    """Hands out the package's mesh file names, each once.
+
+    Remembers in ``used`` every name given out, with all the files its
+    format writes (:func:`_output_names`), casefolded when ``casefold``
+    (combined link meshes); the sidecar images of a verbatim ``.dae`` add
+    their archive names there as they are."""
+
+    def __init__(self, casefold):
+        self.casefold = casefold
+        self.used = set()
+
+    def key(self, name):
+        """``name`` as ``used`` holds it."""
+        return name.casefold() if self.casefold else name
+
+    def allocate(self, base, fmt):
+        """``<base>.<fmt>``, or ``<base>_<i>.<fmt>`` with the first ``i`` from
+        2 whose files are all free; the name is taken from then on."""
+        name, i = f"{base}.{fmt}", 1
+        while any(self.key(n) in self.used for n in _output_names(name, fmt)):
+            i += 1
+            name = f"{base}_{i}.{fmt}"
+        self.used.update(self.key(n) for n in _output_names(name, fmt))
+        return name
+
+
+def _robot_materials(root):
+    """The robot-level ``<material>`` definitions of ``root`` by name: what a
+    name-only ``<material name=.../>`` of a visual refers to (URDF)."""
+    return {mat.get("name"): mat for mat in root.findall("material")}
+
+
+def _define_inline_materials(root, ctx_fmt, combine_link_meshes):
+    """The named ``<material>`` definitions a visual's material may refer to,
+    for OBJ visuals and combined link meshes (both bake the colour and drop
+    the visual's material).
+
+    Returns ``(named_materials, material_copies)``: ``{name: element}``, and
+    the definitions copied from an inline material to ``root`` (which this
+    appends them to) because some other visual refers to it by name only.
+    Neither is needed otherwise: ``({}, [])``; the colour of a dae / glb
+    visual is resolved against :func:`_robot_materials` alone."""
+    named_materials = {}
+    material_copies = []
+    if combine_link_meshes or ("visual", "obj") in ctx_fmt:
+        named_materials = _robot_materials(root)
+        inline = root.findall("link/visual/material")
+        references = {mat.get("name") for mat in inline if not len(mat)}
+        for mat in inline:
+            name = mat.get("name")
+            if name and name in references and name not in named_materials and len(mat):
+                # A primitive can still reference the definition after the OBJ visual
+                # bakes its colour and drops its inline material.
+                definition = copy.deepcopy(mat)
+                named_materials[name] = definition
+                material_copies.append(definition)
+                root.append(definition)
+    return named_materials, material_copies
+
+
+def _verbatim(job):
+    """Whether ``job`` ships its source byte-for-byte: already the target
+    format, no colour override, no bake (no trimesh round-trip, so it needs
+    no load).  Never an obj: its MTL is always written, named after the
+    output."""
+    return (job["fmt"] != "obj"
+            and job["src"].lower().endswith(f".{job['fmt']}")
+            and not job["color"] and job["transform"] is None
+            and not job.get("pbr"))
+
+
+def _drop_unused_material_copies(root, material_copies):
+    """Remove from ``root`` (in place) each definition of
+    :func:`_define_inline_materials` that nothing refers to by name any
+    more: every such reference was an OBJ visual whose colour went to the
+    MTL."""
+    referenced = {mat.get("name") for mat in root.iter("material")
+                  if not len(mat)}
+    for definition in material_copies:
+        if definition.get("name") not in referenced:
+            root.remove(definition)
+
+
 def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           ctx_fmt=_CTX_FMT, ros_version=1, pkg_name=None,
                           urdf_name=None, robot_tag=None, colors=None,
@@ -3195,12 +3291,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     pkg = ros_pkg_name(robot_name, pkg_name)
     urdf_stem = ros_urdf_stem(pkg, urdf_name)
     robot_tag_name = ros_robot_tag(urdf_stem, robot_tag)
-    mesh_rel = ros_mesh_dir(mesh_dir)
-
-    def _mesh_url(name):
-        if url_style == "relative":
-            return f"../{mesh_rel}/{name}"
-        return f"package://{pkg}/{mesh_rel}/{name}"
+    layout = _MeshLayout(pkg, ros_mesh_dir(mesh_dir), url_style)
+    mesh_rel = layout.mesh_rel
     # the opened package's own name(s) -- only package:// refs to one of these
     # are vendored/repointed; refs to other ROS packages are left untouched
     own_pkgs = _own_pkg_names(pkg_dir)
@@ -3289,20 +3381,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     if mass_only is None:
         mass_only = _read_mass_only(pkg_dir)
     mass_only = set(mass_only)
-    named_materials = {mat.get("name"): mat for mat in root.findall("material")}
-    material_copies = []
-    if ("visual", "obj") in ctx_fmt:
-        inline = root.findall("link/visual/material")
-        references = {mat.get("name") for mat in inline if not len(mat)}
-        for mat in inline:
-            name = mat.get("name")
-            if name and name in references and name not in named_materials and len(mat):
-                # A primitive can still reference the definition after the OBJ visual
-                # bakes its colour and drops its inline material.
-                definition = copy.deepcopy(mat)
-                named_materials[name] = definition
-                material_copies.append(definition)
-                root.append(definition)
+    named_materials, material_copies = _define_inline_materials(
+        root, ctx_fmt, combine_link_meshes)
+    if not named_materials:
+        named_materials = _robot_materials(root)
     # `colors:` / `materials:` name a link by its canonical key, or by
     # another name of it (see exporter.linkref); resolve them once, against
     # the links as built, before any fold moves blocks between them
@@ -3397,7 +3479,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     mesh_plans = {}
     coacd_counts = {}
     layout_issues = []
-    used_names = set()
+    mesh_names = _MeshNames(casefold=True)
+    used_names = mesh_names.used
     errors = []
 
     mesh_spellings = {}
@@ -3406,14 +3489,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         original = base
         if lowercase:
             base = base.lower()
-        name, i = f"{base}.{fmt}", 1
-        while any(n.casefold() in used_names for n in _output_names(name, fmt)):
-            i += 1
-            name = f"{base}_{i}.{fmt}"
+        name = mesh_names.allocate(base, fmt)
         if lowercase and mesh_spellings.setdefault((base, fmt), original) != original:
             logging.getLogger(__name__).warning(
                 "ROS 2 mesh %r collides after lowercasing; using %r", original, name)
-        used_names.update(n.casefold() for n in _output_names(name, fmt))
         return name
 
     def _report(stage, done, total, detail=""):
@@ -3485,7 +3564,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             name = _allocate_name(stem, "stl")
             mesh_plans[name] = [source_rel, collision, coacd_quality if collision == "coacd" else None, i]
             if existing_package is None:
-                files.append((f"{pkg}/{mesh_rel}/{name}", data))
+                files.append((layout.arc(name), data))
             else:
                 reused_meshes[name] = (src,)
             names.append(name)
@@ -3522,7 +3601,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 nb = copy.deepcopy(block)
                 if m_bake is not None:         # parts are in the source frame:
                     set_urdf_origin(nb, m_bake)  # carry the bake transform here
-                next(nb.iter("mesh")).set("filename", _mesh_url(name))
+                next(nb.iter("mesh")).set("filename", layout.url(name))
                 next(nb.iter("mesh")).attrib.pop("scale", None)
                 link.insert(idx + k, nb)
 
@@ -3655,14 +3734,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             _warm_tick(src, len(_prim_srcs))
         _parallel_cancellable(_warm_prim, _prim_srcs, should_cancel)
 
-    def _verbatim(job):
-        # already the target format, no colour override, no bake: the source is
-        # shipped byte-for-byte (no trimesh round-trip), so it needs no load.
-        # Never an obj: its MTL is always written, named after the output
-        return (job["fmt"] != "obj"
-                and job["src"].lower().endswith(f".{job['fmt']}")
-                and not job["color"] and job["transform"] is None
-                and not job.get("pbr"))
 
     sensor_collisions = {
         (sensor.link, name)
@@ -3766,7 +3837,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                            "color": color, "transform": transform,
                                            "pbr": pbr, "name": name}
                         job_order.append(key)
-                    mesh.set("filename", _mesh_url(job["name"]))
+                    mesh.set("filename", layout.url(job["name"]))
                     # STL carries no colour, so a <visual> STL would render grey
                     # in RViz.  Emit a URDF <material> instead: the per-link colour
                     # override if set, else a default colour.  dae/glb keep their
@@ -3819,7 +3890,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                 job_order.append(key)
                 block = ET.Element(ctx)
                 geometry = ET.SubElement(block, "geometry")
-                ET.SubElement(geometry, "mesh", filename=_mesh_url(name))
+                ET.SubElement(geometry, "mesh", filename=layout.url(name))
                 set_urdf_origin(block, np.eye(4))
                 if ctx == "visual" and fmt == "stl":
                     rgbas = [_hex_to_rgba(part[2]) for part in parts]
@@ -3852,13 +3923,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             elif name in named_materials and name not in defined:
                 root.insert(0, copy.deepcopy(named_materials[name]))
                 defined.add(name)
-    # a definition copied to the root for name-only references is dead weight
-    # once every such reference was an OBJ visual whose colour went to the MTL
-    referenced = {mat.get("name") for mat in root.iter("material")
-                  if not len(mat)}
-    for definition in material_copies:
-        if definition.get("name") not in referenced:
-            root.remove(definition)
+    _drop_unused_material_copies(root, material_copies)
 
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
@@ -4060,7 +4125,7 @@ def save_package_revision(pkg_dir, robot_name, enabled=None):
     if enabled is True:
         revision = revision_metadata(pkg_dir)
         if revision is not None:
-            _atomic_write(target, revision)
+            replace_bytes(target, revision)
         else:
             target.unlink(missing_ok=True)
     elif enabled is False:
@@ -4147,7 +4212,7 @@ def save_ros_package_destination(pkg_dir, destination):
             saved = os.path.relpath(destination, Path(pkg_dir).resolve())
         except ValueError:  # Windows: a relative path cannot cross drives
             saved = str(destination)
-        _atomic_write(path, saved.encode("utf-8"))
+        replace_bytes(path, saved.encode("utf-8"))
     else:
         path.unlink(missing_ok=True)
 
@@ -4187,7 +4252,7 @@ def set_colcon_ignore(pkg_dir, enabled):
     try:
         # Store the identity of the exact file created by this export. A plain
         # marker predating ownership tracking is indistinguishable from a user's.
-        _atomic_write(owner, json.dumps(_colcon_marker_identity(marker)).encode("utf-8"))
+        replace_bytes(owner, json.dumps(_colcon_marker_identity(marker)).encode("utf-8"))
     except OSError:
         marker.unlink(missing_ok=True)
         raise
@@ -4237,6 +4302,10 @@ def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version, *,
                                 remove_colcon_ignore=False):
     validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore,
                                 remove_colcon_ignore=remove_colcon_ignore)
+    if ros_version == 2:
+        from .write_failure import check_room
+        check_room(dest_dir, [os.path.join(dest_dir, pkg, ".sw2robot-generated.json")],
+                   "package export")
     _write_files(dest_dir, files)
     from .cad_source import MANIFEST_FILE
 
@@ -4325,14 +4394,19 @@ def _update_generated_manifest(manifest, files, *, retained_mesh_dir=None):
                 parent.rmdir()
             except OSError:  # a nonempty directory may contain user files
                 break
-    _atomic_write(manifest, json.dumps(generated, sort_keys=True).encode("utf-8"))
+    replace_bytes(manifest, json.dumps(generated, sort_keys=True).encode("utf-8"))
     return retained
 
 
 def _write_files(dest_dir, files):
-    # Templates and OBJ/MTL payloads are already encoded with LF. Write
-    # them and binary assets verbatim, just as the ZIP download does.
+    """Write the package ``files`` (``(arc, bytes)``) under ``dest_dir``,
+    after :func:`~.write_failure.check_room` found room for every one of
+    them: names that come from the links are known only here, and a package
+    too long for its folder is not written at all."""
+    from .write_failure import check_room
     root = os.path.abspath(dest_dir)
+    check_room(root, [os.path.join(root, *arc.split("/"))
+                      for arc, _data in files], "package export")
     for arc, data in files:
         dst = os.path.join(root, *arc.split("/"))
         os.makedirs(os.path.dirname(dst), exist_ok=True)

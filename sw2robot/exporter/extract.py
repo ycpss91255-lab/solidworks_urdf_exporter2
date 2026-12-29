@@ -17,6 +17,7 @@ import sys
 
 from .export import extract, refresh_frames
 from .swcom import SolidWorksUnavailable
+from .write_failure import OutputNotWritten
 
 
 def main():
@@ -73,7 +74,7 @@ def main():
             extract(args.assembly, args.out, args.name, args.visible,
                     configuration=args.configuration, attach=args.attach,
                     all_configurations=args.all_configurations, single_configuration=args.single_configuration)
-    except SolidWorksUnavailable as e:
+    except (SolidWorksUnavailable, OutputNotWritten) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0
