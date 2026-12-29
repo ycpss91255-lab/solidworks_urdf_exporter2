@@ -367,7 +367,9 @@ def _rename(ctx, body):
         commit_label = (f"{'reset' if reset else 'rename'} "
                         f"{kind} name {old}")
         _rename_port(doc, port, kind, None if reset else new)
-    elif reset:
+    elif reset or (kind == "link" and not is_root and new == key and old != key):
+        # An explicit identity mapping still asks the fork to copy the mesh.
+        # Remove it when returning to the CAD name, and verify that name below.
         commit_label = _rename_label(kind, old, new)
         if is_root:
             # the template's commented line stays
