@@ -1467,7 +1467,7 @@ def check_link_name_clash(model, config):
 
 def build_mirror_limbs(model, config, plane_config, sw2cfg, base_hint,
                        anchors, base, meshes_dir, port_positions,
-                       cad_names=None):
+                       cad_names=None, *, authored_root=False):
     """`mirror_limbs:` builds the side that was never modelled.
 
     It runs after the tree exists, because reflecting a limb needs its link
@@ -1487,7 +1487,8 @@ def build_mirror_limbs(model, config, plane_config, sw2cfg, base_hint,
 
     # an SW2URDF configuration roots the robot itself, whatever base:
     planes_of = config if plane_config is None else plane_config
-    plane_frame = None if sw2cfg is not None else _mirror_plane_frame(
+    # Conventional assembly frames remain authoritative with the add-in off.
+    plane_frame = None if sw2cfg is not None or authored_root else _mirror_plane_frame(
         model.components, planes_of, base_hint, anchors[base.name])
     if plane_frame is not None:
         print(f"      mirror_limbs: planes of the normal build's root "
@@ -1781,7 +1782,8 @@ def build_model(graph, robot_name=None, base_hint=None, config=None,
     check_link_name_clash(model, config)
     not_generated = build_mirror_limbs(model, config, plane_config, sw2cfg,
                                        base_hint, anchors, base, meshes_dir,
-                                       port_positions, cad_names)
+                                       port_positions, cad_names,
+                                       authored_root=authored_name is not None)
     place_deferred_ports(model, config, deferred_ports, port_positions,
                          cad_names)
     resolve_joint_names(model, config, cad_names)
