@@ -52,6 +52,7 @@ from .mirror import (
     _keep_mirror_planes,
     _MirrorPlaneMoved,
     drop_limb_copy_settings,
+    mirror_limbs_for_page,
 )
 from .package import (
     _cad_inertial_link_keys,
@@ -980,8 +981,9 @@ class LinkRoutes:
                                 # the `mirror_limbs:` entries, so a link
                                 # panel can show "this limb is mirrored"
                                 # and offer to undo it
-                                "mirror_limbs": _read_mirror_limbs(
-                                    cls.pkg_dir, cls.urdf_rel),
+                                "mirror_limbs": mirror_limbs_for_page(
+                                    _read_mirror_limbs(cls.pkg_dir, cls.urdf_rel),
+                                    Robot.served(cls.pkg_dir, cls.urdf_rel)) if ycfg else [],
                                 # what the last build inferred or
                                 # corrected on its own
                                 "build_report": read_report(
@@ -1150,142 +1152,8 @@ class LinkRoutes:
         return run_edit(self, LINK_EDITS["set_frame_only"])
 
     def _post_set_mirror_limb(self, parsed):
-        if not _cad_mode(type(self).pkg_dir):
-            return run_edit(self, LINK_EDITS["set_mirror_limb"])
         """POST /api/set_mirror_limb"""
-        # Generate the limb on the other side of the robot from this one
-        # (`mirror_limbs:`), or drop a previously generated one.  For an
-        # assembly that only models torso + one arm + one leg.
-        #
-        # The build is the only thing that can say whether generation
-        # actually worked -- a rename that collides, a plane that does
-        # not fit, a limb whose meshes cannot be written all come back as
-        # a refusal there.  So capture the build's own report and, if it
-        # refused, ROLL THE CONFIG BACK and hand the reason to the user:
-        # a green toast over a robot that did not change is exactly the
-        # kind of silent success this editor should never show.
-        cls = type(self)
-        body = json.loads(self.body_bytes() or b"{}")
-        link = body.get("link")
-        on = bool(body.get("on", True))
-        plane = str(body.get("plane") or "xz").lower()
-        src = (body.get("rename_from") or "").strip()
-        dst = (body.get("rename_to") or "").strip()
-        prefix = (body.get("prefix") or "").strip()
-        attach_to = (body.get("attach_to") or "").strip()
-        if not cls.pkg_dir or not link:
-            return self._send_json({"error": "no package/link"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._send_json(
-                {"error": "mirroring a limb needs a CAD package "
-                          "(graph.json)"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        doc = _parse_doc(txt)
-        comp = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
-        specs = _read_mirror_limbs(cls.pkg_dir, cls.urdf_rel)
-        idx = next((i for i, sp in enumerate(specs)
-                    if sp.get("root") in (link, comp)), None)
-        if on:
-            if idx is not None:
-                return self._send_json(
-                    {"error": f"'{link}' already mirrors a limb"}, 400)
-            # a prefix always yields a fresh name, so it is what a
-            # robot whose limb links carry no side marker to swap uses
-            if not prefix:
-                if not src or not dst or src == dst:
-                    return self._send_json(
-                        {"error": "give a prefix, or a rename_from / "
-                                  "rename_to pair that differs -- the "
-                                  "generated links need names of their "
-                                  "own"}, 400)
-                if src not in comp:
-                    return self._send_json(
-                        {"error": f"'{src}' does not appear in "
-                                  f"'{comp}', so the rename would leave "
-                                  f"the generated links unnamed"}, 400)
-            from sw2robot.exporter.jointsdoc import Flow
-            commit_label = f"mirror limb {comp[:30]}"
-            item = {"root": comp, "plane": plane}
-            if prefix:
-                item["prefix"] = prefix
-            else:
-                item["rename"] = Flow({src: dst})
-            if attach_to:
-                item["attach_to"] = attach_to
-            doc.append_list_item("mirror_limbs", item)
-        else:
-            if idx is None:
-                return self._send_json(
-                    {"error": f"'{link}' does not mirror a limb"}, 400)
-            commit_label = f"un-mirror limb {comp[:30]}"
-            # the position in the list as written (specs skips
-            # malformed entries)
-            raw = doc.get(("mirror_limbs",)) or []
-            pos = next(i for i, sp in enumerate(raw)
-                       if isinstance(sp, dict)
-                       and sp.get("root") in (link, comp))
-            doc.remove_list_item("mirror_limbs", pos)
-        txt = doc.text
-        import contextlib
-        import io as _io
-
-        buf = _io.StringIO()
-        refused = []
-
-        def _build_checked():
-            # a build that refuses the limb still succeeds: treat
-            # its refusal as a failed rebuild, so the file goes back
-            with contextlib.redirect_stdout(buf):
-                _rebuild(cls.pkg_dir, yml)
-            hit = re.search(
-                r"mirror_limbs '[^']*': NOT generated -- (.*)",
-                buf.getvalue())
-            if on and hit:
-                refused.append(hit.group(1).strip())
-                raise ValueError(refused[-1])
-
-        err = _commit_and_build(cls.pkg_dir, yml, txt, commit_label,
-                                cls.urdf_rel, build=_build_checked)
-        out = buf.getvalue()
-        print(out, end="")
-        if refused:
-            return self._send_json({"error": refused[-1]}, 400)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_mirror_limb: {comp} on={on} "
-              f"plane={plane} "
-              + (f"prefix={prefix}" if prefix else f"{src}->{dst}"))
-        # The limb generated fine, but it may hang off a parent that a
-        # joint already drives -- the copy then rides the original's
-        # actuator and the robot silently has half the DOF the user
-        # expected.  Pass the build's warning up so the panel can say
-        # so at the moment they press the button.
-        shared = re.search(
-            r"WARN: the copy hangs off the same parent as '"
-            + re.escape(comp)
-            + r"', which joint '([^']*)' drives"
-              r".*?set attach_to: (\S+)", out, re.S)
-        return self._send_json({"ok": True, "link": comp, "on": on,
-                                "plane": plane,
-                                "prefix": prefix or None,
-                                "attach_to": attach_to or None,
-                                "shared_joint": (shared.group(1)
-                                                 if shared else None),
-                                "suggest_attach_to": (shared.group(2)
-                                                      if shared
-                                                      else None),
-                                "rename": ({src: dst}
-                                           if on and not prefix
-                                           else None)})
+        return run_edit(self, LINK_EDITS["set_mirror_limb"])
 
     def _post_set_color(self, parsed):
         """POST /api/set_color"""
