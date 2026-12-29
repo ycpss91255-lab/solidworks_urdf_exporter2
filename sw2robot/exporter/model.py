@@ -17,7 +17,6 @@ back with the link's ``<visual>`` origin.
 
 from __future__ import annotations
 
-from .modelparts.records import _SCOPED_FRAME_REF as _SCOPED_FRAME_REF
 from .fastener_words import _load_word_patterns, _word_pattern
 from .mate_relation import (
     _STRICT_MIN_RADIUS,
@@ -26,7 +25,13 @@ from .mate_relation import (
     mate_motion_basis,
     strict_min_radius,
 )
+from .modelparts.assemble import AllLinksExcludedError as AllLinksExcludedError
 from .modelparts.assemble import actuator_names, build_model, from_graph
+from .modelparts.assemble import graph_with_joint_settings as graph_with_joint_settings
+from .modelparts.assemble import weld_configured_fasteners as weld_configured_fasteners
+from .modelparts.com_document import (
+    _active_configuration_name as _active_configuration_name,
+)
 from .modelparts.com_document import (
     _component_states,
     _mate_edges,
@@ -41,6 +46,13 @@ from .modelparts.com_document import (
     origin_mates,
     resolve_sw2urdf_pids,
     to_graph_state,
+)
+from .modelparts.com_document import (
+    _coordinate_system_state as _coordinate_system_state,
+)
+from .modelparts.com_document import _reference_axis_state as _reference_axis_state
+from .modelparts.com_document import (
+    extract_part_reference_geometry as extract_part_reference_geometry,
 )
 from .modelparts.com_parts import (
     DOF_FOLDER_NAME,
@@ -60,12 +72,31 @@ from .modelparts.com_parts import (
     extract_limit_joints,
     read_dof_edges,
 )
+from .modelparts.com_parts import MateAdjacency as MateAdjacency
+from .modelparts.com_parts import _angle_between_directions as _angle_between_directions
+from .modelparts.com_parts import _angle_mate_rows as _angle_mate_rows
+from .modelparts.com_parts import _assembly_mate_rows as _assembly_mate_rows
+from .modelparts.com_parts import _assembly_mates_for_state as _assembly_mates_for_state
+from .modelparts.com_parts import _limit_mate_values as _limit_mate_values
+from .modelparts.com_parts import _material_values_set as _material_values_set
+from .modelparts.com_parts import _record_cad_source as _record_cad_source
+from .modelparts.com_parts import (
+    component_appearance_color as component_appearance_color,
+)
 from .modelparts.config_tree import (
     _config_parent_map,
     _negated_mimic,
     _up_axis_matrix,
     build_tree,
 )
+from .modelparts.config_tree import _config_root_anchor as _config_root_anchor
+from .modelparts.config_tree import _root_anchor_at as _root_anchor_at
+from .modelparts.config_tree import _root_axis_mapping as _root_axis_mapping
+from .modelparts.expand import _attach_assembly_limit as _attach_assembly_limit
+from .modelparts.expand import (
+    _attach_assembly_tree_edges as _attach_assembly_tree_edges,
+)
+from .modelparts.expand import _rebase_assembly_travel as _rebase_assembly_travel
 from .modelparts.expand import _subgraph_is_movable, observed_turning_pairs
 from .modelparts.hardware import (
     _FASTENER_WORD,
@@ -87,6 +118,7 @@ from .modelparts.loops import (
     resolve_mimic_masters,
 )
 from .modelparts.mass import _read_part_props, _sw_mass_overridden, _sw_mass_props
+from .modelparts.records import _SCOPED_FRAME_REF as _SCOPED_FRAME_REF
 from .modelparts.records import (
     Component,
     Joint,
@@ -102,6 +134,14 @@ from .modelparts.records import (
     safe_name,
     unique_name,
 )
+from .modelparts.records import _resolve_cad_axis as _resolve_cad_axis
+from .modelparts.records import _resolve_cad_datum as _resolve_cad_datum
+from .modelparts.records import _subassembly_instances as _subassembly_instances
+from .modelparts.records import cad_frame_groups as cad_frame_groups
+from .modelparts.records import config_frame_links as config_frame_links
+from .modelparts.records import model_reference_axes as model_reference_axes
+from .modelparts.records import occurrence_color as occurrence_color
+from .modelparts.records import resolve_cad_frame as resolve_cad_frame
 from .modelparts.solver import (
     _GLOBAL_SOLVE_MAX_BODIES,
     _LOCK_PROBE_MAX_COST,
@@ -111,6 +151,8 @@ from .modelparts.solver import (
     _mirror_axis_fallback,
     apply_reference_axis_overrides,
 )
+from .modelparts.solver import _datum_is_rigid as _datum_is_rigid
+from .modelparts.solver import _restrict_joint_motion as _restrict_joint_motion
 from .modelparts.sw2urdf import _excluded, _joint_type_summary
 from .modelparts.tree import (
     _auto_parent_map,
@@ -228,66 +270,34 @@ def __getattr__(name):
         return com_parts._DOF_ACTIVE
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-from .modelparts.com_parts import component_appearance_color as component_appearance_color
 
-from .modelparts.com_parts import _material_values_set as _material_values_set
 
-from .modelparts.records import _subassembly_instances as _subassembly_instances
 
-from .modelparts.records import cad_frame_groups as cad_frame_groups
 
-from .modelparts.records import resolve_cad_frame as resolve_cad_frame
 
-from .modelparts.records import _resolve_cad_datum as _resolve_cad_datum
 
-from .modelparts.records import _resolve_cad_axis as _resolve_cad_axis
 
-from .modelparts.records import config_frame_links as config_frame_links
 
-from .modelparts.records import model_reference_axes as model_reference_axes
 
-from .modelparts.com_parts import _record_cad_source as _record_cad_source
 
-from .modelparts.com_parts import MateAdjacency as MateAdjacency
 
-from .modelparts.com_parts import _assembly_mates_for_state as _assembly_mates_for_state
 
-from .modelparts.com_parts import _limit_mate_values as _limit_mate_values
 
-from .modelparts.com_parts import _angle_mate_rows as _angle_mate_rows
 
-from .modelparts.com_parts import _angle_between_directions as _angle_between_directions
 
-from .modelparts.com_parts import _assembly_mate_rows as _assembly_mate_rows
 
-from .modelparts.solver import _datum_is_rigid as _datum_is_rigid
 
-from .modelparts.solver import _restrict_joint_motion as _restrict_joint_motion
 
-from .modelparts.config_tree import _root_anchor_at as _root_anchor_at
 
-from .modelparts.config_tree import _config_root_anchor as _config_root_anchor
 
-from .modelparts.config_tree import _root_axis_mapping as _root_axis_mapping
 
-from .modelparts.com_document import _active_configuration_name as _active_configuration_name
 
-from .modelparts.com_document import _coordinate_system_state as _coordinate_system_state
 
-from .modelparts.com_document import _reference_axis_state as _reference_axis_state
 
-from .modelparts.com_document import extract_part_reference_geometry as extract_part_reference_geometry
 
-from .modelparts.expand import _attach_assembly_tree_edges as _attach_assembly_tree_edges
 
-from .modelparts.expand import _attach_assembly_limit as _attach_assembly_limit
 
-from .modelparts.expand import _rebase_assembly_travel as _rebase_assembly_travel
 
-from .modelparts.records import occurrence_color as occurrence_color
 
-from .modelparts.assemble import graph_with_joint_settings as graph_with_joint_settings
 
-from .modelparts.assemble import weld_configured_fasteners as weld_configured_fasteners
 
-from .modelparts.assemble import AllLinksExcludedError as AllLinksExcludedError

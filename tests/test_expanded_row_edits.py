@@ -44,15 +44,15 @@ def _expanded(tmp_path, src, name, expand, built_first):
         if built_first:
             build(str(pkg))
         (path,) = list(pkg.glob("*.joints.yaml"))
-        cfg = yaml.safe_load(path.read_text())
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
         path.write_text(yaml.safe_dump({**cfg, "expand": expand},
-                                       sort_keys=False))
+                                       sort_keys=False), encoding="utf-8")
         build(str(pkg), config_path=str(path), check_geometry=False)
     return pkg, path
 
 
 def _row(path, child):
-    rows = yaml.safe_load(path.read_text())["joints"]
+    rows = yaml.safe_load(path.read_text(encoding="utf-8"))["joints"]
     return [r for r in rows if r.get("child") == child][-1]
 
 

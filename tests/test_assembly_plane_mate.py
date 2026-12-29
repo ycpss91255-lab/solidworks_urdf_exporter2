@@ -39,7 +39,7 @@ def _mate(kind, left, right, left_type, right_type, direction, point=O):
     pytest.param(Y, "fixed", id="blocking-assembly-plane"),
 ])
 def test_assembly_plane_blocks_remaining_slide(monkeypatch, assembly_normal, expected):
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _: obj)
+    monkeypatch.setattr("sw2robot.exporter.modelparts.com_parts.as_iface", lambda obj, _: obj)
     a = SimpleNamespace(Name2="a-1")
     b = SimpleNamespace(Name2="b-1")
     part_mates = [_coincident_plane(a, b, normal) for normal in (X, Z)]
@@ -77,7 +77,7 @@ def _two_parts():
 
 
 def _extract(monkeypatch, comps, a, b, part_mates, assembly_mates, a_datums=()):
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _, **kwargs: obj)
+    monkeypatch.setattr("sw2robot.exporter.modelparts.com_parts.as_iface", lambda obj, _, **kwargs: obj)
     a.GetMates = lambda: [*part_mates, *a_datums]
     b.GetMates = lambda: [*part_mates, *assembly_mates]
     doc = SimpleNamespace(GetComponents=lambda _: [a, b])
@@ -197,7 +197,7 @@ def test_recovered_part_mate_is_not_also_an_assembly_mate(monkeypatch):
     mate.Name = "Coincident1"
     a.GetMates = b.GetMates = lambda: [mate]
     doc = SimpleNamespace(GetComponents=lambda _: [a, b], GetPathName=assembly.GetPathName)
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _, **kwargs: obj)
+    monkeypatch.setattr("sw2robot.exporter.modelparts.com_parts.as_iface", lambda obj, _, **kwargs: obj)
     adjacency, ground = build_mate_graph(doc, comps)
     graph = to_graph_state(comps, adjacency, ground, "test", "test.SLDASM")
     assert len(graph.edges) == 1

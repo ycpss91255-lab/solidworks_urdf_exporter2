@@ -4,8 +4,7 @@ config tree, finalizing it and build_tree.
 
 from __future__ import annotations
 
-from .expand import _attach_assembly_limit
-from ..joint_types import SINGLE_DOF_JOINT_TYPES as _MOVABLE_TYPES
+from ..mass_model import in_frame
 import dataclasses
 
 import numpy as np
@@ -29,6 +28,7 @@ from ..joint_types import (
     takes_axis,
     turned_origin,
 )
+from ..joint_types import SINGLE_DOF_JOINT_TYPES as _MOVABLE_TYPES
 from ..jointcfg import (
     CALIBRATION_RANGE,
     SAFETY_RANGE,
@@ -38,7 +38,6 @@ from ..jointcfg import (
 )
 from ..jointref import JointIdentity
 from ..linkref import keyed_link_sections, unknown_line, unknown_stops
-from ..mass_model import in_frame
 from ..mate_relation import (
     _BEARING_RADIAL_TOL,
     _ET_PLANE,
@@ -54,6 +53,7 @@ from ..name_index import (
 from ..namecfg import name_map
 from ..sectioncfg import joint_rows
 from ..state import edge_ends
+from .expand import _attach_assembly_limit
 from .hardware import motor_axes
 from .limits import _axis_cos, _carried_limit_misfit, _contact_point_on_axis
 from .loops import (
@@ -1638,6 +1638,13 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
     base_anchor = anchor_frames.get(base.name)
     if base_anchor is None:
         base_anchor = _root_anchor_at(base.world[:3, 3], up_axis, root_rpy, root_xyz, root_z_offset)
+    if getattr(base, "inertial_override", None):
+        # an authored inertial is stated in the base's frame before the root
+        # keys turn and shift it; it follows them as the visual and joints do
+        info = in_frame(base.inertial_override, np.linalg.inv(_root_turn(
+            up_axis, root_rpy, root_xyz, root_z_offset)))
+        base.inertial_override = {k: info[k]
+                                  for k in ("mass", "com", "inertia")}
     if directed:
         # the relations between rigid groups the automatic tree reads, so
         # the rows and the loop closures see the same joints it built
@@ -1725,3 +1732,32 @@ def _root_axis_mapping(cad_from_root):
 
     return ", ".join(f"{axis} = CAD {direction(cad_from_root[:3, i])}"
                      for i, axis in enumerate("XYZ"))
+
+
+def _root_turn(up_axis="y", root_rpy=None, root_xyz=None, root_z_offset=0.0):
+    """The root frame in the base component's frame: ``up_axis``, then
+    ``root_rpy``, then ``root_xyz`` and ``root_z_offset`` in the turned
+    frame.
+
+    Returns
+    -------
+    numpy.ndarray
+        4x4.
+    """
+    turn = _up_axis_matrix(up_axis)
+    if root_rpy:
+        turn = turn @ rpy2homogeneous(*root_rpy)
+    if root_xyz:
+        # full origin shift in the (already re-oriented) root frame --
+        # the generalisation of root_z_offset, used by the web editor's
+        # click-to-align
+        T = np.eye(4)
+        T[:3, 3] = np.asarray(root_xyz, float)
+        turn = turn @ T
+    if root_z_offset:
+        # slide the root origin along its (already-reoriented) +Z, e.g. onto
+        # the connector / protrusion plane so Z=0 sits on that face.
+        T = np.eye(4)
+        T[2, 3] = root_z_offset
+        turn = turn @ T
+    return turn

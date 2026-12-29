@@ -4,8 +4,6 @@ sub-assemblies, other configurations and the graph state.
 
 from __future__ import annotations
 
-from ..swcom import COM_ERRORS
-from .com_parts import _assembly_mates_for_state, _record_cad_source, component_appearance_color
 import os
 
 import numpy as np
@@ -28,6 +26,7 @@ from ..state import (
     edge_ends,
 )
 from ..swcom import (
+    COM_ERRORS,
     as_iface,
     raise_if_dead,
     safe_call,
@@ -36,13 +35,16 @@ from ..swcom import (
 )
 from . import cad_record
 from .com_parts import (
+    _assembly_mates_for_state,
     _component_solving,
     _coordsys_owner_component,
     _document_features,
     _props_key,
     _props_of,
+    _record_cad_source,
     _warn_unsolved_mates,
     build_mate_graph,
+    component_appearance_color,
     extract_components,
     extract_coordinate_systems,
     extract_limit_joints,
@@ -218,7 +220,7 @@ def resolve_sw2urdf_pids(doc, payload_xml):
         try:
             obj = extension.GetObjectByPersistReference3(
                 VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_UI1, raw), err)
-        except Exception as exc:
+        except COM_ERRORS as exc:
             # counted, and told once after the loop with the first failure
             raise_if_dead(exc, "resolving SW2URDF component IDs")
             obj = None
@@ -289,7 +291,7 @@ def extract_reference_geometry(doc):
                     ],
                     owner_component=(_coordsys_owner_component(data, doc)
                                      if accessed else None)))
-            except Exception as e:
+            except COM_ERRORS as e:
                 print(f"      WARN: coordinate system {name!r} could not be "
                       f"read: {e!r}")
             finally:
@@ -313,7 +315,7 @@ def extract_reference_geometry(doc):
                     document_point=[float(x) for x in start],
                     document_direction=[float(x) for x in direction / norm],
                 ))
-            except Exception as e:
+            except COM_ERRORS as e:
                 print(f"      WARN: reference axis {name!r} could not be "
                       f"read: {e!r}")
 
@@ -599,7 +601,7 @@ def capture_deep_worlds(doc, colors_out=None, solving_out=None, cad_sources=None
             td = safe_prop(ct, "Transform2")
             try:
                 world = transform_to_matrix(td.ArrayData)
-            except Exception as e:
+            except COM_ERRORS as e:
                 raise_if_dead(e, "reading a hidden component's placement",
                               name)
                 continue
@@ -643,7 +645,7 @@ def _show_subgraph_config(md, path, cfg):
     the wrong internals."""
     try:
         show_configuration(as_iface(md, "IModelDoc2"), cfg)
-    except Exception as e:
+    except COM_ERRORS as e:
         raise_if_dead(e, f"switching to configuration {cfg!r}", path)
         print(f"      WARN: could not switch {os.path.basename(path)} to "
               f"configuration {cfg!r}: {e!r}")
@@ -915,7 +917,7 @@ def _coordinate_system_state(fi, doc, extension, owners=False):
             ],
             owner_component=(_coordsys_owner_component(data, doc)
                              if accessed else None))
-    except Exception as e:
+    except COM_ERRORS as e:
         print(f"      WARN: coordinate system {name!r} could not be "
               f"read: {e!r}")
         return None
@@ -945,7 +947,7 @@ def _reference_axis_state(fi):
             document_point=[float(x) for x in start],
             document_direction=[float(x) for x in direction / norm],
         )
-    except Exception as e:
+    except COM_ERRORS as e:
         print(f"      WARN: reference axis {name!r} could not be "
               f"read: {e!r}")
         return None

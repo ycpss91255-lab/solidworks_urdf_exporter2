@@ -150,8 +150,6 @@ def _hold(values, moves):
             drop(section, sectioncfg.FRAME_ONLY)
     if sectioncfg.MASSES in held:
         drop(sectioncfg.DENSITIES, sectioncfg.MASSES)
-    if sectioncfg.INERTIAL in held:
-        drop(sectioncfg.MASSES, sectioncfg.INERTIAL)
     if moves:
         drop(sectioncfg.MASS_ONLY, MOVES)
     return held, lost

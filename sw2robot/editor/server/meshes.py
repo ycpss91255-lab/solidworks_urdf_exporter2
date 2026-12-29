@@ -35,7 +35,7 @@ def _to_single_mesh(mesh):
 
 # what the conversion below writes: raise it when it changes the result, so
 # a ``.glb`` of an earlier conversion is made again
-_GLB_VERSION = 1
+_GLB_VERSION = 2
 _GLB_INPUTS = ("3dxml->glb", _GLB_VERSION)
 
 
@@ -50,15 +50,17 @@ def _convert_3dxml_to_glb(src, made=None):
     has an older time than the cache of the one before."""
     def write(tmp):
         print(f"[sw2robot.web] converting {os.path.basename(src)} -> glb ...")
-        import trimesh
-        mesh = _to_single_mesh(trimesh.load(src))
+        from sw2robot.exporter.pbr import mesh_to_glb
+        from sw2robot.exporter.textures import load_3dxml
+        mesh = _to_single_mesh(load_3dxml(src))
         mesh.apply_scale(0.001)
         mesh.units = "meter"
-        mesh.export(tmp, file_type="glb")
+        with open(tmp, "wb") as stream:
+            stream.write(mesh_to_glb(mesh))
         if made is not None:
             made.append(src)
 
-    return make_keyed(src + ".glb", write, sources=[src], values=_GLB_INPUTS)
+    return make_keyed(src + GLB_CACHE_SUFFIX, write, sources=[src], values=_GLB_INPUTS)
 
 
 
@@ -75,7 +77,7 @@ def _preconvert_meshes(pkg_dir):
                         made = []
                         _convert_3dxml_to_glb(src, made)
                         n += len(made)
-                    except Exception as e:
+                    except (OSError, ValueError, RuntimeError, TypeError, LookupError) as e:
                         logger.warning(f"[sw2robot.web] preconvert {f}: {e!r}")
         if n:
             print(f"[sw2robot.web] preconverted {n} meshes to glb")

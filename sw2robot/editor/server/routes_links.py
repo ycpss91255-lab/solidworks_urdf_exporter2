@@ -1,22 +1,16 @@
 """Requests about links: mass, material, colour, exclusion and mirrored limbs."""
 import contextlib
 import io
-from sw2robot.exporter import sectioncfg
-from sw2robot.exporter.jointcfg import ConfigError
-from sw2robot.exporter.link_settings import effective_link_settings, moving_links
-from sw2robot.exporter.link_table import link_parts
-from .commit import Robot, Want, _close, bare, inertial_is, link_el, package_instance_names, want_link, want_links, want_mirror, want_setting
-from .edit_front import SAME_AS_CAD, Edit, Save, refuse, run_edit, with_requests
-from .joint_rows import _built_model, _mimic_ring_links, _part_names, frames_riding_on
-from .link_edits import LINK_REQUESTS, decide_color, decide_mass_only, mass_only_lists
-from .mirror import drop_limb_copy_settings, mirror_limbs_for_page
-from .package import _config_inertial_entries, _link_mirror_signs, _link_nodes, _link_table, _load_graph, _urdf_link_masses
 import json
 import os
 import re
 from pathlib import Path
 
+from sw2robot.exporter import sectioncfg
+from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
+from sw2robot.exporter.link_settings import effective_link_settings, moving_links
+from sw2robot.exporter.link_table import link_parts
 from sw2robot.exporter.names import (
     config_link_index,
     config_link_keys,
@@ -28,16 +22,37 @@ from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 
 from .commit import (
     BUILD_ERRORS,
+    Robot,
+    Want,
+    _close,
     _commit_and_build,
-    _commit_yaml,
     _rebuild,
     _rebuild_cad,
     _remember_snapshot,
     _rollback_on_failure,
+    bare,
+    inertial_is,
+    link_el,
+    package_instance_names,
+    want_link,
+    want_links,
+    want_mirror,
+    want_setting,
 )
+from .edit_front import SAME_AS_CAD, Edit, Save, refuse, run_edit, with_requests
 from .jobs import _cad_config_lock, _invalidate_preview_parts
-from .joint_rows import _model_parts
-from .mirror import _keep_mirror_planes, _MirrorPlaneMoved
+from .joint_rows import (
+    _built_model,
+    _model_parts,
+    _part_names,
+    frames_riding_on,
+)
+from .link_edits import LINK_REQUESTS, decide_color, decide_mass_only, mass_only_lists
+from .mirror import (
+    _keep_mirror_planes,
+    _MirrorPlaneMoved,
+    drop_limb_copy_settings,
+)
 from .package import (
     _cad_inertial_link_keys,
     _default_mass_links,
@@ -48,8 +63,12 @@ from .package import (
     _joint_reviewed_ids,
     _link_cad_paths,
     _link_components,
+    _link_mirror_signs,
     _link_mirror_sources,
     _link_names_inverse,
+    _link_nodes,
+    _link_table,
+    _load_graph,
     _read_mirror_limbs,
     _refuse_shapeless_with_collision,
     _urdf_child_joint_types,
@@ -68,8 +87,6 @@ from .yamldoc import (
     _replace_cad_inertial_block,
     _set_number_override,
 )
-
-
 
 
 def _exclude_names(body):
@@ -170,6 +187,8 @@ def _set_material(ctx, body):
     link = body.get("link")
     density = body.get("density")     # None = remove override
     link = ctx.names.link_keys.get(link, link)
+    if density:
+        ctx.txt = _release_cad_inertial_mass(ctx.txt, ctx.pkg_dir, link)
     doc = ctx.doc
     _set_number_override(doc, "densities", link, density)
     if density:
@@ -216,6 +235,8 @@ def _set_masses(ctx, body):
     link = body.get("link")
     mass = ctx.before
     link = ctx.names.link_keys.get(link, link)
+    if mass is not None:
+        ctx.txt = _release_cad_inertial_mass(ctx.txt, ctx.pkg_dir, link)
     doc = ctx.doc
     _set_number_override(doc, "masses", link, mass)
     if mass is not None:
@@ -859,6 +880,12 @@ class LinkRoutes:
         hidden_paths = []
         cad_paths = _link_cad_paths(gs, names, inv, hidden_paths=hidden_paths)
         links = {}
+        setting_rows = {
+            "densities": overrides, "masses": mass_overrides,
+            "inertial": inertial_overrides, "frame_only": dict.fromkeys(frame_only, True),
+            "mass_only": dict.fromkeys(config_link_keys(link_index, ycfg, ("mass_only",)), True)}
+        mirror_signs = _link_mirror_signs(cls.pkg_dir, cls.urdf_rel)
+        moving = {inv.get(dl, dl) for dl in moving_links(names, joint_types)}
         for dl in names:
             key = inertial_keys.get(dl, inv.get(dl, dl))
             c = by_ln.get(key) or by_nm.get(key)
@@ -866,7 +893,11 @@ class LinkRoutes:
             if cur is None and c is not None:
                 cur = c.sw_mass
             jid = jid_of.get(dl)
+            settings = effective_link_settings(setting_rows, key, mirror_sources.get(dl),
+                                               moving, mirror_signs.get(dl))
             links[dl] = {
+                "settings": {sec: {"value": v, "from": how}
+                             for sec, (v, how) in settings.items()},
                 "material": c.material if c else None,
                 "density": c.density if c else None,
                 "name": c.name if c else None,
@@ -956,6 +987,8 @@ class LinkRoutes:
                                     cls.pkg_dir, cls.urdf_rel)})
 
     def _post_set_exclude(self, parsed):
+        if not _cad_mode(type(self).pkg_dir):
+            return run_edit(self, LINK_EDITS["set_exclude"])
         """POST /api/set_exclude"""
         from sw2robot.exporter.model import AllLinksExcludedError
 
@@ -963,7 +996,6 @@ class LinkRoutes:
         # `exclude:` list), or restore.  {name} or {names: [...]} (a
         # whole subtree, deleted in one rebuild); {clear: true} restores.
         cls = type(self)
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         names = body.get("names")
         if names is None and body.get("name") is not None:
@@ -1050,7 +1082,12 @@ class LinkRoutes:
         return self._send_json({"excluded": excluded,
                                 "mirror_planes_renamed": planes})
 
-    def _post_set_material(self, parsed, read_json):
+    def _post_set_material(self, parsed):
+        if _cad_mode(type(self).pkg_dir) and "links" in self.json_body():
+            return self._bulk_material(parsed, self.json_body)
+        return run_edit(self, LINK_EDITS["set_material"])
+
+    def _bulk_material(self, parsed, read_json):
         """POST /api/set_material"""
         cls = type(self)
         body = read_json()
@@ -1092,223 +1129,25 @@ class LinkRoutes:
         target = {"links": links} if bulk else {"link": links[0]}
         return self._send_json({**target, "density": density})
 
-    def _post_set_masses(self, parsed, read_json):
+    def _post_set_masses(self, parsed):
         """POST /api/set_masses"""
-        # per-link TARGET mass (kg): rescales the inertial to an exact
-        # weight (issue #29).  Mirrors set_material but writes a `masses:`
-        # block; mutually exclusive with a density override, so setting a
-        # mass clears any `densities:` entry for the link.  None removes it.
-        cls = type(self)
-        body = read_json()
-        link = body.get("link")
-        mass = body.get("mass")           # None = remove override
-        if not cls.pkg_dir or not link:
-            return self._send_json({"error": "no package/link"}, 400)
-        if mass is not None:
-            try:
-                mass = float(mass)
-            except (TypeError, ValueError):
-                return self._send_json(
-                    {"error": f"mass {body.get('mass')!r} is not a number"},
-                    400)
-            if not (mass > 0):
-                return self._send_json(
-                    {"error": "mass must be positive"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._send_json(
-                {"error": "target mass is only editable in CAD mode; "
-                          "use set_inertial in URDF-input mode"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
-        doc = _parse_doc(txt)
-        if mass is not None:
-            doc = _parse_doc(_release_cad_inertial_mass(txt, cls.pkg_dir, link))
-        _set_number_override(doc, "masses", link, mass)
-        if mass is not None:
-            _set_number_override(doc, "densities", link, None)
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, f"mass of {link[:30]}",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        print(f"[sw2robot.web] set_masses: {link} -> {mass}")
-        return self._send_json({"link": link, "mass": mass})
+        return run_edit(self, LINK_EDITS["set_masses"])
 
     def _post_set_mass_reviewed(self, parsed):
         """POST /api/set_mass_reviewed"""
-        # acknowledge (or un-acknowledge) that a link's default SW mass
-        # has been reviewed -- clears the export gate for it WITHOUT
-        # changing any geometry, so no rebuild is needed.  Stored as a
-        # `mass_reviewed:` list in joints.yaml.  {link} or {links:
-        # [...]}: a list is one edit, so one undo takes it back.
-        cls = type(self)
-        n = len(self.body_bytes())
-        body = json.loads(self.body_bytes() or b"{}")
-        links = body.get("links")
-        if links is None:
-            links = [body.get("link")]
-        links = [x for x in links if x]
-        on = bool(body.get("reviewed", True))
-        if not cls.pkg_dir or not links:
-            return self._send_json({"error": "no package/link"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._send_json(
-                {"error": "mass review is a CAD-mode concept"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        keys = package_names(txt, cls.pkg_dir).link_keys
-        links = list(dict.fromkeys(keys.get(x, x) for x in links))
-        if on:
-            from sw2robot.exporter.state import GraphState
-
-            gs = GraphState.load(
-                os.path.join(cls.pkg_dir, "graph.json"))
-            # the parts the build makes links of (an expanded
-            # sub-assembly's included), the ones the panel reads
-            # the mark back for
-            parts = _link_components(gs, _yaml_config(txt))
-            known = ({c.link_name for c in parts}
-                     | {c.name for c in parts})
-            unknown = [x for x in links if x not in known]
-            if unknown:
-                # only a part's SolidWorks mass is judged
-                # (_default_mass_links): a mirror_limbs copy takes
-                # its source's mass, and a port has none
-                return self._send_json(
-                    {"error": f"not a part of the assembly (a "
-                              f"generated link, a port or a "
-                              f"frame), so no SolidWorks mass to "
-                              f"review: "
-                              f"{', '.join(repr(x) for x in unknown)}"},
-                    400)
-        doc = _parse_doc(txt)
-        reviewed = doc.update_list("mass_reviewed",
-                                   add=links if on else (),
-                                   remove=links)
-        txt = doc.text
-        _commit_yaml(cls.pkg_dir, yml, txt,
-                     f"review mass of {links[0][:30]}"
-                     + (f" +{len(links) - 1}" if len(links) > 1
-                        else ""), cls.urdf_rel)
-        print(f"[sw2robot.web] set_mass_reviewed: {links} on={on}")
-        return self._send_json({"link": links[0], "links": links,
-                                "reviewed": on,
-                                "mass_reviewed": reviewed})
+        return run_edit(self, LINK_EDITS["set_mass_reviewed"])
 
     def _post_set_mass_only(self, parsed):
         """POST /api/set_mass_only"""
-        # toggle a link's mass-only flag (keep the weight, drop the
-        # geometry).  Stored in the `mass_only:` list; the build enforces
-        # "fixed child only" and warns otherwise.  Rebuilds.
-        cls = type(self)
-        n = len(self.body_bytes())
-        body = json.loads(self.body_bytes() or b"{}")
-        link = body.get("link")
-        on = bool(body.get("on", True))
-        if not cls.pkg_dir or not link:
-            return self._send_json({"error": "no package/link"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._send_json(
-                {"error": "mass-only is edited via set_types in "
-                          "URDF-input mode"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
-        if on:
-            _refuse_shapeless_with_collision(
-                cls.pkg_dir, cls.urdf_rel, txt, [link], "mass_only")
-        doc = _parse_doc(txt)
-        doc.update_list("mass_only", add=[link] if on else (),
-                        remove=() if on else [link])
-        if on:
-            # mass-only and frame-only are two ways to drop the
-            # shape, and the build lets frame-only win: asking for
-            # the weight back is leaving frame-only, in the same edit
-            doc.update_list("frame_only", remove=[link])
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, f"mass-only {link[:30]}",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        from sw2robot.exporter.ros_export import _read_mass_only
-        applied = link in _read_mass_only(cls.pkg_dir)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_mass_only: {link} on={on} "
-              f"applied={applied}")
-        return self._send_json({"link": link, "on": on,
-                                "applied": applied})
+        return run_edit(self, LINK_EDITS["set_mass_only"])
 
     def _post_set_frame_only(self, parsed):
         """POST /api/set_frame_only"""
-        # toggle a link's frame-only flag: the link stays in the tree
-        # (it may carry a joint axis) but exports as a BARE FRAME -- no
-        # visual, no collision, no inertial.  For CAD-only parts whose
-        # shape and weight are both fictional, e.g. a 'dummy_axis'.
-        # Stored in the `frame_only:` list.  Rebuilds.
-        cls = type(self)
-        n = len(self.body_bytes())
-        body = json.loads(self.body_bytes() or b"{}")
-        link = body.get("link")
-        on = bool(body.get("on", True))
-        if not cls.pkg_dir or not link:
-            return self._send_json({"error": "no package/link"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._send_json(
-                {"error": "frame-only needs a CAD package (graph.json)"},
-                400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        link = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
-        if on:
-            _refuse_shapeless_with_collision(
-                cls.pkg_dir, cls.urdf_rel, txt, [link], "frame_only")
-        doc = _parse_doc(txt)
-        doc.update_list("frame_only", add=[link] if on else (),
-                        remove=() if on else [link])
-        if on:
-            # a frame has no weight either: drop a mass-only entry the
-            # build would otherwise keep in the file but ignore
-            doc.update_list("mass_only", remove=[link])
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, f"frame-only {link[:30]}",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_frame_only: {link} on={on}")
-        return self._send_json({"link": link, "on": on})
+        return run_edit(self, LINK_EDITS["set_frame_only"])
 
     def _post_set_mirror_limb(self, parsed):
+        if not _cad_mode(type(self).pkg_dir):
+            return run_edit(self, LINK_EDITS["set_mirror_limb"])
         """POST /api/set_mirror_limb"""
         # Generate the limb on the other side of the robot from this one
         # (`mirror_limbs:`), or drop a previously generated one.  For an
@@ -1322,7 +1161,6 @@ class LinkRoutes:
         # a green toast over a robot that did not change is exactly the
         # kind of silent success this editor should never show.
         cls = type(self)
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         link = body.get("link")
         on = bool(body.get("on", True))
@@ -1445,48 +1283,9 @@ class LinkRoutes:
                                            if on and not prefix
                                            else None)})
 
-    def _post_set_color(self, parsed, read_json):
+    def _post_set_color(self, parsed):
         """POST /api/set_color"""
-        # per-link visual colour override, stored as a `colors:` block in
-        # joints.yaml ({component name -> '#RRGGBB'}).  The viewer paints
-        # it client-side, so NO rebuild is needed here; the exporter bakes
-        # it into the <visual> .dae/.glb at export time.
-        cls = type(self)
-        body = read_json()
-        link = body.get("link")
-        color = body.get("color")         # None / '' removes the override
-        if not cls.pkg_dir or not link:
-            return self._send_json({"error": "no package/link"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._um_reply(_um_set_color, link, color)
-        norm = None
-        if color:
-            h = str(color).strip().lstrip("#").lower()
-            if not re.fullmatch(r"[0-9a-f]{6}", h):
-                return self._send_json(
-                    {"error": f"invalid color {color!r}: want #RRGGBB"},
-                    400)
-            norm = "#" + h
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        comp = package_names(txt, cls.pkg_dir).link_keys.get(link, link)
-        doc = _parse_doc(txt)
-        if norm:
-            # written quoted: a bare '#...' is a YAML comment
-            doc.set_map_entry("colors", comp, norm, at="start")
-        else:
-            doc.remove_map_entry("colors", comp)
-        txt = doc.text
-        _commit_yaml(cls.pkg_dir, yml, txt,
-                     f"color of {comp[:30]}", cls.urdf_rel)
-        print(f"[sw2robot.web] set_color: {comp} -> {norm}")
-        self._refresh_live_ros2_package()
-        return self._send_json({"link": comp, "color": norm})
+        return run_edit(self, LINK_EDITS["set_color"])
 
     def _post_set_link_inertial(self, parsed):
         """POST /api/set_link_inertial replaces the complete CAD entry."""
@@ -1498,7 +1297,6 @@ class LinkRoutes:
 
     def _inertial_edit(self, *, replace):
         cls = type(self)
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         if not cls.pkg_dir:
             return self._send_json({"error": "no package open"}, 400)
@@ -1506,4 +1304,4 @@ class LinkRoutes:
             return self._set_cad_inertial(body, replace=replace)
         if replace:
             return self._send_json({"error": "use set_inertial in URDF-input mode"}, 400)
-        return self._um_reply(_um_set_inertial, body)
+        return run_edit(self, LINK_EDITS["set_inertial"])

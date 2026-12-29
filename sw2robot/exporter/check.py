@@ -25,7 +25,6 @@ joint takes from the links beyond it, against the effort it declares.
 """
 from __future__ import annotations
 
-from .state import MULTI_DOF_URDF_JOINT_TYPES
 import argparse
 import contextlib
 import json
@@ -43,18 +42,16 @@ from .joint_types import (
     PLACEHOLDER_RANGES,
     at_most_one_dof,
     is_movable,
-    is_multi_dof,
     is_placeholder_end,
     is_single_dof,
 )
+from .model import build_model, mate_motion_basis
+from .state import MULTI_DOF_URDF_JOINT_TYPES, GraphState, package_path
 from .urdf_writer import (
     default_actuator_limits,
     emitted_joint_names,
     format_default_actuator_limits,
 )
-
-from .model import build_model, mate_motion_basis
-from .state import GraphState, package_path
 
 Severity = Literal["error", "warning", "info"]
 

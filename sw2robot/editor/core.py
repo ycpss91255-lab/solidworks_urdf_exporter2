@@ -38,7 +38,6 @@ from sw2robot.exporter.joint_types import (
     retype_drops,
     takes_axis,
 )
-from sw2robot.exporter.sectioncfg import colors_section
 from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
 
 from .state import PHYSICS_FIELDS as _PHYSICS_FIELDS
@@ -1188,7 +1187,6 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
 
         text = with_cad_axis_markers(text, state.urdf_path)
     root = ET.fromstring(text, parser=parser)
-    renames = {j: e.rename for j, e in state.edits.items() if e.rename}
 
     for je in root.findall("joint"):
         e = state.edits.get(je.get("name"))

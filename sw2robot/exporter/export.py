@@ -19,14 +19,6 @@ prop / environment object / single rigid body in a simulator.
 
 from __future__ import annotations
 
-import logging
-from . import read_failures
-from .modelparts import cad_record
-from .output_room import check_run_fits
-from .sectioncfg import colors_section, materials_section
-from .urdf_writer import replace_text
-from .write_failure import OutputNotWritten, raise_if_save_refused
-logger = logging.getLogger(__name__)
 import argparse
 import functools
 import json
@@ -38,8 +30,9 @@ from pathlib import Path
 
 from sw2robot._cached_file import replace_bytes, replace_file
 from sw2robot._text_io import open_lf
+from sw2robot.exporter.swcom import COM_ERRORS
 
-from . import jointcfg
+from . import jointcfg, read_failures
 from .export_log import add_export_log_arg, export_transcript
 from .instance_tree import split_subgraph_key
 from .link_table import write_link_table
@@ -70,9 +63,8 @@ from .model import (
     extract_reference_geometry,
     extract_subgraphs,
     extract_sw2urdf_attribute,
-    resolve_cad_frame,
-
     origin_mates,
+    resolve_cad_frame,
     resolve_sw2urdf_pids,
     safe_name,
     to_graph_state,
@@ -80,6 +72,9 @@ from .model import (
 from .model import (
     build_model as build_model,
 )
+from .modelparts import cad_record
+from .output_room import check_run_fits
+from .sectioncfg import colors_section, materials_section
 from .state import CoordinateSystemState, GraphState, ReferenceAxisState
 from .swcom import (
     SW_DOC_PART,
@@ -98,9 +93,15 @@ from .swcom import (
 from .urdf_writer import (
     default_actuator_limits,
     format_default_actuator_limits,
+    replace_text,
     write_ros_package,
     write_urdf,
 )
+from .write_failure import OutputNotWritten, raise_if_save_refused
+
+logger = logging.getLogger(__name__)
+
+
 
 GRAPH_FILE = "graph.json"
 ROOT_FRAME_FILE = "root_frame.json"
@@ -402,7 +403,7 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         if len(cfgs) > 1:
             _say(f"assembly configurations: {cfgs} (saved-active: {active!r})")
             _say(f"extracting configuration {used_cfg!r}")
-    except Exception as e:
+    except COM_ERRORS as e:
         if configuration:
             logger.warning(f"      WARN: could not switch configuration ({e!r})")
     return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir,
@@ -451,7 +452,7 @@ def _save_assembly_mesh(doc, whole, assembly_path, _say):
         if not save_as_into(whole, save, step):
             return None
         return os.path.basename(whole)
-    except Exception as e:
+    except COM_ERRORS as e:
         export_failed(e, "the full-assembly mesh export", assembly_path, whole)
         logger.warning(f"      assembly 3dxml raised {e!r}")
         return None
@@ -1597,6 +1598,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # selectable in the editor tree; only the exported package folds it away.
     _check_contact_sensors(out.urdf, out.sensors)
     _write_output(out, urdf_path)
+    write_link_table(urdf_path, model, out.urdf,
+                     None if config_bytes is None else config_bytes.decode("utf-8"))
     _write_root_frame_metadata(pkg_dir, urdf_path, model, out.settings)
     # (an SW2URDF config's member components, lumped into their configured
     # link, are folded by write_urdf itself)
@@ -1632,7 +1635,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                 print("      -> add the parent sub-assembly to the joint "
                       "config's `expand:` list to bring these parts into the "
                       "URDF.")
-        except Exception as _e:
+        except COM_ERRORS as _e:
             logger.warning(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
     from .ros_export import _atomic_write
@@ -1808,7 +1811,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
 
         try:
             desc_dir = regenerate_package(pkg_dir, stem, config=cfg, **current)
-        except Exception as e:
+        except COM_ERRORS as e:
             # The working URDF has already been rebuilt. Keep the CAD edit
             # and leave the ROS package available for a separate retry.
             print(f"[build] ROS 2 package refresh failed: {e}", file=sys.stderr)
@@ -1935,6 +1938,7 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
           f"{len(model.joints) - len(model.lumped_links)} joints "
           f"(expanded: {len(out.expanded.components)} links)")
     _write_output(out, urdf_path, record_actuator_defaults=False)
+    write_link_table(urdf_path, out.model, out.urdf)
     desc_dir, isaac_dir, mjcf_dir = _write_packages(
         pkg_dir, stem, config, out.closures, mass_only=out.mass_only, variant_base=graph.robot_name,
         gazebo_sensors=out.sensors, **package_opts)

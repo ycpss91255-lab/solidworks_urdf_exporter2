@@ -27,7 +27,6 @@ Conventions every extractor must follow:
 
 from __future__ import annotations
 
-from .joint_types import URDF_JOINT_TYPES as URDF_JOINT_TYPES
 import json
 import os
 from typing import Annotated, Any, ClassVar, Literal
@@ -49,6 +48,7 @@ from .joint_types import (
     MULTI_DOF_URDF_JOINT_TYPES as MULTI_DOF_URDF_JOINT_TYPES,  # still imported from here
 )
 from .joint_types import SINGLE_DOF_JOINT_TYPES, JointType, is_single_dof
+from .joint_types import URDF_JOINT_TYPES as URDF_JOINT_TYPES
 
 # Bump when a change would make an older sw2robot misread a new graph.json.
 # Files written before the field existed load as version 1.

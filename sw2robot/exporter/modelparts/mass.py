@@ -7,6 +7,8 @@ from __future__ import annotations
 import numpy as np
 from skrobot.utils.inertia import validate_inertia
 
+from sw2robot.exporter.swcom import COM_ERRORS
+
 from .. import read_failures
 from .. import report as _report
 from ..inertia import solidworks_solid_volume
@@ -51,7 +53,7 @@ def _sw_mass_props(mp):
     # attribute is simply absent and this is a no-op.
     try:
         mp.UseSystemUnits = True
-    except Exception as e:
+    except COM_ERRORS as e:
         # absent on the classic IMassProperty, which is SI already: an
         # ordinary answer.  Which exception that is has not been checked on
         # a real SolidWorks, so only a dead one stops here.
@@ -69,7 +71,7 @@ def _sw_mass_props(mp):
                     try:
                         v = getattr(mp, name)(*args)
                         break
-                    except Exception as e:
+                    except COM_ERRORS as e:
                         # this build spells or marshals it otherwise: try
                         # the next form (a dead SolidWorks stops the run)
                         raise_if_dead(e, "reading mass properties")
@@ -86,7 +88,7 @@ def _sw_mass_props(mp):
         for name in ("PrincipalAxesOfInertia", "PrincipleAxesOfInertia"):
             try:
                 vals = [float(x) for x in getattr(mp, name)(k)]
-            except Exception as e:
+            except COM_ERRORS as e:
                 # the other spelling, or no per-axis getter on this build
                 raise_if_dead(e, "reading mass properties")
                 continue
@@ -177,7 +179,7 @@ def _part_appearance(md):
         ext = as_iface(md, "IModelDoc2").Extension
         ext = as_iface(ext, "IModelDocExtension")
         mats = ext.GetRenderMaterials2(1, None)        # swThisDisplayState
-    except Exception as e:
+    except COM_ERRORS as e:
         read_failures.record(read_failures.APPEARANCE, _doc_path(md), e)
         return None
     if not mats:
@@ -186,7 +188,7 @@ def _part_appearance(md):
     for mat in mats:
         try:
             name = getattr(mat, "FileName", None)
-        except Exception as e:
+        except COM_ERRORS as e:
             read_failures.record(read_failures.APPEARANCE, _doc_path(md), e)
             name = None
         if not name:
@@ -248,12 +250,12 @@ def _render_material_call(md, mat, member):
         fn = getattr(mat, member)
     except AttributeError:
         return None
-    except Exception as e:
+    except COM_ERRORS as e:
         read_failures.record(read_failures.APPEARANCE, _doc_path(md), e)
         return None
     try:
         return fn() if callable(fn) else fn
-    except Exception as e:
+    except COM_ERRORS as e:
         read_failures.record(read_failures.APPEARANCE, _doc_path(md), e)
         return None
 
@@ -273,14 +275,14 @@ def _part_material(md):
         if isinstance(res, (tuple, list)):
             res = next((x for x in res if x), None)
         material = str(res) if res else None
-    except Exception as e:
+    except COM_ERRORS as e:
         read_failures.record(read_failures.MATERIAL, _doc_path(md), e)
     try:
         mp = _mass_property(md)
         d = getattr(mp, "Density", None)
         if d and d > 1.0:               # kg/m^3
             density = float(d)
-    except Exception as e:
+    except COM_ERRORS as e:
         read_failures.record(read_failures.MATERIAL, _doc_path(md), e)
     return material, density
 
@@ -323,7 +325,7 @@ def _sw_props_of(md):
             sw = (sw or {})
             sw["overridden"] = True
         return sw
-    except Exception as e:
+    except COM_ERRORS as e:
         read_failures.record(read_failures.MASS, _doc_path(md), e)
         return None
 

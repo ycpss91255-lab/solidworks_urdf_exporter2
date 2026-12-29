@@ -36,7 +36,7 @@ def _links(pkg):
 
 
 def _cfg(pkg):
-    return yaml.safe_load((pkg / "demo.joints.yaml").read_text()) or {}
+    return yaml.safe_load((pkg / "demo.joints.yaml").read_text(encoding="utf-8")) or {}
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def server(tmp_path):
              "axis_dir": [0, 0, 1]},
             {"parent": "arm", "child": "plate", "type": "revolute",
              "axis_dir": [1, 0, 0]},
-        ]}), newline="\n")
+        ]}), newline="\n", encoding="utf-8")
     build(str(pkg), config_path=str(cfg))
 
     s = socket.socket()
@@ -139,7 +139,7 @@ def test_remove_takes_the_copys_settings_and_undo_brings_them_back(server):
                                "xyz": [0, 0, 0.01]})]:
         code, r = _post(base, path, body)
         assert code == 200, (path, r)
-    before = (pkg / "demo.joints.yaml").read_text()
+    before = (pkg / "demo.joints.yaml").read_text(encoding="utf-8")
     code, r = _post(base, "/api/set_mirror_limb",
                     {"link": "left_arm", "on": False})
     assert code == 200, r
@@ -152,7 +152,7 @@ def test_remove_takes_the_copys_settings_and_undo_brings_them_back(server):
 
     code, r = _post(base, "/api/undo", {})
     assert code == 200, r
-    assert (pkg / "demo.joints.yaml").read_text() == before
+    assert (pkg / "demo.joints.yaml").read_text(encoding="utf-8") == before
     assert {"right_arm", "right_plate"} <= _links(pkg)
 
 

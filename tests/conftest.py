@@ -11,7 +11,7 @@ for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import pytest  # noqa: E402
 
-from sw2robot.editor.autoinit import is_fcl_available
+from sw2robot.editor.autoinit import is_fcl_available  # noqa: E402
 
 FCL_REQUIRED = "fcl" in os.environ.get("SW2ROBOT_REQUIRE_EXTRAS", "").split(",")
 

@@ -38,7 +38,7 @@ import tempfile
 import threading
 
 from . import read_failures
-from .sw_user_prefs import COM_ERRORS, SearchPrefs, join_folders, split_folders
+from .sw_user_prefs import SearchPrefs, join_folders, split_folders
 
 # pywin32 is Windows-only and only needed for the SolidWorks `extract` phase.
 # Guard the imports so the SW-free `build` path (model/urdf_writer/editor.core)
@@ -439,7 +439,7 @@ def rot_solidworks(pid):
     for moniker in rot.EnumRunning():
         try:
             name = moniker.GetDisplayName(ctx, None)
-        except Exception:
+        except COM_ERRORS:
             continue
         if name.endswith(suffix):
             unk = rot.GetObject(moniker)
@@ -523,7 +523,7 @@ def _prepare_gencache():
                 pass            # no gen_py package yet: gencache makes it there
         gencache.is_readonly = False
         gencache.GetGeneratePath()      # creates the package + __init__ if absent
-    except Exception as e:
+    except COM_ERRORS as e:
         print(f"  [swcom] gencache prep warning: {e!r}")
 
 
@@ -577,7 +577,7 @@ def _load_modules():
         for major, minor in _version_candidates(libid):
             try:
                 m = gencache.EnsureModule(libid, 0, major, minor)
-            except Exception:
+            except COM_ERRORS:
                 continue                      # not this version -- try the next
             if m is not None:
                 if name == "sldworks":
@@ -605,7 +605,7 @@ def _makepy_solidworks():
             try:
                 makepy.GenerateFromTypeLibSpec(hit)
                 print(f"  generated typelib wrapper for {tlbname}")
-            except Exception as e:
+            except COM_ERRORS as e:
                 print(f"  makepy failed for {tlbname}: {e!r}")
 
 
@@ -692,7 +692,7 @@ def as_iface(obj, iface_name, *, query=False):
             # calling feature methods, whose DISPIDs belong to IFeature.
             raw = raw.QueryInterface(cls.CLSID, pythoncom.IID_IDispatch)
         return cls(raw)
-    except Exception:
+    except COM_ERRORS:
         return obj
 
 #: The temporary folder ``...\\Temp\\swx<pid>`` in which SolidWorks puts
@@ -894,7 +894,7 @@ def safe_prop(obj, name):
     """Read ``obj.name`` whether it is a property or a no-arg method; None on fail."""
     try:
         return read_prop(obj, name)
-    except Exception:
+    except COM_ERRORS:
         return None
 
 
@@ -904,7 +904,7 @@ def safe_call(obj, name, *args):
         if callable(attr) and not is_com(attr):
             return attr(*args)
         return attr
-    except Exception:
+    except COM_ERRORS:
         return None
 
 
@@ -1136,7 +1136,7 @@ def suppression_state(ct, kind, part):
     try:
         attr = ct.GetSuppression
         state = attr() if callable(attr) and not is_com(attr) else attr
-    except Exception as e:      # COM errors of any kind; record sorts dead out
+    except COM_ERRORS as e:      # COM errors of any kind; record sorts dead out
         read_failures.record(kind, part, e)
         return None
     if not isinstance(state, int) or isinstance(state, bool):
@@ -1171,7 +1171,7 @@ def resolve_lightweight_components(doc, deep=True):
             continue
         try:
             ct.SetSuppression2(2)                      # fully resolved
-        except Exception as e:
+        except COM_ERRORS as e:
             # the other components still resolve; this one exports as before,
             # without its geometry
             read_failures.record(read_failures.RESOLVE,
@@ -1205,10 +1205,10 @@ def resolve_suppressed_components(doc, deep=True):
                     if safe_call(ct, "GetSuppression") != 0:
                         n += 1
                         names.append(nm)
-                except Exception as e:
+                except COM_ERRORS as e:
                     # most often its file cannot be found: it stays out
                     read_failures.record(read_failures.RESOLVE, nm, e)
-    except Exception as e:
+    except COM_ERRORS as e:
         read_failures.record(read_failures.RESOLVE,
                              safe_prop(doc, "GetPathName"), e,
                              "its components could not be walked")
@@ -1239,7 +1239,7 @@ def _settle_poses(doc, path):
     try:
         md = as_iface(doc, "IModelDoc2")
         done = md.ForceRebuild3(False) if full else md.EditRebuild3()
-    except Exception as e:
+    except COM_ERRORS as e:
         raise_if_dead(e, "rebuilding the assembly", path)
         print(f"      WARN: {name} failed ({e!r}); "
               f"component positions may be stale")
@@ -1286,7 +1286,7 @@ class SolidWorks:
             try:
                 self.app = win32com.client.GetActiveObject(
                     "SldWorks.Application")
-            except Exception as e:
+            except COM_ERRORS as e:
                 raise SolidWorksUnavailable(
                     "no running SolidWorks to attach to -- start SolidWorks "
                     "(and check its license) first.") from e
@@ -1317,7 +1317,7 @@ class SolidWorks:
         try:
             self.app = win32com.client.gencache.EnsureDispatch(
                 "SldWorks.Application")
-        except Exception:
+        except COM_ERRORS:
             # benign here: with the typelib loaded (ensure_typelibs) the dynamic
             # object still resolves OpenDoc6 et al.  Only the frozen build, where
             # makepy can't generate, ends up genuinely late-bound -- handled next.
@@ -1331,7 +1331,7 @@ class SolidWorks:
             try:
                 _prepare_gencache()
                 self.app = win32com.client.gencache.EnsureDispatch(self.app)
-            except Exception as e:
+            except COM_ERRORS as e:
                 print(f"  [swcom] could not upgrade to early binding: {e!r}")
             if not hasattr(self.app, "OpenDoc6"):
                 print("  [swcom] WARNING: OpenDoc6 still unavailable -- makepy "
@@ -1351,7 +1351,7 @@ class SolidWorks:
         else:
             try:
                 self.app.Visible = visible
-            except Exception:
+            except COM_ERRORS:
                 pass
         self.visible = visible
         self._tempdirs = []
@@ -1365,7 +1365,7 @@ class SolidWorks:
         if not self._responds():
             try:
                 self.shutdown()
-            except Exception:
+            except COM_ERRORS:
                 pass
             raise SolidWorksUnavailable(
                 "SolidWorks launched but is not responding -- it most likely "
@@ -1393,7 +1393,7 @@ class SolidWorks:
                    "start' and set " + SW_PID_ENV + " to the pid it prints"))
         try:
             app = win32com.client.gencache.EnsureDispatch(app)
-        except Exception:
+        except COM_ERRORS:
             pass        # dynamic dispatch still reaches OpenDoc6 with typelibs
         self.app = app
         self._attached = True
@@ -1548,7 +1548,7 @@ class SolidWorks:
             try:
                 doc, ecode, wcode = open_doc6(
                     self.app, tmp, doc_type_for(tmp), SW_OPEN_SILENT | 0x80)
-            except Exception as e:
+            except COM_ERRORS as e:
                 # a SolidWorks that died while opening is told as such
                 raise_if_dead(e, "opening the assembly", path)
                 raise
@@ -1582,7 +1582,7 @@ class SolidWorks:
             try:
                 # WarnUser=True opens a modal confirmation that blocks unattended runs.
                 asm.ResolveAllLightWeightComponents(False)
-            except Exception as e:
+            except COM_ERRORS as e:
                 # often a no-op here anyway: the per-component resolve below
                 # does the work and reports what it could not resolve
                 raise_if_dead(e, "resolving lightweight components", path)
@@ -1711,7 +1711,7 @@ class SolidWorks:
             # this session's change back: SearchPrefs.capture.)
             try:
                 prefs.capture()
-            except Exception as e:
+            except COM_ERRORS as e:
                 print(f"      WARN: could not read the current search "
                       f"folders ({e!r}); leaving them unchanged, so "
                       f"stale part references may not resolve")
@@ -1771,7 +1771,7 @@ class SolidWorks:
                   f"around {os.path.basename(src_dir)}, "
                   f"{len(ref_dirs)} from dependency records + "
                   f"{len(prev_list)} existing)")
-        except Exception as e:
+        except COM_ERRORS as e:
             print(f"      WARN: could not set search folders ({e!r}); "
                   f"stale part references may not resolve")
 
@@ -1783,7 +1783,7 @@ class SolidWorks:
             return
         try:
             prefs.restore()
-        except Exception as e:
+        except COM_ERRORS as e:
             print(f"      WARN: could not restore the reference search "
                   f"folders ({e!r}); the next sw2robot run takes them back")
 
@@ -1915,7 +1915,7 @@ class SolidWorks:
         try:
             deps = list(self.app.GetDocumentDependencies2(
                 path, True, False, False) or [])
-        except Exception as e:
+        except COM_ERRORS as e:
             print(f"      WARN: GetDocumentDependencies2 failed ({e!r}); "
                   f"cannot check for same-named files already open")
             return []
@@ -1965,7 +1965,7 @@ class SolidWorks:
         forget_document(doc)
         try:
             self.app.CloseDoc(title)
-        except Exception as e:
+        except COM_ERRORS as e:
             # going on is right: this runs at the end of a use, also from
             # shutdown while another error is on its way out, which must not
             # be masked.  A copy left open only keeps its temp file; a later
@@ -2036,11 +2036,11 @@ class SolidWorks:
                 # True == include unsaved; we opened read-only so nothing is
                 # dirty, but this guarantees no save prompt blocks the run.
                 self.app.CloseAllDocuments(True)
-            except Exception:
+            except COM_ERRORS:
                 pass
             try:
                 self.app.ExitApp()
-            except Exception:
+            except COM_ERRORS:
                 pass
         self.app = None
         self._remove_copies()
@@ -2071,7 +2071,7 @@ class SolidWorks:
         try:
             self._api_batch_saved = bool(self.app.CommandInProgress)
             self.app.CommandInProgress = True
-        except Exception:
+        except COM_ERRORS:
             self._api_batch_saved = None    # not settable here: just go slow
 
     def _end_api_batch(self):
@@ -2080,7 +2080,7 @@ class SolidWorks:
             return
         try:
             self.app.CommandInProgress = saved
-        except Exception:
+        except COM_ERRORS:
             pass
         finally:
             self._api_batch_saved = None

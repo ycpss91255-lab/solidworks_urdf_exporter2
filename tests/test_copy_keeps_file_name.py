@@ -94,7 +94,7 @@ class _App:
     def ExitApp(self):
         pass
 
-    def open(self, path):
+    def open_document(self, path):
         for d in self.docs:
             if d.GetPathName() == path:
                 return d, 0, 0
@@ -125,7 +125,7 @@ def _fake_com(monkeypatch):
     monkeypatch.setattr(swcom, "as_iface", lambda obj, _name: obj)
     monkeypatch.setattr(com_document, "as_iface", lambda obj, _name: obj)
     monkeypatch.setattr(swcom, "open_doc6",
-                        lambda app, path, *_a: app.open(path))
+                        lambda app, path, *_a: app.open_document(path))
 
 
 @pytest.fixture

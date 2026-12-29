@@ -21,7 +21,6 @@ import sys
 
 from sw2robot._text_io import open_lf
 from sw2robot.exporter.package_paths import GLB_CACHE_SUFFIX
-
 from sw2robot.exporter.write_failure import create_file
 
 

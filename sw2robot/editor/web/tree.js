@@ -324,7 +324,7 @@ function driveTagHtml(child, isMov) {
 
 // `keepPicks`: a fold or unfold only, so what the user ticked stays ticked
 export function buildJointRows(robot, { keepPicks = false } = {}) {
-  readPrefs();
+  prepareTreePrefs(robot);
   const picks = keepPicks ? pickedJoints().map(p => p.joint.name) : [];
   const movable = keepPanelState(jointsEl, () => renderJointRows(robot));
   restorePicks(picks);

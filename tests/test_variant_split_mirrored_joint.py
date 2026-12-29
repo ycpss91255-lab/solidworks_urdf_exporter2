@@ -180,10 +180,10 @@ def test_subassembly_view_reports_a_joint_rename_on_a_split_copy(
     _graph().save(str(pkg / "graph.json"))
     _quiet(build, str(pkg))
     (yml,) = pkg.glob("*.joints.yaml")
-    cfg = yaml.safe_load(yml.read_text())
+    cfg = yaml.safe_load(yml.read_text(encoding="utf-8"))
     cfg["base"] = "base_1"
     cfg["mirror_limbs"] = MIRROR
-    with open(yml, "w", newline="\n") as f:
+    with open(yml, "w", newline="\n", encoding="utf-8") as f:
         f.write(yaml.safe_dump(cfg, sort_keys=False))
     _quiet(build, str(pkg), config_path=str(yml), check_geometry=False)
 

@@ -21,12 +21,6 @@ zip it in memory and the CLI can write it to disk.
 
 from __future__ import annotations
 
-import functools
-from sw2robot._cached_file import make_once, replace_bytes, write_bytes
-from .joint_types import is_multi_dof, is_single_dof
-from .package_file import PackageFileError
-from .urdf_writer import LOOP_RELAY_LAUNCH, cmake_install_dirs, loop_relay_controllers_yaml, loop_relay_fields, loop_relay_launch
-from .inertia import mesh_to_metres
 import contextlib
 import copy
 import dataclasses
@@ -69,8 +63,9 @@ from .geometry import (
     urdf_link_world_poses,
     urdf_origin_matrix,
 )
-from .inertia import mesh_scale_to_metres
+from .inertia import mesh_to_metres
 from .linkref import LinkIndex, graph_components, link_key
+from .package_file import PackageFileError
 from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 from .urdf_writer import (
     CMAKELISTS,
@@ -1518,6 +1513,8 @@ def _decode_mesh_metres(src):
     loaded_plain = loaded is None
     if loaded is None:
         loaded = trimesh.load(src)
+    if str(src).lower().endswith((".glb", ".gltf")):
+        _pbr.restore_glb_face_colors(loaded)
     if isinstance(loaded, trimesh.Scene):
         # to_geometry() is trimesh's current single-mesh flatten; fall back to
         # the older dump() on versions that predate it
@@ -2452,7 +2449,7 @@ def _bake_origins(root, pkg_dir, own_pkgs, cache, shifts=None, keep_frames=(),
 
 def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=None,
                        urdf_path=None, should_cancel=None, on_start=None,
-                       max_workers=None, mode="coacd"):
+                       max_workers=None, mode="coacd", urdf_text=None):
     """Build a colour-coded convex-collision preview GLB per link under
     ``meshes/.coacd_cache/preview/`` (the convex part(s), each a distinct colour,
     the collision ``<origin>`` baked in so the GLB sits at the link frame).
@@ -2508,7 +2505,8 @@ def collision_preview_glbs(pkg_dir, robot_name, quality="balanced", progress=Non
     own_pkgs = _own_pkg_names(pkg_dir)
     urdf_path = urdf_path or os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-    root = ET.parse(urdf_path, parser=parser).getroot()
+    root = (ET.fromstring(urdf_text, parser=parser) if urdf_text is not None
+            else ET.parse(urdf_path, parser=parser).getroot())
     links = root.findall("link")
     total = len(links)
     if max_workers is None:
@@ -2952,7 +2950,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           combine_link_meshes=False, root_axis=None, occurrence_links=None,
                           existing_package=None, allow_incomplete_meshes=False,
                           cad_from_root=None, authored_root=None, keep_cad_case=None,
-                          share_part_meshes=False):
+                          share_part_meshes=False, free_root=False):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -3261,7 +3259,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         gz_placements = gz_sensor_placements(gazebo_sensors)
     else:
         _fold()
-    weighed = _weigh_moving_frames(root)
+    weighed = _weigh_moving_frames(root, free_root)
     if weighed:
         print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
               f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
@@ -4001,7 +3999,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   combine_link_meshes=False, description_only=False,
                                   allow_incomplete_meshes=False, generated_paths=None,
                                   colcon_ignore=False, package_config=None,
-                                  share_part_meshes=False):
+                                  share_part_meshes=False, free_root=False):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -4041,7 +4039,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes,
                                   combine_link_meshes=combine_link_meshes,
-                                  share_part_meshes=share_part_meshes)
+                                  share_part_meshes=share_part_meshes, free_root=free_root)
     result = write_ros_description_files(
         pkg_dir, dest_dir, pkg, files, ros_version, colcon_ignore=colcon_ignore,
         description_only=description_only, mesh_dir=mesh_dir, generated_paths=generated_paths)

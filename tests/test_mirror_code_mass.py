@@ -35,7 +35,7 @@ def _package(tmp_path):
 
 def _masses(pkg, cfg, tmp_path):
     path = tmp_path / "cfg.yaml"
-    with open(path, "w", newline="\n") as f:
+    with open(path, "w", newline="\n", encoding="utf-8") as f:
         yaml.safe_dump(cfg, f)
     root = ET.parse(build(pkg, config_path=str(path))).getroot()
     return {link.get("name"): float(link.find("inertial/mass").get("value"))

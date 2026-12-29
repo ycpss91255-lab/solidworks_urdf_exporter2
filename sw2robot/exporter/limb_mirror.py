@@ -286,7 +286,6 @@ def mirror_mesh_file(src_path, dst_path, signs):
     from sw2robot._cached_file import make_once, write_bytes
 
     from .mesh import _cache_is_fresh
-    from .pbr import mesh_to_glb
     from .ros_export import _load_mesh_metres
 
     if _cache_is_fresh(dst_path, src_path):

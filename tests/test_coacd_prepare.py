@@ -74,7 +74,7 @@ def test_many_threads_prepare_coacd_once_before_first_decomposition(
         start.wait()
         try:
             _coacd.convex_decomposition(box, "balanced")
-        except Exception as e:
+        except (RuntimeError, ValueError, OSError, ImportError) as e:
             errors.append(e)
     threads = [threading.Thread(target=worker) for _ in range(8)]
     for t in threads:

@@ -140,10 +140,10 @@ def test_an_answer_that_will_not_change_is_not_tried_again(monkeypatch):
 def _with_licence(tmp_path, body, sha256):
     data = _tgz({"LICENSE": b"MIT", "src/a.js": b"export {};"})
     manifest = _manifest(tmp_path, data, _sri(data))
-    spec = json.loads(manifest.read_text())
+    spec = json.loads(manifest.read_text(encoding="utf-8"))
     spec["packages"][0]["extra_files"] = [
         {"path": "NOTICE", "source": "kept/lib.txt", "sha256": sha256}]
-    manifest.write_text(json.dumps(spec))
+    manifest.write_text(json.dumps(spec), encoding="utf-8")
     (tmp_path / "kept").mkdir()
     if body is not None:
         (tmp_path / "kept" / "lib.txt").write_bytes(body)

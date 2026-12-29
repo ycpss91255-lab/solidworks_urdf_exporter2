@@ -16,6 +16,53 @@ locally with no ROS environment.  ROS users can switch these to
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import re
+import shutil
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from urllib.parse import quote
+from xml.sax.saxutils import quoteattr
+
+import numpy as np
+from skrobot.utils.inertia import (
+    validate_inertia,
+)
+
+from sw2robot._text_io import open_lf
+
+from . import names as _names
+from . import report
+from .collision import collision_xml_lines
+from .geometry import (
+    fmt_joint_num,
+    fmt_urdf_num,
+    fmt_urdf_vec,
+    matrix_to_xyz_rpy,
+    rpy2homogeneous,
+)
+from .inertia import (
+    INERTIA_KEYS,
+    InertialOverrideError,
+)
+from .jointcfg import ConfigError
+from .mass_model import (
+    INERTIA_FIELDS,
+    PLACEHOLDER_INERTIAL,
+    link_inertial,
+    with_link_mass_settings,
+)
+from .model import (
+    _up_axis_matrix,
+    safe_name,
+)
+from .state import package_path
+from .variant import _pose_matrix
 
 
 def _inertial_lines(info):
@@ -186,54 +233,9 @@ def loop_relay_fields(looped, name, robot, broadcaster=None):
 
 
 WORLD_LINK_NAME = "world"
-import copy
-from sw2robot._cached_file import REPLACE_ATTEMPTS, REPLACE_WAIT_S, replace_file, replace_text
-from .joint_types import has_range, placeholder_range
-from .mass_model import INERTIA_FIELDS, with_link_mass_settings
-from .rigid_groups import lumped_holders
-from .sectioncfg import port_joint_name
-import hashlib
-import json
-import os
-import re
-import shutil
-import tempfile
-import time
-import xml.etree.ElementTree as ET
-from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
-from urllib.parse import quote
-from xml.sax.saxutils import quoteattr
 
-import numpy as np
-from skrobot.utils.inertia import (
-    validate_inertia,
-)
 
-from sw2robot._text_io import open_lf
 
-from . import names as _names
-from . import report
-from .collision import collision_xml_lines
-from .geometry import (
-    fmt_joint_num,
-    fmt_urdf_num,
-    fmt_urdf_vec,
-    matrix_to_xyz_rpy,
-    rpy2homogeneous,
-)
-from .inertia import (
-    INERTIA_KEYS,
-    InertialOverrideError,
-)
-from .jointcfg import ConfigError
-from .mass_model import PLACEHOLDER_INERTIAL, link_inertial
-from .model import (
-    _up_axis_matrix,
-    safe_name,
-)
-from .state import package_path
-from .variant import _pose_matrix
 
 SOURCE_MESH_VISUAL_PREFIX = "source_mesh:"
 DEFAULT_ACTUATOR_LIMITS = {"effort": 10, "velocity": 3.14}

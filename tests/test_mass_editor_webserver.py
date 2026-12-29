@@ -501,15 +501,15 @@ def test_set_color_on_a_port_is_refused_with_nothing_written(server):
         "base": "base",
         "joints": [{"parent": "base", "child": "guess", "type": "fixed"}],
         "ports": [{"name": "plate", "parent": "guess",
-                   "xyz": [0.0, 0.0, 0.05]}]}))
+                   "xyz": [0.0, 0.0, 0.05]}]}), encoding="utf-8")
     from sw2robot.exporter.export import build
     build(str(pkg), config_path=str(cfg))
-    before = cfg.read_text()
+    before = cfg.read_text(encoding="utf-8")
     code, r = _post(base, "/api/set_color",
                     {"link": "plate", "color": "#3366cc"})
     assert code == 409, r
     assert "colors: 'plate' names no link" in r["error"]
-    assert cfg.read_text() == before
+    assert cfg.read_text(encoding="utf-8") == before
     code, r = _post(base, "/api/set_masses", {"link": "guess", "mass": 0.5})
     assert code == 200, r
     # a part's colour is still kept

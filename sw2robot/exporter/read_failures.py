@@ -41,6 +41,7 @@ import logging
 from typing import NamedTuple
 
 from .state import ReadFailure
+from .sw_user_prefs import COM_ERRORS
 
 log = logging.getLogger(__name__)
 
@@ -385,7 +386,7 @@ def component_world(ct, part):
         td = ct.Transform2
         if callable(td) and not is_com(td):
             td = td()
-    except Exception as e:      # COM errors of any kind; record sorts dead out
+    except (AttributeError, TypeError, ValueError, RuntimeError, OSError, *COM_ERRORS) as e:      # COM errors of any kind; record sorts dead out
         record(PLACEMENT, part, e)
         return None
     if td is None:
@@ -393,6 +394,6 @@ def component_world(ct, part):
         return None
     try:
         return transform_to_matrix(td.ArrayData)
-    except Exception as e:      # ArrayData is a COM read too
+    except (AttributeError, TypeError, ValueError, RuntimeError, OSError, *COM_ERRORS) as e:      # ArrayData is a COM read too
         record(PLACEMENT, part, e, "SolidWorks gave an unreadable transform")
         return None

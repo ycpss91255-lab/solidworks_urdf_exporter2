@@ -132,10 +132,10 @@ def test_package_builds_the_hinge_and_rebuilds_it_from_joints_yaml(
     violations = check_urdf(gen, urdf)
     assert not violations, "\n".join(violations)
     path = pkg / "urdf" / "hinge.urdf"
-    first = path.read_text()
+    first = path.read_text(encoding="utf-8")
     yml = pkg / "hinge.joints.yaml"
     assert yml.is_file()
     from sw2robot.exporter.export import build as _build
     _build(str(pkg), config_path=os.fspath(yml), check_geometry=False)
     capsys.readouterr()
-    assert path.read_text() == first
+    assert path.read_text(encoding="utf-8") == first

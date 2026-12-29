@@ -1,16 +1,10 @@
 """Requests about collision: the live check, its settings and the preview of the parts."""
-from sw2robot.exporter.collision import COLLISION_KEY
-from .collision import _preview_urdf_text
-from .commit import want_setting
-from .edit_front import Answer, Edit, Save, refuse, run_edit, with_requests
-from .link_edits import LINK_REQUESTS
-from .package_lock import holding_open_package
-from .yamldoc import _yaml_config
 import json
 import os
 import threading
 import time
 
+from sw2robot.exporter.collision import COLLISION_KEY
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 
 from .collision import (
@@ -21,7 +15,8 @@ from .collision import (
     _select_collision_model,
     _set_collision_pose,
 )
-from .commit import _commit_and_build
+from .commit import want_setting
+from .edit_front import Answer, Edit, Save, refuse, run_edit, with_requests
 from .jobs import (
     _coll,
     _coll_lock,
@@ -32,10 +27,9 @@ from .jobs import (
     _prog_start,
     _reset_coll_preview_job,
 )
+from .link_edits import LINK_REQUESTS
 from .variants import _collision_payload, _set_link_collision_yaml
-from .yamldoc import _parse_doc
-
-
+from .yamldoc import _yaml_config
 
 
 def _set_collision(ctx, body):
@@ -194,7 +188,6 @@ class CollisionRoutes:
     def _post_collision(self, parsed):
         """POST /api/collision"""
         _t0 = time.time()
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         angles = body.get("angles") or {}
         cls = type(self)
@@ -222,58 +215,15 @@ class CollisionRoutes:
         return self._send_json({"ready": True, "pairs": pairs,
                                 "links": links, "link_poses": poses})
 
-    def _post_set_collision(self, parsed, read_json):
+    def _post_set_collision(self, parsed):
         """POST /api/set_collision"""
-        # one link's `collision:` entry (mode + primitives); entry
-        # None clears it.  Validated, saved with an undo step, and
-        # rebuilt -- a build the entry breaks (a missing file, CoACD
-        # not installed) rolls the config back and says why.
-        cls = type(self)
-        body = read_json()
-        link = body.get("link")
-        if not cls.pkg_dir or not link:
-            return self._send_json({"error": "no package/link"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._send_json(
-                {"error": "collision geometry is set in a CAD "
-                          "package's joints.yaml"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            before = f.read()
-        try:
-            doc = _parse_doc(before)
-            key, entry = _set_link_collision_yaml(
-                doc, link, body.get("entry"), key=body.get("key"),
-                pkg_dir=cls.pkg_dir)
-        except ValueError as e:
-            return self._send_json({"error": str(e)}, 400)
-        txt = doc.text
-        if txt == before:
-            return self._send_json({"link": link, "key": key,
-                                    "entry": entry, "changed": False})
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt,
-            body.get("label") or f"collision of {link[:30]}",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, collision of {link} not "
-                          f"changed: {err}"}, 400)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_collision: {link} ({key}) -> {entry}")
-        return self._send_json({"link": link, "key": key,
-                                "entry": entry, "changed": True})
+        return run_edit(self, COLLISION_EDITS["set_collision"])
 
     def _post_collision_fit(self, parsed):
         """POST /api/collision/fit"""
         # fit primitives to a link's mesh (or a box of it); returns
         # them for the panel to add -- nothing is saved here
         cls = type(self)
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         link = body.get("link")
         if not cls.pkg_dir or not link:

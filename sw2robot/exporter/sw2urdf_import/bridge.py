@@ -17,14 +17,13 @@ root, or with children, it becomes a frame-only link of the tree, keyed by
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
-from .. import report
-from ..instance_tree import find_subgraph
-from ..joint_types import at_most_one_dof, is_single_dof
+
 import numpy as np
 
-from ..instance_tree import InstanceTree
+from .. import report
+from ..instance_tree import InstanceTree, find_subgraph
+from ..joint_types import at_most_one_dof, is_single_dof
 from ..jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 from ..name_index import below, within
 from ._common import (
@@ -40,8 +39,6 @@ from ._common import (
     _warn,
     frame_link_key,
 )
-
-
 
 
 def _ordered_limits(joint_rec):
@@ -1454,7 +1451,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
             component = component_by_name.get(m.group(2).strip())
             if component is not None:
                 part_path = _field(component, "part_path")
-                sub = (subassemblies or {}).get(part_path)
+                sub = find_subgraph(subassemblies or {}, component)
                 frames = (_field(sub, "coordinate_systems", None)
                           or (part_coordinate_systems or {}).get(part_path))
                 for cs in frames or []:
@@ -1494,7 +1491,7 @@ def reconstruct_sw2urdf_config_from_payload(payload, components,
         component = component_by_name.get(m.group(2).strip())
         if component is not None:
             part_path = _field(component, "part_path")
-            sub = (subassemblies or {}).get(part_path)
+            sub = find_subgraph(subassemblies or {}, component)
             local = (_field(sub, "reference_axes", None)
                      or (part_reference_axes or {}).get(part_path))
             for ax in local or []:

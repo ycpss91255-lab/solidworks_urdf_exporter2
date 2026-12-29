@@ -113,12 +113,12 @@ def _post(base, path, body):
 def _write_pkg(tmp_path):
     pkg = tmp_path / "rig"
     pkg.mkdir()
-    (pkg / "graph.json").write_text(json.dumps(_graph()))
+    (pkg / "graph.json").write_text(json.dumps(_graph()), encoding="utf-8")
     cfg = pkg / "rig.joints.yaml"
     cfg.write_text(yaml.safe_dump({
         "base": "base_1",
         "joints": [{"parent": "box_1", "child": "plug_1", "type": "fixed"}],
-        "variants": {"v": {"default": "expand"}}}, sort_keys=False))
+        "variants": {"v": {"default": "expand"}}}, sort_keys=False), encoding="utf-8")
     return pkg, cfg
 
 
@@ -183,13 +183,13 @@ def _build_cfg(tmp_path, extra, variant=None):
     from sw2robot.exporter.export import build
 
     pkg, cfg = _write_pkg(tmp_path)
-    data = yaml.safe_load(cfg.read_text())
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
     data["joints"][0].update(type="prismatic", lower=0.0, upper=0.01,
                              axis_dir=[0, 0, 1])
     data["mirror_limbs"] = [{"root": "plug_1", "plane": "xy",
                              "prefix": "m2_"}]
     data.update(extra)
-    cfg.write_text(yaml.safe_dump(data, sort_keys=False), newline="\n")
+    cfg.write_text(yaml.safe_dump(data, sort_keys=False), newline="\n", encoding="utf-8")
     build(str(pkg), config_path=str(cfg), check_geometry=False)
     return pkg, cfg
 
@@ -199,7 +199,7 @@ def _preview(pkg, cfg):
     from sw2robot.editor.server.variants import _variant_preview
 
     # without the explicit axis the expanded model cannot place the row
-    data = yaml.safe_load(cfg.read_text())
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
     del data["joints"][0]["axis_dir"]
     return _variant_preview(_load_graph(str(pkg)),
                             yaml.safe_dump(data, sort_keys=False), "v")
@@ -237,8 +237,8 @@ def test_a_misspelt_copy_is_still_refused(tmp_path):
         _build_cfg(tmp_path / "normal", bad)
     (tmp_path / "view").mkdir()
     pkg, cfg = _build_cfg(tmp_path / "view", {})
-    data = yaml.safe_load(cfg.read_text())
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
     data.update(bad)
-    cfg.write_text(yaml.safe_dump(data, sort_keys=False), newline="\n")
+    cfg.write_text(yaml.safe_dump(data, sort_keys=False), newline="\n", encoding="utf-8")
     with pytest.raises(ConfigError, match="names no joint"):
         _preview(pkg, cfg)

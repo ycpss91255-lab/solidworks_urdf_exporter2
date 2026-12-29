@@ -1,15 +1,15 @@
 """Write joints.yaml, rebuild, and put it back when the build refuses it."""
 import logging
-from sw2robot._cached_file import replace_text
-from sw2robot.exporter import sectioncfg
-from sw2robot.exporter.package_file import PackageFileError
 import os
 import re
 from contextlib import contextmanager
 from pathlib import Path
 
+from sw2robot._cached_file import replace_text
 from sw2robot._text_io import open_lf
+from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg import ConfigError
+from sw2robot.exporter.package_file import PackageFileError
 
 from .jobs import _ros2_package_lock
 
@@ -1205,7 +1205,7 @@ def _edit_built(pkg_dir, yml, old_text, new_text, label, urdf_rel, kind,
         # with it, the edit would own changes it did not make
         try:
             _build_with(pkg_dir, yml, build)
-        except Exception as e:
+        except BUILD_ERRORS as e:
             logger.warning(f"[sw2robot.web] joints.yaml does not build as it is "
                   f"({e!r}); the edit is checked on its own")
             comparable = False
@@ -1322,7 +1322,7 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
 
     try:
         table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
-    except Exception as e:
+    except BUILD_ERRORS as e:
         logger.warning(f"[sw2robot.web] {urdf_rel} is not known to be the build of "
               f"joints.yaml: its link table cannot be made ({e!r})")
         return False
@@ -1359,7 +1359,7 @@ def step_history(pkg_dir, yml, src):
     replace_text(yml, snap)
     try:
         _rebuild(pkg_dir, yml)
-    except Exception as e:
+    except BUILD_ERRORS as e:
         _restore_yaml(pkg_dir, yml, current, history)
         return label, e
     return label, None
@@ -1536,13 +1536,7 @@ def _rebuilt_joints(pkg_dir, urdf_rel):
         root = ET.parse(os.path.join(pkg_dir, urdf_rel)).getroot()
     except (OSError, ET.ParseError):
         return {}, {}
-    by_name, by_child = {}, {}
-    for j in root.findall("joint"):
-        by_name[j.get("name")] = j
-        ch = j.find("child")
-        if ch is not None:
-            by_child[ch.get("link")] = j
-    return by_name, by_child
+    return _joints_of(root)
 
 
 def _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel=None,

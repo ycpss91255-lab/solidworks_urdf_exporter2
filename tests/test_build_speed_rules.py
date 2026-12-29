@@ -242,7 +242,7 @@ def test_a_part_at_the_tolerance(tmp_path, via, where):
     urdf.write_text(_URDF.format(extra=(
         f'<visual><origin xyz="{dx!r} 0 0" rpy="0 0 0"/><geometry>'
         f'<mesh filename="package://r/meshes/{fn}.glb"/></geometry>'
-        f'</visual>')))
+        f'</visual>')), encoding="utf-8")
     base_w, plate_w = np.eye(4), np.eye(4)
     base_w[0, 3] = -1.0
     graph = {"components": [

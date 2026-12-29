@@ -8,9 +8,23 @@ from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 
 from .variants import _KIND_OF_FRAME_SOURCE, _save_variant_yaml, _variant_preview
 
-
 # ---- variant edits: each validates against the current plan, then changes
 # the parsed settings; the handler saves them all at once
+
+
+def _frame_models(graph, before, after, meshes_dir=None):
+    """The normal robot's model of the joint config ``before`` and
+    ``after`` an edit, built quietly: what :func:`_move_link_frame_settings`
+    and :func:`~.commit.follow_edit` compare."""
+    import io
+
+    from sw2robot.exporter.model import build_model
+
+    with contextlib.redirect_stdout(io.StringIO()):  # model log
+        return (build_model(graph, config=before, meshes_dir=meshes_dir),
+                build_model(graph, config=after, meshes_dir=meshes_dir))
+
+
 def _choice_link(row):
     link = str(row.get("link") or row.get("edge") or row.get("name")
                or "").strip()
@@ -138,7 +152,7 @@ def _drop_root_variant_settings(doc, graph):
     return dropped
 
 
-def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
+def _move_link_frame_settings(doc, graph, before, meshes_dir=None, models=None):
     """Re-express the poses joints.yaml gives in a link's frame after a
     re-root (``/api/set_base``) moved that frame: each ``collision:``
     primitive, each ``ports:`` entry, each ``gazebo_sensors:`` pose and measured inertia.
@@ -177,7 +191,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     from sw2robot.exporter.geometry import matrix_to_xyz_rpy
     from sw2robot.exporter.jointsdoc import Flow, format_number
     from sw2robot.exporter.linkref import model_index
-    from sw2robot.exporter.model import build_model, resolve_ports
+    from sw2robot.exporter.model import resolve_ports
     from sw2robot.exporter.ros_export import move_gz_sensor
     from sw2robot.exporter.variant import _pose_matrix, link_frames
 
@@ -185,9 +199,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None):
     if not any(after.get(k) for k in (C.COLLISION_KEY, "ports",
                                       "gazebo_sensors", "inertial")):
         return []
-    with contextlib.redirect_stdout(io.StringIO()):  # model log
-        mb = build_model(graph, config=before, meshes_dir=meshes_dir)
-        ma = build_model(graph, config=after, meshes_dir=meshes_dir)
+    mb, ma = models or _frame_models(graph, before, after, meshes_dir)
     fb, fa = link_frames(mb), link_frames(ma)
     ib = model_index(mb, before.get("link_names"))
     ia = model_index(ma, after.get("link_names"))

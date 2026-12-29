@@ -29,7 +29,6 @@ from . import read_failures, write_failure
 from .instance_tree import instances_subassembly, split_subgraph_key
 from .swcom import (
     COM_ERRORS,
-
     SW_DOC_PART,
     SW_OPEN_SILENT,
     SW_SAVEAS_COPY,
@@ -404,7 +403,7 @@ def verify_mesh(path):
     try:
         import trimesh
         scene = trimesh.load(path)
-    except Exception as e:
+    except COM_ERRORS as e:
         return f"{os.path.basename(path)}: could not be read back ({e!r})"
     got_geom = len(getattr(scene, "geometry", {}) or {})
     got_nodes = len(getattr(getattr(scene, "graph", None),
@@ -426,7 +425,7 @@ def _verify_one(path):
     take down a pool worker (or the export)."""
     try:
         return path, verify_mesh(path)
-    except Exception as e:
+    except COM_ERRORS as e:
         return path, f"{os.path.basename(path)}: verification raised {e!r}"
 
 
@@ -467,7 +466,7 @@ def _verify_parallel(paths):
         from concurrent.futures import ProcessPoolExecutor
         with ProcessPoolExecutor(max_workers=workers) as pool:
             return dict(pool.map(_verify_one, ordered))
-    except Exception as e:
+    except COM_ERRORS as e:
         print(f"      note: mesh verification fell back to one core ({e!r})")
         return None
 
@@ -768,7 +767,7 @@ def _texture_files(model_doc):
     try:
         ext = as_iface(model_doc, "IModelDoc2").Extension
         mats = as_iface(ext, "IModelDocExtension").GetRenderMaterials2(1, None)
-    except Exception as e:
+    except COM_ERRORS as e:
         read_failures.record(read_failures.APPEARANCE,
                              safe_prop(model_doc, "GetPathName"), e,
                              "its textures could not be read")
@@ -777,7 +776,7 @@ def _texture_files(model_doc):
     for mat in mats or ():
         try:
             name = getattr(mat, "TextureFilename", None)
-        except Exception as e:
+        except COM_ERRORS as e:
             read_failures.record(read_failures.APPEARANCE,
                                  safe_prop(model_doc, "GetPathName"), e,
                                  "a texture could not be read")
@@ -876,7 +875,7 @@ def _refresh_mass_with_config(app, comp):
     finally:
         try:
             app.CloseDoc(safe_prop(md, "GetTitle"))
-        except Exception:
+        except COM_ERRORS:
             pass
 
 
@@ -967,7 +966,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None,
                 ok = _save_3dxml(md, out)
                 if not ok:
                     why.append(_why_empty(md, path))
-            except Exception as e:
+            except COM_ERRORS as e:
                 export_failed(e, "mesh export", path, out)
                 why.append((read_failures.MESH_EXPORT, repr(e)))
                 print(f"  {comp.name}: in-session export failed ({e!r}); "
@@ -1026,7 +1025,7 @@ def export_part_mesh(md, comp, meshes_dir):
         ok = _save_3dxml(md, out)
         if not ok:
             why.append(_why_empty(md, comp.part_path))
-    except Exception as e:
+    except COM_ERRORS as e:
         export_failed(e, "mesh export", comp.part_path, out)
         why.append((read_failures.MESH_EXPORT, repr(e)))
         print(f"  part mesh in-session export failed ({e!r})")
@@ -1167,7 +1166,6 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     import numpy as np
     import trimesh
 
-    from .geometry import transform_to_matrix
     from .model import component_appearance_color, safe_name
     from .pbr import mesh_to_glb
 
@@ -1202,7 +1200,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             _manifest_record(meshes_dir, dst, cpath, ccfg)
         except _Rejected:
             pass
-        except Exception as e:
+        except COM_ERRORS as e:
             export_failed(e, "composing a part mesh", cpath, dst)
             print(f"    compose: could not persist part mesh "
                   f"{os.path.basename(cpath)}: {e!r}")
@@ -1240,7 +1238,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                         finally:
                             try:
                                 app.CloseDoc(safe_prop(sub, "GetTitle"))
-                            except Exception:
+                            except COM_ERRORS:
                                 pass
                     else:
                         print(f"    compose: could NOT open nested "
@@ -1256,7 +1254,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     # instance's referenced one (length variants differ)
                     _show_config(cmd, ccfg)
                     ok = _save_3dxml(cmd, f)
-                except Exception as e:
+                except COM_ERRORS as e:
                     export_failed(e, "composing a sub-assembly mesh", cpath, f)
             if not ok:
                 ok = _export_by_opening(app, cpath, f, config=ccfg)
@@ -1282,7 +1280,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     _paint(m, color)
                 m.apply_transform(T)
                 meshes.append(m)
-            except Exception as e:
+            except COM_ERRORS as e:
                 print(f"    compose: mesh load failed "
                       f"{os.path.basename(cpath)}: {e!r}")
 
@@ -1292,7 +1290,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
         if opened is not None:
             try:
                 app.CloseDoc(safe_prop(opened, "GetTitle"))
-            except Exception:
+            except COM_ERRORS:
                 pass
     if not meshes:
         return False
@@ -1340,7 +1338,7 @@ def active_config(md):
     try:
         return str(as_iface(md, "IModelDoc2")
                    .ConfigurationManager.ActiveConfiguration.Name)
-    except Exception as e:
+    except COM_ERRORS as e:
         # None is "not known": _show_config then switches all the same
         raise_if_dead(e, "reading the active configuration",
                       safe_prop(md, "GetPathName"))
@@ -1358,7 +1356,7 @@ def _show_config(md, config):
         return
     try:
         show_configuration(as_iface(md, "IModelDoc2"), config)
-    except Exception as e:
+    except COM_ERRORS as e:
         raise_if_dead(e, f"switching to configuration {config!r}",
                       safe_prop(md, "GetPathName"))
         print(f"    could not switch to configuration {config!r}: {e!r}")
@@ -1385,7 +1383,7 @@ def _why_empty(md, path):
     if doc_type_for(path) == SW_DOC_PART:
         try:
             bodies = as_iface(md, "IPartDoc").GetBodies2(0, False)
-        except Exception as e:      # COM errors of any kind
+        except COM_ERRORS as e:      # COM errors of any kind
             raise_if_dead(e, "reading the solid bodies", path)
             return (read_failures.MESH_EXPORT,
                     f"wrote nothing; its bodies could not be read ({e!r})")
@@ -1433,7 +1431,7 @@ def _export_by_opening(app, path, out, config=None, why=None):
                 # WarnUser=True opens a modal confirmation that blocks unattended runs.
                 as_iface(md, "IAssemblyDoc") \
                     .ResolveAllLightWeightComponents(False)
-            except Exception as e:
+            except COM_ERRORS as e:
                 # often a no-op here anyway: the per-component resolve below
                 # does the work and reports what it could not resolve
                 raise_if_dead(e, "resolving lightweight components", path)
@@ -1448,7 +1446,7 @@ def _export_by_opening(app, path, out, config=None, why=None):
             return True
         why.append(_why_empty(md, path))
         return False
-    except Exception as e:
+    except COM_ERRORS as e:
         if is_dead_com_error(e):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED exporting "
@@ -1460,5 +1458,5 @@ def _export_by_opening(app, path, out, config=None, why=None):
     finally:
         try:
             app.CloseDoc(safe_prop(md, "GetTitle"))
-        except Exception:
+        except COM_ERRORS:
             pass

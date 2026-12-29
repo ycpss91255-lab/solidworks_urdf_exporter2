@@ -312,7 +312,7 @@ def fetch(manifest_path=MANIFEST, vendor_dir=VENDOR_DIR, force=False, log=print)
     try:
         for pkg in packages:
             log(f"[vendor_fetch] {pkg['name']}@{pkg['version']} <- {pkg['tarball']}")
-            _extract_package(pkg, staging, os.path.dirname(manifest_path), log)
+            _extract_package(pkg, staging, manifest_dir, log)
         _write(os.path.join(staging, STAMP_NAME), (digest + "\n").encode("ascii"))
         shutil.rmtree(vendor_dir, ignore_errors=True)
         os.replace(staging, vendor_dir)

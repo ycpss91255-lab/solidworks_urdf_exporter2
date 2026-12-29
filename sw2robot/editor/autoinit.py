@@ -67,7 +67,7 @@ def load_collision_parts(preview_dir, link_names):
             continue
         try:
             scene = trimesh.load(path)
-        except Exception as e:      # trimesh raises many kinds on a bad file
+        except (OSError, ValueError, TypeError, RuntimeError, IndexError) as e:      # trimesh raises many kinds on a bad file
             # the link is checked without precise parts; say which file
             logger.warning(f"[sw2robot] collision preview {path} cannot be read "
                   f"({e}); that link uses its coarse shape")

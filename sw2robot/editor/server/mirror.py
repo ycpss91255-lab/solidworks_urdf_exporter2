@@ -2,16 +2,11 @@
 import contextlib
 import os
 
-from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
-
 from sw2robot.exporter.jointcfg import CAD_SETTING_KEYS, LEGACY_VARIANT_KEYS
+from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.modelparts.config_tree import LINK_SECTIONS
 from sw2robot.exporter.namecfg import name_map, names_section, shown_name
 from sw2robot.exporter.sectioncfg import joint_rows_as_written
-
-from .yamldoc import (
-    _yaml_config,
-)
 
 
 class _MirrorPlaneMoved(ValueError):

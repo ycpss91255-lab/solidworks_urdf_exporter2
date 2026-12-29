@@ -1,8 +1,4 @@
 """Build the ROS / MuJoCo package zip."""
-from sw2robot.exporter import sectioncfg
-from .jobs import _prog_log
-from .package_lock import package_lock
-from .urdf_mode import _um_export_urdf
 import logging
 import os
 import secrets
@@ -15,11 +11,9 @@ from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 
 from .jobs import _prog_finish, _prog_gen, _prog_stage, _prog_update, _ros2_package_lock
 from .package import _default_mass_links, _default_mass_names, _read_colors
-from .urdf_mode import _um, _um_colors, _um_materialized
+from .package_lock import package_lock
+from .urdf_mode import _um, _um_colors, _um_export_urdf
 from .variants import _require_variant, _variant_preview_cached
-
-
-
 
 logger = logging.getLogger(__name__)
 
@@ -639,7 +633,7 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
         (an invalid config, an output that fails the check).
     """
     if not _cad_mode(pkg_dir):
-        return robot_name, params
+        return robot_name, _um_export_params(pkg_dir, params)
     if not (params.get("variant") or ""):
         return robot_name, _normal_export_params(pkg_dir, urdf_rel, params)
     from sw2robot.exporter.state import GraphState
@@ -715,13 +709,13 @@ def _normal_export_params(pkg_dir, urdf_rel, params):
     return result
 
 
-def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
+def _run_export(pkg_dir, robot_name, colors, params, gen, capture_log=False):
     """Background ZIP export; stashes the bytes for /api/export/zip/download.
     ``gen`` is this job's progress generation: cancelling abandons in-flight
     CoACD parts, so their late progress reports must not touch a newer job."""
     lines = []
     try:
-        message, status = _export_result(pkg_dir, robot_name, urdf_rel, params, gen,
+        message, status = _export_result(pkg_dir, robot_name, colors, params, gen,
                                          capture_log, lines)
     except Exception as exc:
         # Thread boundary: a backend can raise outside the expected export errors.
@@ -749,7 +743,7 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
         _prog_finish(**status)
 
 
-def _export_result(pkg_dir, robot_name, urdf_rel, params, gen, capture_log, lines):
+def _export_result(pkg_dir, robot_name, colors, params, gen, capture_log, lines):
     from sw2robot.exporter.ros_export import ExportCancelled, MeshPreflightError
     _stage_map = {"collision": "collision", "meshes": "convert meshes",
                   "mjcf": "build MJCF", "zip": "package + zip"}
@@ -776,10 +770,6 @@ def _export_result(pkg_dir, robot_name, urdf_rel, params, gen, capture_log, line
         _prog_stage(name, frac=((done / total) if (total and done) else None))
         _prog_update(sub=(f"{done}/{total}" if total else (detail or "")))
     try:
-        # URDF-input mode keeps the on-disk URDF pristine and serves edits live;
-        # materialize them so the exporter picks them up (no-op in CAD mode)
-        colors = (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
-                  else _um_colors(_um["state"]))
         geometry_diagnostics = []
 
         def report_geometry(kind, message):
@@ -787,8 +777,7 @@ def _export_result(pkg_dir, robot_name, urdf_rel, params, gen, capture_log, line
             if capture_log:
                 lines.append(message)
 
-        with _um_materialized(pkg_dir, urdf_rel):
-            pkg, data = _export_target(pkg_dir, robot_name, colors, params,
+        pkg, data = _export_target(pkg_dir, robot_name, colors, params,
                                        progress=_bp,
                                        should_cancel=_export_cancel.is_set,
                                        diagnostic=report_geometry)

@@ -115,7 +115,8 @@ def _read_vertices(path):
     except ImportError:         # trimesh is optional: no check without it
         return None
     stem = os.path.splitext(path)[0]
-    for cand in (path, stem + ".3dxml.glb", stem + ".glb", path + ".glb"):
+    source = path if path.lower().endswith(".3dxml") else stem + ".3dxml"
+    for cand in (path, source + GLB_CACHE_SUFFIX, stem + ".glb", path + ".glb"):
         if os.path.exists(cand):
             try:
                 m = trimesh.load(cand, force="mesh")
@@ -124,7 +125,7 @@ def _read_vertices(path):
                              * mesh_scale_to_metres(cand))
                     verts.setflags(write=False)
                     return cand, verts
-            except Exception:
+            except (ImportError, ValueError, OSError, RuntimeError):
                 # trimesh raises many kinds on a bad file: try the next
                 # candidate; with none, the part reads as dropped and the
                 # warning names it
@@ -146,7 +147,7 @@ def _decode(path):
         try:
             from .ros_export import shared_mesh_metres
             decoded = shared_mesh_metres(path)
-        except Exception:
+        except (ImportError, ValueError, OSError, RuntimeError):
             pass    # the file is loaded directly below; a failure shows there
     if _same_verts(decoded):
         return decoded, None
@@ -252,7 +253,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                         verts.setflags(write=False)
                         remember_vertices(source, verts)
                     _seen[path] = verts
-        except Exception as e:
+        except (ImportError, ValueError, OSError, RuntimeError) as e:
             logger.warning(f"      note: mesh decode fell back to one core ({e!r})")
 
     # --- assembled scene point cloud, in the URDF root frame ---------------

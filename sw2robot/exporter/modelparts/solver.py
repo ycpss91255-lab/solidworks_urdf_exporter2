@@ -4,14 +4,12 @@ the demotions it makes.
 
 from __future__ import annotations
 
-from .com_parts import _assembly_mate_rows
-from ..mate_relation import _twist_nullspace
-from ..joint_types import SINGLE_DOF_JOINT_TYPES as _MOVABLE_TYPES
 import networkx as nx
 import numpy as np
 from skrobot.coordinates.math import rotation_matrix
 
 from .. import report as _report
+from ..joint_types import SINGLE_DOF_JOINT_TYPES as _MOVABLE_TYPES
 from ..joint_types import (
     is_rotary,
     is_single_dof,
@@ -25,6 +23,7 @@ from ..mate_relation import (
     _edge_is_weak,
     _mate_constraints,
     _stated_joint,
+    _twist_nullspace,
     canonical_basis,
     mate_form_ends,
     mate_relation,
@@ -32,7 +31,7 @@ from ..mate_relation import (
 from ..name_index import NameIndex
 from ..state import edge_ends
 from ..sw2urdf_import._common import _axis_line
-from .com_parts import _AXIS_ENTITY_TYPES
+from .com_parts import _AXIS_ENTITY_TYPES, _assembly_mate_rows
 from .limits import _axis_translation_is_free
 from .records import _cad_lock
 
@@ -1987,7 +1986,7 @@ def _demote_globally_locked(comps, adjacency, edge):
         # mechanism, so keep them out (and never demote it, below).  An edge
         # the designer drew a reference axis across is the same kind of
         # statement, made by hand: the mates there are known to be incomplete.
-        if rec.get("limit_joint") or rec.get("reference_axis") or rec.get("assembly_datum"):
+        if _person_stated(rec) or rec.get("assembly_datum"):
             continue
         # CLOCKING mates encode a display pose, not structure, yet they
         # really do freeze the mechanism in SolidWorks.  Two shapes:

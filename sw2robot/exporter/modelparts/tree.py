@@ -966,6 +966,12 @@ def _read_group_relations(comps, adjacency):
             edge[key] = relation[key].joint
     rigid, motions, held, held_hinges = _demote_globally_locked(
         comps, adjacency, edge)
+    from .expand import _attach_assembly_limit
+    for key, (kind, axis, _) in edge.items():
+        rec = adjacency[key]
+        pending = rec.get("assembly_limit")
+        if pending and not rec.get("limit_joint") and kind in {"prismatic", "revolute"} and axis is not None:
+            _attach_assembly_limit(adjacency, *pending, joint_axis=axis, joint_type=kind)
     # A fixed edge the classifier is CONFIDENT about (a bolted/fastener mount, an
     # explicit weld, a fully-constrained pair) is rigid STRUCTURE even when the
     # global twist solve left it a spurious slide (an unmodelled face contact

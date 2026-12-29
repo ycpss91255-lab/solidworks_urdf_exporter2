@@ -184,7 +184,7 @@ def test_unreadable_record_changes_nothing_and_says_so(project, monkeypatch,
     _killed_run(settings, top, monkeypatch)
     (path,) = _records()
     full = os.path.join(sw_user_prefs.record_dir(), path)
-    with open(full, "w", newline="\n") as f:
+    with open(full, "w", newline="\n", encoding="utf-8") as f:
         f.write("{not json")
     ours = settings.folders
     assert sw_user_prefs.recover_leftovers(_App(settings)) == 0
@@ -207,7 +207,7 @@ def test_dead_run_on_another_living_solidworks_is_left_alone(project,
     with open(rec_path, encoding="utf-8") as f:
         rec = json.load(f)
     rec["sw_start"] = -1
-    with open(rec_path, "w", newline="\n") as f:
+    with open(rec_path, "w", newline="\n", encoding="utf-8") as f:
         json.dump(rec, f)
     if sw_user_prefs.process_start_time(os.getpid()) is None:
         pytest.skip("process start times cannot be read here")
@@ -259,7 +259,7 @@ def test_session_set_again_after_its_change_was_taken_back(project):
     with open(path, encoding="utf-8") as f:
         rec = json.load(f)
     rec["sw_pid"] = _dead_pid()
-    with open(path, "w", newline="\n") as f:
+    with open(path, "w", newline="\n", encoding="utf-8") as f:
         json.dump(rec, f)
     held = dict(sw_user_prefs._STACKS)       # that other run's process
     assert sw_user_prefs.recover_leftovers(_App(s, pid=os.getpid())) == 1

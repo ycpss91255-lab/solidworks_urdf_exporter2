@@ -1,17 +1,4 @@
 """Requests about the whole robot: base, root pose, names, ports, variants, undo and history."""
-from sw2robot.editor.core import name_is_valid
-from sw2robot.exporter.model import safe_name, unique_name
-from sw2robot.exporter.modelparts.loops import MimicRingError
-from sw2robot.exporter.namecfg import name_map, names_section, root_link_name
-from sw2robot.exporter.names import port_entry_names
-from sw2robot.exporter.sectioncfg import port_joint_name, port_names
-from .commit import Robot, Want, edit_package, step_history, want_ports, want_root, want_root_frame
-from .edit_front import SAME_AS_CAD, Answer, Edit, Save, refuse, run_edit, with_requests
-from .joint_rows import _built_model, _model_root
-from .link_edits import LINK_REQUESTS, decide_rename, decide_reset_names, invalid_name_message, rename_reply, rename_request, reset_names_reply
-from .mirror import settings_naming
-from .package import _load_graph, _urdf_view_tables
-from .urdf_mode import _um_drop_no_edits, _um_meaning, _um_put_back, _um_save
 import copy
 import json
 import os
@@ -19,16 +6,23 @@ import urllib.parse
 from pathlib import Path
 
 from sw2robot._text_io import open_lf
+from sw2robot.editor.core import name_is_valid
 from sw2robot.exporter.jointcfg_text import (
     effective_joint_config as _effective_joint_config,
 )
 from sw2robot.exporter.jointcfg_text import set_top_level_block as _set_top_level_block
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
-from sw2robot.exporter.names import package_names, rename_inverse
+from sw2robot.exporter.model import safe_name, unique_name
+from sw2robot.exporter.modelparts.loops import MimicRingError
+from sw2robot.exporter.namecfg import name_map, names_section, root_link_name
+from sw2robot.exporter.names import package_names, port_entry_names, rename_inverse
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
+from sw2robot.exporter.sectioncfg import port_joint_name, port_names
 
 from .commit import (
     BUILD_ERRORS,
+    Robot,
+    Want,
     _commit_and_build,
     _commit_yaml,
     _hist,
@@ -37,12 +31,18 @@ from .commit import (
     _remember_snapshot,
     _restore_yaml,
     _rollback_on_failure,
+    want_ports,
+    want_root,
+    want_root_frame,
 )
+from .edit_front import SAME_AS_CAD, Answer, Edit, Save, refuse, run_edit, with_requests
 from .export import _read_root_pose
 from .jobs import _cad_config_lock, _invalidate_preview_parts, _job, _ros2_package_lock
 from .joint_rows import (
+    _built_model,
     _canonical_tree_payload,
     _model_parts,
+    _model_root,
     _port_named,
     _rename_port,
     _repoint_mimic_masters,
@@ -51,12 +51,22 @@ from .joint_rows import (
     _row_by_child,
     _zdir_to_rpy,
 )
+from .link_edits import (
+    LINK_REQUESTS,
+    decide_rename,
+    decide_reset_names,
+    invalid_name_message,
+    rename_reply,
+    rename_request,
+    reset_names_reply,
+)
 from .mirror import (
     _ROOT_POSE_PLANE_ATOL,
     _keep_mirror_planes,
     _mirrored_limb_holding,
     _MirrorPlaneMoved,
     _reroot_rows,
+    settings_naming,
 )
 from .package import (
     _VALID_NAME,
@@ -71,10 +81,14 @@ from .urdf_mode import (
     SW2URDF_MODES,
     _sw2urdf_status,
     _um,
+    _um_drop_no_edits,
+    _um_meaning,
     _um_overlay_json,
+    _um_put_back,
     _um_rename,
     _um_reset_names,
     _um_restore,
+    _um_save,
 )
 from .variant_edits import (
     _apply_variant_body,
@@ -96,8 +110,6 @@ from .yamldoc import (
     _read_cfg,
     _update_root_cad_frame,
 )
-
-
 
 
 def _port_parent(robot, port):
@@ -815,7 +827,6 @@ class RobotRoutes:
                     return self._send_json(payload)
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("expected Content-Type: application/json")
-                n = len(self.body_bytes())
                 body = json.loads(self.body_bytes())
                 names = body.get("names") if isinstance(body, dict) else None
                 if (not isinstance(names, list)
@@ -917,7 +928,6 @@ class RobotRoutes:
         )
 
         cls = type(self)
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         if not isinstance(body, dict):
             return self._send_json({"error": "body must be a JSON object"},
@@ -964,21 +974,51 @@ class RobotRoutes:
               f"{preview['name']} (changed={changed})")
         return self._send_json(payload)
 
-    def _um_reply(self, fn, *args):
-        """Run a URDF-mode edit and JSON-reply, turning a bad-input error into a
-        400 the editor surfaces (rather than the generic 500) -- TypeError covers
-        a malformed body, e.g. a null in the com/inertia arrays.  Snapshots the
-        pre-edit overlay for undo, but only once the edit actually succeeds."""
-        snap = (_um_overlay_json(_um["state"])
-                if _um["state"] is not None else None)
+    def _um_reply(self, label, fn, *args):
+        """Run a URDF-mode edit and JSON-reply, turning a refusal of the
+        setter (a ValueError) into a 400 the editor surfaces.  A field of the
+        wrong type never reaches the setter (:func:`edit_front._run` refuses
+        it first), so any other error is the server's own and answered 500.
+
+        The one place that keeps or drops an edit.  Once the edit succeeds
+        and the robot it means differs from before (:func:`_um_meaning`), the
+        pre-edit overlay becomes an undo step, kept as ``(label(), overlay)``
+        like a CAD package's history (``label`` is asked only now, for a
+        request the setter took), and the overlay is saved to the
+        sidecar, without the entries that change nothing
+        (:func:`_um_drop_no_edits`).  An edit that changes nothing puts the
+        overlay back as it was and writes nothing, so the sidecar (or its
+        absence) stays as it was, no undo step is added and the redo steps
+        are kept.  The setters do not save; one whose reply reads the overlay
+        returns a function of the state, called here on the overlay that is
+        kept."""
+        st = _um["state"]
+        snap = _um_overlay_json(st) if st is not None else None
+        meant = _um_meaning(st) if st is not None else None
         try:
             result = fn(_um["state"], *args)
-        except (ValueError, TypeError) as e:
+        except MimicRingError as e:
+            return self._send_json(
+                e.reply(getattr(e, "child", e.follower), _um["state"].effective_name), 409)
+        except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
+        notes = []
         if snap is not None:
-            _um["undo"].append(snap)
-            del _um["undo"][:-50]
-            _um["redo"].clear()
+            now = _um_meaning(st)
+            if meant != now:
+                _um["undo"].append((label(), snap))
+                del _um["undo"][:-50]
+                _um["redo"].clear()
+                _um_drop_no_edits(st, now)
+                notes = _um_save(st)
+            else:
+                st = _um_put_back(snap)
+        if callable(result):
+            result = result(st)
+        if notes:
+            # shown by the page as warnings (edit-queue.js), as a CAD
+            # edit's notes are (edit_front._run)
+            result = {**result, "notes": notes}
         return self._send_json(result)
 
     def _cad_motion(self, *, write=False):
@@ -1156,19 +1196,19 @@ class RobotRoutes:
         """GET /api/history"""
         cls = type(self)
         if cls.pkg_dir and not _cad_mode(cls.pkg_dir):   # URDF-mode stack
-            return self._send_json(
-                {"undo": ["edit"] * len(_um["undo"]),
-                 "redo": ["edit"] * len(_um["redo"])})
-        h = _hist(cls.pkg_dir) if cls.pkg_dir else {"undo": [],
-                                                    "redo": []}
+            h = _um
+        else:
+            h = _hist(cls.pkg_dir) if cls.pkg_dir else {"undo": [],
+                                                        "redo": []}
         return self._send_json(
             {"undo": [l for l, _t in h["undo"]],
              "redo": [l for l, _t in h["redo"]]})
 
     def _post_set_base(self, parsed):
+        if not _cad_mode(type(self).pkg_dir):
+            return run_edit(self, ROBOT_EDITS["set_base"])
         """POST /api/set_base"""
         cls = type(self)
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         new_root = body.get("link")
         if not cls.pkg_dir or not new_root:
@@ -1308,7 +1348,6 @@ class RobotRoutes:
         if not yml.is_file():
             return self._send_json({"error": "joints.yaml not found"}, 400)
         try:
-            n = len(self.body_bytes())
             body = json.loads(self.body_bytes() or b"{}")
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
@@ -1341,13 +1380,14 @@ class RobotRoutes:
                 _root_cad_frame_payload(graph, _yaml_config(updated, graph)))
 
     def _post_set_root_pose(self, parsed):
+        if not _cad_mode(type(self).pkg_dir):
+            return run_edit(self, ROBOT_EDITS["set_root_pose"])
         """POST /api/set_root_pose"""
         # click-to-align: origin at `xyz`, +Z along `zdir` (both in
         # the CURRENT root frame).  Compose with the existing
         # root_rpy/root_xyz/root_z_offset and write back.
         # Keep up_axis as authored and write root_rpy relative to it.
         cls = type(self)
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         if not cls.pkg_dir:
             return self._send_json({"error": "no package open"}, 400)
@@ -1450,7 +1490,6 @@ class RobotRoutes:
         # and needs the serialized payload, so refuse it up front with
         # the reason rather than letting the rebuild fail deep inside.
         cls = type(self)
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         mode = str(body.get("mode") or "").strip().lower()
         if mode not in SW2URDF_MODES:
@@ -1516,6 +1555,8 @@ class RobotRoutes:
              "mirror_planes_renamed": planes})
 
     def _post_rename(self, parsed, read_json):
+        if not _cad_mode(type(self).pkg_dir):
+            return run_edit(self, ROBOT_EDITS["rename"])
         """POST /api/rename"""
         # rename a link or joint to a user-chosen name.  Stored as a
         # component->display overlay in joints.yaml (link_names /
@@ -1618,6 +1659,8 @@ class RobotRoutes:
             {"ok": True, "kind": kind, "old": old, "new": new})
 
     def _post_add_port(self, parsed):
+        if not _cad_mode(type(self).pkg_dir):
+            return run_edit(self, ROBOT_EDITS["add_port"])
         """POST /api/add_port"""
         # click-to-add a coordinate-only link (robot-compiler dummy_link
         # port): origin at `xyz`, +Z along `zdir`, both in the clicked
@@ -1625,7 +1668,6 @@ class RobotRoutes:
         # (dummy_link, dummy_link2 ...).  Mirrors /api/set_root_pose but
         # targets a link instead of the root.
         cls = type(self)
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         link = body.get("link")
         if not cls.pkg_dir or not link:
@@ -1720,81 +1762,14 @@ class RobotRoutes:
 
     def _post_remove_port(self, parsed):
         """POST /api/remove_port"""
-        # drop a previously-added dummy_link port by its emitted name
-        cls = type(self)
-        n = len(self.body_bytes())
-        body = json.loads(self.body_bytes() or b"{}")
-        pname = body.get("name")
-        if not cls.pkg_dir or not pname:
-            return self._send_json({"error": "no package/name"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        doc = _parse_doc(txt)
-        ports = (doc.data or {}).get("ports") or []
-        idx = None
-        for i, p in enumerate(ports):
-            pn = (p or {}).get("name") or (
-                "dummy_link" if i == 0 else f"dummy_link{i + 1}")
-            if pn == pname:
-                idx = i
-                break
-        if idx is None:
-            return self._send_json({"error": f"no port '{pname}'"}, 400)
-        doc.remove_list_item("ports", idx)
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, f"remove port {pname}",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        print(f"[sw2robot.web] remove_port: {pname}")
-        return self._send_json({"ok": True, "name": pname})
+        return run_edit(self, ROBOT_EDITS["remove_port"])
 
     def _post_reset_names(self, parsed):
         """POST /api/reset_names"""
-        # drop ALL rename overlays -> every link/joint back to default
-        cls = type(self)
-        if not cls.pkg_dir:
-            return self._send_json({"error": "no package open"}, 400)
-        if not _cad_mode(cls.pkg_dir):
-            return self._um_reply(_um_reset_names)
-        pkg = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, pkg + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json({"error": "joints.yaml not found"},
-                                   400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        # only the rename overlays -- root_link_name is also a module
-        # config (the base_link input port), so a renamed root is reset
-        # individually, not wiped here
-        doc = _parse_doc(txt)
-        if not (doc.has(("link_names",)) or doc.has(("joint_names",))):
-            return self._send_json({"ok": True, "reset": 0})
-        _repoint_mimic_masters(doc, package_names(txt).stale_joint_displays())
-        doc.remove_section("link_names")
-        doc.remove_section("joint_names")
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, "reset all names",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        _invalidate_preview_parts()
-        print("[sw2robot.web] reset all names to default")
-        return self._send_json({"ok": True})
+        return run_edit(self, ROBOT_EDITS["reset_names"])
 
     def _post_undo(self, parsed):
-        """POST /api/undo"""
+        """POST /api/undo, /api/redo"""
         cls = type(self)
         if not cls.pkg_dir:
             return self._send_json({"error": "no package open"}, 400)
@@ -1803,12 +1778,15 @@ class RobotRoutes:
         if not _cad_mode(cls.pkg_dir):       # URDF-input mode: overlay stack
             if not _um[src]:
                 return self._send_json({"error": f"nothing to {src}"}, 400)
-            _um[dst].append(_um_overlay_json(_um["state"]))
-            _um_restore(_um[src].pop())
+            label, snap = _um[src].pop()
+            _um[dst].append((label, _um_overlay_json(_um["state"])))
+            notes = _um_restore(snap)
             _invalidate_preview_parts()
+            print(f"[sw2robot.web] {src}: {label}")
             return self._send_json(
-                {"done": src, "undo": len(_um["undo"]),
-                 "redo": len(_um["redo"])})
+                {"done": src, "label": label, "undo": len(_um["undo"]),
+                 "redo": len(_um["redo"]),
+                 **({"notes": notes} if notes else {})})
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
         h = _hist(cls.pkg_dir)

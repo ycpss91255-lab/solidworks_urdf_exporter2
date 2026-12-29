@@ -812,7 +812,7 @@ def _auto_joint(rec):
                         return jt, ax, f"{note}; small boss, but {why}"
             if out is not None:
                 return out
-        except Exception as e:
+        except (ArithmeticError, ValueError, TypeError, LookupError, np.linalg.LinAlgError) as e:
             # the mate-type heuristic below still gives the pair a joint, and
             # the build report names the failure next to it
             _report.note("inferred", f"geometric classify failed ({e!r}); "
@@ -851,27 +851,7 @@ def _stated_joint(rec):
             f"reference axis {ra['name']!r} drawn in CAD"
     if rec.get("fastener"):
         return "fixed", None, _FASTENER_WELDED
-    mates = rec.get("mates")
-    if mates:
-        try:
-            geo = _geometry(mates)
-            out = None if geo is None else _classify_geometry(
-                geo, strict=rec.get("strict", False),
-                min_radius=rec.get("strict_min_radius"))
-            if out is not None and out[0] == "fixed" \
-                    and "fastener, not bearing" in (out[2] or ""):
-                why = _small_boss_bearing(rec, geo)
-                if why:
-                    jt, ax, note = _classify_geometry(geo, strict=False)
-                    if jt != "fixed":
-                        return jt, ax, f"{note}; small boss, but {why}"
-            if out is not None:
-                return out
-        except _GEOMETRY_ERRORS as e:
-            _report.note("inferred", f"geometric classify failed ({e!r}); "
-                  f"using mate-type heuristic")
-    jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
-    return jt, ax, None
+    return None
 
 
 def _small_boss_bearing(rec, geo):

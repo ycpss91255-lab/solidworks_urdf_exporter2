@@ -1,25 +1,45 @@
 """Edits of a plain URDF, kept as an overlay (no CAD behind it)."""
-import logging
-from sw2robot._cached_file import replace_text
-from .commit import _joint_frames_reply, _joints_of
-from .joint_edits import decide_axis, decide_limits, decide_mimic, decide_physics, decide_types, type_reply
-from .link_edits import decide_color, decide_inertial, decide_rename, decide_reset_names, rename_reply, reset_names_reply
-from .package import PackageFileError, _load_graph, _load_joint_cfg
-import contextlib
 import json
+import logging
 import os
 import posixpath
 import re
-import tempfile
 import urllib.parse
 
-from sw2robot._text_io import open_lf
-from sw2robot.exporter.package_paths import cad_mode as _cad_mode
+from sw2robot._cached_file import replace_text
 
-from .jobs import _invalidate_preview_parts
+from .commit import (
+    _joint_frames_reply,
+    _joints_of,
+)
+from .jobs import (
+    _invalidate_preview_parts,
+)
+from .joint_edits import (
+    decide_axis,
+    decide_limits,
+    decide_mimic,
+    decide_physics,
+    decide_types,
+    type_reply,
+)
 from .joint_values import _PHYS_KEYS
-from .package import _urdf_link_masses, _urdf_link_mesh_bytes
+from .link_edits import (
+    decide_color,
+    decide_inertial,
+    decide_rename,
+    decide_reset_names,
+    rename_reply,
+    reset_names_reply,
+)
+from .package import (
+    _cad_mode,
+    _urdf_link_masses,
+    _urdf_link_mesh_bytes,
+)
 from .yamldoc import _package_joint_settings
+
+logger = logging.getLogger(__name__)
 
 # --- URDF-input editing mode -------------------------------------------------
 # A package WITHOUT a graph.json is a plain URDF the user opened directly: there
@@ -34,9 +54,73 @@ from .yamldoc import _package_joint_settings
 # ``rev`` actually changed (see _um_live_urdf).
 # undo/redo in URDF mode snapshot the overlay (edits + link_edits) as JSON, since
 # there is no joints.yaml to snapshot (the CAD path's history mechanism).
+# ``base`` (set once needed) is _um_meaning of the base URDF with no overlay.
+# ``unkept`` is set once the user has been told the sidecar cannot be written
+# (see _um_save), so the warning comes once per opened package.
+_um = {"state": None, "rev": 0, "live_rev": -1, "undo": [], "redo": [],
+       "unkept": False}
 
 
-logger = logging.getLogger(__name__)
+def _um_close():
+    """Drop the in-memory overlay (state + undo/redo + caches) when switching or
+    closing a package.  The hidden .live.urdf copy is intentionally NOT deleted:
+    a background collision / auto-limit worker may still be reading it, and the
+    file is hidden + gitignored and overwritten on the package's next use."""
+    _um.update(state=None, rev=0, live_rev=-1, undo=[], redo=[],
+               unkept=False)
+    _um.pop("base", None)
+
+
+# joints.yaml `sw2urdf_config:` values, and the two YAML spellings that arrive
+# as booleans (a bare `off:` parses to False) -- kept in step with
+# exporter.model.build_model, which does the same mapping.
+SW2URDF_MODES = ("auto", "off", "require", "sw2urdf_compat")
+
+
+_SW2URDF_BOOL = {"false": "off", "true": "auto"}
+
+
+def _sw2urdf_status(pkg_dir, urdf_rel):
+    """What the SW2URDF control needs: is the add-in's configuration embedded
+    in this package, and which mode is selected.
+
+    ``payload`` is True only when the CAD graph carries the add-in's own
+    serialized configuration -- the sole thing ``sw2urdf_compat`` can copy the
+    authored axis signs and mass properties from, and the reason the UI greys
+    the control out for every other package rather than offering a mode whose
+    rebuild would fail.  ``marker`` is set for an assembly that was configured
+    with the add-in even when the payload could not be captured, so the UI can
+    say "configured, but re-extract to migrate it" instead of staying silent.
+    """
+    out = {"payload": False, "marker": None, "mode": "auto"}
+    if not pkg_dir or not urdf_rel:
+        return out
+    gj = os.path.join(pkg_dir, "graph.json")
+    if os.path.exists(gj):
+        from sw2robot.exporter.state import GraphState
+        try:
+            gs = GraphState.load(gj)
+        except (OSError, ValueError, TypeError):
+            gs = None
+        if gs is not None:
+            out["marker"] = str(
+                getattr(gs, "sw2urdf_marker", "") or "").strip() or None
+            out["payload"] = bool(str(
+                getattr(gs, "sw2urdf_config_xml", "") or "").strip())
+    name = os.path.splitext(os.path.basename(urdf_rel))[0]
+    yml = os.path.join(pkg_dir, name + ".joints.yaml")
+    if os.path.exists(yml):
+        try:
+            cfg = _package_joint_settings(yml, pkg_dir)
+        except (OSError, ValueError, TypeError):
+            cfg = {}
+        raw = cfg.get("sw2urdf_config") if isinstance(cfg, dict) else None
+        if raw is not None:
+            mode = str(raw).strip().lower()
+            mode = _SW2URDF_BOOL.get(mode, mode)
+            if mode in SW2URDF_MODES:
+                out["mode"] = mode
+    return out
 
 
 def _status_error(out, err):
@@ -46,6 +130,33 @@ def _status_error(out, err):
     out["error"] = "; ".join(filter(None, (out.get("error"), str(err))))
 
 
+def _um_load(pkg_dir, urdf_rel):
+    """(Re)build the URDF-mode overlay state for the freshly-opened package and
+    merge any saved sidecar edits.  Returns the state."""
+    from .. import core
+    state = core.load_module(os.path.join(pkg_dir, urdf_rel), package_dir=pkg_dir)
+    core.load_edits(state)            # restore a prior session's edits, if any
+    _um["state"] = state
+    _um["rev"], _um["live_rev"] = 0, -1
+    _um["undo"], _um["redo"] = [], []
+    _um["unkept"] = False
+    _um.pop("base", None)
+    return state
+
+
+def _um_overlay_json(state):
+    """A compact snapshot of just the editable overlay (for undo/redo).
+
+    Written by the state's own serializer, the one the sidecar is written
+    with, so the snapshot and the file keep and order the same entries.
+    Whether an edit changed anything is not told from this snapshot but
+    from :func:`_um_meaning`."""
+    return state.model_dump_json(include={"edits", "link_edits"},
+                                 exclude_defaults=True)
+
+
+# overlay fields the served URDF does not show: they change the robot
+# (the servo mapping, the folded export) without a trace in it
 _NOT_SERVED = ("servo_id", "direction", "angle_offset", "servo_model",
                "mass_only")
 
@@ -191,132 +302,41 @@ def _um_put_back(snap):
     return st
 
 
-def _um_export_urdf(state):
-    """The URDF text an export or a collision preview of the overlay packages:
-    the overlay applied, names kept as the user's file has them, mass-only
-    links folded.  Rendered in memory; the opened file is never written."""
-    from .. import core
-    return core.build_urdf(state, sanitize=False)
-
-
-def _um_served_urdf(state):
-    """The URDF text the editor is served: the overlay applied, names kept
-    as the user's file has them, mass-only links not folded."""
-    from .. import core
-    return core.build_urdf(state, sanitize=False, fold_mass_only=False)
-
-
-def _um_served_joints(state):
-    """``{joint name: <joint>}`` of the URDF the editor is served."""
-    import xml.etree.ElementTree as ET
-    return _joints_of(ET.fromstring(_um_served_urdf(state)))[0]
-
-
-def _um_served(state):
-    """``(by_name, by_child)`` of the URDF the editor is served, what the
-    decide functions of :mod:`.joint_edits` read."""
-    import xml.etree.ElementTree as ET
-    return _joints_of(ET.fromstring(_um_served_urdf(state)))
-
-
-_um = {"state": None, "rev": 0, "live_rev": -1, "undo": [], "redo": []}
-
-
-def _um_close():
-    """Drop the in-memory overlay (state + undo/redo + caches) when switching or
-    closing a package.  The hidden .live.urdf copy is intentionally NOT deleted:
-    a background collision / auto-limit worker may still be reading it, and the
-    file is hidden + gitignored and overwritten on the package's next use."""
-    _um.update(state=None, rev=0, live_rev=-1, undo=[], redo=[])
-
-
-# joints.yaml `sw2urdf_config:` values, and the two YAML spellings that arrive
-# as booleans (a bare `off:` parses to False) -- kept in step with
-# exporter.model.build_model, which does the same mapping.
-SW2URDF_MODES = ("auto", "off", "require", "sw2urdf_compat")
-
-
-_SW2URDF_BOOL = {"false": "off", "true": "auto"}
-
-
-def _sw2urdf_status(pkg_dir, urdf_rel):
-    """What the SW2URDF control needs: is the add-in's configuration embedded
-    in this package, and which mode is selected.
-
-    ``payload`` is True only when the CAD graph carries the add-in's own
-    serialized configuration -- the sole thing ``sw2urdf_compat`` can copy the
-    authored axis signs and mass properties from, and the reason the UI greys
-    the control out for every other package rather than offering a mode whose
-    rebuild would fail.  ``marker`` is set for an assembly that was configured
-    with the add-in even when the payload could not be captured, so the UI can
-    say "configured, but re-extract to migrate it" instead of staying silent.
-    """
-    out = {"payload": False, "marker": None, "mode": "auto"}
-    if not pkg_dir or not urdf_rel:
-        return out
-    gj = os.path.join(pkg_dir, "graph.json")
-    if os.path.exists(gj):
-        from sw2robot.exporter.state import GraphState
-        try:
-            gs = GraphState.load(gj)
-        except (OSError, ValueError, TypeError):
-            gs = None
-        if gs is not None:
-            out["marker"] = str(
-                getattr(gs, "sw2urdf_marker", "") or "").strip() or None
-            out["payload"] = bool(str(
-                getattr(gs, "sw2urdf_config_xml", "") or "").strip())
-    name = os.path.splitext(os.path.basename(urdf_rel))[0]
-    yml = os.path.join(pkg_dir, name + ".joints.yaml")
-    if os.path.exists(yml):
-        try:
-            cfg = _package_joint_settings(yml, pkg_dir)
-        except (OSError, ValueError, TypeError):
-            cfg = {}
-        raw = cfg.get("sw2urdf_config") if isinstance(cfg, dict) else None
-        if raw is not None:
-            mode = str(raw).strip().lower()
-            mode = _SW2URDF_BOOL.get(mode, mode)
-            if mode in SW2URDF_MODES:
-                out["mode"] = mode
-    return out
-
-
-def _um_load(pkg_dir, urdf_rel):
-    """(Re)build the URDF-mode overlay state for the freshly-opened package and
-    merge any saved sidecar edits.  Returns the state."""
-    from .. import core
-    state = core.load_module(os.path.join(pkg_dir, urdf_rel), package_dir=pkg_dir)
-    core.load_edits(state)            # restore a prior session's edits, if any
-    _um["state"] = state
-    _um["rev"], _um["live_rev"] = 0, -1
-    _um["undo"], _um["redo"] = [], []
-    return state
-
-
-def _um_overlay_json(state):
-    """A compact snapshot of just the editable overlay (for undo/redo)."""
-    return state.model_dump_json(include={"edits", "link_edits"})
-
-
 def _um_restore(snap):
-    """Replace the live overlay with a snapshot's edits/link_edits."""
-    from ..state import JointEdit, LinkEdit
-    data = json.loads(snap)
-    st = _um["state"]
-    st.edits = {k: JointEdit(**v) for k, v in (data.get("edits") or {}).items()}
-    st.link_edits = {k: LinkEdit(**v)
-                     for k, v in (data.get("link_edits") or {}).items()}
-    _um_save(st)
+    """Replace the live overlay with a snapshot's edits/link_edits and save
+    it (an undo or redo step); -> the notes of :func:`_um_save`."""
+    return _um_save(_um_put_back(snap))
 
 
 def _um_save(state):
+    """Save the overlay to the ``.sw2robot.json`` sidecar beside the URDF.
+
+    Returns
+    -------
+    list of str
+        Notes for the user: the first time the sidecar cannot be written
+        (a read-only folder, such as an installed ROS package), that the
+        edits cannot be kept and are lost when the editor ends; empty
+        otherwise.
+    """
     from .. import core
     _um["rev"] += 1                   # invalidate the live URDF / disk caches
     try:
         core.save_state(state)
-    except OSError:
-        pass                          # persistence is best-effort
+    except OSError as e:
+        # going on is right: the edit is applied to the in-memory overlay
+        # the editor serves and exports; only keeping it past this session
+        # fails, and the user is told so (once, not on every edit)
+        if _um["unkept"]:
+            return []
+        _um["unkept"] = True
+        msg = (f"the edits cannot be kept beside the URDF "
+               f"({core.state_path(state)}: {e!r}); they are applied and "
+               f"can be exported, but are lost when the editor ends")
+        logger.warning(f"[sw2robot.web] {msg}")
+        return [msg]
+    _um["unkept"] = False
+    return []
 
 
 def _um_live_urdf(pkg_dir, urdf_rel):
@@ -328,7 +348,6 @@ def _um_live_urdf(pkg_dir, urdf_rel):
     sits next to the base so the relative ``../meshes`` references still resolve."""
     if _cad_mode(pkg_dir) or _um["state"] is None:
         return os.path.join(pkg_dir, *urdf_rel.split("/")), urdf_rel
-    from .. import core
     d, base = posixpath.dirname(urdf_rel), posixpath.basename(urdf_rel)
     stem = base[:-len(".urdf")] if base.lower().endswith(".urdf") else base
     live_rel = posixpath.join(d, f".{stem}.live.urdf") if d else f".{stem}.live.urdf"
@@ -337,20 +356,12 @@ def _um_live_urdf(pkg_dir, urdf_rel):
         # atomic replace: an async reader (collision / auto-limits) holding this
         # path must never see a truncated file mid-rewrite.  The temp also starts
         # with '.' so a concurrent _resolve_package never picks it as the URDF.
-        data = core.build_urdf(_um["state"], sanitize=False,
-                               fold_mass_only=False)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(live_path) or ".",
-                                   prefix=".live", suffix=".urdf")
+        data = _um_served_urdf(_um["state"])
+
         try:
-            with open_lf(fd) as f:
-                f.write(data)
-            os.replace(tmp, live_path)
+            replace_text(live_path, data)
             _um["live_rev"] = _um["rev"]
         except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
             # tolerate a transient failure (e.g. a Windows lock from a reader)
             # ONLY when a previous valid live copy remains -- it is at worst one
             # revision stale and refreshes on the next call; with no copy at all
@@ -360,38 +371,11 @@ def _um_live_urdf(pkg_dir, urdf_rel):
     return live_path, live_rel
 
 
-@contextlib.contextmanager
-def _um_materialized(pkg_dir, urdf_rel):
-    """Temporarily write the overlay-applied URDF to disk so on-disk readers (the
-    ROS exporter) see URDF-mode edits, then restore the pristine base.  The
-    served URDF is normally computed on the fly (disk stays pristine); export is
-    the one path that reads the file directly.  A no-op in CAD mode."""
-    if _cad_mode(pkg_dir) or _um["state"] is None:
-        yield
-        return
-    from .. import core
-    served = os.path.join(pkg_dir, urdf_rel)
-    # build the edited URDF BEFORE truncating `served` -- build_urdf reads the
-    # pristine base from that same path, so opening it "w" first would empty it
-    edited = core.build_urdf(_um["state"], sanitize=False)
-    try:
-        with open(served, encoding="utf-8") as f:
-            pristine = f.read()
-    except OSError:
-        pristine = None
-    try:
-        with open_lf(served) as f:
-            f.write(edited)
-        yield
-    finally:
-        if pristine is not None:
-            with open_lf(served) as f:
-                f.write(pristine)
-
-
 def _um_joint_by_child(state, child):
-    """Map a child-link name (what the limits/types/mimic UI sends) to its joint
-    name (what the overlay is keyed by); None if no joint has that child."""
+    """Map a served child-link name (what the limits/types/mimic UI sends) to
+    its joint's base-URDF name (what the overlay is keyed by); None if no
+    joint has that child."""
+    child = state.served_link_names().get(child)
     return next((j["name"] for j in state.joints if j["child_link"] == child), None)
 
 
@@ -438,7 +422,7 @@ def _rewrite_package_urls(urdf_text, urdf_rel, pkg_dir):
 def _um_colors(state):
     """``{link -> '#RRGGBB'}`` from the overlay -- the ROS exporter uses this to
     repaint converted meshes (URDF mode has no joints.yaml ``colors:`` block)."""
-    return {ln: le.color for ln, le in state.link_edits.items() if le.color}
+    return state.link_colors()
 
 
 def _um_components(state, pkg_dir=None, urdf_rel=None):
@@ -461,9 +445,8 @@ def _um_components(state, pkg_dir=None, urdf_rel=None):
         except OSError:
             pass          # no usable live copy -> report no masses, not stale ones
     links, colors, mass_only = {}, {}, []
-    for ln in state.links:
-        name = ln["name"]
-        le = state.link_edits.get(name)
+    for name, orig in state.served_link_names().items():
+        le = state.link_edits.get(orig)
         col = le.color if le else None
         links[name] = {"material": None, "density": None, "name": name,
                        "override": None, "color": col,
@@ -478,173 +461,230 @@ def _um_components(state, pkg_dir=None, urdf_rel=None):
             "default_mass_links": []}
 
 
-def _um_set_limits(state, limits):
+def _um_export_urdf(state):
+    """The URDF text an export or a collision preview of the overlay packages:
+    the overlay applied, names kept as the user's file has them, mass-only
+    links folded.  Rendered in memory; the opened file is never written."""
+    from .. import core
+    return core.build_urdf(state, sanitize=False)
+
+
+def _um_served_urdf(state):
+    """The URDF text the editor is served: the overlay applied, names kept
+    as the user's file has them, mass-only links not folded."""
+    from .. import core
+    return core.build_urdf(state, sanitize=False, fold_mass_only=False)
+
+
+def _um_served_joints(state):
+    """``{joint name: <joint>}`` of the URDF the editor is served."""
+    import xml.etree.ElementTree as ET
+    return _joints_of(ET.fromstring(_um_served_urdf(state)))[0]
+
+
+def _um_served(state):
+    """``(by_name, by_child)`` of the URDF the editor is served, what the
+    decide functions of :mod:`.joint_edits` read."""
+    import xml.etree.ElementTree as ET
+    return _joints_of(ET.fromstring(_um_served_urdf(state)))
+
+
+def _um_set_limits(state, limits, sweep=False):
     from .. import core
     applied, missed = [], []
-    for lm in limits:
-        child = lm.get("child")
-        j = _um_joint_by_child(state, child)
+    for d in decide_limits(limits, _um_served(state), sweep):
+        j = None if d.missed else _um_joint_by_child(state, d.key)
         if not j:
-            missed.append(child)
+            missed.append(d.key)
             continue
-        if lm.get("continuous"):
+        v = d.values
+        if v["continuous"]:
             core.set_joint_type(state, j, "continuous")
         else:
-            core.set_limits(state, j, float(lm.get("lower", 0.0)),
-                            float(lm.get("upper", 0.0)))
-        applied.append(child)
-    _um_save(state)
+            if v["type"] is not None:
+                core.set_joint_type(state, j, v["type"])
+            core.set_limits(state, j, v["lower"], v["upper"])
+        applied.append(d.key)
     return {"applied": applied, "missed": missed}
 
 
 def _um_set_physics(state, items):
     """URDF-mode: apply effort/velocity + dynamics/safety/calibration to the
-    overlay (each null clears its field), mirroring _um_set_limits."""
+    overlay (each null clears its field, one not sent is kept)."""
     from .. import core
     applied, missed = [], []
+    decided = decide_physics(items, _um_served(state))
+
+    def fields(d):
+        # the overlay rebuilds each element from its own fields, so a field
+        # not sent is written with the value the joint keeps
+        return {**d.values["kept"],
+                **{k: v for k, v in d.values["sent"].items()
+                   if k in _PHYS_KEYS}}
+
     # every item first: a refused one must not leave the others half-set
-    for it in items:
-        j = _um_joint_by_child(state, it.get("child"))
+    for d in decided:
+        j = None if d.missed else _um_joint_by_child(state, d.key)
         if j:
-            core.check_joint_physics(
-                state, j, **{k: it.get(k) for k in _PHYS_KEYS})
-    for it in items:
-        child = it.get("child")
-        j = _um_joint_by_child(state, child)
+            core.check_joint_physics(state, j, **fields(d))
+    for d in decided:
+        j = None if d.missed else _um_joint_by_child(state, d.key)
         if not j:
-            missed.append(child)
+            missed.append(d.key)
             continue
         e = state.edit_for(j)
-        v = it.get("effort")
-        e.effort = None if v is None else float(v)
-        v = it.get("velocity")
-        e.velocity = None if v is None else float(v)
-        core.set_joint_physics(state, j, **{k: it.get(k) for k in _PHYS_KEYS})
-        applied.append(child)
-    _um_save(state)
+        for key in ("effort", "velocity"):
+            if key in d.values["sent"]:
+                v = d.values["sent"][key]
+                if v is None:
+                    e.take_away(key)      # null clears the base's value too
+                else:
+                    setattr(e, key, float(v))
+        core.set_joint_physics(state, j, **fields(d))
+        applied.append(d.key)
     return {"applied": applied, "missed": missed}
 
 
 def _um_set_types(state, changes):
     from .. import core
     applied, missed = [], []
-    for ch in changes:
-        child, t = ch.get("child"), ch.get("type")
-        j = _um_joint_by_child(state, child)
-        # "mass_only" is a front-end-only joint type -> fixed joint + the child
-        # link flagged mass-only; any real type clears the flag.
-        if not j or t not in (*core.JOINT_TYPES, "mass_only"):
-            missed.append(ch)
+    for d in decide_types(changes):
+        j = None if d.missed else _um_joint_by_child(state, d.key)
+        if not j:
+            missed.append(d)
             continue
-        core.set_joint_type(state, j, "fixed" if t == "mass_only" else t)
-        core.set_mass_only(state, child, t == "mass_only")
-        applied.append(child)
-    _um_save(state)
+        core.set_joint_type(state, j, d.values["type"])
+        core.set_mass_only(state, state.served_link_names()[d.key],
+                           d.values["mass_only"])
+        applied.append(d)
     if applied:
         _invalidate_preview_parts()
-    return {"applied": applied, "missed": missed}
+    served = _um_served(state)
+    return {"applied": type_reply(applied, served),
+            "missed": type_reply(missed, served),
+            **_joint_frames_reply(served[0])}
 
 
 def _um_set_mimic(state, changes):
+    import copy
+
+    from sw2robot.exporter.modelparts.loops import MimicRingError
+
     from .. import core
     applied, missed = [], []
-    for ch in changes:
-        child = ch.get("child")
-        j = _um_joint_by_child(state, child)
+    # a change that closes a ring of mimics refuses the whole request
+    before = copy.deepcopy(state.edits)
+    for d in decide_mimic(changes, _um_served(state)):
+        j = None if d.missed else _um_joint_by_child(state, d.key)
         if not j:
-            missed.append(child)
+            missed.append(d.key)
             continue
-        jd = next((x for x in state.joints if x["name"] == j), None)
-        if not ch.get("clear") and (jd is None or state.effective_type(jd)
-                                    not in ("revolute", "continuous", "prismatic")):
-            missed.append(child)           # a fixed joint can't follow a mimic
-            continue
+        v = d.values
         try:
-            if ch.get("clear"):
+            if v["clear"]:
                 core.clear_mimic(state, j)
             else:
-                # the UI sends the master's CURRENT (effective) name; the overlay
-                # is keyed by original names, so map it back before validating
-                master = ch.get("master")
+                # the overlay is keyed by original names: the master's
+                # served (effective) name is mapped back
                 master = next((m["name"] for m in state.joints
-                               if state.effective_name(m["name"]) == master),
-                              master)
-                core.set_mimic(state, j, master,
-                               float(ch.get("multiplier", 1.0)),
-                               float(ch.get("offset", 0.0)))
+                               if state.effective_name(m["name"])
+                               == v["master"]), v["master"])
+                core.set_mimic(state, j, master, v["multiplier"],
+                               v["offset"])
+        except MimicRingError as e:
+            state.edits = before
+            e.child = d.key
+            raise
         except ValueError:
-            missed.append(child)
+            # a master the overlay does not have
+            missed.append(d.key)
             continue
-        applied.append(child)
-    _um_save(state)
+        applied.append(d.key)
     return {"applied": applied, "missed": missed}
 
 
 def _um_set_axis(state, joints):
     from .. import core
     applied, missed = [], []
-    # the UI posts CURRENT (effective) joint names; the overlay is keyed by
-    # original names, so map each back before flipping (as mimic/rename do)
-    by_effective = {state.effective_name(j["name"]): j["name"] for j in state.joints
-                    if state.effective_type(j) != "floating"}
-    for jn in joints:
-        orig = by_effective.get(jn)
-        if orig is None:
-            missed.append(jn)
+    # the overlay is keyed by original names: each served (effective) name
+    # is mapped back before flipping
+    orig = {state.effective_name(j["name"]): j["name"] for j in state.joints}
+    for d in decide_axis(joints, _um_served(state)):
+        if d.missed or d.key not in orig:
+            missed.append(d.key)
             continue
-        core.reverse_direction(state, orig)  # flip axis + remap limits (self-inverse)
-        applied.append(jn)
-    _um_save(state)
+        core.reverse_direction(state, orig[d.key])  # self-inverse
+        applied.append(d.key)
     return {"applied": applied, "missed": missed}
 
 
-def _um_set_color(state, link, color):
+
+
+def _um_set_color(state, body):
     from .. import core
-    core.set_color(state, link, color)      # raises ValueError on a bad hex
-    _um_save(state)
-    le = state.link_edits.get(link)
-    return {"link": link, "color": le.color if le else None}
+    d = decide_color(body, state.served_link_names())
+    link = state.served_link_names()[d.key]
+    core.set_color(state, link, d.values["color"])
+
+    def reply(kept):
+        # what the overlay _um_reply keeps holds: none for a colour the
+        # link already has
+        le = kept.link_edits.get(link)
+        return {"link": d.key, "color": le.color if le else None}
+    return reply
 
 
 def _um_set_inertial(state, body):
     from .. import core
-    link = body.get("link")
-    if not link:
-        raise ValueError("link required")
-    core.set_inertial(state, link, mass=body.get("mass"),
-                      com=body.get("com"), inertia=body.get("inertia"))
-    _um_save(state)
-    le = state.link_edits.get(link)
-    return {"link": link,
-            "mass": le.mass if le else None,
-            "com": le.com if le else None,
-            "inertia": le.inertia if le else None}
+    d = decide_inertial(body, state.served_link_names())
+    link = state.served_link_names()[d.key]
+    core.set_inertial(state, link, **d.values)
+
+    def reply(kept):
+        # what the overlay _um_reply keeps holds: none for the values the
+        # URDF already has
+        le = kept.link_edits.get(link)
+        return {"link": d.key,
+                "mass": le.mass if le else None,
+                "com": le.com if le else None,
+                "inertia": le.inertia if le else None}
+    return reply
 
 
 def _um_reset_names(state):
-    n = 0
-    for e in state.edits.values():
-        if e.rename:
-            e.rename = None
-            n += 1
-    _um_save(state)
-    return {"ok": True, "reset": n}
+    edits = {"joint": state.edits, "link": state.link_edits}
+    d = decide_reset_names({tag: {o: e.rename for o, e in v.items()
+                                  if e.rename}
+                            for tag, v in edits.items()})
+    for tag, keys in d.values["gone_keys"].items():
+        for orig in keys:
+            edits[tag][orig].rename = None
+    return reset_names_reply(d)
 
 
-def _um_rename(state, kind, old, new):
+def _um_rename(state, body):
+    """Rename a joint or a link of the overlay (an empty new name gives it
+    its base-URDF name back).  The reply lists, as ``still_names``, what in
+    a plugin block still names an old name (:func:`core.rename_in_urdf`
+    changes no free-form text); it is logged once, here, as the request
+    that caused it."""
     from .. import core
-    if kind == "link":
-        raise ValueError("link rename is not yet supported in URDF-input mode")
-    # joints are keyed by ORIGINAL name; the UI sends the CURRENT (effective)
-    # name, so map back through the rename overlay
-    orig = next((j["name"] for j in state.joints
-                 if state.effective_name(j["name"]) == old), None)
-    if orig is None:
-        raise ValueError(f"no such joint: {old}")
-    if not new:                              # empty -> reset to the original name
-        if orig in state.edits:
-            state.edits[orig].rename = None
-    else:
-        core.rename_joint(state, orig, new)
-    _um_save(state)
-    return {"kind": kind, "old": old, "new": new}
+    link = body.get("kind") == "link"
+    names = (state.served_link_names() if link
+             else state.served_joint_names())
+    d = decide_rename(body, names, "overlay")
+    v = d.values
+    edits = state.link_edits if link else state.edits
+    if v["reset"]:
+        if d.key in edits:
+            edits[d.key].rename = None
+    elif not v["unchanged"]:
+        (core.rename_link if link else core.rename_joint)(
+            state, d.key, v["new"])
+
+    def reply(kept):
+        notes = core.rename_leftovers(kept)
+        for note in notes:
+            logger.warning(f"[sw2robot.web] rename: {note}")
+        return rename_reply(d, notes)
+    return reply

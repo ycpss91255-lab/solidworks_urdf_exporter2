@@ -39,9 +39,6 @@ import numpy as np
 from sw2robot._text_io import open_lf
 
 from .actuators import read_actuators
-from .ros_export import write_ros_description_package
-from .state import MULTI_DOF_URDF_JOINT_TYPES
-
 from .joint_types import is_multi_dof
 from .ros_export import urdf_base_link, write_ros_description_package
 

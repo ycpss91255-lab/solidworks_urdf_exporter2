@@ -4,9 +4,6 @@ graph, limit / hinge / width mates and extract_graph.
 
 from __future__ import annotations
 
-from ..state import AssemblyMate
-from ..mate_relation import _ET_PLANE, _ET_POINT, _mate_entities, _perp_basis, _row_rot, _row_trans
-_SW_THIS_CONFIGURATION = 1
 import functools
 import os
 import re
@@ -14,13 +11,25 @@ import re
 import numpy as np
 from skrobot.coordinates.math import matrix_relative
 
+from sw2robot.exporter.swcom import COM_ERRORS
+
 from .. import read_failures
 from .. import report as _report
 from ..geometry import matrix_to_xyz_rpy, transform_to_matrix
 from ..instance_tree import InstanceTree
-from ..mate_relation import _ET_CIRCLE, _ET_CYL, _ET_LINE
+from ..mate_relation import (
+    _ET_CIRCLE,
+    _ET_CYL,
+    _ET_LINE,
+    _ET_PLANE,
+    _ET_POINT,
+    _mate_entities,
+    _perp_basis,
+    _row_rot,
+    _row_trans,
+)
 from ..name_index import ExcludeList, below
-from ..state import ORIGIN, CoordinateSystemState, edge_ends
+from ..state import ORIGIN, AssemblyMate, edge_ends
 from ..swcom import (
     as_iface,
     component_identity,
@@ -42,6 +51,10 @@ from .records import (
     safe_name,
     unique_name,
 )
+
+_SW_THIS_CONFIGURATION = 1
+
+
 
 
 def _top_level(full_name):
@@ -412,7 +425,7 @@ def extract_components(doc, exclude=None, progress=None,
                 # the shared doc happens to show
                 _show_config(md, config)
                 props = _read_part_props(md, is_assembly=is_asm)
-        except Exception as e:
+        except COM_ERRORS as e:
             read_failures.record(read_failures.MASS, path, e)
         # Walking a part's feature tree is by far the most expensive thing in an
         # extraction: measured 121 s of a 410 s run on a 62-part assembly (4514
@@ -430,7 +443,7 @@ def extract_components(doc, exclude=None, progress=None,
                 try:
                     frames, axes = extract_part_reference_geometry(
                         md, sw2urdf_out=part_sw2urdf_out, part_path=path)
-                except Exception as e:
+                except COM_ERRORS as e:
                     raise_if_dead(e, "reading coordinate systems", path)
                     print(f"      WARN: coordinate systems of "
                           f"{os.path.basename(path)} could not be read: {e!r}")
@@ -468,7 +481,7 @@ def extract_components(doc, exclude=None, progress=None,
         try:
             dofs = ct.GetRemainingDOFs()
             dof = dofs[0]
-        except Exception as e:
+        except COM_ERRORS as e:
             # informational only (nothing is built from it); a dead
             # SolidWorks stops the run; the CAD record reports it
             raise_if_dead(e, "reading remaining DOFs", name)
@@ -652,7 +665,7 @@ class MateFeature:
         reports it in ``read_failures``."""
         try:
             return read_prop(obj, member)
-        except Exception as e:
+        except COM_ERRORS as e:
             raise_if_dead(e, f"reading {label or member} of a mate", self.name)
             self.read_errors[label or member] = repr(e)
             if isinstance(e, AttributeError):
@@ -1070,16 +1083,25 @@ def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None,
                 tops = []
                 axis = None
                 unknown = []
+                datum_indices = []
+                entities = []
                 geo = {"type": mname, "etypes": [], "points": [], "dirs": [],
                        "radii": [], "owners": []}
                 for i in range(ne):
                     me = as_iface(safe_call(mate, "MateEntity", i), "IMateEntity2")
+                    entities.append(me)
+                    rc = safe_prop(me, "ReferenceComponent")
                     rn = _entity_owner(me)
                     top = _top_level(rn) if rn else None
                     if top in name_set:
                         tops.append(top)
                     else:
                         tops.append("__ground__")
+                        if _com_int(safe_prop(me, "ReferenceType2")) in (None, 4, 5, 6):
+                            if rc is None:
+                                datum_indices.append((i, False))
+                            elif assembly_path and safe_call(rc, "GetPathName") == assembly_path:
+                                datum_indices.append((i, True))
                         if rn:        # record what this entity resolved to
                             unknown.append(rn)
                     if mtype == CONCENTRIC and axis is None:
@@ -1129,6 +1151,47 @@ def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None,
                         to_origin.append((mkey, real[0], mname, geo, axis))
                 if len(real) >= 2:
                     pair_keys.add(mkey)
+                    if datum_indices:
+                        identity = safe_prop(as_iface(m, "IFeature", query=True), "Name")
+                        if identity:
+                            recovered_features.add(identity)
+                # Legacy graph callers use assembly_mates. The origin reader
+                # handles new extractions without adding the same rows twice.
+                if (origin_out is None and ne == 2 and len(real) == 1 and len(datum_indices) == 1
+                        and not _DOF_ACTIVE
+                        and len(geo["points"]) == 2
+                        and _top_level(geo["owners"][1 - datum_indices[0][0]]) == real[0]
+                        and mname in {"COINCIDENT", "DISTANCE", "PARALLEL", "CONCENTRIC",
+                                      "PERPENDICULAR", "ANGLE"}):
+                    datum_index, named_owner = datum_indices[0]
+                    # Canonical order: moving entity first, assembly datum second.
+                    # ReferenceType2 reports the selection type of explicit datums.
+                    for i, entity in enumerate(entities):
+                        selection = _com_int(safe_prop(entity, "ReferenceType2"))
+                        geo["etypes"][i] = {
+                            3: _ET_POINT, 4: _ET_PLANE, 5: _ET_LINE, 6: _ET_POINT,
+                        }.get(selection, geo["etypes"][i])
+                    if datum_index == 0:
+                        for field_name in ("etypes", "points", "dirs", "radii", "owners"):
+                            geo[field_name].reverse()
+                    geo["owners"][1] = ""
+                    identity = None
+                    if named_owner or mname in {"DISTANCE", "ANGLE"}:
+                        feature = as_iface(m, "IFeature", query=True)
+                        identity = safe_prop(feature, "Name")
+                        if mname in {"DISTANCE", "ANGLE"}:
+                            values = _limit_mate_values(feature, mtype)
+                            if values is not None:
+                                if mname == "DISTANCE":
+                                    geo["travel"] = _limit_distance_travel(*values)
+                                else:
+                                    lo, hi, cur = values
+                                    measured = _angle_between_directions(geo["dirs"])
+                                    if abs(measured - (np.pi - cur)) + 1e-9 < abs(measured - cur):
+                                        lo, hi, cur = np.pi - hi, np.pi - lo, np.pi - cur
+                                    geo["travel"] = (lo - cur, hi - cur)
+                    if not named_owner or identity:
+                        pending_datums.append((mkey, real[0], identity, geo))
                 for i in range(len(real)):
                     for j in range(i + 1, len(real)):
                         key = frozenset((real[i], real[j]))
@@ -1211,6 +1274,9 @@ def build_mate_graph(doc, comps, origin_out=None, unresolved_out=None,
                   f"mated to the assembly itself, as before, but is not "
                   f"read as a mate to the assembly's origin")
         unknown_refs.setdefault(name, set()).update(untold[name])
+    for key, part, identity, geo in pending_datums:
+        if identity not in recovered_features and key not in pair_keys and len(returned_by[key]) == 1:
+            adjacency.assembly_mates.setdefault((part, None), []).append(geo)
     if origin_out is not None:
         for mkey, name, mname, geo, axis in to_origin:
             if mkey in origin_keys:
@@ -1339,7 +1405,7 @@ def _face_normal_world(face):
     try:
         n = transform_to_matrix(safe_prop(tdata, "ArrayData"))[:3, :3] @ np.asarray(
             list(normal)[:3], float)
-    except Exception as e:
+    except COM_ERRORS as e:
         # the caller warns that the hinge's angle faces could not be read
         raise_if_dead(e, "reading a hinge mate face", name)
         return None
@@ -1555,7 +1621,7 @@ def extract_limit_joints(doc, comps, origin_out=None, origin=None):
                     or _hinge_joint_from_feature(mf, name_set))
             width = (None if spec else
                      _width_joint_from_feature(mf, name_set))
-        except Exception as e:
+        except COM_ERRORS as e:
             spec = width = None
             print(f"      WARN: limit-mate read failed: {e!r}")
         if spec and ORIGIN in (spec["a"], spec["b"]) \
@@ -1682,7 +1748,7 @@ def _coordsys_owner_component(data, doc):
             return None
         name = safe_prop(as_iface(comp, "IComponent2"), "Name2")
         return str(name) if name else None
-    except Exception as e:
+    except COM_ERRORS as e:
         print(f"      WARN: coordinate system owner lookup failed: {e!r}")
         return None
 

@@ -1,16 +1,13 @@
 """Read what a package folder holds: its URDF, links, masses, notes and colours."""
-import logging
-import posixpath
-from sw2robot.exporter import sectioncfg
-from sw2robot.exporter.package_file import PackageFileError
-from sw2robot.exporter.sectioncfg import colors_map, frame_only_set
-from .yamldoc import _yaml_config
 import json
+import logging
 import os
+import posixpath
 import re
 import urllib.parse
 from pathlib import Path
 
+from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg_text import (
     effective_joint_config as _effective_joint_config,
 )
@@ -22,6 +19,7 @@ from sw2robot.exporter.names import (
     served_link_index,
     served_urdf_path,
 )
+from sw2robot.exporter.package_file import PackageFileError
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import link_mirror_sources
 from sw2robot.exporter.package_paths import resolve_package as _resolve_package
@@ -31,6 +29,7 @@ from .yamldoc import (
     _ROOT_CAD_FRAME_KEYS,
     _package_joint_settings,
     _read_cfg,
+    _yaml_config,
 )
 
 # the sidecar mesh.py writes next to the meshes, recording which
@@ -40,21 +39,6 @@ from .yamldoc import (
 logger = logging.getLogger(__name__)
 
 
-def _graph_origin(pkg_dir):
-    """``(source CAD file, configuration)`` this package was extracted from.
-
-    The file is None unless it is still reachable -- that is what a re-extract
-    would re-open, so an unreachable one must not offer the choice.  The
-    configuration is None on packages from before it was recorded; re-extracting
-    those falls back to the file's saved-active one, as they were built."""
-    try:
-        with open(os.path.join(pkg_dir or "", "graph.json"),
-                  encoding="utf-8") as f:
-            g = json.load(f)
-        src, cfg = g.get("source_assembly"), g.get("configuration")
-    except (OSError, ValueError, TypeError):
-        return None, None
-    return (src if src and os.path.isfile(src) else None), cfg
 
 
 def _cad_robot_name(pkg_dir):
@@ -90,47 +74,6 @@ def _cad_robot_name(pkg_dir):
     return name
 
 
-def _resolve_package(path):
-    """Accept a package dir, a dir containing urdf/, or a .urdf path; return
-    ``(pkg_dir, urdf_rel)`` or raise ValueError.
-
-    A CAD package (one with graph.json) is the robot graph.json names:
-    ``urdf/<robot_name>.urdf``, whichever other URDFs (build variants)
-    ``urdf/`` holds, and whether or not that one has been built yet (see
-    :func:`_build_missing_base_urdf`).  Its other ``.urdf`` files are
-    refused (:func:`_require_cad_robot_urdf`).  Any other directory opens
-    its alphabetically first URDF."""
-    path = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
-    if path.lower().endswith(".urdf") and not os.path.isdir(path):
-        urdf_dir = os.path.dirname(path)
-        pkg = os.path.dirname(urdf_dir) \
-            if os.path.basename(urdf_dir).lower() == "urdf" else urdf_dir
-        rel = os.path.relpath(path, pkg).replace("\\", "/")
-        if not os.path.isfile(path) and not _cad_mode(pkg):
-            raise ValueError(f"not a package dir or .urdf file: {path}")
-        if _cad_mode(pkg):
-            # the base robot's URDF opens before it is built, as the folder
-            # does (_build_missing_base_urdf)
-            _require_cad_robot_urdf(pkg, rel)
-            # the base robot's own path, as the folder opens it
-            return pkg, posixpath.join("urdf", _cad_robot_name(pkg) + ".urdf")
-        return pkg, rel
-    if os.path.isdir(path):
-        for sub in ("urdf", "."):
-            d = os.path.normpath(os.path.join(path, sub))
-            if os.path.isdir(d):
-                # skip dotfiles -- e.g. the hidden .<name>.live.urdf overlay copy
-                urdfs = sorted(f for f in os.listdir(d)
-                               if f.lower().endswith(".urdf")
-                               and not f.startswith("."))
-                if urdfs:
-                    if _cad_mode(path):
-                        return path, posixpath.join(
-                            "urdf", _cad_robot_name(path) + ".urdf")
-                    rel = os.path.relpath(os.path.join(d, urdfs[0]), path)
-                    return path, rel.replace("\\", "/")
-        raise ValueError(f"no *.urdf under {path}")
-    raise ValueError(f"not a package dir or .urdf file: {path}")
 
 
 def _package_variant_names(pkg_dir, urdf_rel):
@@ -191,10 +134,6 @@ def _require_cad_robot_urdf(pkg_dir, urdf_rel):
         f"{robot!r} (graph.json), opened as {base} or as the folder itself")
 
 
-def _cad_mode(pkg_dir):
-    """True when the package has a CAD graph (the joints.yaml + build() path);
-    False for a plain URDF opened directly (the overlay path)."""
-    return bool(pkg_dir) and os.path.exists(os.path.join(pkg_dir, "graph.json"))
 
 
 def _load_graph(pkg_dir):

@@ -178,7 +178,7 @@ class _App:
     def GetDocuments(self):
         return list(self.docs)
 
-    def open(self, path):
+    def open_document(self, path):
         doc = _Doc(path)
         self.docs.append(doc)
         return doc, self.ecode, 0
@@ -187,7 +187,7 @@ class _App:
 def _session(monkeypatch, app, attached=False):
     monkeypatch.setattr(swcom, "as_iface", lambda obj, _name: obj)
     monkeypatch.setattr(swcom, "open_doc6",
-                        lambda app, path, *_a: app.open(path))
+                        lambda app, path, *_a: app.open_document(path))
     monkeypatch.setattr(swcom, "resolve_lightweight_components",
                         lambda *_a, **_k: 0)
     monkeypatch.setattr(swcom, "ensure_alive", lambda *_a: None)

@@ -2,13 +2,6 @@
 
 from __future__ import annotations
 
-from .records import resolve_cad_frame, _resolve_cad_axis
-from ..sw2urdf_import import compose_nested_payloads
-from .records import config_frame_links, model_reference_axes
-from .config_tree import _root_axis_mapping
-from .com_parts import MateAdjacency
-from ..cad_motion import TOP_LEVEL, apply_locks, locks_by_instance, read_overrides
-from .expand import _attach_assembly_tree_edges
 import logging
 import os
 from dataclasses import dataclass, field, replace
@@ -18,8 +11,13 @@ from skrobot.coordinates.math import matrix_relative
 
 from .. import report as _report
 from .. import sectioncfg
+from ..cad_motion import TOP_LEVEL, apply_locks, locks_by_instance, read_overrides
 from ..geometry import matrix_to_xyz_rpy
-from ..inertia import solidworks_solid_volume
+from ..inertia import (
+    InertialOverrideError,
+    normalize_inertial_override,
+    solidworks_solid_volume,
+)
 from ..instance_tree import InstanceTree, level_anchors
 from ..linkref import report_left_out
 from ..mass_model import MassModel
@@ -46,6 +44,7 @@ from ..rigid_groups import lumped_links, sw2urdf_groups
 from ..sectioncfg import joint_rows_as_written, joints_section
 from ..state import edge_ends
 from ..sw2urdf_import import (
+    compose_nested_payloads,
     detect_sw2urdf_reference_geometry,
     parse_sw2urdf_payload,
     reconstruct_sw2urdf_config,
@@ -53,17 +52,19 @@ from ..sw2urdf_import import (
     reconstruct_sw2urdf_config_geometric,
 )
 from .com_document import _snap_unsolved_mates
-from .com_parts import coordinate_system_ports
+from .com_parts import MateAdjacency, coordinate_system_ports
 from .config_tree import (
     _VALID_UP_AXES,
     _mirror_plane_frame,
     _resign_reversed_followers,
+    _root_axis_mapping,
     build_tree,
     check_joint_refs,
     check_link_refs,
     check_pattern_refs,
 )
 from .expand import (
+    _attach_assembly_tree_edges,
     _expand_subassemblies,
     _hidden_anchors,
     _join_origin,
@@ -81,7 +82,11 @@ from .records import (
     _edge_rec,
     _frame_bodiless,
     _lock_record,
+    _resolve_cad_axis,
+    config_frame_links,
     make_component,
+    model_reference_axes,
+    resolve_cad_frame,
     safe_name,
 )
 from .solver import apply_reference_axis_overrides
@@ -305,6 +310,7 @@ def _forget_source_mass(c):
         c.mass_target = c.cad_mass_target
     c.mass_override = False
     c.inertial_entry = None
+    c.cad_inertial = None
     c.mass_only = False
 
 
@@ -356,8 +362,10 @@ def _apply_mass_settings(c, settings, parse_inertial_entry):
     if sectioncfg.INERTIAL in settings:
         # the mass editor's fields replace the computed ones in
         # mass_model.link_inertial
-        c.inertial_entry = parse_inertial_entry(
-            key, settings[sectioncfg.INERTIAL][0])
+        try:
+            c.cad_inertial = normalize_inertial_override(settings[sectioncfg.INERTIAL][0])
+        except InertialOverrideError as exc:
+            raise InertialOverrideError(f"inertial: {key!r}: {exc}") from exc
     if sectioncfg.MASS_ONLY in settings:
         # keep the weight, drop the geometry; the only-fixed check happens
         # in build_model, once the tree is known

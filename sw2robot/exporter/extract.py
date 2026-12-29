@@ -17,7 +17,6 @@ import sys
 
 from .export import extract, refresh_frames
 from .swcom import SolidWorksUnavailable
-from .write_failure import OutputNotWritten
 
 
 def main():

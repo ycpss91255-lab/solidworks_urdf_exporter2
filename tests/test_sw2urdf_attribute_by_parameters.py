@@ -6,12 +6,12 @@ reads back ``Default``.  Only the feature-tree folder is named ``URDF Export
 Configuration``.  The attribute still carries the add-in's parameters:
 ``data`` (the link XML), ``name``, ``date`` and ``exporterVersion``.
 """
-from sw2robot.exporter import model
 from types import SimpleNamespace
 
 import pytest
 from sw2urdf_folder import _ConfigurationFolder
 
+from sw2robot.exporter import model
 from sw2robot.exporter.model import (
     extract_reference_geometry,
     extract_sw2urdf_attribute,

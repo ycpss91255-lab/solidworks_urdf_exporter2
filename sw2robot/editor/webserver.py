@@ -24,17 +24,6 @@ purpose (that's the file picker). Only use --host outside loopback on a
 trusted network.  No third-party server deps; mesh conversion reuses trimesh which
 sw2robot.exporter already requires.
 """
-from sw2robot._log import configure_cli_logging
-from sw2robot.exporter.package_file import PackageFileError
-from .server.commit import EditRefused
-from .server.edit_front import plain_urdf_refusals
-from .server.export import _export_snapshot
-from .server.package_lock import holding_open_package, package_lock
-from .server.paths import HERE
-from .server.routes_collision import COLLISION_EDITS
-from .server.routes_joints import JOINT_EDITS
-from .server.routes_links import LINK_EDITS
-from .server.routes_robot import ROBOT_EDITS
 import argparse
 import contextlib
 import errno
@@ -69,6 +58,7 @@ from .server.collision import (  # noqa: F401
     _run_coll_preview_job,
 )
 from .server.commit import (  # noqa: F401
+    EditRefused,
     JointsYamlRefused,
     _commit_and_build,
     _commit_yaml,
@@ -78,9 +68,11 @@ from .server.commit import (  # noqa: F401
     _rebuild_cad,
     _urdf_joint_names,
 )
+from .server.edit_front import BadRequest, check_request, plain_urdf_refusals
 from .server.export import (  # noqa: F401
     _export_gate,
     _export_params,
+    _export_snapshot,
     _export_target,
     _export_zip,
     _parse_export_query,
@@ -149,15 +141,16 @@ from .server.package import (  # noqa: F401
     _urdf_link_mesh_bytes,
     _urdf_root_link,
 )
+from .server.package_lock import holding_open_package
 from .server.paths import (
     _DATA_DIR,
     WEB_DIR,
 )
-from .server.routes_collision import CollisionRoutes
+from .server.routes_collision import COLLISION_EDITS, CollisionRoutes
 from .server.routes_export import ExportRoutes
-from .server.routes_joints import JointRoutes
-from .server.routes_links import LinkRoutes
-from .server.routes_robot import RobotRoutes
+from .server.routes_joints import JOINT_EDITS, JointRoutes
+from .server.routes_links import LINK_EDITS, LinkRoutes
+from .server.routes_robot import ROBOT_EDITS, RobotRoutes
 from .server.solidworks import (  # noqa: F401
     _SW_PID_FILE,
     _SW_PID_FILE_LEGACY,
@@ -181,7 +174,6 @@ from .server.urdf_mode import (  # noqa: F401
     _um_colors,
     _um_live_urdf,
     _um_load,
-    _um_materialized,
     _um_set_types,
 )
 from .server.variant_edits import (  # noqa: F401
@@ -206,8 +198,6 @@ from .server.yamldoc import (  # noqa: F401
     _parse_doc,
     _read_cfg,
 )
-
-
 
 logger = logging.getLogger(__name__)
 
@@ -662,8 +652,15 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         except (ValueError, OSError) as exc:
             saved = {}
             warning = f"Offline switching disabled. Cannot read {snapshots.INDEX}: {exc}"
+        cad = _cad_mode(cls.pkg_dir)
+        # the edits a plain URDF refuses, with the reason: the page greys
+        # their controls out with it instead of failing after the click
+        refused = {} if cad else plain_urdf_refusals(
+            {**ROBOT_EDITS, **LINK_EDITS, **JOINT_EDITS, **COLLISION_EDITS},
+            cls.pkg_dir, cls.urdf_rel)
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
-                "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
+                "mode": "cad" if cad else "urdf",
+                "refused_edits": refused,
                 **self._diagnostics(),
                 # what a re-extract would re-open, and on which configuration.
                 # A null source disables the clear-mesh-cache control -- there
@@ -938,8 +935,6 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         if not self._take_body():
             return None
         path = urllib.parse.urlparse(self.path).path
-        if path == "/api/mesh_versions":
-            return self._post_mesh_versions(urllib.parse.urlparse(self.path))
         if path in POST_READS:
             return self._dispatch_post()
         with holding_open_package(lambda: type(self).pkg_dir):
@@ -1022,6 +1017,18 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                                     "error": f"{active} overrides {', '.join(sorted(masked))}. "
                                              "Edit those settings in Joint configuration."
                                 }, 409)
+                route = parsed.path.removeprefix("/api/")
+                edit = (ROBOT_EDITS.get(route) or LINK_EDITS.get(route))
+                if edit and edit.reads_body and route in {
+                        "set_base", "set_root_pose", "add_port", "rename",
+                        "set_exclude", "set_mirror_limb", "set_inertial", "set_link_inertial"}:
+                    body = read_json()
+                    try:
+                        check_request(body, edit.fields)
+                    except BadRequest as e:
+                        return self._send_json({"error": str(e)}, 400)
+                if parsed.path == "/api/mesh_versions":
+                    return self._post_mesh_versions(parsed)
                 if parsed.path == "/api/configuration":
                     return self._post_configuration(parsed, read_json)
                 if parsed.path == "/api/joint_config":
@@ -1065,9 +1072,9 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 if parsed.path == "/api/set_sw2urdf_mode":
                     return self._post_set_sw2urdf_mode(parsed)
                 if parsed.path == "/api/set_material":
-                    return self._post_set_material(parsed, read_json)
+                    return self._post_set_material(parsed)
                 if parsed.path == "/api/set_masses":
-                    return self._post_set_masses(parsed, read_json)
+                    return self._post_set_masses(parsed)
                 if parsed.path == "/api/set_mass_reviewed":
                     return self._post_set_mass_reviewed(parsed)
                 if parsed.path == "/api/set_joint_reviewed":
@@ -1075,7 +1082,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 if parsed.path == "/api/set_mass_only":
                     return self._post_set_mass_only(parsed)
                 if parsed.path == "/api/set_collision":
-                    return self._post_set_collision(parsed, read_json)
+                    return self._post_set_collision(parsed)
                 if parsed.path == "/api/collision/fit":
                     return self._post_collision_fit(parsed)
                 if parsed.path == "/api/set_frame_only":
@@ -1083,7 +1090,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 if parsed.path == "/api/set_mirror_limb":
                     return self._post_set_mirror_limb(parsed)
                 if parsed.path == "/api/set_color":
-                    return self._post_set_color(parsed, read_json)
+                    return self._post_set_color(parsed)
                 if parsed.path == "/api/set_link_inertial":
                     return self._post_set_link_inertial(parsed)
                 if parsed.path == "/api/set_inertial":
@@ -1105,6 +1112,14 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 return self.send_error(404)
             except BrokenPipeError:
                 pass
+            except EditRefused as e:
+                logger.error(f"[sw2robot.web] {self.path}: edit not kept: {e.reason}")
+                return self._send_json(
+                    {"error": f"the edit was not saved: {e.reason}",
+                     "applied": e.applied, "missed": e.missed,
+                     "not_saved": [e.reason],
+                     "reasons": {str(k): v for k, v in e.reasons.items()}},
+                    409)
             except JointsYamlRefused as e:
                 print(f"[sw2robot.web] {self.path}: joints.yaml left unchanged, "
                       f"the edit would add: {e}")
@@ -1385,7 +1400,6 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
 
     def _post_client_log(self, parsed):
         """POST /api/client_log"""
-        n = len(self.body_bytes())
         body = json.loads(self.body_bytes() or b"{}")
         out = os.path.join(_DATA_DIR, "_client_report.json")
         with open_lf(out) as f:
@@ -1427,7 +1441,6 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         # relaunch (frozen build only).  Returns immediately; the UI
         # polls /api/update/status for progress.
         from . import update
-        n = len(self.body_bytes())
         return self._send_json(update.start_update())
 
 

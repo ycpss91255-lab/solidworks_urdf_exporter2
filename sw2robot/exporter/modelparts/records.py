@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-from ..state import SolvingMode
-from ..sw2urdf_import._common import _axis_line, frame_link_key
-from skrobot.coordinates.math import matrix_relative
 import re
 from dataclasses import dataclass, field
 
 import numpy as np
 from anyascii import anyascii
+from skrobot.coordinates.math import matrix_relative
 
 from ..jointcfg import ConfigError as _ConfigError
 from ..jointref import JointIdentity
 from ..mate_relation import mate_records
-from ..state import SW_MATE_TYPES
+from ..state import SW_MATE_TYPES, SolvingMode
+from ..sw2urdf_import._common import _axis_line, frame_link_key
 
 MATE_TYPES = SW_MATE_TYPES
 CONCENTRIC = 1

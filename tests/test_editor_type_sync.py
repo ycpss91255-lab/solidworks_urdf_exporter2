@@ -120,7 +120,7 @@ def _serve_mirrored(tmp):
         {"parent": "left_arm", "child": "left_plate", "type": "revolute",
          "axis_dir": [1, 0, 0]},
         {"parent": "base", "child": "top", "type": "revolute",
-         "axis_dir": [0, 1, 0]}]}))
+         "axis_dir": [0, 1, 0]}]}), encoding="utf-8")
     build(str(pkg), config_path=str(cfg))
 
     saved = {k: getattr(webserver._Handler, k, None)
@@ -271,7 +271,7 @@ async def _session(base, browser):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/json") as r:
                     page = next(t for t in json.load(r) if t["type"] == "page")
                 break
-            except Exception:
+            except (OSError, ValueError, StopIteration, KeyError):
                 time.sleep(0.2)
         if not page:
             pytest.skip(f"{browser} did not open DevTools")

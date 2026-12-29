@@ -608,7 +608,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         for md in list(safe_call(app, "GetDocuments") or []):
             session.add((safe_prop(as_iface(md, "IModelDoc2"),
                                    "GetPathName") or "").lower())
-    except Exception as e:      # a COM error of any kind
+    except COM_ERRORS as e:      # a COM error of any kind
         print(f"      WARN: cannot list the open SolidWorks documents ({e!r}); "
               "a document this pass opens may close one the session held")
 
@@ -638,7 +638,7 @@ def apply_mirror_mass_inheritance(app, comps, subassemblies=None):
         if key not in plans:
             try:
                 plans[key] = _plan_for_part(app, path, part_of_path)
-            except Exception as e:
+            except COM_ERRORS as e:
                 # a SolidWorks that died fails every later part the same way:
                 # record stops the run rather than extract a package with no
                 # meshes
@@ -770,7 +770,7 @@ def _close_doc(app, md, path):
     """Close a document the mirror check opened itself."""
     try:
         app.CloseDoc(safe_prop(as_iface(md, "IModelDoc2"), "GetTitle"))
-    except Exception as e:      # a COM error: no common base to import here
+    except COM_ERRORS as e:      # a COM error: no common base to import here
         raise_if_dead(e, "mirror check (closing)", path)
         # its values are already read, so the check itself is unharmed; the
         # user is told because the document stays open in SolidWorks

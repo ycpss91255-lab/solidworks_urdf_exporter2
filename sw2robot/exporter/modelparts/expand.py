@@ -2,12 +2,6 @@
 
 from __future__ import annotations
 
-from .com_parts import MateAdjacency, _angle_between_directions, _assembly_mate_rows
-from ..mate_relation import _ET_CIRCLE, _ET_CYL, _ET_LINE, _ET_PLANE, _mate_entities, classify_edge_geo
-from .limits import _attach_limit_joint
-from .records import occurrence_color
-from .solver import _datum_is_rigid
-from ..joint_types import SINGLE_DOF_JOINT_TYPES as _MOVABLE_TYPES
 import itertools
 
 import numpy as np
@@ -21,15 +15,30 @@ from ..instance_tree import (
     origin_unread,
     subgraph_key_of,
 )
+from ..joint_types import SINGLE_DOF_JOINT_TYPES as _MOVABLE_TYPES
 from ..mass_model import MassModel, in_frame, scale_mass, shifted_mass
-from ..mate_relation import _COUPLING_MATES, mate_relation
+from ..mate_relation import (
+    _COUPLING_MATES,
+    _ET_CIRCLE,
+    _ET_CYL,
+    _ET_LINE,
+    _ET_PLANE,
+    _mate_entities,
+    classify_edge_geo,
+    mate_relation,
+)
 from ..name_index import NameIndex, below, expanded_link_name, unique_link
 from ..representation import NO_LOADED_PARTS, RepresentationPolicy
 from ..rigid_groups import whole_instance_inertial
 from ..state import ORIGIN, edge_ends
-from .com_parts import _instances
+from .com_parts import (
+    MateAdjacency,
+    _angle_between_directions,
+    _assembly_mate_rows,
+    _instances,
+)
 from .hardware import is_fastener_part
-from .limits import _limit_spec, _posed_limit_offset
+from .limits import _attach_limit_joint, _limit_spec, _posed_limit_offset
 from .mass import _carry_hidden_mass, _keep_overridden_mass, _pass_carried_mass
 from .records import (
     _SYNTHETIC_LOCK,
@@ -37,7 +46,9 @@ from .records import (
     _lock_record,
     is_bodiless,
     make_component,
+    occurrence_color,
 )
+from .solver import _datum_is_rigid
 
 
 def _path_to_held(start, allowed, neighbors, held):

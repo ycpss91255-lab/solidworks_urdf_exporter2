@@ -1,8 +1,4 @@
 """The collision model behind the live check and the preview."""
-from sw2robot.exporter import joint_types
-from .package import _cad_mode
-from .package_lock import package_lock
-from .urdf_mode import _um, _um_export_urdf
 import logging
 import os
 
@@ -15,7 +11,9 @@ from .jobs import (
     _prog_stage,
     _prog_update,
 )
-from .urdf_mode import _um_live_urdf, _um_materialized
+from .package import _cad_mode
+from .package_lock import package_lock
+from .urdf_mode import _um, _um_export_urdf, _um_live_urdf
 
 # How many coordinates scikit-robot (>=0.5.4) gives a URDF planar / floating
 # joint (PlanarJoint [u, v, theta], FloatingJoint [x, y, z, rx, ry, rz]).
@@ -198,10 +196,8 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
     try:
         from sw2robot.exporter.ros_export import collision_preview_glbs
 
-        # materialise URDF-mode edits to disk for the job (no-op in CAD mode),
-        # restoring the pristine base when it ends
-        with _um_materialized(pkg_dir, urdf_rel):
-            collision_preview_glbs(pkg_dir, robot_name, quality=quality, mode=mode,
+        collision_preview_glbs(pkg_dir, robot_name, quality=quality, mode=mode,
+                               urdf_text=_preview_urdf_text(pkg_dir, urdf_rel),
                                progress=_progress, on_start=_on_start,
                                should_cancel=_should_cancel)
         with _coll_preview_lock:

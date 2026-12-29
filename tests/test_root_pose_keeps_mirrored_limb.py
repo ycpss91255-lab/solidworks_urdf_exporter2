@@ -311,7 +311,7 @@ def test_turning_the_root_keeps_a_port_on_a_mirrored_link(tmp_path):
     was = _port_places(pkg, cfg, "a_1")
     with _serve(pkg) as base:
         reply = _ok(base, "/api/set_root_pose", {"rpy": [np.pi / 2, 0, 0]})
-    after = yaml.safe_load(yml.read_text())
+    after = yaml.safe_load(yml.read_text(encoding="utf-8"))
     assert reply["mirror_planes_renamed"] == ["a_1: xz -> xy"]
     assert after["root_rpy"] == [1.5708, 0, 0]
     now = _port_places(pkg, after, "a_1")
