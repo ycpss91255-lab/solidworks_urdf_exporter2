@@ -141,7 +141,9 @@ _MTIME_LEFT = {
     "exporter/export.py": 2,           # part frames cache of CAD files
     "exporter/inertia.py": 2,          # in-memory unit lookup key
     "exporter/mesh.py": 3,             # CAD mesh cache vs SolidWorks files
-    "exporter/ros_export.py": 1,       # in-memory decoded-mesh key
+    "exporter/ros_export.py": 4,       # decoded mesh, description freshness, marker ownership
+    "exporter/cad_source.py": 3,       # CAD snapshot stability and provenance
+    "exporter/ros2_package_state.py": 2,  # editor package change detection
 }
 
 

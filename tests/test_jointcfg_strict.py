@@ -273,6 +273,11 @@ def test_invalid_configuration_leaves_editor_metadata_available(server, endpoint
             payload = json.load(response)
         field = "rpy" if endpoint == "root_pose" else "links"
         assert payload[field]
+        if endpoint == "components":
+            assert "cannot be read" in payload["config_error"]
+            assert payload["urdf_masses"]
+            for name, mass in payload["urdf_masses"].items():
+                assert payload["links"][name]["urdf_inertial"]["mass"] == mass
     assert yml.read_text(encoding="utf-8") == invalid
 
 
