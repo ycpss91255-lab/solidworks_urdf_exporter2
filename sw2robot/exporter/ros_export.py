@@ -1922,7 +1922,9 @@ def _parallel_cancellable(func, items, should_cancel=None, max_workers=None):
 
 
 def _atomic_write(path, data, *, retry_permission_error=False):
-    """Compatibility for package and editor writers. All replacements retry."""
+    """Keep the CAD motion editor's five tries and 150 ms total wait."""
+    if retry_permission_error:
+        return replace_bytes(os.fspath(path), data, attempts=5, wait=0.15 / 4)
     replace_bytes(os.fspath(path), data)
 
 

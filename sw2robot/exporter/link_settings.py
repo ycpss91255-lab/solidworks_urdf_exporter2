@@ -30,8 +30,8 @@ loses holds nowhere (:func:`_hold`, the one place this order is written):
 1. ``densities:`` sets the density;
 2. ``masses:`` wins over ``densities:`` on the same link (the target mass
    rescales the CAD weight; the density does not hold);
-3. An explicit mass in ``inertial:`` wins over ``masses:`` on the same link (and a density
-   ``masses:`` dropped stays dropped);
+3. A measured mass overrides the final weight. The target mass still
+   scales the CAD tensor unless the measurement supplies that tensor too;
 4. ``mass_only:`` keeps the weight and drops the geometry, beside any of
    the three, but only on a FIXED child: on a link whose parent joint
    moves, or on the root, it does not hold (:func:`moving_links`; the build
@@ -50,6 +50,7 @@ the editor's "material" of a link is its ``densities:`` row.
 from __future__ import annotations
 
 from . import sectioncfg
+from .mass_model import INERTIA_FIELDS
 
 #: the per-link collision section (:data:`~.collision.COLLISION_KEY`)
 COLLISION = "collision"
@@ -150,9 +151,10 @@ def _hold(values, moves):
             drop(section, sectioncfg.FRAME_ONLY)
     if sectioncfg.MASSES in held:
         drop(sectioncfg.DENSITIES, sectioncfg.MASSES)
-    # A partial CAD override (e.g. COM alone) still uses the target mass.
+    # Even a mass override can leave CAD tensor components in use.
     inertial = held.get(sectioncfg.INERTIAL)
-    if isinstance(inertial, dict) and "mass" in inertial:
+    if (isinstance(inertial, dict) and "mass" in inertial
+            and all(field in inertial for field in INERTIA_FIELDS)):
         drop(sectioncfg.MASSES, sectioncfg.INERTIAL)
     if moves:
         drop(sectioncfg.MASS_ONLY, MOVES)
