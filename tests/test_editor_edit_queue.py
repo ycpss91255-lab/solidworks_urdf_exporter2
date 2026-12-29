@@ -24,6 +24,9 @@ _FETCH = re.compile(r"\bfetch\(\s*(['`])(/api/[^'`?$]*)")
 def _edit_fetches(text):
     for m in _FETCH.finditer(text):
         url = m.group(2)
+        # root_cad_frame also has a read-only GET with no fetch options.
+        if url == "/api/root_cad_frame" and text[m.end():].startswith("')"):
+            continue
         if url in POST_CHANGES or url == "/api/":
             yield text[:m.start()].count("\n") + 1, url
 
