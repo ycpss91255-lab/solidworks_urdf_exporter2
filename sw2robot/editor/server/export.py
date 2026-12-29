@@ -8,6 +8,7 @@ from pathlib import Path
 
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
+from sw2robot.exporter.sectioncfg import materials_section
 
 from .jobs import (
     _prog_finish,
@@ -676,7 +677,7 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
             out["authored_root"] = preview["root_axis"][1]
         out["cad_from_root"] = preview["model"].cad_from_root
         out["gazebo_sensors"] = preview["sensors"]
-        out["materials"] = _yaml_config(txt).get("materials")
+        out["materials"] = materials_section(_yaml_config(txt))
     return variant_robot, out
 
 
@@ -712,7 +713,7 @@ def _normal_export_params(pkg_dir, urdf_rel, params):
         result["cad_from_root"] = out.model.cad_from_root
         result["gazebo_sensors"] = out.sensors
         if isinstance(config, dict):
-            result["materials"] = config.get("materials")
+            result["materials"] = materials_section(config)
     return result
 
 

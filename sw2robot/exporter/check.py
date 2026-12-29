@@ -36,6 +36,8 @@ from typing import Literal
 import numpy as np
 from skrobot.utils.inertia import validate_inertia
 
+from sw2robot.exporter.namecfg import names_section
+
 from . import jointcfg, screws
 from .instance_tree import find_subgraph
 from .joint_types import (
@@ -821,7 +823,7 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
         findings.append(Finding("build-failed", "error",
                                 f"{type(e).__name__}: {e}", [graph_path]))
     if model is not None:
-        findings += check_model(model, (config or {}).get("joint_names"))
+        findings += check_model(model, names_section(config, "joint_names"))
         density = (config or {}).get("density")
         findings += material_findings(
             model, graph, None if density is None else float(density))

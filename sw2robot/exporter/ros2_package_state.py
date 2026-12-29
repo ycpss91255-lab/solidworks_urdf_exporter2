@@ -8,6 +8,8 @@ from pathlib import Path
 
 import yaml
 
+from sw2robot.exporter.sectioncfg import colors_section, materials_section
+
 from . import jointcfg
 from .ros_export import (
     _atomic_write,
@@ -177,7 +179,7 @@ def write_tracked_package(pkg_dir, stem, options, config, *, variant_base=None,
     paths = []
     result = write_ros_description_package(
         pkg_dir, stem, destination, ros_version=2,
-        colors=config.get("colors"), materials=config.get("materials"),
+        colors=colors_section(config), materials=materials_section(config),
         package_config=config, generated_paths=paths, colcon_ignore=colcon_ignore, **writer_options, **current)
     if _source_fingerprint(pkg_dir, stem, config_stem) == source:
         state.update(source=source, paths=paths,
