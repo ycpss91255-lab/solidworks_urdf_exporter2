@@ -361,6 +361,7 @@ def test_issue_359_delete_entire_rerooted_fingertip(tmp_path, newline):
         code, resp = _post_json(base, "/api/set_exclude", {"names": links, "on": True})
 
         assert code == 400, resp
+        assert resp["code"] == "all_links_excluded"
         assert resp["error"] == "cannot delete every link"
         assert config.read_bytes() == config_before
         assert urdf.read_bytes() == urdf_before

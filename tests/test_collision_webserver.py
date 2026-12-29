@@ -377,9 +377,9 @@ def test_failed_pose_reset_preserves_preview(server, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("injected pose rebuild failure")
 
-    from sw2robot.editor.server import routes_links
+    from sw2robot.editor.server import commit
 
-    monkeypatch.setattr(routes_links, "_rebuild_cad", fail)
+    monkeypatch.setattr(commit, "_rebuild_cad", fail)
     status, result = _post(base, "/api/reset_overrides", {"section": "root_pose"})
     assert status == 500 and "injected pose rebuild failure" in result["error"]
     assert config.read_bytes() == original

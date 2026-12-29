@@ -3,7 +3,7 @@
 A route that reads a broken joints.yaml, graph.json or mass_only.yaml used to
 answer ``500`` with the reader's multi-line message in the status line (the
 rest of it spilled into the headers, no JSON body), so the page could not say
-what was wrong.  Every route now answers through one place: ``400``, one status
+what was wrong.  Unreadable inputs normally give ``400``, one status
 line, ``{"error": ...}`` naming the file.  The rest of the package stays usable
 so the user can repair it, and a valid package answers as before.
 """
@@ -122,10 +122,21 @@ def _break(path, text="joints: [ {bad\n"):
         f.write(text)
 
 
-def test_a_broken_joints_yaml_is_a_json_error(server):
+def test_broken_yaml_reports_an_error_with_last_built_components(server):
     base, port, pkg = server
-    _break(pkg / f"{ROBOT}.joints.yaml")
-    _assert_json_error(port, "/api/components", "joints.yaml")
+    before = _get(base, "/api/components")[1]
+    path = pkg / f"{ROBOT}.joints.yaml"
+    _break(path)
+    broken = path.read_bytes()
+    status, headers, body = _raw_get(port, "/api/components")
+    assert status.split(" ")[1] == "200"
+    assert all(": " in h for h in headers)
+    assert "Content-Type: application/json" in headers
+    reply = json.loads(body.decode("utf-8"))
+    assert "joints.yaml" in reply["config_error"]
+    assert "cannot be read" in reply["config_error"]
+    assert reply["urdf_masses"] == before["urdf_masses"] != {}
+    assert path.read_bytes() == broken
 
 
 @pytest.mark.parametrize("route", ["/api/components", "/api/subassemblies"])
