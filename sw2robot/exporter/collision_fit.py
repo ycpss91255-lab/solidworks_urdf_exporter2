@@ -46,9 +46,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .linalg import svd as _svd
-
 from .collision import BOX, CAPSULE, CYLINDER, SPHERE, Primitive
+from .linalg import svd as _svd
 
 # sphere fit: the tolerance search for a target count
 SPHERE_SEARCH_STEPS = 14
@@ -829,6 +828,17 @@ def primitive_mesh(prim):
 def union_signed_distance(prims, points):
     """Signed distance to the union of ``prims`` (positive outside all)."""
     return _PrimitiveSet(prims).union(points)
+
+
+def _primitive_volume(prim):
+    if prim.type == BOX:
+        return math.prod(prim.size)
+    if prim.type == CYLINDER:
+        return math.pi * prim.radius ** 2 * prim.length
+    sphere = 4 / 3 * math.pi * prim.radius ** 3
+    if prim.type == CAPSULE:
+        return sphere + math.pi * prim.radius ** 2 * prim.length
+    return sphere
 
 
 def fit_report(mesh, prims):
