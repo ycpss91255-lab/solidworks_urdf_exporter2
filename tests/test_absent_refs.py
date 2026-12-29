@@ -315,6 +315,8 @@ def test_every_section_naming_parts_is_built_by_a_test():
     sub-assemblies needs a row in LINK_ROWS / CLI_LINK_ROWS or in
     PATTERN_ROWS, or a reason it is built elsewhere."""
     elsewhere = {
+        # Fork CAD frame, package mount and solving readers use CAD paths.
+        "frames", "packages", "solving",
         # a part the tree is built from, or a joint, or a variant's own
         # rules (variant.py): built by the tests of those readers
         "base", "joint_names", "joint_reviewed", "variants", "exclude",

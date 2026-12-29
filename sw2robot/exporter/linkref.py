@@ -103,6 +103,16 @@ ABSENT_POLICY = {
         "collapsed_joint_axis_names", "subassembly_cycle_break_joints"),
         AbsentPolicy("sub-assembly")),
     "world_link": _NONE,
+    "world_link_name": _NONE,
+    "frames": AbsentPolicy("part"),
+    "packages": AbsentPolicy("sub-assembly"),
+    "solving": AbsentPolicy("sub-assembly"),
+    "lock_rotation": _NONE,  # mate keys
+    "keep_hidden": _NONE,
+    "keep_cad_case": _NONE,
+    "configurations": _NONE,  # selected sections follow their own policies
+    "package_revision": _NONE,
+    "sw2urdf_mapping": _NONE,
     "root_link_name": _NONE,
     "root_rpy": _NONE,
     "root_xyz": _NONE,
