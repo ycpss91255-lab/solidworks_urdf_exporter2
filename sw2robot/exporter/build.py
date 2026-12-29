@@ -17,6 +17,7 @@ from .export import (
 from .export_log import add_export_log_arg, export_transcript
 from .package_mounts import PackageJointConfigError
 from .ros_export import MeshPreflightError, RosPackageLayoutError
+from .write_failure import OutputNotWritten
 
 _MODEL_DESCRIPTION_HELP = {
     "en": (
@@ -155,9 +156,12 @@ def main():
                   ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore,
                   description_only=args.description_only,
                   allow_incomplete_meshes=args.allow_incomplete_meshes)
+        except OutputNotWritten as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         except (MeshPreflightError, PackageJointConfigError, RosPackageLayoutError) as e:
             ap.exit(1, f"{e}\n")
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
