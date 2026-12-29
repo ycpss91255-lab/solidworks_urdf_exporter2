@@ -848,7 +848,7 @@ def _stated_joint(rec):
         # over the fastener heuristic -- an axis drawn through a shoulder bolt
         # means it turns.
         return "revolute", ra["axis"], \
-            f"reference axis {ra['name']!r} drawn in CAD"
+            f"reference axis {ra.get('name', '')!r} drawn in CAD"
     if rec.get("fastener"):
         return "fixed", None, _FASTENER_WELDED
     return None

@@ -2473,7 +2473,7 @@ def _restrict_joint_motion(joint, relative, previous):
     movable = kind in _MOVABLE_TYPES and axis is not None
     if not movable and "under-constrained" not in (note or ""):
         return joint
-    U, s, _ = np.linalg.svd(relative, full_matrices=False)
+    U, s, _ = _svd(relative, full_matrices=False)
     basis = U[:, s > 1e-6]
     if basis.shape[1] == np.linalg.matrix_rank(previous, tol=1e-6):
         return joint
