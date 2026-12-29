@@ -48,6 +48,7 @@ from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.package_file import PackageFileError
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import graph_origin as _graph_origin
+from sw2robot.exporter.sectioncfg import JOINTS, joints_section
 
 from . import vendor_fetch
 
@@ -994,7 +995,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                             masked = shared_keys & override.keys()
                             # A new multi-configuration package inherits the CAD tree.
                             # Without joint rows a live URDF patch would not persist.
-                            if ("joints" in shared_keys and not shared.get("joints")
+                            if (JOINTS in shared_keys and not joints_section(shared)
                                     and Path(cls.pkg_dir, "configurations.yaml").is_file()
                                     and parsed.path in ("/api/set_limits", "/api/set_types",
                                                         "/api/set_physics", "/api/set_axis")):

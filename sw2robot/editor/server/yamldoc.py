@@ -4,6 +4,7 @@ import os
 import re
 from pathlib import Path
 
+from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg_text import (
     effective_joint_config as _effective_joint_config,
 )
@@ -75,7 +76,7 @@ def _replace_cad_inertial_block(txt, config, overrides):
 def _release_cad_inertial_mass(txt, pkg_dir, link):
     """Selecting a different mass source releases the explicit inertial mass."""
     config = _yaml_config(txt)
-    overrides = config.get("inertial")
+    overrides = sectioncfg.link_map(config, "inertial")
     if not overrides:
         return txt
 

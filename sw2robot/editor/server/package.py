@@ -7,7 +7,7 @@ import re
 import urllib.parse
 from pathlib import Path
 
-from sw2robot.exporter import sectioncfg
+from sw2robot.exporter import namecfg, sectioncfg
 from sw2robot.exporter.jointcfg_text import (
     effective_joint_config as _effective_joint_config,
 )
@@ -540,7 +540,7 @@ def _link_components(graph, cfg, pkg_dir=None):
 
     with contextlib.redirect_stdout(io.StringIO()):
         built, _adjacency, _ground = _M.from_graph(
-            graph, exclude=list(cfg.get("exclude") or []),
+            graph, exclude=sectioncfg.exclude_entries(cfg),
             expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
             pkg_dir=pkg_dir)
     seen = {c.link_name for c in graph.components}
@@ -626,7 +626,7 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     except (OSError, ValueError, TypeError):
         return inv
     base = cfg.get("base")
-    root_name = cfg.get("root_link_name", "base_link")
+    root_name = (namecfg.root_link_name(cfg) if namecfg.has_root_link_name(cfg) else "base_link")
     if base and root_name:
         inv[root_name] = base
     if not pkg_dir:
@@ -650,7 +650,7 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     current = {name: c.link_name for c in graph.components
                for name in (c.name, c.link_name)}
     current.update(aliases)
-    explicit = cfg.get("link_names") or {}
+    explicit = namecfg.names_section(cfg, "link_names") or {}
     inv = {display: current.get(key, key) for display, key in inv.items()
            if key not in aliases or aliases[key] not in explicit
            or display == root_name}
@@ -660,7 +660,7 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     if joint_entries:
         # A row is looked up by its child as the row spells it.
         stored = {}
-        for entry in cfg.get("joints") or []:
+        for entry in sectioncfg.joint_rows_as_written(cfg):
             between = entry.get("between") or []
             child = entry.get("child") or (between[1] if len(between) == 2 else None)
             if child in current:
@@ -1144,12 +1144,12 @@ def _cad_inertial_link_keys(pkg_dir, urdf_rel, txt):
         # In-place URDF renames update joints.yaml without rebuilding this map.
         # Explicit display names supersede the recorded names. Keep the recorded
         # identities for expanded and generated links and for default names.
-        renamed = (cfg.get("link_names") or {}).values()
+        renamed = (namecfg.names_section(cfg, "link_names") or {}).values()
         inverse = inverse | keys | {name: inverse[name] for name in renamed if name in inverse}
     if base := meta.get("base_component"):
         from sw2robot.exporter.model import safe_name
 
-        inverse[safe_name(cfg.get("root_link_name", "base_link") or base)] = base
+        inverse[safe_name((namecfg.root_link_name(cfg) if namecfg.has_root_link_name(cfg) else "base_link") or base)] = base
     return inverse
 
 
@@ -1171,7 +1171,7 @@ def _frame_links_payload(graph, cfg):
             key: value for key, value in cfg.items() if key != "coordinate_system_links"
         })
     complete = build_model(graph, config={**cfg, "coordinate_system_links": "all"})
-    overrides = cfg.get("link_names")
+    overrides = namecfg.names_section(cfg, "link_names")
     emitted = emitted_link_names(complete, overrides)
     current_emitted = emitted_link_names(current, overrides)
     frames = [p for p in complete.ports if p.cad_frame]
