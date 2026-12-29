@@ -1921,6 +1921,11 @@ def _parallel_cancellable(func, items, should_cancel=None, max_workers=None):
         ex.shutdown(wait=False, cancel_futures=True)
 
 
+def _atomic_write(path, data, *, retry_permission_error=False):
+    """Compatibility for package and editor writers. All replacements retry."""
+    replace_bytes(os.fspath(path), data)
+
+
 _MESH_CACHE_VERSION = 8
 
 

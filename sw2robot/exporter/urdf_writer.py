@@ -24,7 +24,6 @@ import re
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
 
@@ -33,7 +32,7 @@ from skrobot.utils.inertia import (
     validate_inertia,
 )
 
-from sw2robot._cached_file import make_once, replace_text
+from sw2robot._cached_file import make_once, replace_bytes, replace_text
 from sw2robot._text_io import open_lf
 
 from . import names as _names
@@ -874,10 +873,7 @@ def write_rendered(model, urdf_path, emitted, markers, text):
                    "occurrence_links": emitted_occurrence_links(model, emitted)}, f)
         f.write("\n")
     path = cad_axes_path(urdf_path)
-    with TemporaryDirectory(dir=path.parent) as directory:
-        tmp = Path(directory) / path.name
-        tmp.write_bytes(data)
-        tmp.replace(path)
+    replace_bytes(str(path), data)
 
 
 def render_urdf(model, urdf_path, ros_pkg=None, density=None,

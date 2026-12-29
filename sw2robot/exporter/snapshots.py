@@ -17,7 +17,6 @@ data, never path components: a name may hold characters no file name can.
 """
 import json
 import shutil
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,6 +26,7 @@ import yaml
 from .cad_source import MANIFEST_FILE
 from .package_paths import GLB_CACHE_SUFFIX
 from .ros_export import _atomic_write
+from .write_failure import temporary_folder
 
 INDEX = "configurations.yaml"
 STORE = ".sw2robot-configurations"
@@ -116,7 +116,7 @@ def snapshot_dir(pkg, index, name):
 def publication(pkg, source):
     """Restore the package files ``source`` would overwrite if any step of
     publishing it fails."""
-    with tempfile.TemporaryDirectory(dir=pkg) as tmp:
+    with temporary_folder(pkg) as tmp:
         backup = Path(tmp)
         touched = {p.relative_to(source) for p in source.rglob("*") if p.is_file()}
         # Activating a legacy snapshot removes the previous manifest.
@@ -222,7 +222,7 @@ def capture(pkg, names, selected, extract_one, say):
         raise ValueError(f"unknown SolidWorks configuration {selected!r}; "
                          f"the assembly has {names}")
     paths = {name: f"{STORE}/{i}" for i, name in enumerate(names)}
-    with tempfile.TemporaryDirectory(dir=pkg) as tmp:
+    with temporary_folder(pkg) as tmp:
         stage = Path(tmp)
         remaining = list(names)
         active = None
