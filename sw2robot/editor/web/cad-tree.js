@@ -46,6 +46,10 @@ function readPrefs() {
   if (prefs.mode) { treeState.treeViewMode = prefs.mode; }
 }
 
+export function restoreTreeViewMode() {
+  treeState.treeViewMode = prefs.mode ?? 'expanded';
+}
+
 function savePrefs() {
   const id = packageId();
   if (!id) { return; }

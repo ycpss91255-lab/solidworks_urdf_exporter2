@@ -18,10 +18,11 @@ import json
 import os
 import re
 import sys
-import tempfile
 
 from sw2robot._text_io import open_lf
 from sw2robot.exporter.package_paths import GLB_CACHE_SUFFIX
+
+from sw2robot.exporter.write_failure import create_file
 
 
 def _fast_urdf(urdf):
@@ -47,7 +48,7 @@ def _fast_urdf(urdf):
     txt2 = re.sub(r'filename="([^"]+\.3dxml)"', repl, txt)
     if txt2 == txt:
         return urdf, False
-    fd, tmp = tempfile.mkstemp(suffix=".urdf", dir=base)
+    fd, tmp = create_file(base, prefix=".sw2robot_", suffix=".urdf")
     with open_lf(fd) as f:
         f.write(txt2)
     return tmp, True

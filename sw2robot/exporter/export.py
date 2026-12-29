@@ -19,24 +19,40 @@ prop / environment object / single rigid body in a simulator.
 
 from __future__ import annotations
 
+import logging
+from . import read_failures
+from .modelparts import cad_record
+from .output_room import check_run_fits
+from .sectioncfg import colors_section, materials_section
+from .urdf_writer import replace_text
+from .write_failure import OutputNotWritten, raise_if_save_refused
+logger = logging.getLogger(__name__)
 import argparse
+import functools
 import json
+import logging
 import os
+import re
 import sys
 from pathlib import Path
 
+from sw2robot._cached_file import replace_bytes, replace_file
 from sw2robot._text_io import open_lf
 
 from . import jointcfg
 from .export_log import add_export_log_arg, export_transcript
 from .instance_tree import split_subgraph_key
+from .link_table import write_link_table
 from .mesh import (
     _SAVE_OPTS,
+    CadSources,
     _unique_part_names,
     active_config,
+    export_failed,
     export_meshes,
     export_part_mesh,
     export_subgraph_meshes,
+    save_as_into,
     stamp_3dxml_headers,
     verify_meshes,
 )
@@ -55,6 +71,8 @@ from .model import (
     extract_subgraphs,
     extract_sw2urdf_attribute,
     resolve_cad_frame,
+
+    origin_mates,
     resolve_sw2urdf_pids,
     safe_name,
     to_graph_state,
@@ -70,9 +88,11 @@ from .swcom import (
     as_iface,
     doc_type_for,
     ensure_alive,
-    raise_if_dead,
+    extraction_scope,
     safe_call,
     safe_prop,
+    saved_in,
+    show_configuration,
     solidworks_job_lock,
 )
 from .urdf_writer import (
@@ -116,8 +136,8 @@ def _tolerant_console():
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="backslashreplace")
-        except Exception:
-            pass
+        except (AttributeError, ValueError, OSError):
+            pass    # a stream that cannot be reconfigured keeps its encoding
 
 
 def _pkg_paths(assembly_path, out_dir, robot_name):
@@ -177,7 +197,8 @@ def _save_cad_manifest(sw, pkg_dir, source_path, doc, configuration, loaded=(), 
         safe_call(sw.app, "RevisionNumber"), __version__, snapshots=snapshots))
 
 def read_other_configurations(sw, others, comps, subgraphs, configurations,
-                              meshes_dir, by_path, mesh_prefixes, **read):
+                              meshes_dir, by_path, mesh_prefixes, sources=None,
+                              **read):
     """Read and export the sub-assemblies' further configurations, one after
     the other, once the rest of the extract is done with the documents.
 
@@ -195,6 +216,9 @@ def read_other_configurations(sw, others, comps, subgraphs, configurations,
         The package's ``meshes`` folder.
     by_path, mesh_prefixes : dict, set
         The meshes and mesh name prefixes of the exports so far.
+    sources : CadSources, optional
+        The extraction's :class:`~.mesh.CadSources`; made from ``subgraphs``
+        when not given.
     **read
         Passed to :func:`~.model.extract_other_configurations`.
 
@@ -204,6 +228,8 @@ def read_other_configurations(sw, others, comps, subgraphs, configurations,
         How many meshes were exported or shared.
     """
     counts = []
+    if sources is None:
+        sources = CadSources(subgraphs)
 
     def finish(key, fresh):
         # only the records read now: the mirror check reads a part in the
@@ -212,7 +238,7 @@ def read_other_configurations(sw, others, comps, subgraphs, configurations,
             sw.app, [], {key: (fresh, *subgraphs[key][1:])}))
         counts.append(export_subgraph_meshes(
             sw.app, {key: subgraphs[key]}, meshes_dir, by_path=by_path, used=mesh_prefixes,
-            settled=frozenset(by_path)))
+            settled=frozenset(by_path), sources=sources))
 
     extract_other_configurations(others, subgraphs, configurations, finish,
                                  sw=sw, comps=comps, **read)
@@ -248,6 +274,7 @@ def _extract_part_into(sw, part_path, pkg_dir, meshes_dir, robot_name, _say):
         sw2urdf_marker=sw2urdf_marker,
         sw2urdf_config_xml=sw2urdf_config_xml)
     graph.sw2urdf_pid_names = resolve_sw2urdf_pids(doc, sw2urdf_config_xml)
+    graph.read_failures = read_failures.collected()
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     _save_cad_manifest(sw, pkg_dir, part_path, doc, None)
     sw.close_doc(doc)
@@ -258,8 +285,21 @@ PART_FRAMES_CACHE = "part_frames_cache.json"
 PART_FRAMES_CACHE_VERSION = 3   # 3: also records each part's SW2URDF payload
 
 
+def _saved_stat(path):
+    """``os.stat`` of the file the component ``path`` is saved in
+    (:func:`~.swcom.saved_in`: a component kept inside its parent assembly
+    is saved in that parent), or None when that file cannot be found."""
+    source = saved_in(path)
+    if source is None:
+        return None
+    try:
+        return os.stat(source)
+    except OSError:
+        return None
+
+
 def _part_frames_cache_load(pkg_dir, part_sw2urdf_out=None):
-    """``(frames, axes, scanned)`` remembered from an earlier extraction here.
+    """``(frames, scanned)`` remembered from an earlier extraction here.
 
     Walking a part's feature tree looking for ``CoordSys`` features is the
     single most expensive step of an extraction -- 121 s of a measured 410 s run
@@ -281,9 +321,8 @@ def _part_frames_cache_load(pkg_dir, part_sw2urdf_out=None):
         return frames, axes, scanned    # older layout: re-scan
     for key, rec in (data.get("parts") or {}).items():
         src = rec.get("path") or key
-        try:
-            st = os.stat(src)
-        except OSError:
+        st = _saved_stat(src)
+        if st is None:
             continue                    # moved or deleted -> re-scan
         if st.st_size != rec.get("size") or st.st_mtime != rec.get("mtime"):
             continue                    # edited -> re-scan
@@ -315,9 +354,8 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None,
     """
     parts = {}
     for key, src in scanned.items():
-        try:
-            st = os.stat(src)
-        except OSError:
+        st = _saved_stat(src)
+        if st is None:
             continue                    # a temp copy that is already gone
         parts[key] = {
             "path": src,
@@ -327,12 +365,14 @@ def _part_frames_cache_save(pkg_dir, frames, scanned, axes=None,
             "frames": [cs.model_dump() for cs in (frames.get(src) or [])],
             "axes": [ax.model_dump() for ax in ((axes or {}).get(src) or [])],
         }
+    def write(tmp):
+        with open_lf(tmp) as f:
+            json.dump({"version": 1, "parts": parts}, f, indent=1)
+
     try:
-        with open_lf(os.path.join(pkg_dir, PART_FRAMES_CACHE)) as f:
-            json.dump({"version": PART_FRAMES_CACHE_VERSION, "parts": parts},
-                      f, indent=1)
+        replace_file(os.path.join(pkg_dir, PART_FRAMES_CACHE), write)
     except OSError as e:
-        print(f"      note: part-frame cache not written ({e!r})")
+        logger.warning(f"      note: part-frame cache not written ({e!r})")
 
 
 def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
@@ -362,10 +402,12 @@ def _extract_into(sw, assembly_path, pkg_dir, meshes_dir, robot_name, _say,
         if len(cfgs) > 1:
             _say(f"assembly configurations: {cfgs} (saved-active: {active!r})")
             _say(f"extracting configuration {used_cfg!r}")
-        return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
-                                 _say, _part, scan_part_frames, doc, cfgs, manifest_root, used_cfg)
-    finally:
-        sw.close_doc(doc)
+    except Exception as e:
+        if configuration:
+            logger.warning(f"      WARN: could not switch configuration ({e!r})")
+    return _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir,
+                             robot_name, _say, _part, scan_part_frames, doc,
+                             cfgs, used_cfg)
 
 
 def _activate_configuration(sw, doc, md, names, name):
@@ -373,7 +415,8 @@ def _activate_configuration(sw, doc, md, names, name):
     if str(safe_prop(doc, "GetTitle")) in getattr(sw, "_reused_titles", set()):
         raise ValueError("Close the open assembly to extract configurations from a copy")
     active = str(md.ConfigurationManager.ActiveConfiguration.Name)
-    if name not in names or (active != name and not md.ShowConfiguration2(name)):
+    if name not in names or (active != name
+                             and not show_configuration(md, name)):
         raise ValueError(f"cannot activate configuration {name!r}")
     if not md.EditRebuild3():
         raise ValueError(f"cannot rebuild configuration {name!r}")
@@ -381,6 +424,51 @@ def _activate_configuration(sw, doc, md, names, name):
         raise ValueError(f"SolidWorks did not activate configuration {name!r}")
 
 
+def _save_assembly_mesh(doc, whole, assembly_path, _say):
+    """Save the whole assembly's 3DXML to ``whole``; return its file name, or
+    None when SolidWorks wrote nothing.  A file that could not be written
+    stops the run (:func:`~.mesh.export_failed`)."""
+    step = "the full-assembly mesh export"
+    try:
+        ext = as_iface(doc.Extension, "IModelDocExtension")
+
+        def save(short):
+            res = ext.SaveAs(short, 0, _SAVE_OPTS, None, 0, 0)
+            ok = res[0] if isinstance(res, (tuple, list)) else res
+            if not (ok and os.path.exists(short)):
+                raise_if_save_refused(whole, step, short)
+                return False
+            # this SaveAs does not go through _save_3dxml, so give it the
+            # same treatment: a part used with two configurations lands as
+            # two same-named Reference3D nodes that collapse into one when
+            # the file is read back (see mesh._dedupe_reference_names)
+            n_dup = _unique_part_names(short)
+            if n_dup:
+                _say(f"assembly mesh: disambiguated {n_dup} config "
+                     f"variant(s) sharing a part name")
+            return True
+
+        if not save_as_into(whole, save, step):
+            return None
+        return os.path.basename(whole)
+    except Exception as e:
+        export_failed(e, "the full-assembly mesh export", assembly_path, whole)
+        logger.warning(f"      assembly 3dxml raised {e!r}")
+        return None
+
+
+def _in_extraction_scope(fn):
+    """Run ``fn`` in :func:`~sw2robot.exporter.swcom.extraction_scope`, so
+    what is read once per document (the mate features) is read once per
+    extraction."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with extraction_scope():
+            return fn(*args, **kwargs)
+    return run
+
+
+@_in_extraction_scope
 def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                       _say, _part, scan_part_frames, doc, cfgs, manifest_root, used_cfg):
     _say("reading components + mates ...")
@@ -411,8 +499,9 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     axes_out = part_reference_axes if scan_part_frames else None
     part_sw2urdf_out = part_sw2urdf_config_xml if scan_part_frames else None
     cad_sources = set()
+    origin, unresolved = {}, set()
     comps, adjacency, ground = extract_graph(
-        doc, robot_name, assembly_path, progress=_part,
+        doc, robot_name, assembly_path, origin_out=origin, unresolved_out=unresolved, progress=_part,
         part_coordinate_systems_out=frames_out,
         part_frames_scanned=part_frames_scanned,
         part_reference_axes_out=axes_out,
@@ -424,6 +513,9 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     sw2urdf_pid_names = resolve_sw2urdf_pids(doc, sw2urdf_config_xml)
     _say(f"found {len(comps)} components, {len(adjacency)} mate pairs")
     if not comps:
+        # a SolidWorks that died leaves no components either: say so, not
+        # that the part files are missing
+        ensure_alive(sw, "reading the components")
         sw.close_doc(doc)
         raise ValueError(
             "no usable components -- SolidWorks opened the assembly but every "
@@ -436,7 +528,9 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
             "into one folder and point sw2robot at the .SLDASM inside it.")
 
     _say("reading limit mates (sliders/hinges) ...")
-    limit_joints = extract_limit_joints(doc, comps)
+    origin_limits = []
+    limit_joints = extract_limit_joints(doc, comps, origin_limits, origin)
+    cad_record.read_assembly(None, doc)
     if limit_joints:
         _say(f"found {len(limit_joints)} limit-mate joint(s)")
 
@@ -452,11 +546,13 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
     subassembly_reference_axes = {}
     subassembly_limit_joints = {}
     subassembly_configurations = {}
+    subassembly_origin = {}
     other_configurations = []
     subgraphs = extract_subgraphs(
         doc, comps, sw=sw, progress=_part,
         coordinate_systems_out=subassembly_coordinate_systems,
         limit_joints_out=subassembly_limit_joints,
+        origin_out=subassembly_origin,
         configurations_out=subassembly_configurations,
         others_out=other_configurations,
         part_coordinate_systems_out=frames_out,
@@ -484,48 +580,35 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
 
     by_path = {}
     mesh_prefixes = set()
+    # which files each cached mesh must be as new as: the tree read above
+    sources = CadSources(subgraphs)
     n = export_meshes(
         sw.app, doc, comps, meshes_dir,
         progress=lambda i, total, name: _say(
             f"exporting mesh {i}/{total}: {name}"),
-        by_path=by_path)
+        by_path=by_path, sources=sources)
     if subgraphs:
         _say("exporting sub-assembly internal meshes ...")
         n += export_subgraph_meshes(sw.app, subgraphs, meshes_dir,
-                                    by_path=by_path, used=mesh_prefixes)
+                                    by_path=by_path, used=mesh_prefixes,
+                                    sources=sources)
     ensure_alive(sw, "mesh export")
     _say("exporting full assembly mesh ...")
-    whole_rel = None
     # absolute: SolidWorks resolves a relative SaveAs path against its OWN cwd,
     # not ours, so a relative `-o output` dir fails the export (see _save_3dxml)
     whole = os.path.abspath(
         os.path.join(pkg_dir, robot_name + "_assembly.3dxml"))
-    try:
-        ext = as_iface(doc.Extension, "IModelDocExtension")
-        res = ext.SaveAs(whole, 0, _SAVE_OPTS, None, 0, 0)
-        ok = res[0] if isinstance(res, (tuple, list)) else res
-        if ok and os.path.exists(whole):
-            # this one SaveAs does not go through _save_3dxml, so give it the
-            # same treatment: a part used with two configurations lands as two
-            # same-named Reference3D nodes that collapse into one when the file
-            # is read back (see mesh._dedupe_reference_names)
-            n_dup = _unique_part_names(whole)
-            if n_dup:
-                _say(f"assembly mesh: disambiguated {n_dup} config "
-                     f"variant(s) sharing a part name")
-            whole_rel = os.path.basename(whole)
-    except Exception as e:
-        raise_if_dead(e, "the full-assembly mesh export", assembly_path)
-        print(f"      assembly 3dxml raised {e!r}")
+    whole_rel = _save_assembly_mesh(doc, whole, assembly_path, _say)
 
     if other_configurations:
         _say("reading sub-assemblies in their other configurations ...")
         n += read_other_configurations(
             sw, other_configurations, comps, subgraphs,
             subassembly_configurations, meshes_dir, by_path, mesh_prefixes,
-            progress=_part,
+            sources=sources, progress=_part,
             coordinate_systems_out=subassembly_coordinate_systems,
             limit_joints_out=subassembly_limit_joints,
+            origin_out=subassembly_origin,
             part_coordinate_systems_out=frames_out,
             part_frames_scanned=part_frames_scanned,
             reference_axes_out=subassembly_reference_axes, part_reference_axes_out=axes_out,
@@ -570,8 +653,12 @@ def _capture_assembly(sw, assembly_path, pkg_dir, meshes_dir, robot_name,
                            part_reference_axes=part_reference_axes,
                            subassembly_sw2urdf=subassembly_sw2urdf,
                            part_sw2urdf_config_xml=part_sw2urdf_config_xml,
-                           configuration=used_cfg, configurations=cfgs)
+                           configuration=used_cfg, configurations=cfgs,
+                           origin=origin_mates(origin, origin_limits, unresolved),
+                           subassembly_origin=subassembly_origin)
     graph.sw2urdf_pid_names = sw2urdf_pid_names
+    cad_record.apply(graph)
+    graph.read_failures = read_failures.collected()
     graph.save(os.path.join(pkg_dir, GRAPH_FILE))
     _save_cad_manifest(sw, pkg_dir, assembly_path, doc, used_cfg, cad_sources,
                        manifest_root=manifest_root)
@@ -643,6 +730,9 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
 
     assembly_path = os.path.abspath(assembly_path)
     robot_name, pkg_dir = _pkg_paths(assembly_path, out_dir, robot_name)
+    # before SolidWorks is asked for anything and anything is written: is
+    # the folder short enough for the package (extracted, then built)?
+    check_run_fits(pkg_dir, robot_name, "extraction", extract=True)
     meshes_dir = os.path.join(pkg_dir, "meshes")
     os.makedirs(meshes_dir, exist_ok=True)
 
@@ -663,30 +753,100 @@ def extract(assembly_path, out_dir=None, robot_name=None, visible=False,
             names = _assembly_configurations(session, assembly_path)
             if len(names) > 1:
                 def one(dest, name):
-                    _extract_into(session, assembly_path, str(dest),
-                                  str(dest / "meshes"), robot_name, _say,
-                                  _part, configuration=name,
-                                  scan_part_frames=scan_part_frames,
-                                  snapshot=True, manifest_root=pkg_dir)
+                    # each configuration's graph keeps its own failed reads
+                    with (read_failures.collecting(tell=_say),
+                          cad_record.recording(tell=_say)):
+                        _extract_into(session, assembly_path, str(dest),
+                                      str(dest / "meshes"), robot_name, _say,
+                                      _part, configuration=name,
+                                      scan_part_frames=scan_part_frames,
+                                      snapshot=True)
 
                 return snapshots.capture(pkg_dir, names, configuration, one, _say)
-        _extract_into(session, assembly_path, pkg_dir, meshes_dir, robot_name,
-                      _say, _part, configuration=configuration,
-                      scan_part_frames=scan_part_frames)
+        # failed reads are told once, when the reading ends (read_failures)
+        with (read_failures.collecting(tell=_say),
+              cad_record.recording(tell=_say)):
+            _extract_into(session, assembly_path, pkg_dir, meshes_dir,
+                          robot_name, _say, _part, configuration=configuration,
+                          scan_part_frames=scan_part_frames)
         # the saved configurations no longer match the package root
         Path(pkg_dir, snapshots.INDEX).unlink(missing_ok=True)
 
-    with solidworks_job_lock(progress=_say):
-        if sw is not None:
-            with sw.api_batch():
-                run(sw)
-        else:
-            sw_ctx = SolidWorks(attach=True) if attach else SolidWorks(visible=visible)
+    old_titles = _old_copy_titles(pkg_dir)
+    if sw is not None:
+        with solidworks_job_lock(progress=_say), sw.api_batch():
+            run(sw)
+    else:
+        with solidworks_job_lock(progress=_say):
+            sw_ctx = (SolidWorks(attach=True) if attach
+                      else SolidWorks(visible=visible))
             with sw_ctx as sw_own, sw_own.api_batch():
                 run(sw_own)
 
+    _drop_old_copy_titles(pkg_dir, old_titles, _say)
     print(f"  graph: {os.path.join(pkg_dir, GRAPH_FILE)}")
+    _report_parts_without_mesh(pkg_dir, _say)
     return pkg_dir
+
+
+#: What an older ``SolidWorks.open_copy`` put into the names of the virtual
+#: parts at the top of the assembly: it opened the copy under the title
+#: ``<stem>_sw2urdf_<8 random characters>``, and SolidWorks names a virtual
+#: part after the document that holds it (``plate^<title>-1``).  Group 1 is
+#: the part that changed at every extraction.
+_OLD_COPY_TITLE = re.compile(
+    r"\^[^\"\\^]*?(_sw2urdf_[a-z0-9_]{8})(?=-\d|\.sld)", re.IGNORECASE)
+
+
+def _old_copy_titles(pkg_dir):
+    """The random parts ``pkg_dir``'s graph.json holds in names (see
+    :data:`_OLD_COPY_TITLE`); empty for a new package or a newer one."""
+    try:
+        text = Path(pkg_dir, GRAPH_FILE).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    except (OSError, UnicodeDecodeError) as e:
+        raise OSError(f"cannot read {os.path.join(pkg_dir, GRAPH_FILE)} "
+                      f"to carry its names over: {e!r}") from e
+    return set(_OLD_COPY_TITLE.findall(text))
+
+
+def _drop_old_copy_titles(pkg_dir, titles, say):
+    """Carry the settings of a package extracted by an older sw2robot over to
+    the names this extraction gave: drop each random part ``titles``
+    (:func:`_old_copy_titles` before the extraction) from the package's
+    ``*.yaml`` files, where the user's settings name links, joints and
+    components.  ``plate_robot_sw2urdf_ab12cd34_1`` becomes
+    ``plate_robot_1`` -- the name the copy, which now keeps its file's name,
+    gives.  The random part is unique to one extraction, so nothing else
+    matches it."""
+    if not titles:
+        return
+    for path in sorted(Path(pkg_dir).glob("*.yaml")):
+        data = path.read_bytes()
+        new = data
+        for title in sorted(titles):
+            new = new.replace(title.encode("ascii"), b"")
+        if new != data:
+            replace_bytes(str(path), new)
+            say(f"{path.name}: names of virtual parts renamed from the older "
+                f"random copy title ({', '.join(sorted(titles))} dropped)")
+
+
+def _report_parts_without_mesh(pkg_dir, say=print):
+    """Tell ``say`` (the console and the editor's job log) which parts of the
+    package just extracted have no mesh, and why
+    (:func:`~.read_failures.parts_without_geometry`): the last lines of the
+    run, so a part left out is not lost in the log."""
+    path = os.path.join(pkg_dir, GRAPH_FILE)
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        graph = json.load(f)
+    for line, warns in read_failures.geometry_lines(
+            read_failures.parts_without_geometry(graph),
+            unknown="the log above says why"):
+        say(f"{'WARN: ' if warns else ''}{line}")
 
 
 def _assembly_configurations(sw, assembly_path):
@@ -897,17 +1057,23 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
         finally:
             sw_sess.close_doc(doc)
 
-    # same job lock and job-scoped settings (search folders) as extract()
-    if sw is not None:
-        with solidworks_job_lock(progress=_say), sw.api_batch():
-            _refresh_into(sw)
-    else:
-        with solidworks_job_lock(progress=_say):
-            sw_ctx = (SolidWorks(attach=True) if attach
-                      else SolidWorks(visible=visible))
-            with sw_ctx as sw_own, sw_own.api_batch():
-                _refresh_into(sw_own)
+    # same job lock and job-scoped settings (search folders) as extract();
+    # failed reads are told once, when the reading ends (read_failures)
+    with read_failures.collecting(tell=_say) as failed:
+        if sw is not None:
+            with solidworks_job_lock(progress=_say), sw.api_batch():
+                _refresh_into(sw)
+        else:
+            with solidworks_job_lock(progress=_say):
+                sw_ctx = (SolidWorks(attach=True) if attach
+                          else SolidWorks(visible=visible))
+                with sw_ctx as sw_own, sw_own.api_batch():
+                    _refresh_into(sw_own)
 
+    # only the frames were read again: what else failed at the extraction stays
+    kept = [f for f in graph.read_failures if f.kind != "frame"]
+    graph.read_failures = kept + [f for f in read_failures.as_states(failed)
+                                  if f not in kept]
     graph.save(graph_path)
     if index:
         graph.save(str(snapshots.snapshot_dir(pkg_dir, index, graph.configuration)
@@ -953,6 +1119,7 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
         return None
     from .model import CLOSURE_ROOT_LINK, loop_closure_link_keys, safe_name
     from .names import component_output_names
+    from .rigid_groups import lumped_holders
     jo = joint_overrides or {}
 
     def jn(n):
@@ -967,18 +1134,11 @@ def _loop_closures_cfg(model, joint_overrides, link_overrides=None):
     # the URDF writer folds each lumped link into its fixed parent; a closure
     # end on one is on the link that now holds that part.  ``point`` and
     # ``axis`` are in the base link's frame, which no fold moves.
-    lumped = set(getattr(model, "lumped_links", None) or ())
-    fixed_up = {j.child: j.parent for j in model.joints
-                if j.jtype == "fixed"}
-
-    def holder(link):
-        while link in lumped and link in fixed_up:
-            link = fixed_up[link]
-        return link
+    holders = lumped_holders(model)
 
     def ln(n):
         key = keys.get(n)
-        key = holder(key) if key is not None else None
+        key = holders.get(key, key) if key is not None else None
         if key not in urdf_links:
             raise ValueError(
                 f"closed loop names link {n!r}, which the model does not "
@@ -1023,9 +1183,9 @@ def dropped_geometry_exempt(model, graph=None):
     graph : dict or GraphState, optional
         The extract.  Every path of its ``deep_worlds`` at or below an
         excluded path is exempt too (an excluded sub-assembly takes its
-        parts with it).  A part inside a sub-assembly kept whole is never
-        removed by ``exclude:``, so it is not exempt even when its name holds
-        the pattern.
+        parts with it).  A part ``exclude:`` takes out of a sub-assembly
+        kept whole is in ``excluded`` too; one the build keeps (and
+        reports) is not exempt, even when its name holds the pattern.
 
     Returns
     -------
@@ -1045,6 +1205,22 @@ def dropped_geometry_exempt(model, graph=None):
         exempt.update(key for key in worlds
                       if any(within(key, path) for path in excluded))
     return exempt
+
+
+def world_link_root_name(config, world_link=None):
+    """The name of the root link ``world_link`` (else the config's
+    ``world_link:``) puts above the model's base, None when it puts none.
+
+    The build roots the URDF there (:func:`world_link_kwargs`); whoever
+    tells that root from the robot's base asks here."""
+    from .urdf_writer import WORLD_LINK_NAME
+
+    if world_link is None:
+        world_link = (config.get("world_link") if isinstance(config, dict)
+                      else None)
+    if not world_link:
+        return None
+    return world_link if isinstance(world_link, str) else WORLD_LINK_NAME
 
 
 def world_link_kwargs(graph, config, world_link=None):
@@ -1246,7 +1422,22 @@ def _reporting(fn):
     return wrapper
 
 
+def _sharing_meshes(fn):
+    """Run the build ``fn`` decoding each mesh file once
+    (:func:`~.ros_export.shared_meshes`): the dropped-geometry check and the
+    packages it writes read the same meshes."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from .ros_export import shared_meshes
+        with shared_meshes():
+            return fn(*args, **kwargs)
+    return wrapper
+
+
 @_reporting
+@_sharing_meshes
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           ros_pkg=False, density=None, ros_version=1, ros_pkg_name=None,
           ros_urdf_name=None, ros_robot_name=None, collision="copy",
@@ -1275,17 +1466,32 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     _tolerant_console()
     from . import snapshots
 
+    config_bytes = Path(config_path).read_bytes() if config_path else None
+    config = jointcfg.loads(config_bytes.decode("utf-8")) if config_bytes is not None else None
     index = snapshots.read(pkg_dir)
     graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
+    # before anything is written: is the folder short enough for it all?
+    from .variant import variant_robot_name
+    check_run_fits(
+        pkg_dir, graph.robot_name, "build",
+        urdf_stem=None if variant is None
+        else variant_robot_name(graph.robot_name, variant, config),
+        ros_pkg=ros_pkg, ros_pkg_name=ros_pkg_name,
+        ros_urdf_name=ros_urdf_name, isaac=isaac,
+        isaac_pkg_name=isaac_pkg_name, mujoco=mujoco,
+        mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name)
     if index and index["active"] != graph.configuration:
         source = snapshots.snapshot_dir(pkg_dir, index, index["active"])
         with snapshots.publication(Path(pkg_dir), source):
             snapshots.activate(pkg_dir, index)
         print(f"[build] configuration {index['active']!r} from its saved snapshot")
         graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
+    # what the extraction could not read, in this build's report too
+    read_failures.report_in_build(graph)
     robot_name = graph.robot_name
     urdf_path = os.path.join(pkg_dir, "urdf", robot_name + ".urdf")
 
+    # a variant reads its own `density:` (its settings may replace the shared one)
     density_arg = density
     config_bytes = Path(config_path).read_bytes() if config_path else None
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
@@ -1383,6 +1589,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                         own_pkgs=_own_pkg_names(pkg_dir))
     model = out.model
     print(f"      {len(model.components)} links, {len(model.joints)} joints")
+    read_failures.report_geometry_in_build(
+        graph, dropped_geometry_exempt(model, graph))
     # the working URDF keeps URDF-relative mesh paths (our viewer + skrobot
     # auto-limits resolve those); the portable ROS variant is a SEPARATE package.
     # The working URDF KEEPS each mass-only link (geometry stripped) so it stays
@@ -1425,7 +1633,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
                       "config's `expand:` list to bring these parts into the "
                       "URDF.")
         except Exception as _e:
-            print(f"      (dropped-geometry check skipped: {_e!r})")
+            logger.warning(f"      (dropped-geometry check skipped: {_e!r})")
     write_ros_package(model, pkg_dir)
     from .ros_export import _atomic_write
 
@@ -1461,9 +1669,10 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     closures = out.closures
     cside = os.path.join(pkg_dir, "loop_closures.yaml")
     if closures:
-        with open_lf(cside) as f:
-            f.write("# Closed-loop closures for loop_closure_relay (runtime IK).\n")
-            _yaml.safe_dump(closures, f, sort_keys=False, default_flow_style=None)
+        replace_text(cside,
+                     "# Closed-loop closures for loop_closure_relay (runtime IK).\n"
+                     + _yaml.safe_dump(closures, sort_keys=False,
+                                       default_flow_style=None))
     elif os.path.exists(cside):
         os.remove(cside)
 
@@ -1474,10 +1683,10 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # (emitted) URDF link names, so they match the on-disk URDF directly.
     mside = os.path.join(pkg_dir, "mass_only.yaml")
     if out.mass_only:
-        with open_lf(mside) as f:
-            f.write("# Mass-only links: weight kept, geometry dropped; folded "
-                    "into their fixed parent on export.\n")
-            _yaml.safe_dump(sorted(out.mass_only), f)
+        replace_text(mside,
+                     "# Mass-only links: weight kept, geometry dropped; folded "
+                     "into their fixed parent on export.\n"
+                     + _yaml.safe_dump(sorted(out.mass_only)))
     elif os.path.exists(mside):
         os.remove(mside)
 
@@ -1487,10 +1696,10 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # sensor names its frame link (placed above).
     sside = os.path.join(pkg_dir, GZ_SENSORS_SIDECAR)
     if out.sensors:
-        with open_lf(sside) as f:
-            f.write("# Gazebo sensors for the ROS 2 export (joint config "
-                    "`gazebo_sensors:`).\n")
-            _yaml.safe_dump(out.sensors, f, sort_keys=False)
+        replace_text(sside,
+                     "# Gazebo sensors for the ROS 2 export (joint config "
+                     "`gazebo_sensors:`).\n"
+                     + _yaml.safe_dump(out.sensors, sort_keys=False))
     elif os.path.exists(sside):
         os.remove(sside)
 
@@ -1614,8 +1823,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         # <robot>_isaac): URDF-relative mesh refs, PBR .glb visuals, .stl
         # collision, no ROS build files
         from .ros_export import write_isaac_package
-        colors = config.get("colors") if isinstance(config, dict) else None
-        materials = config.get("materials") if isinstance(config, dict) else None
+        colors = colors_section(config)
+        materials = materials_section(config)
         isaac_dir = write_isaac_package(
             pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
             pkg_name=isaac_pkg_name, urdf_name=ros_urdf_name,
@@ -1630,7 +1839,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
         # MJCF + binary-STL assets, with fixed links merged whatever
         # --merge-fixed says, since MuJoCo has no use for one body per screw.
         from .mjcf_export import write_mjcf_package
-        colors = config.get("colors") if isinstance(config, dict) else None
+        colors = colors_section(config)
         mjcf_dir = write_mjcf_package(
             pkg_dir, stem, os.path.dirname(os.path.abspath(pkg_dir)),
             pkg_name=mujoco_pkg_name, mjcf_name=mujoco_name, colors=colors,
@@ -1718,6 +1927,8 @@ def _build_variant(pkg_dir, graph, config, name, package_opts,
                          own_pkgs=_own_pkg_names(pkg_dir),
                          plane_config=shared)
     model, plan = out.model, out.plan
+    read_failures.report_geometry_in_build(
+        graph, dropped_geometry_exempt(model, graph))
     for issue in plan.issues:
         print(f"      {issue['severity']}: {issue['message']}")
     print(f"      {len(model.components) - len(model.lumped_links)} links, "
@@ -1752,6 +1963,13 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            collision_format="stl", package_revision=None, combine_link_meshes=False,
            ros_pkg_dir=None, colcon_ignore=False, single_configuration=False,
            all_configurations=False, share_part_meshes=False):
+    # the whole run (the build's packages too) before the extraction starts
+    _name, pkg = _pkg_paths(os.path.abspath(assembly_path), out_dir,
+                            robot_name)
+    check_run_fits(pkg, _name, "export", extract=True, ros_pkg=ros_pkg,
+                   ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
+                   isaac=isaac, isaac_pkg_name=isaac_pkg_name, mujoco=mujoco,
+                   mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name)
     pkg_dir = extract(assembly_path, out_dir, robot_name, visible,
                       configuration=configuration, attach=attach,
                       scan_part_frames=scan_part_frames, single_configuration=single_configuration,
@@ -1784,6 +2002,38 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  combine_link_meshes=combine_link_meshes,
                  share_part_meshes=share_part_meshes,
                  ros_pkg_dir=ros_pkg_dir, colcon_ignore=colcon_ignore)
+
+
+# Every option of the `build` and `export` command lines, by argparse dest:
+# the joint-config key a build without --config writes it into (see
+# jointcfg.TEMPLATE_SETTINGS), or why it is not part of the robot that file
+# describes.  A rebuild from the written joints.yaml (the editor's, or
+# `build --config`) sees only the package and that file, so an option that
+# shapes the robot and is in neither place would be lost; the tests check
+# that each option of both parsers is named here.
+_PACKAGE = "shapes an exported package, not the package's URDF"
+CLI_OPTIONS = {
+    "exclude": ("template", "exclude"),
+    "world_link": ("template", "world_link"),
+    "base": ("template", "base"),  # written as the base the build chose
+    "config": ("not robot", "the joint config itself"),
+    "variant": ("not robot", "picks one of the --config's variants: and "
+                "leaves the joint template untouched"),
+    "pkg_dir": ("not robot", "the package being built"),
+    "assembly": ("not robot", "the CAD file extracted into the package"),
+    "out": ("not robot", "where the package goes"),
+    "name": ("not robot", "the robot name, kept in the package's graph"),
+    "visible": ("not robot", "how SolidWorks runs"),
+    "attach": ("not robot", "how SolidWorks runs"),
+    "configuration": ("not robot", "the extraction's CAD configuration, "
+                      "kept in the package's graph"),
+    "all_configurations": ("not robot", "extra extractions kept as "
+                           "snapshots in the package"),
+    "part_frames": ("not robot", "an extraction scan; the frames found are "
+                    "kept in the package's graph"),
+    "help": ("not robot", "prints help"),
+    **dict.fromkeys(("ros_pkg", "ros2", "ros_pkg_name", "ros_urdf_name", "ros_robot_name", "ros_mesh_dir", "combine_link_meshes", "share_part_meshes", "visual_format", "collision_format", "glb_up", "isaac", "isaac_pkg_name", "collision", "coacd_quality", "merge_fixed", "mujoco", "mujoco_pkg_name", "mujoco_name", "mujoco_fixed_base", "mujoco_actuator", "mujoco_kp", "mujoco_armature", "mujoco_self_collision", "mujoco_no_backemf_damping"), ("not robot", _PACKAGE)),
+}
 
 
 def _exclude_list(s):
@@ -1855,6 +2105,24 @@ def _add_ros_layout_args(parser):
 
 
 def main():
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
+    args = parser().parse_args()
+    visual_format, collision_format = _ros_mesh_formats(args)
+    try:
+        return _export_from_args(args, visual_format, collision_format)
+    except (SolidWorksUnavailable, OutputNotWritten) as e:
+        # a SolidWorks that could not be reached or died mid-extract: say so
+        # and fail, instead of building from a package that is not real
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def parser():
+    """The command line of ``export`` (see :data:`CLI_OPTIONS`)."""
     ap = argparse.ArgumentParser(description="extract + build (full export)")
     ap.add_argument("assembly",
                     help="path to a .SLDASM assembly, or a single .SLDPRT part "
@@ -2010,8 +2278,11 @@ def main():
                          "urdf/<name>_<NAME>.urdf, and the requested "
                          "packages from it")
     add_export_log_arg(ap)
-    args = ap.parse_args()
-    visual_format, collision_format = _ros_mesh_formats(args)
+    return ap
+
+
+def _export_from_args(args, visual_format, collision_format):
+    ap = parser()
     from .ros_export import RosPackageLayoutError
 
     pkg_dir = _pkg_paths(args.assembly, args.out, args.name)[1]

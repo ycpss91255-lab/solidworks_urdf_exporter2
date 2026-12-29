@@ -33,6 +33,9 @@ import os
 from dataclasses import dataclass, field
 from functools import cached_property
 
+from .namecfg import name_map, rename_inverse, root_link_name
+from .sectioncfg import joint_rows, joint_rows_as_written, port_joint_name
+
 
 def _load_cfg(yml_txt):
     """The joint config of ``yml_txt``, or None when it does not load.
@@ -53,27 +56,6 @@ def _load_cfg(yml_txt):
     except (jointcfg.ConfigError, yaml.YAMLError):
         return None
     return cfg if isinstance(cfg, dict) else {}
-
-
-def rename_inverse(cfg, mapkey):
-    """``{display name: key}`` of a rename map of the config.
-
-    Parameters
-    ----------
-    cfg : dict or None
-        The joint config.
-    mapkey : str
-        ``link_names`` or ``joint_names``.
-
-    Returns
-    -------
-    dict
-        Empty when the map is absent.
-    """
-    m = (cfg or {}).get(mapkey) or {}
-    if not isinstance(m, dict):
-        return {}
-    return {disp: key for key, disp in m.items() if disp}
 
 
 def built_urdf_path(pkg_dir):
@@ -116,6 +98,26 @@ def stamped_link_keys(urdf_path):
         Empty when there is no URDF or none of its links is stamped (an
         older build).
     """
+    return {name: fields["key"]
+            for name, fields in link_stamps(urdf_path).items()
+            if fields.get("key")}
+
+
+def link_stamps(urdf_path):
+    """``{URDF link name: stamp fields}`` of a built URDF: what the build
+    recorded of each link in its ``<!-- sw2robot ... -->`` stamp
+    (:func:`~sw2robot.exporter.pbr.provenance`: ``key``, ``density`` the
+    link is weighed with, ``inertia`` method ...).
+
+    Parameters
+    ----------
+    urdf_path : str or None
+
+    Returns
+    -------
+    dict
+        Empty when there is no URDF; a link without a stamp is left out.
+    """
     import xml.etree.ElementTree as ET
 
     from .pbr import provenance
@@ -129,9 +131,9 @@ def stamped_link_keys(urdf_path):
         return {}
     out = {}
     for link in root.findall("link"):
-        key = provenance(link).get("key")
-        if key and link.get("name"):
-            out[link.get("name")] = key
+        fields = provenance(link)
+        if fields and link.get("name"):
+            out[link.get("name")] = fields
     return out
 
 
@@ -156,7 +158,9 @@ def _link_inverse(cfg, pkg_dir, urdf_path, joint_entries):
     if cfg is None:
         return inv
     base = cfg.get("base")
-    root_name = cfg.get("root_link_name", "base_link")
+    root_name = root_link_name(cfg)
+    if root_name is None:
+        root_name = "base_link"
     if base and root_name:
         inv[root_name] = base
     if not pkg_dir:
@@ -180,7 +184,7 @@ def _link_inverse(cfg, pkg_dir, urdf_path, joint_entries):
     current = {name: c.link_name for c in graph.components
                for name in (c.name, c.link_name)}
     current.update(aliases)
-    explicit = cfg.get("link_names") or {}
+    explicit = name_map(cfg, "link_names")
     inv = {display: current.get(key, key) for display, key in inv.items()
            if key not in aliases or aliases[key] not in explicit
            or display == root_name}
@@ -190,7 +194,7 @@ def _link_inverse(cfg, pkg_dir, urdf_path, joint_entries):
     if joint_entries:
         # A row is looked up by its child as the row spells it.
         stored = {}
-        for entry in cfg.get("joints") or []:
+        for entry in joint_rows_as_written(cfg):
             between = entry.get("between") or []
             child = entry.get("child") or (
                 between[1] if len(between) == 2 else None)
@@ -279,10 +283,7 @@ class PackageNames:
         from .jointref import JointIndex
 
         cfg = self.cfg or {}
-        rows = cfg.get("joints") if isinstance(cfg.get("joints"), list) else []
-        names = cfg.get("joint_names")
-        return JointIndex.from_rows(
-            rows, names if isinstance(names, dict) else None)
+        return JointIndex.from_rows(joint_rows(cfg), name_map(cfg, "joint_names"))
 
     def link_key(self, name):
         """The key of the link emitted as ``name``; ``name`` itself when it
@@ -425,8 +426,27 @@ def package_names(yml_txt, pkg_dir=None, urdf_rel=None):
     -------
     PackageNames
     """
+    return config_names(_load_cfg(yml_txt), pkg_dir, urdf_rel)
+
+
+def config_names(cfg, pkg_dir=None, urdf_rel=None):
+    """The :class:`PackageNames` of a joint config already read (an edit's
+    :attr:`~sw2robot.exporter.jointsdoc.JointsDoc.data`, say), so an edit
+    that asks after each change does not read its text again.
+
+    Parameters
+    ----------
+    cfg : dict or None
+        The joint config; None for text that does not load.
+    pkg_dir, urdf_rel : str, optional
+        As for :func:`package_names`.
+
+    Returns
+    -------
+    PackageNames
+    """
     pkg_dir = str(pkg_dir) if pkg_dir else None
-    return PackageNames(_load_cfg(yml_txt), pkg_dir, built_urdf_path(pkg_dir),
+    return PackageNames(cfg, pkg_dir, built_urdf_path(pkg_dir),
                         served_urdf_path(pkg_dir, urdf_rel))
 
 
@@ -508,10 +528,20 @@ def config_link_keys(index, cfg, sections):
     Returns
     -------
     set of str
+
+    Raises
+    ------
+    ConfigError
+        When a section of :data:`sectioncfg.LINK_LISTS` is not a list.
     """
+    from . import sectioncfg
+
     keys = set()
     for section in sections:
-        raw = cfg.get(section)
+        # a per-link list is read as the build reads it (ConfigError
+        # when it is not a list)
+        raw = (sectioncfg.link_list_strict(cfg, section)
+               if section in sectioncfg.LINK_LISTS else cfg.get(section))
         if isinstance(raw, dict):
             keys.update(index.resolve_map(raw, section, report=None))
         elif isinstance(raw, (list, tuple)):
@@ -713,9 +743,8 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
     joint_items = (
         [(("joint", j.name), joint_overrides.get(j.name, j.name))
          for j in model.joints]
-        + [(("port", i), p.joint_name or ("dummy_joint" + (
-            p.name[len("dummy_link"):] if p.name.startswith("dummy_link")
-            else "_" + p.name))) for i, p in enumerate(ports)])
+        + [(("port", i), port_joint_name(p.name, p.joint_name))
+           for i, p in enumerate(ports)])
     asked_links = _asked_link_keys(model.components, model.base_link,
                                    link_overrides)
     asked_joints = {("joint", k) for k in joint_overrides}
@@ -723,6 +752,30 @@ def emitted_names(model, ports, link_overrides, joint_overrides):
     _refuse_asked_twice(joint_items, asked_joints, "joint", "joint_names:")
     return (_unique_safe(link_items, asked_links),
             _unique_safe(joint_items, asked_joints))
+
+
+def port_entry_names(model, link_overrides, joint_overrides):
+    """The emitted ``(link, joint)`` names of each ``ports:`` entry the
+    model built, keyed by the entry's position (:attr:`Port.entry`), as
+    :func:`emitted_names` gives them: the name an entry asks for once
+    another link has it takes a ``_2``.
+
+    Parameters
+    ----------
+    model : RobotModel
+    link_overrides, joint_overrides : dict
+
+    Returns
+    -------
+    dict
+        ``{position: (link name, joint name)}``; an entry the build skipped
+        is not in it.
+    """
+    ports = list(getattr(model, "ports", []))
+    links, joints = emitted_names(model, ports, link_overrides or {},
+                                  joint_overrides or {})
+    return {p.entry: (links[("port", i)], joints[("port", i)])
+            for i, p in enumerate(ports) if p.entry is not None}
 
 
 def _refuse_asked_twice(items, asked, kind, section):

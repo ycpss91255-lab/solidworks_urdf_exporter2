@@ -16,6 +16,182 @@ locally with no ROS environment.  ROS users can switch these to
 
 from __future__ import annotations
 
+
+
+def _inertial_lines(info):
+    """The ``<inertial>`` lines of ``info`` (``{'mass', 'com', 'inertia',
+    'method'}``, link frame)."""
+    ixx, ixy, ixz, iyy, iyz, izz = info["inertia"]
+    # 6 significant digits is plenty for a value we computed; an AUTHORED one
+    # is copied, not derived, so print enough digits to round-trip it.
+    g = ".12g" if info["method"] in ("sw2urdf", "inertial") else ".6g"
+    return [
+        "    <inertial>",
+        f'      <origin xyz="{fmt_urdf_vec(info["com"])}" rpy="0 0 0"/>',
+        f'      <mass value="{info["mass"]:{g}}"/>',
+        f'      <inertia ixx="{ixx:{g}}" ixy="{ixy:{g}}" ixz="{ixz:{g}}" '
+        f'iyy="{iyy:{g}}" iyz="{iyz:{g}}" izz="{izz:{g}}"/>',
+        "    </inertial>",
+    ]
+
+
+def _settle_whole_links(root, whole):
+    """Put each link's target mass and ``inertial:`` entry on its folded
+    ``<inertial>``, by the rules of a link of one part
+    (:func:`~.mass_model.with_link_mass_settings`).
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The folded ``<robot>``, modified in place.
+    whole : dict
+        ``{URDF link name: its Component}``.
+    """
+    import xml.etree.ElementTree as ET
+
+    for link in root.findall("link"):
+        comp = whole.get(link.get("name"))
+        el = link.find("inertial") if comp is not None else None
+        if el is None:
+            continue
+        origin, tensor = el.find("origin"), el.find("inertia")
+        info = {"mass": float(el.find("mass").get("value")),
+                "com": [float(v) for v in (origin.get("xyz", "0 0 0")
+                                           if origin is not None
+                                           else "0 0 0").split()],
+                "inertia": tuple(float(tensor.get(k, 0.0)) for k in
+                                 INERTIA_FIELDS),
+                "method": "solidworks"}
+        info = with_link_mass_settings(info, comp.mass_target,
+                                       comp.inertial_entry, comp.link_name)
+        new = ET.fromstring("\n".join(_inertial_lines(info)))
+        link[list(link).index(el)] = new
+
+
+CMAKE_PROGRAM_DIRS = ("scripts",)
+
+
+def cmake_install_dirs(rel_paths):
+    """The ``install(DIRECTORY ...)`` list of a package holding the files
+    ``rel_paths`` (package-relative, ``/``-separated): each top-level directory
+    that holds a file, once, ``urdf`` first and the rest in the order they
+    first appear.  Files at the package root (package.xml, CMakeLists.txt)
+    and :data:`CMAKE_PROGRAM_DIRS` are not listed.  A mesh directory inside
+    another (``urdf/mesh``) is installed with it."""
+    dirs = []
+    for rel in rel_paths:
+        top, sep, _ = rel.partition("/")
+        if sep and top not in CMAKE_PROGRAM_DIRS and top not in dirs:
+            dirs.append(top)
+    if "urdf" in dirs:
+        dirs.remove("urdf")
+        dirs.insert(0, "urdf")
+    return " ".join(dirs)
+
+
+LOOP_RELAY_SOURCE_TOPIC = "joint_states_source"
+
+
+LOOP_RELAY_OUTPUT_TOPIC = "joint_states"
+
+
+LOOP_RELAY_LAUNCH = "launch/loop_closure_relay.launch.py"
+
+
+_LOOP_RELAY_NODE = """        Node(
+            package="{name}",
+            executable="loop_closure_relay.py",
+            output="screen",
+            parameters=[{{
+                "urdf_file": os.path.join(pkg, "urdf", "{robot}.urdf"),
+                "config_file": os.path.join(pkg, "config",
+                                            "loop_closures.yaml"),{sim_time}
+            }}],{remap}
+        ),"""
+
+
+_LOOP_RELAY_LAUNCH_ROS2 = '''import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    pkg = get_package_share_directory("{name}")
+    return LaunchDescription([
+{relay}
+    ])
+'''
+
+
+def loop_relay_source(broadcaster=None):
+    """The topic the relay of a looped package listens to: the one
+    joint_state_broadcaster ``broadcaster`` publishes on once
+    loop_relay_controllers_yaml has set it to its own ``~/joint_states``, or,
+    without a broadcaster, LOOP_RELAY_SOURCE_TOPIC, onto which the GUI is
+    remapped."""
+    if broadcaster is None:
+        return LOOP_RELAY_SOURCE_TOPIC
+    return f"/{broadcaster}/joint_states"
+
+
+def loop_relay_controllers_yaml(broadcaster):
+    """The section the ros2_control controllers config of a looped package
+    ends with: joint_state_broadcaster ``broadcaster`` publishes on its own
+    ``~/joint_states`` (loop_relay_source), which leaves /joint_states to the
+    relay.  ``use_local_topics`` is the broadcaster's own parameter, read the
+    same under ros2_control_node and gz_ros2_control."""
+    return (f"\n{broadcaster}:\n"
+            "  ros__parameters:\n"
+            "    use_local_topics: true\n")
+
+
+def _loop_relay_node(name, robot, broadcaster=None, sim_time=False):
+    source = loop_relay_source(broadcaster)
+    remap = ("" if source == LOOP_RELAY_SOURCE_TOPIC else
+             f'\n            remappings=[("{LOOP_RELAY_SOURCE_TOPIC}", '
+             f'"{source}")],')
+    return _LOOP_RELAY_NODE.format(
+        name=name, robot=robot, remap=remap,
+        sim_time='\n                "use_sim_time": True,' if sim_time else "")
+
+
+def loop_relay_launch(name, robot, broadcaster):
+    """LOOP_RELAY_LAUNCH's text: the relay alone, on Gazebo's clock, fed by
+    joint_state_broadcaster ``broadcaster`` inside gz_ros2_control."""
+    return _LOOP_RELAY_LAUNCH_ROS2.format(
+        name=name, relay=_loop_relay_node(name, robot, broadcaster,
+                                          sim_time=True))
+
+
+def loop_relay_fields(looped, name, robot, broadcaster=None):
+    """The text DISPLAY_LAUNCH_ROS2 and CONTROL_LAUNCH_ROS2 put in their
+    ``{source_remap}`` and ``{relay}`` fields.  With ``looped`` the relay is
+    started, fed by joint_state_broadcaster ``broadcaster`` (see
+    loop_relay_source) or, without one, by the GUI, which ``source_remap``
+    moves onto LOOP_RELAY_SOURCE_TOPIC; without ``looped``, all empty, so the
+    launch file is the plain one."""
+    if not looped:
+        return {"source_remap": "", "relay": ""}
+    source = loop_relay_source(broadcaster)
+    gui_remap = f'("{LOOP_RELAY_OUTPUT_TOPIC}", "{LOOP_RELAY_SOURCE_TOPIC}")'
+    return {
+        "source_remap": ("" if broadcaster is not None else
+                         f"\n            remappings=[{gui_remap}],"),
+        "relay": ("\n        # the loop-closure relay: "
+                  f"{source} -> {LOOP_RELAY_OUTPUT_TOPIC}\n"
+                  + _loop_relay_node(name, robot, broadcaster)),
+    }
+
+
+WORLD_LINK_NAME = "world"
+import copy
+from sw2robot._cached_file import REPLACE_ATTEMPTS, REPLACE_WAIT_S, replace_file, replace_text
+from .joint_types import has_range, placeholder_range
+from .mass_model import INERTIA_FIELDS, with_link_mass_settings
+from .rigid_groups import lumped_holders
+from .sectioncfg import port_joint_name
 import hashlib
 import json
 import os

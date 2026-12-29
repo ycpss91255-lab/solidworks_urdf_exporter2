@@ -55,9 +55,9 @@ def _import_mujoco():
     try:
         import mujoco
     except ImportError as e:
+        from .output_gate import MUJOCO_INSTALL
         raise RuntimeError(
-            "the simulation check needs MuJoCo: pip install 'sw2robot[sim]'"
-        ) from e
+            f"the simulation check needs MuJoCo: {MUJOCO_INSTALL}") from e
     return mujoco
 
 
@@ -232,6 +232,10 @@ def _report(mjcf_path, seconds, reached, findings):
 
 
 def main(argv=None):
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
     from .check import format_report
 
     ap = argparse.ArgumentParser(description=__doc__,

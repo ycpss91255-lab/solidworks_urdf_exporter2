@@ -1,4 +1,7 @@
 """The rows of joints.yaml, matched to the joints of the built URDF."""
+from sw2robot.exporter.joint_types import URDF_JOINT_TYPES, takes_axis
+from sw2robot.exporter.namecfg import name_map, shown_name
+from sw2robot.exporter.names import config_names
 import contextlib
 import os
 import re
@@ -9,6 +12,184 @@ from sw2robot.exporter.names import package_names
 
 from .joint_values import _PHYS_ELEMS
 from .package import _parse_urdf
+
+
+
+
+def _row_reversed(row, live):
+    """Whether the build read ``row`` the other way round
+    (``Joint.sense_reversed``): a value with a sign the page shows for its
+    joint is then written negated (a range negated and swapped)."""
+    return (row is not None and live is not None
+            and row.index in getattr(live, "reversed_rows", ()))
+
+
+class _LiveRows(set):
+    """The positions of the live rows (:func:`_live_rows`), with
+    ``child_rows``: ``{child link: position}`` of the row each joint was
+    built from, a mirrored limb's joints left out (they have no row of
+    their own to keep an edit in), and ``reversed_rows``: the positions of
+    the rows the build read the other way round, ``reversed_joints`` the
+    names of the joints built from them; ``source_rows``: ``{position:
+    keys}`` of the joint values (effort, velocity, mimic) a source besides
+    joints.yaml states for the joint each row made, as the build decided
+    them (``Joint.source_stated``)."""
+
+    def __init__(self, rows, child_rows, reversed_rows=(),
+                 reversed_joints=(), source_rows=None):
+        super().__init__(rows)
+        self.child_rows = child_rows
+        self.reversed_rows = set(reversed_rows)
+        self.reversed_joints = set(reversed_joints)
+        self.source_rows = dict(source_rows or {})
+
+
+def _source_stated(row, live):
+    """The keys of :data:`~sw2robot.exporter.jointcfg.SOURCE_VALUES` the
+    source of the joint ``row`` made states (the build's
+    ``Joint.source_stated``, read from its link table); empty without a
+    build to ask."""
+    if row is None or live is None:
+        return frozenset()
+    return frozenset(getattr(live, "source_rows", {}).get(row.index, ()))
+
+
+class SourceValueKept(ValueError):
+    """An edit empties an effort / velocity the joint's source states: a
+    row without it takes the source's (jointcfg.over_source), so the value
+    stays; the editor refuses the edit with HTTP 409 and says so."""
+
+    def __init__(self, child, keys):
+        self.child, self.keys = child, tuple(keys)
+        super().__init__(
+            f"'{child}': {' and '.join(self.keys)} "
+            f"{'comes' if len(self.keys) == 1 else 'come'} from the "
+            "source (a declared joint or the SW2URDF configuration) and "
+            "stays when emptied; enter a value to override it")
+
+
+def _built_model(pkg_dir, txt):
+    """The model built from ``pkg_dir``'s graph.json with the joints.yaml
+    text ``txt`` (its log swallowed)."""
+    import io as _sio
+
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        return build_model(gs, config=_yaml_config(txt) or {},
+                           meshes_dir=os.path.join(pkg_dir, "meshes"))
+
+
+def _part_names(model):
+    """Each part's component and link name in ``model``."""
+    # a mirrored limb's copy is made by the build, not a part
+    parts = [c for c in model.components
+             if not getattr(c, "mirrored_from", None)]
+    return {c.name for c in parts} | {c.link_name for c in parts}
+
+
+def frames_riding_on(model, names):
+    """The frame links of ``model`` (a ``ports:`` entry, a CAD coordinate
+    system, any link the build makes for a part) whose carrying part --
+    through other frames too -- is one of ``names`` (component or link
+    names).  Those go with their part when it is excluded.
+
+    Returns
+    -------
+    set of str
+        The frames' link names.
+    """
+    link_of = {c.name: c.link_name for c in model.components}
+    taken = {link_of.get(n, n) for n in names} & set(link_of.values())
+    parent = {p.name: p.parent_link for p in model.ports}
+    out = set()
+    for frame in parent:
+        seen, at = set(), frame
+        while at in parent and at not in seen:
+            seen.add(at)
+            at = parent[at]
+        if at in taken:
+            out.add(frame)
+    return out
+
+
+def _model_root(pkg_dir, txt):
+    """The names (component and link name) of the root part of the model
+    built from ``pkg_dir``'s graph.json with the joints.yaml text ``txt``.
+
+    Returns
+    -------
+    set of str
+    """
+    import io as _sio
+
+    from sw2robot.exporter.model import build_model
+    from sw2robot.exporter.state import GraphState
+
+    gs = GraphState.load(os.path.join(pkg_dir, "graph.json"))
+    with contextlib.redirect_stdout(_sio.StringIO()):  # model log
+        model = build_model(gs, config=_yaml_config(txt) or {},
+                            meshes_dir=os.path.join(pkg_dir, "meshes"))
+    children = {j.child for j in model.joints}
+    return {n for c in model.components if c.link_name not in children
+            for n in (c.name, c.link_name)}
+
+
+def _mimic_masters(doc):
+    """``{row key: master's row key}`` of the ``joints:`` rows of ``doc``
+    with a mimic, and the :class:`~sw2robot.exporter.jointref.JointIndex`
+    the masters were looked up in.
+
+    Read from the rows, not the built URDF: the build drops a mimic on a
+    ring, so the URDF does not show it.  A master that names no row is
+    kept as written.
+    """
+    from sw2robot.exporter.jointref import JointIndex
+    rows = [r for r in doc.rows() if r.data is not None]
+    index = JointIndex.from_rows([r.data for r in rows],
+                                 name_map(doc.data, "joint_names"))
+    out = {}
+    for r in rows:
+        m = r.data.get("mimic")
+        if r.key is None or not isinstance(m, dict) or not m.get("joint"):
+            continue
+        out[str(r.key)] = index.match(str(m["joint"])).key or str(m["joint"])
+    return out, index
+
+
+def _mimic_ring_rows(doc):
+    """The rows of ``doc`` whose mimic is on a ring of mimic masters (the
+    build drops those mimics, so only joints.yaml still shows them):
+    ``{row key: ring}``, each ring in mimic order, as
+    :func:`sw2robot.exporter.modelparts.loops.mimic_rings` finds it."""
+    from sw2robot.exporter.modelparts.loops import mimic_rings
+    out = {}
+    for ring in mimic_rings(_mimic_masters(doc)[0]):
+        for k in ring:
+            out[k] = ring
+    return out
+
+
+def _mimic_ring_links(yml_txt, jid_of):
+    """``{child link: ring}`` of the joints whose mimic in the joints.yaml
+    text ``yml_txt`` is on a ring (:func:`_mimic_ring_rows`), each ring
+    by the names the page shows; ``jid_of`` is ``{child link: joint id}``.
+    Empty for text the editor cannot read."""
+    from sw2robot.exporter.jointcfg import ConfigError
+
+    from .yamldoc import _parse_doc
+    try:
+        doc = _parse_doc(yml_txt) if yml_txt else None
+    except ConfigError:
+        doc = None
+    if doc is None:
+        return {}
+    rings = _mimic_ring_rows(doc)
+    return {c: [str(shown_name(doc.data, "joint_names", k))
+                for k in rings[jid]]
+            for c, jid in jid_of.items() if jid in rings}
 
 
 def _subassembly_member_links(model, name):

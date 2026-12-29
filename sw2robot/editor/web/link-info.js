@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { ownLinkBox } from './axis-markers.js';
 import { escAttr } from './bootstrap.js';
 import { boxSelected, clearBoxSelection } from './box-select.js';
@@ -7,6 +8,7 @@ import { mountCollisionPanel, unmountCollisionPanel } from './collision-edit.js'
 import { viewer } from './dom.js';
 import { _tintLink, savedMats } from './frames.js';
 import { playRows, rows } from './joint-rows.js';
+import { takesAxis } from './joint-types.js';
 import {
   _colorTint, applyLinkColor, beginColorPreview, hiddenLinks, recentColors,
   setLinkColor, toggleLinkVisible,
@@ -17,12 +19,14 @@ import {
   specThatGenerated,
 } from './mirror-plane.js';
 import { matPickDensity, matSelectHtml } from './mass-editor.js';
+import { keepPanelState } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
 import {
   jointPanelHtml, parseInertial, revealSelectedJointAxis,
   showSelectionVisuals, wireJointPanel,
 } from './selection.js';
 import { op } from './session-log.js';
+import { gateControl } from './refused-edits.js';
 import { packageState, selectionState, treeState } from './state.js';
 import { dockPanelBelowViews } from './subassembly-choices.js';
 import { THREE } from './three-setup.js';
@@ -36,7 +40,7 @@ export function fillLinkInfo(name) {
   // the innerHTML rebuild below so the element (and its listeners) survives.
   const selbar = document.getElementById('selbar');
   if (selbar && selbar.parentElement === el) {
-    document.getElementById('viewwrap').appendChild(selbar);
+    el.before(selbar);                           // its place in #ovcol
   }
   const j = link.parent?.isURDFJoint ? link.parent : null;
   const box = ownLinkBox(link, new THREE.Box3());
@@ -70,7 +74,7 @@ export function fillLinkInfo(name) {
     jParentLink = [...(j.urdfNode?.children ?? [])]
       .find(e => e.tagName === 'parent')?.getAttribute('link')
       ?? (j.parent?.name ?? '');
-    if (j.axis && j.jointType !== 'fixed' && j.jointType !== 'floating') {
+    if (j.axis && takesAxis(j.jointType)) {
       add(t(j.jointType === 'planar' ? 'li.planeNormal' : 'li.jointAxis'), `(${[...j.axis.toArray()]
         .map(x => x.toFixed(2)).join(', ')})`);
     }
@@ -121,20 +125,26 @@ export function fillLinkInfo(name) {
   // the override back to the CAD colour
   const ov = packageState.linkColors[name];                         // '#rrggbb' or undefined
   const cur = (ov || (c ? '#' + c : '#cccccc')).toLowerCase();
-  rowsHtml.push(
-    `<tr><td>${t('li.color')}</td><td>` +
-    `<input type="color" id="li_color" value="${cur}" ` +
-    `style="vertical-align:middle;width:36px;height:20px;padding:0;` +
-    `background:#15171a;border:1px solid #444;border-radius:3px;` +
-    `cursor:pointer">` +
-    ` <button id="li_color_reset" title="${t('li.colorResetTitle')}" ` +
-    `style="font-size:var(--text-tiny);background:#15171a;color:#bbb;border:1px solid #444;` +
-    `border-radius:3px;padding:1px 6px;cursor:pointer"` +
-    `${ov ? '' : ' disabled'}>${t('li.colorReset')}</button>` +
-    (ov ? ` <span style="color:#e8c468">${t('li.override')}</span>` : '') +
-    `</td></tr>`);
+  // a link without geometry (a port, a frame) has nothing to paint, and the
+  // build refuses a colour for a name that is no link or part; an override
+  // it already has stays shown, so it can be reset
+  const colorable = !!mat || !!ov;
+  if (colorable) {
+    rowsHtml.push(
+      `<tr><td>${t('li.color')}</td><td>` +
+      `<input type="color" id="li_color" value="${cur}" ` +
+      `style="vertical-align:middle;width:36px;height:20px;padding:0;` +
+      `background:#15171a;border:1px solid #444;border-radius:3px;` +
+      `cursor:pointer">` +
+      ` <button id="li_color_reset" title="${t('li.colorResetTitle')}" ` +
+      `style="font-size:var(--text-tiny);background:#15171a;color:#bbb;border:1px solid #444;` +
+      `border-radius:3px;padding:1px 6px;cursor:pointer"` +
+      `${ov ? '' : ' disabled'}>${t('li.colorReset')}</button>` +
+      (ov ? ` <span style="color:#e8c468">${t('li.override')}</span>` : '') +
+      `</td></tr>`);
+  }
   // reusable palette of recently-set colours: click a swatch to apply it
-  if (recentColors.length) {
+  if (colorable && recentColors.length) {
     const sw = recentColors.map(h =>
       // pointer-events:auto -- #linkinfo is pointer-events:none and only
       // re-enables select/button/input, so a bare <span> swatch would be unclickable
@@ -199,12 +209,13 @@ export function fillLinkInfo(name) {
   // editing the copy is meaningless, the real side is where changes belong.
   if (!urdfMode) {
     const specs = packageState.mirrorLimbs ?? [];
-    const spec = specs.find(s => s.root === name);
+    // `link`: the shown name the server resolved the spec's root to
+    const spec = specs.find(s => s.link === name);
     // Show the plane for whichever of the three states this link is in, and
     // nothing for a link the feature does not apply to.  A two-letter plane
     // name says nothing about where it cuts THIS robot, which is the whole
     // reason to draw it.
-    const generated = specThatGenerated(specs, name, meta?.mirrored_from);
+    const generated = specThatGenerated(specs, name);
     showMirrorPlane(spec?.plane ?? generated?.plane
       ?? (j && !meta?.mirrored_from ? DEFAULT_MIRROR_PLANE : null));
     if (meta?.mirrored_from) {
@@ -255,18 +266,31 @@ export function fillLinkInfo(name) {
   }
   // collision geometry (joints.yaml `collision:`): CAD packages, links that
   // export a shape
-  const collisionPanel = !urdfMode && !frameOnly;
+  // a variant's preview robot is not the robot joints.yaml describes: its
+  // link names map to other rows (or none), so every edit here is off
+  const previewOnly = treeState.robotViewMode === 'collapsed_preview';
+  const collisionPanel = !urdfMode && !frameOnly && !previewOnly;
   if (collisionPanel) {
     rowsHtml.push(`<tr><td colspan="2"><div class="cl-hd">${t('coll.title')}`
       + `</div><div id="li_coll"></div></td></tr>`);
   }
   const jointHtml = j ? jointPanelHtml(j, jParentLink, name) : '';
-  el.innerHTML = jointHtml + `<table>${rowsHtml.join('')}</table>`;
-  if (collisionPanel) {
-    mountCollisionPanel(el.querySelector('#li_coll'), name);
-  } else {
-    unmountCollisionPanel();
-  }
+  // another link's panel is opened anew; the same link's is repainted in place
+  keepPanelState(el, () => {
+    el.dataset.panelView = name;
+    el.innerHTML = previewOnly
+      ? `<div class="li-readonly-note">${t('li.previewReadonly')}</div>`
+        + `<fieldset class="li-readonly" disabled>${jointHtml}`
+        + `<table>${rowsHtml.join('')}</table></fieldset>`
+      : jointHtml + `<table>${rowsHtml.join('')}</table>`;
+    // the collision part is drawn into the new panel too, so what the user
+    // was at in it is found again
+    if (collisionPanel) {
+      mountCollisionPanel(el.querySelector('#li_coll'), name);
+    } else {
+      unmountCollisionPanel();
+    }
+  });
   // re-insert the selection bar as the panel header (its buttons keep their
   // listeners since the element was only moved, never recreated)
   if (selbar) {
@@ -281,42 +305,40 @@ export function fillLinkInfo(name) {
     }
     el.insertBefore(selbar, el.firstChild);
   }
+  gateControl(document.getElementById('selexclude'), 'set_exclude', previewOnly);
+  gateControl(document.getElementById('selroot'), 'set_base', previewOnly);
   if (j) { wireJointPanel(el, j); }
   // source toggle: check -> pin an explicit target mass at the current mass;
   // uncheck -> clear it, back to material / density
   const setMass = async (mass) => {
-    try {
-      const resp = await fetch('/api/set_masses', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: name, mass }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-      log(mass != null ? t('mass.setMassOk', { name, m: mass }) : t('mass.setOk'), 'ok');
-      // refresh compMeta FIRST so the reselect below re-renders the popup in the
-      // new state (checkbox / override), not the stale pre-edit one
-      await refreshCompMeta();
-      selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
+    await queueEdit(async post => {
+      try {
+        const r = await post('/api/set_masses', { link: name, mass });
+        log(mass != null ? t('mass.setMassOk', { name, m: mass }) : t('mass.setOk'), 'ok');
+        // refresh compMeta FIRST so the reselect below re-renders the popup in the
+        // new state (checkbox / override), not the stale pre-edit one
+        await refreshCompMeta();
+        selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
+        await loadRobot(packageState.currentInfo, { keepPose: true });
+        refreshHistory();
+      } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
+    });
   };
   // export shape + weight, or emit a bare frame (same switch as the joint row).
   // Follows setMass' order: refresh the metadata BEFORE the reload so the panel
   // that reopens shows the new state, not the stale pre-edit one.
   el.querySelector('#li_geo')?.addEventListener('change', async e => {
     const off = !e.target.checked;
-    try {
-      const resp = await fetch('/api/set_frame_only', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: name, on: off }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-      log(t(off ? 'row.frameOnlyOn' : 'row.frameOnlyOff', { name }), 'ok');
-      await refreshCompMeta();
-      selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
+    await queueEdit(async post => {
+      try {
+        const r = await post('/api/set_frame_only', { link: name, on: off });
+        log(t(off ? 'row.frameOnlyOn' : 'row.frameOnlyOff', { name }), 'ok');
+        await refreshCompMeta();
+        selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
+        await loadRobot(packageState.currentInfo, { keepPose: true });
+        refreshHistory();
+      } catch (err) { log(t('mass.fail', { e: err.message ?? err }), 'err'); }
+    });
   });
   // generate / drop the mirrored limb; the server rebuilds and rolls the config
   // back if the build refuses, so a failure here really means nothing changed
@@ -328,26 +350,24 @@ export function fillLinkInfo(name) {
     const label = btn?.textContent;
     if (btn) { btn.disabled = true; btn.textContent = t('li.mirrorBusy'); }
     log(t(payload.on ? 'li.mirrorStart' : 'li.mirrorRemoveStart', { name }));
-    try {
-      const resp = await fetch('/api/set_mirror_limb', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-      log(t(okKey, { name }), 'ok');
-      if (r.shared_joint) {
-        log(t('li.mirrorShared',
-              { joint: r.shared_joint, root: r.suggest_attach_to }), 'warn');
+    await queueEdit(async post => {
+      try {
+        const r = await post('/api/set_mirror_limb', payload);
+        log(t(okKey, { name }), 'ok');
+        if (r.shared_joint) {
+          log(t('li.mirrorShared',
+                { joint: r.shared_joint, root: r.suggest_attach_to }), 'warn');
+        }
+        await refreshCompMeta();
+        selectionState.reselectAfterLoad = name;
+        await loadRobot(packageState.currentInfo, { keepPose: true });
+        refreshHistory();
+      } catch (err) {
+        log(t('li.mirrorFail', { e: err.message ?? err }), 'err');
+        // the panel is only rebuilt on success, so hand the button back here
+        if (btn) { btn.disabled = false; btn.textContent = label; }
       }
-      await refreshCompMeta();
-      selectionState.reselectAfterLoad = name;
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    } catch (err) {
-      log(t('li.mirrorFail', { e: err.message ?? err }), 'err');
-      // the panel is only rebuilt on success, so hand the button back here
-      if (btn) { btn.disabled = false; btn.textContent = label; }
-    }
+    });
   };
   // repaint the preview as the user tries the planes -- the point of drawing
   // it is to choose from what you see, not from a two-letter name
@@ -389,26 +409,24 @@ export function fillLinkInfo(name) {
     setMass(e.target.checked ? (meta?.current_mass || 0.1) : null);
   });
   const sel = el.querySelector('.li_mat');    // matSelectHtml emits a class (density mode only)
+  gateControl(sel, 'set_material');
   sel?.addEventListener('change', async () => {
     const d = matPickDensity(sel.value);      // number, null (reset), or undefined
     if (d === undefined) { sel.selectedIndex = 0; return; }
     op('setMaterial', { link: name, density: d });
     log(t('li.settingDensity', { name, d: d ?? t('li.swValue') }));
-    try {
-      const resp = await fetch('/api/set_material', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: name, density: d }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-      log(t('li.densityOk'), 'ok');
-      await refreshCompMeta();    // fresh meta so the reselect shows the override
-      selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
-      loadRobot(packageState.currentInfo, { keepPose: true });
-      refreshHistory();
-    } catch (e) {
-      log(t('li.densityFail', { e: e.message ?? e }), 'err');
-    }
+    await queueEdit(async post => {
+      try {
+        const r = await post('/api/set_material', { link: name, density: d });
+        log(t('li.densityOk'), 'ok');
+        await refreshCompMeta();    // fresh meta so the reselect shows the override
+        selectionState.reselectAfterLoad = name;   // reopen this popup when the reload completes
+        await loadRobot(packageState.currentInfo, { keepPose: true });
+        refreshHistory();
+      } catch (e) {
+        log(t('li.densityFail', { e: e.message ?? e }), 'err');
+      }
+    });
   });
   el.querySelector('#li_masst')?.addEventListener('change', (e) => {
     const v = e.target.value.trim();
@@ -445,23 +463,21 @@ export function fillLinkInfo(name) {
       const body = { link: name, mass, com, inertia };
       op('setInertial', { link: name });
       log(t('li.settingInertial', { name }));
-      try {
-        const resp = await fetch('/api/set_inertial', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body) });
-        const r = await resp.json();
-        if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-        log(t('li.inertialOk'), 'ok');
-        loadRobot(packageState.currentInfo, { keepPose: true });   // re-read the edited URDF
-        refreshHistory();
-        const reselect = name;
-        setTimeout(() => selectLink(reselect), 1500);  // reopen panel after rebuild
-      } catch (e) {
-        log(t('li.inertialFail', { e: e.message ?? e }), 'err');
-      }
+      await queueEdit(async post => {
+        try {
+          await post('/api/set_inertial', body);
+          log(t('li.inertialOk'), 'ok');
+          await loadRobot(packageState.currentInfo, { keepPose: true });   // re-read the edited URDF
+          refreshHistory();
+          const reselect = name;
+          setTimeout(() => selectLink(reselect), 1500);  // reopen panel after rebuild
+        } catch (e) {
+          log(t('li.inertialFail', { e: e.message ?? e }), 'err');
+        }
+      });
     });
   }
-  dockPanelBelowViews(el);      // sit under the viewer's button row (was 76px)
+  dockPanelBelowViews(el, { besideGizmo: true });      // sit under the viewer's button row (was 76px)
   el.style.display = 'block';   // '' would fall back to the stylesheet's
                                 // display:none and never show
 }
@@ -496,7 +512,7 @@ export function selectLink(linkName) {
     revealSelectedJointAxis(linkName);    // show this joint's axis (even fixed)
     fillLinkInfo(linkName);
     // the tree follows: open the CAD group / folded branch that hides the
-    // row, mark it and scroll it into view
+    // row (the redraw marks it) and scroll it into view
     let rec = [...rows.values()].find(r => r.child === linkName);
     if (!rec || !rec.row.isConnected || rec.row.offsetParent === null) {
       treeState.revealLink?.(linkName);

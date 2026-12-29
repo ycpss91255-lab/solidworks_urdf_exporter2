@@ -53,7 +53,7 @@ def _model_description_help():
     return help_text
 
 
-def main():
+def parser():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("pkg_dir", help="package dir containing graph.json")
     ap.add_argument("--config", default=None)
@@ -123,6 +123,11 @@ def main():
                          "links): writes urdf/<robot>_<NAME>.urdf, and the "
                          "requested packages from it")
     add_export_log_arg(ap)
+    return ap
+
+
+def main():
+    ap = parser()
     args = ap.parse_args()
     visual_format, collision_format = _ros_mesh_formats(args)
     if args.allow_incomplete_meshes and not args.description_only:

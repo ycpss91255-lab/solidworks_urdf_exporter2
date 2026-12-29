@@ -1,4 +1,10 @@
 """Edits of a plain URDF, kept as an overlay (no CAD behind it)."""
+import logging
+from sw2robot._cached_file import replace_text
+from .commit import _joint_frames_reply, _joints_of
+from .joint_edits import decide_axis, decide_limits, decide_mimic, decide_physics, decide_types, type_reply
+from .link_edits import decide_color, decide_inertial, decide_rename, decide_reset_names, rename_reply, reset_names_reply
+from .package import PackageFileError, _load_graph, _load_joint_cfg
 import contextlib
 import json
 import os
@@ -28,6 +34,191 @@ from .yamldoc import _package_joint_settings
 # ``rev`` actually changed (see _um_live_urdf).
 # undo/redo in URDF mode snapshot the overlay (edits + link_edits) as JSON, since
 # there is no joints.yaml to snapshot (the CAD path's history mechanism).
+
+
+logger = logging.getLogger(__name__)
+
+
+def _status_error(out, err):
+    """Record on the status ``out`` (and in the server log) a package file
+    that could not be read, so it never reads as "not configured"."""
+    logger.warning(f"[sw2robot.web] {err}")
+    out["error"] = "; ".join(filter(None, (out.get("error"), str(err))))
+
+
+_NOT_SERVED = ("servo_id", "direction", "angle_offset", "servo_model",
+               "mass_only")
+
+
+def _um_meaning(state):
+    """What the overlay makes of the robot -- two results are equal exactly
+    when the robot the editor serves (and exports) is the same.
+
+    The one place that decides whether an edit changed anything.  It looks
+    at the served URDF, not at the overlay, so a value set to what the base
+    URDF already has, or an entry with nothing set, counts as no edit, while
+    a value that does change the served joint or link counts.  Numbers are
+    compared at the precision the URDF writer keeps (8 significant digits)
+    and a visual's colour by its ``#RRGGBB``, as that is what the colour
+    edit can set; the material's name is only a label.  Overlay fields the
+    URDF does not carry are added as they are: :data:`_NOT_SERVED`, and the
+    colour of a link without a ``<visual>`` (the editor still shows it)."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(_um_served_urdf(state))
+    materials = {m.get("name"): m for m in root.findall("material")}
+    unpainted = {le.get("name") for le in root.findall("link")
+                 if le.find("visual") is None}
+    off_urdf = {kind: {k: d for k, v in edits.items()
+                       if (d := v.model_dump(include=set(fields),
+                                             exclude_defaults=True))}
+                for kind, edits, fields in (
+                    ("edits", state.edits, _NOT_SERVED),
+                    ("link_edits", state.link_edits, _NOT_SERVED))}
+    off_urdf["colors"] = {k: v.color for k, v in state.link_edits.items()
+                          if v.color
+                          and state.effective_link_name(k) in unpainted}
+    return _canonical_xml(root, materials), off_urdf
+
+
+def _um_drop_no_edits(state, meant):
+    """Leave out of the overlay what changes nothing: of an entry whose
+    joint or link is served as the base URDF has it, only what the URDF
+    does not show is kept (the part of :func:`_um_meaning` outside the
+    URDF), and an entry left with nothing is dropped.  ``meant`` is
+    :func:`_um_meaning` of ``state`` and stays what it is: when the
+    smaller overlay would change it, the overlay is left as it was.
+
+    So the sidecar holds only the edits that act, whichever way they were
+    reached (a type set and set back, a colour set and reset)."""
+    from ..state import JointEdit, LinkEdit
+    if "base" not in _um:
+        _um["base"] = _um_meaning(state.model_copy(
+            update={"edits": {}, "link_edits": {}}))
+    served, base = _named(meant[0]), _named(_um["base"][0])
+    off = meant[1]
+
+    def as_base(tag, served_name, base_name):
+        el = base.get((tag, _canonical_value(base_name)))
+        return (el is not None
+                and served.get((tag, _canonical_value(served_name))) == el)
+
+    def smaller(edits, tag, name_of, kind, off_fields):
+        out = {}
+        for k, v in edits.items():
+            if as_base(tag, name_of(k), k):
+                v = kind(**off_fields(k))
+            if not v.is_empty():
+                out[k] = v
+        return out
+
+    edits = smaller(state.edits, "joint", state.effective_name, JointEdit,
+                    lambda k: off["edits"].get(k, {}))
+    link_edits = smaller(
+        state.link_edits, "link", state.effective_link_name, LinkEdit,
+        lambda k: {**off["link_edits"].get(k, {}),
+                   **({"color": off["colors"][k]} if k in off["colors"]
+                      else {})})
+    if edits == state.edits and link_edits == state.link_edits:
+        return
+    kept = state.edits, state.link_edits
+    state.edits, state.link_edits = edits, link_edits
+    if _um_meaning(state) != meant:
+        state.edits, state.link_edits = kept
+
+
+def _named(canonical):
+    """``{(tag, name): element}`` of the children of a canonical
+    :func:`_canonical_xml` element."""
+    return {(c[0], dict(c[1]).get("name")): c for c in canonical[2]}
+
+
+def _canonical_xml(el, materials):
+    """``el`` as nested tuples that compare by meaning: numbers as floats
+    at 8 significant digits, children in tag order, comments dropped, and a
+    visual's ``<material>`` as its colour and texture (see
+    :func:`_um_meaning`)."""
+    kids = sorted((c for c in el if isinstance(c.tag, str)),
+                  key=lambda c: c.tag)
+    out = []
+    for c in kids:
+        if el.tag == "visual" and c.tag == "material":
+            out.append(("material", _visual_colour(c, materials)))
+        else:
+            out.append(_canonical_xml(c, materials))
+    attrs = tuple(sorted((k, _canonical_value(v))
+                         for k, v in el.attrib.items()))
+    return el.tag, attrs, tuple(out)
+
+
+def _canonical_value(text):
+    try:
+        return tuple(float(f"{float(x):.8g}") for x in text.split())
+    except ValueError:
+        return text
+
+
+def _visual_colour(material, materials):
+    """``(#rrggbb, alpha, texture)`` of a visual's ``<material>``, read from
+    the robot-level material of that name when it has no colour of its own."""
+    named = materials.get(material.get("name"))
+    color = material.find("color")
+    texture = material.find("texture")
+    if color is None and named is not None:
+        color = named.find("color")
+    if texture is None and named is not None:
+        texture = named.find("texture")
+    rgba = None
+    if color is not None:
+        try:
+            v = [float(x) for x in color.get("rgba", "").split()]
+        except ValueError:
+            v = []
+        if len(v) == 4:
+            rgba = ("#" + "".join(f"{round(x * 255):02x}" for x in v[:3]),
+                    float(f"{v[3]:.8g}"))
+    return rgba, None if texture is None else texture.get("filename")
+
+
+def _um_put_back(snap):
+    """Replace the live overlay with a snapshot's edits/link_edits, in
+    memory only."""
+    from ..state import JointEdit, LinkEdit
+    data = json.loads(snap)
+    st = _um["state"]
+    st.edits = {k: JointEdit(**v) for k, v in (data.get("edits") or {}).items()}
+    st.link_edits = {k: LinkEdit(**v)
+                     for k, v in (data.get("link_edits") or {}).items()}
+    return st
+
+
+def _um_export_urdf(state):
+    """The URDF text an export or a collision preview of the overlay packages:
+    the overlay applied, names kept as the user's file has them, mass-only
+    links folded.  Rendered in memory; the opened file is never written."""
+    from .. import core
+    return core.build_urdf(state, sanitize=False)
+
+
+def _um_served_urdf(state):
+    """The URDF text the editor is served: the overlay applied, names kept
+    as the user's file has them, mass-only links not folded."""
+    from .. import core
+    return core.build_urdf(state, sanitize=False, fold_mass_only=False)
+
+
+def _um_served_joints(state):
+    """``{joint name: <joint>}`` of the URDF the editor is served."""
+    import xml.etree.ElementTree as ET
+    return _joints_of(ET.fromstring(_um_served_urdf(state)))[0]
+
+
+def _um_served(state):
+    """``(by_name, by_child)`` of the URDF the editor is served, what the
+    decide functions of :mod:`.joint_edits` read."""
+    import xml.etree.ElementTree as ET
+    return _joints_of(ET.fromstring(_um_served_urdf(state)))
+
+
 _um = {"state": None, "rev": 0, "live_rev": -1, "undo": [], "redo": []}
 
 

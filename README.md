@@ -54,15 +54,22 @@ SolidWorks add-in. The two tools solve the same first mile differently, and they
   SolidWorks; *edit / build / export* run natively on Windows, macOS, and Linux
   from a single prebuilt binary — no SolidWorks and no Python.
 - **It also edits URDFs the classic exporter produced.** Already exporting with
-  the classic add-in? Open that `.urdf` in sw2robot's editor to re-root the tree,
-  retype joints, add limits/mimic, place end-coord frames, and re-export a ROS
-  package. sw2robot works on *any* URDF, not only its own output.
+  the classic add-in? Open that `.urdf` in sw2robot's editor to retype joints,
+  add limits/mimic, set colours and inertials, rename links and joints, and
+  re-export a ROS package. sw2robot works on *any* URDF, not only its own output.
+  Re-rooting, end-coord frames, the root frame, materials and deleting links need
+  a package extracted from CAD; on a plain `.urdf` those controls are greyed out.
 - **An assembly the add-in already configured is read, not re-guessed.** The
   add-in stores its whole configuration inside the `.SLDASM`; sw2robot finds it
   and uses the authored link tree, names, frames and axes instead of inferring
   them. Add `sw2urdf_config: sw2urdf_compat` to the joint config to go further and
   reproduce the add-in's *own export* — its authored axis signs and the mass /
   inertia it computed — so a migrated URDF matches the one you already have.
+  What you state for a link still wins over the add-in's numbers: a `masses:`
+  or `inertial:` entry as in the default mode, and a `densities:` entry gives
+  the default mode's density × SolidWorks solid volume, or, for a link with no
+  SolidWorks solid, the add-in's mass and inertia scaled by the new density
+  over the material's (`inertia="sw2urdf_volume"`).
 
 Which one fits depends on your workflow, not on which is "better":
 
@@ -344,7 +351,7 @@ recentre the orbit on it, or **`c`** for a full view reset.
 | `click` · `dbl-click` · `Shift+drag` | select · **focus** (orbit around it + jump to its tree row) · box-select a range |
 | mouse | left-drag orbit · right-drag pan · wheel zoom (dollies right inside the model) |
 
-Click an axis tip on the lower-right navigation gizmo to switch views, or drag the gizmo to orbit.
+Click an axis tip on the navigation gizmo at the top right of the viewer to switch views, or drag the gizmo to orbit.
 The menu offers **Normal to selected face** only when a face is selected in align or port mode.
 
 In a port/end-coords placement session the gizmo owns the keys: `g` move,
@@ -507,14 +514,21 @@ one body per screw), then derives from the CAD itself:
 
 * **per-joint damping** of `effort / velocity` — the torque-speed slope of that
   joint's own servo, so a leg cannot be swung faster in sim than the real motor
-  can drive it;
+  can drive it, plus the joint's own viscous damping from its URDF
+  `<dynamics damping>` (joints.yaml `dynamics:`), and that `<dynamics
+  friction>` as the MJCF joint's `frictionloss` — scikit-robot's converter
+  reads no `<dynamics>`, so sw2robot writes both (absolute values, N*s/m on a
+  prismatic joint); a joint without `<dynamics>` gets exactly the converter's
+  damping;
 * **a contact sphere per foot**, sized from that foot's own contact patch and
   tangent to its lowest point, because the convex hull of a flat bracket end
   gives contact points that jump around under a walking policy;
 * **an IMU site and the sensors a locomotion task looks up by name**
   (`imu_ang_vel`, `imu_lin_vel`, `imu_lin_acc`, `root_angmom`);
 * **a `home` keyframe** whose base height is computed so nothing starts below
-  the floor.
+  the floor. A joint whose range leaves out 0 starts there at the end of its
+  range nearest to 0, and a mimic joint where its offset puts it; the foot
+  spheres are placed for that pose, and the package README names such joints.
 
 The base floats by default. `--mujoco-fixed-base` welds it to the world for an
 arm bolted to a table — which also drops the foot spheres and the IMU, both
@@ -525,7 +539,9 @@ package.
 
 Feeding it to an RL framework that brings its own actuator model (mjlab, say,
 which deletes the MJCF's actuators and keyframe and substitutes its own) needs
-two things: `--mujoco-no-backemf-damping`, so the joint is not damped twice, and
+two things: `--mujoco-no-backemf-damping`, so the joint is not damped twice
+(the MJCF damping is then the URDF's `<dynamics damping>` alone, none without
+it; `frictionloss` stays), and
 foot names that match what the task config selects on. The contact sphere and
 site are named after the link (`FL_foot_toe`, `FL_foot`) unless you say
 otherwise; `write_mjcf_package(foot_links={"FL_foot": "FL", ...})` names them
@@ -1225,7 +1241,11 @@ pkg_dir = g.write("output")      # then sw2robot-check / build as usual
 names have; `mimic.joint` is another declared joint's `name`. For a
 prismatic joint, `velocity` and a mimic's `offset` are in `unit` and are
 converted to metres. A joint config row that sets any of them wins over the
-declared value, as its `lower`/`upper` do. The joints.yaml the build writes
+declared value, as its `lower`/`upper` do; a row without the key (or with
+`null`) takes the declared value. `mimic: false` in a row says the joint
+follows nothing although a mimic is declared (or the SW2URDF add-in's
+configuration states one); the editor's "✕ unlink mimic" writes it for such a
+joint, and a declared `effort`/`velocity` stays when its field is emptied. The joints.yaml the build writes
 carries each declared joint's `name:`, so a `mimic:` added to it by hand can
 name the joint.
 
@@ -1291,7 +1311,7 @@ Every SolidWorks client normally gets the same SLDWORKS.exe, so agents running
 side by side would edit each other's documents. Give each one its own:
 
 ```bash
-pid=$(sw2robot-solidworks start)    # safe to run many at once: starts queue up
+pid=$(sw2robot-solidworks start) || exit 1   # safe to run many at once: starts queue up
 export SOLIDWORKS_PID=$pid          # every sw2robot session now uses that process
 sw2urdf-extract robot.SLDASM        # ... the agent's work
 sw2robot-solidworks stop "$pid"     # refuses while a document has unsaved changes
@@ -1307,7 +1327,9 @@ The same in PowerShell. `start` reports its progress on stderr and prints only
 the pid on stdout, so keep stderr out of the captured value:
 
 ```powershell
-$env:SOLIDWORKS_PID = (sw2robot-solidworks start 2>$null | Select-Object -Last 1).Trim()
+$swpid = sw2robot-solidworks start 2>$null | Select-Object -Last 1
+if ($LASTEXITCODE -ne 0) { exit 1 }   # no pin: stop rather than share
+$env:SOLIDWORKS_PID = $swpid.Trim()
 sw2urdf-extract robot.SLDASM
 sw2robot-solidworks stop $env:SOLIDWORKS_PID
 ```
@@ -1409,8 +1431,14 @@ inertial:
   unchanged in the URDF. The ROS packages keep the centre of mass at the same
   physical point, also where they move a fixed link's frame. The editor's
   make-root re-expresses a stored centre of mass and inertia in the new link
-  frame, as it does ports and sensors. A mirrored link takes only an entry
-  that names it.
+  frame, as it does ports and sensors.
+- A link made by `mirror_limbs:` takes the entry of its source, reflected
+  through its plane like the rest of the copy: the same mass, the centre of
+  mass mirrored and the products of inertia that cross the plane with their
+  sign changed. As with `masses:` and `densities:`, a `masses:`,
+  `densities:` or `inertial:` entry that names the copy wins, and then no
+  weight entry of the source reaches it; an entry naming the copy is in the
+  copy's frame and comes out unchanged.
 - The products of inertia use URDF's sign convention: `ixy` is the tensor's
   off-diagonal entry, `-∫xy dm`.
 - An omitted field keeps the value the build computes without the entry.

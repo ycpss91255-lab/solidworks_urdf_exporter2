@@ -1,4 +1,8 @@
 """The collision model behind the live check and the preview."""
+from sw2robot.exporter import joint_types
+from .package import _cad_mode
+from .package_lock import package_lock
+from .urdf_mode import _um, _um_export_urdf
 import logging
 import os
 
@@ -15,6 +19,34 @@ from .urdf_mode import _um_live_urdf, _um_materialized
 
 # How many coordinates scikit-robot (>=0.5.4) gives a URDF planar / floating
 # joint (PlanarJoint [u, v, theta], FloatingJoint [x, y, z, rx, ry, rz]).
+
+
+logger = logging.getLogger(__name__)
+
+
+def _preview_urdf_text(pkg_dir, urdf_rel):
+    """The URDF text a collision preview reads, taken under the package's lock
+    when it starts: the built URDF of a CAD package, the overlay rendered in
+    memory for a URDF opened directly (as the export packages it).  Nothing
+    is written to the package to get it.
+
+    Raises
+    ------
+    OSError
+        When the CAD package's URDF cannot be read.
+    ValueError
+        When no overlay is loaded for a URDF package.
+    """
+    with package_lock(pkg_dir):
+        if _cad_mode(pkg_dir):
+            with open(os.path.join(pkg_dir, *urdf_rel.split("/")),
+                      encoding="utf-8") as f:
+                return f.read()
+        if _um["state"] is None:
+            raise ValueError(f"no URDF overlay is loaded for {pkg_dir}")
+        return _um_export_urdf(_um["state"])
+
+
 _MULTI_DOF_JOINT_DOF = {"planar": 3, "floating": 6}
 
 

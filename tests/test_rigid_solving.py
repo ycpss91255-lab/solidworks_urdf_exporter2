@@ -30,7 +30,7 @@ from sw2robot.exporter.variant import build_variant
 
 
 def test_extraction_records_solving_per_instance(monkeypatch, tmp_path):
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _: obj)
+    monkeypatch.setattr("sw2robot.exporter.modelparts.com_parts.as_iface", _no_wrap)
     parts = [SimpleNamespace(Name2=name, GetPathName=path, Solving=mode)
              for name, path, mode in [
                  ("rigid", "unit.SLDASM", 0), ("flexible", "unit.SLDASM", 1),
@@ -47,7 +47,7 @@ def test_extraction_records_solving_per_instance(monkeypatch, tmp_path):
 
 
 def test_extraction_records_solving_in_root_context(monkeypatch, tmp_path):
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", lambda obj, _: obj)
+    monkeypatch.setattr("sw2robot.exporter.modelparts.com_document.as_iface", _no_wrap)
     parts = [SimpleNamespace(Name2=name, Solving=mode, Visible=True)
              for name, mode in [("a-1/inner-1", 0), ("a-2/inner-1", 1),
                                 ("a-1/inner-1/part-1", -1)]]
@@ -64,33 +64,42 @@ def test_extraction_records_solving_in_root_context(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("locked", [True, False])
 def test_extraction_records_concentric_lock(monkeypatch, tmp_path, locked):
-    def as_iface(obj, iface, *, query=False):
-        if iface == "IFeature":
-            assert obj is mate and query
-            return feature
-        return obj
-
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", as_iface)
+    # GetMates' IMate2 has no feature data: the option is read from the
+    # mate feature and matched to the mate by its entities
+    monkeypatch.setattr("sw2robot.exporter.modelparts.com_parts.as_iface", _no_wrap)
     a, b = (SimpleNamespace(Name2=name) for name in ("a", "b"))
-    entities = [SimpleNamespace(ReferenceComponent=c, ReferenceType=4,
-                                EntityParams=[0, 0, 0, 0, 0, 1, 0.01])
+
+    def entities(axis_x):
+        return [SimpleNamespace(ReferenceComponent=c, ReferenceType=4,
+                                EntityParams=[axis_x, 0, 0, 0, 0, 1, 0.01])
                 for c in (a, b)]
-    mate = SimpleNamespace(
-        Type=1, GetMateEntityCount=lambda: 2, MateEntity=entities.__getitem__,
-    )
-    feature = SimpleNamespace(
-        GetDefinition=lambda: SimpleNamespace(LockRotation=locked),
-    )
-    a.GetMates = b.GetMates = lambda: [mate]
+
+    hinge = SimpleNamespace(Type=1, GetMateEntityCount=lambda: 2,
+                            MateEntity=entities(0.0).__getitem__)
+    pin = SimpleNamespace(Type=1, GetMateEntityCount=lambda: 2,
+                          MateEntity=entities(0.05).__getitem__)
+
+    def feature(mate, lock, nxt=None):
+        return SimpleNamespace(
+            GetTypeName2="MateConcentric", GetSpecificFeature2=mate,
+            GetDefinition=SimpleNamespace(LockRotation=lock),
+            GetNextSubFeature=nxt)
+
+    group = SimpleNamespace(
+        GetTypeName2="MateGroup",
+        GetFirstSubFeature=feature(pin, False, feature(hinge, locked)),
+        GetNextFeature=None)
+    a.GetMates = b.GetMates = lambda: [hinge, pin]
     adjacency, ground = build_mate_graph(
-        SimpleNamespace(GetComponents=lambda _: [a, b]),
+        SimpleNamespace(GetComponents=lambda _: [a, b], FirstFeature=group),
         [SimpleNamespace(name=name) for name in ("a", "b")],
     )
     graph = to_graph_state([], adjacency, ground, "test", "t.SLDASM")
     path = tmp_path / "graph.json"
     graph.save(str(path))
     edge, = GraphState.load(str(path)).edges
-    assert [m.model_dump().get("lock_rotation") for m in edge.mates] == [locked] * 2
+    by_x = {m.points[0][0]: m.lock_rotation for m in edge.mates}
+    assert by_x == {0.0: locked, 0.05: False}
 
 
 def _graph(solving=None, locked=None):
@@ -366,7 +375,9 @@ def test_extraction_records_nested_solving_in_root_context(monkeypatch,
                                                           tmp_path):
     # the root assembly may solve a nested instance apart from the default
     # its parent document saves: record what the root says, per instance
-    monkeypatch.setattr("sw2robot.exporter.model.as_iface", _no_wrap)
+    for module in ("com_parts", "com_document"):
+        monkeypatch.setattr(f"sw2robot.exporter.modelparts.{module}.as_iface",
+                            _no_wrap)
     comps = [SimpleNamespace(Name2=name, GetPathName=path, Solving=mode,
                              Visible=True)
              for name, path, mode in [

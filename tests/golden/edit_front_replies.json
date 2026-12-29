@@ -1,0 +1,6308 @@
+{
+ "cad add_port": {
+  "bad_joint_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "invalid joint_name 'a b' -- letters / digits / underscore, not starting with a digit"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "invalid name '1tip' -- letters / digits / underscore, not starting with a digit"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_rpy": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "'rpy' must be a list of 3 finite numbers, not [0, 0]"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_xyz": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "'xyz' must be a list of 3 finite numbers, not [0, \"a\", 0]"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_zdir": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "'zdir' must be a list of 3 finite numbers, not [0, 0, \"inf\"]"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "6e2c1fca97f971ab"
+   },
+   "reply": {
+    "name": "tip",
+    "ok": true,
+    "parent": "Lever_1",
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.01
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "rpy": {
+   "joints_yaml": {
+    "levers.joints.yaml": "c7f4b9301460b6f7"
+   },
+   "reply": {
+    "name": "",
+    "ok": true,
+    "parent": "Lever_1",
+    "rpy": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: the settings that refer to what the edit changed cannot follow it: ports: parent 'nothing': names no link of the model -- fix the port's parent in the joint config",
+    "problems": [
+     "the settings that refer to what the edit changed cannot follow it: ports: parent 'nothing': names no link of the model -- fix the port's parent in the joint config"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
+   "undo": 0
+  }
+ },
+ "cad redetect_couplings": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "applied": [],
+    "detected": 0,
+    "missed": []
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "applied": [],
+    "detected": 0,
+    "missed": []
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml / graph.json missing -- re-extract this package once"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "applied": [],
+    "detected": 0,
+    "missed": []
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "applied": [],
+    "detected": 0,
+    "missed": []
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "cad remove_port": {
+  "absent": {
+   "joints_yaml": {
+    "levers.joints.yaml": "6e2c1fca97f971ab"
+   },
+   "reply": {
+    "error": "no port 'nope'"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 1
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "name": "tip",
+    "ok": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "6e2c1fca97f971ab"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 1
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "6e2c1fca97f971ab"
+   },
+   "reply": {
+    "error": "no package/name"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 1
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "6e2c1fca97f971ab"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "name": "tip",
+    "ok": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
+  }
+ },
+ "cad rename": {
+  "bad_kind": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "kind ('link'|'joint') and old required"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0c4fae013c7551b7"
+   },
+   "reply": {
+    "kind": "link",
+    "new": "arm_renamed",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "invalid_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "invalid name '1bad' -- letters / digits / underscore, not starting with a digit"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "joint": {
+   "joints_yaml": {
+    "levers.joints.yaml": "b45f16cb35161f5e"
+   },
+   "reply": {
+    "kind": "joint",
+    "new": "joint_renamed",
+    "ok": true,
+    "old": "Plate_1__Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_old": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "kind ('link'|'joint') and old required"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found -- re-extract once"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "reset": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "kind": "link",
+    "new": "",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "same_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "kind": "link",
+    "new": "Lever_1",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "taken_name": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "'Lever_2' already names another link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no link 'nothing'"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "cad reset_names": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "b45f16cb35161f5e"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 1
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "nothing_to_reset": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "ok": true,
+    "reset": 0
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "b45f16cb35161f5e"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 2
+  }
+ },
+ "cad set_axis": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "6bf7a9716eda59c6"
+   },
+   "reply": {
+    "applied": [
+     "Plate_1__Lever_1"
+    ],
+    "missed": [],
+    "not_saved": [],
+    "reasons": {}
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "levers.joints.yaml not found -- a flip is kept there; re-extract this package once"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "applied": [],
+    "missed": [
+     "nothing"
+    ],
+    "not_saved": [],
+    "reasons": {
+     "nothing": "the rebuilt robot does not have it"
+    }
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "cad set_base": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "4c32ebdde7f30185"
+   },
+   "reply": {
+    "base": "Lever_1",
+    "flipped": 1,
+    "frame_settings_moved": [],
+    "mirror_planes_renamed": [],
+    "ranges_reversed": [],
+    "variant_root_settings_dropped": []
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_link": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "'nothing' is not a part of the assembly (a generated link, a port or a frame), so it cannot be the root"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "cad set_collision": {
+  "bad_entry": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "collision.Lever_1.mode must be one of ['mesh', 'hull', 'coacd', 'file', 'none'], got 'bogus'"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "169875c1bc7a8fe5"
+   },
+   "reply": {
+    "changed": true,
+    "entry": {
+     "mode": "none"
+    },
+    "key": "Lever_1",
+    "link": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "labelled": {
+   "joints_yaml": {
+    "levers.joints.yaml": "169875c1bc7a8fe5"
+   },
+   "reply": {
+    "changed": true,
+    "entry": {
+     "mode": "none"
+    },
+    "key": "Lever_1",
+    "link": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, collision of Lever_1 not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unchanged": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "changed": false,
+    "entry": {},
+    "key": "Lever_1",
+    "link": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: the settings that refer to what the edit changed cannot follow it: collision: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
+    "problems": [
+     "the settings that refer to what the edit changed cannot follow it: collision: 'nothing' names no link and no part of the assembly -- fix or remove the entry"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
+   "undo": 0
+  }
+ },
+ "cad set_color": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "e56bb18e7b311af4"
+   },
+   "reply": {
+    "color": "#ff0000",
+    "link": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: colors: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
+    "problems": [
+     "colors: 'nothing' names no link and no part of the assembly -- fix or remove the entry"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
+   "undo": 0
+  }
+ },
+ "cad set_exclude": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "fe637113c1bb8e73"
+   },
+   "reply": {
+    "excluded": [
+     "Lever_1"
+    ],
+    "mirror_planes_renamed": []
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/name"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "not a part of the assembly (a generated link, a port or a frame), so it cannot be excluded: nothing"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "cad set_frame_only": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "854b11bd4f11704b"
+   },
+   "reply": {
+    "link": "Lever_1",
+    "on": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: frame_only: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
+    "problems": [
+     "frame_only: 'nothing' names no link and no part of the assembly -- fix or remove the entry"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
+   "undo": 0
+  }
+ },
+ "cad set_inertial": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "inertial editing is only available in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "inertial editing is only available in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "inertial editing is only available in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "inertial editing is only available in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "cad set_joint_reviewed": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "04a1e2610770dfd8"
+   },
+   "reply": {
+    "joint": "Plate_1__Lever_1",
+    "joint_reviewed": [
+     "Plate_1__Lever_1"
+    ],
+    "link": "Lever_1",
+    "reviewed": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "04a1e2610770dfd8"
+   },
+   "reply": {
+    "joint": "Plate_1__Lever_1",
+    "joint_reviewed": [
+     "Plate_1__Lever_1"
+    ],
+    "link": "Lever_1",
+    "reviewed": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "'nothing' has no parent joint"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "cad set_limits": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "555c168cae22fcbc"
+   },
+   "reply": {
+    "applied": [
+     "Lever_1"
+    ],
+    "missed": [],
+    "not_saved": [],
+    "reasons": {}
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "applied": [],
+    "missed": [
+     "nothing"
+    ],
+    "not_saved": [],
+    "reasons": {}
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "cad set_link_inertial": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "3532132da2f75ce5"
+   },
+   "reply": {
+    "inertial": {
+     "mass": 0.5
+    },
+    "link": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: the settings that refer to what the edit changed cannot follow it: inertial: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
+    "problems": [
+     "the settings that refer to what the edit changed cannot follow it: inertial: 'nothing' names no link and no part of the assembly -- fix or remove the entry"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
+   "undo": 0
+  }
+ },
+ "cad set_mass_only": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "f101acdd560b12e6"
+   },
+   "reply": {
+    "applied": false,
+    "link": "Lever_1",
+    "on": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: mass_only: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
+    "problems": [
+     "mass_only: 'nothing' names no link and no part of the assembly -- fix or remove the entry"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
+   "undo": 0
+  }
+ },
+ "cad set_mass_reviewed": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "6f6a9bd3d01a54c1"
+   },
+   "reply": {
+    "link": "Lever_1",
+    "links": [
+     "Lever_1"
+    ],
+    "mass_reviewed": [
+     "Lever_1"
+    ],
+    "reviewed": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "6f6a9bd3d01a54c1"
+   },
+   "reply": {
+    "link": "Lever_1",
+    "links": [
+     "Lever_1"
+    ],
+    "mass_reviewed": [
+     "Lever_1"
+    ],
+    "reviewed": true
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "not a part of the assembly (a generated link, a port or a frame), so no SolidWorks mass to review: 'nothing'"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "cad set_masses": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "53557fb06bf428c3"
+   },
+   "reply": {
+    "link": "Lever_1",
+    "mass": 0.5
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: masses: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
+    "problems": [
+     "masses: 'nothing' names no link and no part of the assembly -- fix or remove the entry"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
+   "undo": 0
+  }
+ },
+ "cad set_material": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "acefe2ed6a4e912f"
+   },
+   "reply": {
+    "density": 2000,
+    "link": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "the edit would leave joints.yaml broken, so it was not saved: densities: 'nothing' names no link and no part of the assembly -- fix or remove the entry",
+    "problems": [
+     "densities: 'nothing' names no link and no part of the assembly -- fix or remove the entry"
+    ]
+   },
+   "sidecar": {},
+   "status": 409,
+   "undo": 0
+  }
+ },
+ "cad set_mimic": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "005843b6befc3356"
+   },
+   "reply": {
+    "applied": [
+     "Lever_2"
+    ],
+    "missed": [],
+    "not_saved": [],
+    "reasons": {}
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "levers.joints.yaml not found -- re-extract this package once"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "applied": [],
+    "missed": [
+     "nothing"
+    ],
+    "not_saved": [],
+    "reasons": {}
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "cad set_mirror_limb": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "65344bede1f3c6b9"
+   },
+   "reply": {
+    "attach_to": null,
+    "link": "Lever_1",
+    "ok": true,
+    "on": true,
+    "plane": "xz",
+    "prefix": "m_",
+    "rename": null,
+    "shared_joint": null,
+    "suggest_attach_to": null
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "65344bede1f3c6b9"
+   },
+   "reply": {
+    "attach_to": null,
+    "link": "Lever_1",
+    "ok": true,
+    "on": true,
+    "plane": "xz",
+    "prefix": "m_",
+    "rename": null,
+    "shared_joint": null,
+    "suggest_attach_to": null
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no such link in the model"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "cad set_physics": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "6aa7bf76ff6b9520"
+   },
+   "reply": {
+    "applied": [
+     "Lever_1"
+    ],
+    "missed": [],
+    "not_saved": [],
+    "reasons": {}
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "applied": [],
+    "missed": [
+     "nothing"
+    ],
+    "not_saved": [],
+    "reasons": {}
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "cad set_root_pose": {
+  "absolute": {
+   "joints_yaml": {
+    "levers.joints.yaml": "22b8389ccb160c3b"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "rpy": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.2
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "608f2f4b64162a21"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.1
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "rpy": {
+   "joints_yaml": {
+    "levers.joints.yaml": "73d7600d999242d0"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "rpy": [
+     0.0,
+     0.0,
+     1.5707963
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "608f2f4b64162a21"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "xyz": [
+     0.0,
+     0.0,
+     0.1
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  }
+ },
+ "cad set_sw2urdf_mode": {
+  "bad_mode": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "unknown mode 'bogus'; use one of auto, off, require, sw2urdf_compat"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "compat_without_payload": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "this package carries no embedded SW2URDF payload to migrate",
+    "sw2urdf": {
+     "marker": null,
+     "mode": "auto",
+     "payload": false
+    }
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "3d2933ba1d7b0ab4"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "sw2urdf": {
+     "marker": null,
+     "mode": "off",
+     "payload": false
+    }
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "3d2933ba1d7b0ab4"
+   },
+   "reply": {
+    "mirror_planes_renamed": [],
+    "sw2urdf": {
+     "marker": null,
+     "mode": "off",
+     "payload": false
+    }
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  }
+ },
+ "cad set_types": {
+  "good": {
+   "joints_yaml": {
+    "levers.joints.yaml": "01f65645364c10d1"
+   },
+   "reply": {
+    "applied": [
+     {
+      "child": "Lever_1",
+      "name": "Plate_1__Lever_1"
+     }
+    ],
+    "joints": {
+     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+     "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+    },
+    "missed": [],
+    "origins": {
+     "Plate_1__Lever_1": {
+      "axis": "0 0 1",
+      "rpy": "0 0 0",
+      "xyz": "0 0 0.0075"
+     },
+     "Plate_1__Lever_2": {
+      "axis": "0 0 -1",
+      "rpy": "0 0 0",
+      "xyz": "0.3 0 0.005"
+     }
+    }
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "levers.joints.yaml not found -- this package predates config templates; re-extract it once"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "error": "rebuild failed, joints.yaml not changed: the build refuses this joints.yaml"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {
+    "levers.joints.yaml": "0e67d0a4b417225f"
+   },
+   "reply": {
+    "applied": [],
+    "joints": {
+     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+     "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+    },
+    "missed": [
+     {
+      "child": "nothing",
+      "name": "nothing"
+     }
+    ],
+    "origins": {
+     "Plate_1__Lever_1": {
+      "axis": "0 0 1",
+      "rpy": "0 0 0",
+      "xyz": "0 0 0.005"
+     },
+     "Plate_1__Lever_2": {
+      "axis": "0 0 -1",
+      "rpy": "0 0 0",
+      "xyz": "0.3 0 0.005"
+     }
+    }
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "cad steps: axis good": {
+  "joints_yaml": {
+   "levers.joints.yaml": "6bf7a9716eda59c6"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: axis of a follower and its master": {
+  "joints_yaml": {
+   "levers.joints.yaml": "7f7dd15a0f5fec84"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}",
+      "{JB}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 3
+ },
+ "cad steps: axis of fixed": {
+  "joints_yaml": {
+   "levers.joints.yaml": "01f65645364c10d1"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{JA}"
+     ],
+     "not_saved": [],
+     "reasons": {
+      "Plate_1__Lever_1": "the rebuilt robot does not have it"
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: axis of planar": {
+  "joints_yaml": {
+   "levers.joints.yaml": "80eff4bf9557920c"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.006369616873"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: axis one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "6bf7a9716eda59c6"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [
+      "nothing"
+     ],
+     "not_saved": [],
+     "reasons": {
+      "nothing": "the rebuilt robot does not have it"
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: axis twice": {
+  "joints_yaml": {
+   "levers.joints.yaml": "0e67d0a4b417225f"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: limits continuous and back": {
+  "joints_yaml": {
+   "levers.joints.yaml": "5baeeba591d64c84"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is continuous: a range needs a revolute or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits good": {
+  "joints_yaml": {
+   "levers.joints.yaml": "62577b5ba829ec8a"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits lower not sent": {
+  "joints_yaml": {
+   "levers.joints.yaml": "ee372848c1c2f5a9"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits on fixed": {
+  "joints_yaml": {
+   "levers.joints.yaml": "01f65645364c10d1"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is fixed: a range needs a revolute or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "555c168cae22fcbc"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [
+      "nothing"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: limits sweep on continuous": {
+  "joints_yaml": {
+   "levers.joints.yaml": "182c3d754c36b5a4"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: mimic cleared": {
+  "joints_yaml": {
+   "levers.joints.yaml": "0e67d0a4b417225f"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: mimic good": {
+  "joints_yaml": {
+   "levers.joints.yaml": "97fea777f41d5fce"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic multiplier not sent": {
+  "joints_yaml": {
+   "levers.joints.yaml": "005843b6befc3356"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic of a fixed master": {
+  "joints_yaml": {
+   "levers.joints.yaml": "01f65645364c10d1"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{B}"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic of a floating master": {
+  "joints_yaml": {
+   "levers.joints.yaml": "949ab75edfea21ea"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{B}"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic on a fixed follower": {
+  "joints_yaml": {
+   "levers.joints.yaml": "01f65645364c10d1"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{A}"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "005843b6befc3356"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [
+      "nothing"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: mimic ring": {
+  "joints_yaml": {
+   "levers.joints.yaml": "005843b6befc3356"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    409,
+    {
+     "error": "the mimic was not saved: joint 'Plate_1__Lever_2' already follows 'Plate_1__Lever_1' (mimic ring Plate_1__Lever_1 -> Plate_1__Lever_2 -> Plate_1__Lever_1); unlink the mimic of 'Plate_1__Lever_2' first",
+     "mimic_ring": {
+      "child": "{A}",
+      "master": "{JB}",
+      "ring": [
+       "{JA}",
+       "{JB}"
+      ]
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: physics field not sent and cleared": {
+  "joints_yaml": {
+   "levers.joints.yaml": "b31a491d7f2d702b"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: physics good": {
+  "joints_yaml": {
+   "levers.joints.yaml": "1cac02e139ea37c5"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: physics on fixed": {
+  "joints_yaml": {
+   "levers.joints.yaml": "01f65645364c10d1"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is fixed: physics needs a revolute or continuous or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: physics one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "a4a61a86ccd45d55"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [
+      "nothing"
+     ],
+     "not_saved": [],
+     "reasons": {}
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types back to revolute": {
+  "joints_yaml": {
+   "levers.joints.yaml": "0e67d0a4b417225f"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 2
+ },
+ "cad steps: types continuous": {
+  "joints_yaml": {
+   "levers.joints.yaml": "5baeeba591d64c84"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"continuous\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types fixed": {
+  "joints_yaml": {
+   "levers.joints.yaml": "01f65645364c10d1"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types floating": {
+  "joints_yaml": {
+   "levers.joints.yaml": "949ab75edfea21ea"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types mass_only": {
+  "joints_yaml": {
+   "levers.joints.yaml": "e3867abb590fc166"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.0075\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.0075"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types not an editor type": {
+  "joints_yaml": {
+   "levers.joints.yaml": "0e67d0a4b417225f"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 0
+ },
+ "cad steps: types one unknown": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f85e632340541e8a"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-0.05\" upper=\"0.05\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [
+      {
+       "child": "nothing",
+       "name": "nothing"
+      }
+     ],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.006369616873"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types planar": {
+  "joints_yaml": {
+   "levers.joints.yaml": "c7b256e57c7a325a"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.006369616873"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types prismatic": {
+  "joints_yaml": {
+   "levers.joints.yaml": "f85e632340541e8a"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.006369616873\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-0.05\" upper=\"0.05\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.006369616873"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 1
+ },
+ "cad steps: types revolute": {
+  "joints_yaml": {
+   "levers.joints.yaml": "0e67d0a4b417225f"
+  },
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 0
+ },
+ "urdf add_port": {
+  "bad_joint_name": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_name": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_rpy": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "'rpy' must be a list of 3 finite numbers, not [0, 0]"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_xyz": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "'xyz' must be a list of 3 finite numbers, not [0, \"a\", 0]"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "bad_zdir": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "'zdir' must be a list of 3 finite numbers, not [0, 0, \"inf\"]"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "rpy": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf redetect_couplings": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "re-detect needs the CAD graph.json (re-extract this package once)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "re-detect needs the CAD graph.json (re-extract this package once)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "re-detect needs the CAD graph.json (re-extract this package once)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "re-detect needs the CAD graph.json (re-extract this package once)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "re-detect needs the CAD graph.json (re-extract this package once)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf remove_port": {
+  "absent": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/name"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf rename": {
+  "bad_kind": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "kind ('link'|'joint') and old required"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "kind": "link",
+    "new": "arm_renamed",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "ae9c3ac2f6aad513"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "invalid_name": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "invalid name '1bad' -- letters / digits / underscore, not starting with a digit"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "joint": {
+   "joints_yaml": {},
+   "reply": {
+    "kind": "joint",
+    "new": "joint_renamed",
+    "ok": true,
+    "old": "Plate_1__Lever_1"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "f7cf546712e40dcb"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_old": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "kind ('link'|'joint') and old required"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "kind": "link",
+    "new": "arm_renamed",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "ae9c3ac2f6aad513"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "kind": "link",
+    "new": "arm_renamed",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "ae9c3ac2f6aad513"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "reset": {
+   "joints_yaml": {},
+   "reply": {
+    "kind": "link",
+    "new": "",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "same_name": {
+   "joints_yaml": {},
+   "reply": {
+    "kind": "link",
+    "new": "Lever_1",
+    "ok": true,
+    "old": "Lever_1"
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "taken_name": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "'Lever_2' already names another link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no link 'nothing'"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf reset_names": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "f7cf546712e40dcb"
+   },
+   "status": 400,
+   "undo": 1
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
+  },
+  "nothing_to_reset": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 0
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "ok": true,
+    "reset": 1
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "90f486d4616a63f5"
+   },
+   "status": 200,
+   "undo": 2
+  }
+ },
+ "urdf set_axis": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Plate_1__Lever_1"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "d8cbe918a32f4e2e"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Plate_1__Lever_1"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "d8cbe918a32f4e2e"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Plate_1__Lever_1"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "d8cbe918a32f4e2e"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [],
+    "missed": [
+     "nothing"
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "urdf set_base": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_link": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_collision": {
+  "bad_entry": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "labelled": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unchanged": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "collision geometry is set in a CAD package's joints.yaml"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_color": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "color": "#ff0000",
+    "link": "Lever_1"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "560c0c8888bff3e1"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "color": "#ff0000",
+    "link": "Lever_1"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "560c0c8888bff3e1"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "color": "#ff0000",
+    "link": "Lever_1"
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "560c0c8888bff3e1"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no such link: nothing"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_exclude": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/name"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_frame_only": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "frame-only needs a CAD package (graph.json)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "frame-only needs a CAD package (graph.json)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "frame-only needs a CAD package (graph.json)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "frame-only needs a CAD package (graph.json)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_inertial": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "com": null,
+    "inertia": null,
+    "link": "Lever_1",
+    "mass": 0.5
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "e66acc16f797edfa"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "com": null,
+    "inertia": null,
+    "link": "Lever_1",
+    "mass": 0.5
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "e66acc16f797edfa"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "com": null,
+    "inertia": null,
+    "link": "Lever_1",
+    "mass": 0.5
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "e66acc16f797edfa"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no such link: nothing"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_joint_reviewed": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joint review is a CAD-mode concept"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joint review is a CAD-mode concept"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joint review is a CAD-mode concept"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joint review is a CAD-mode concept"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_limits": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Lever_1"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "23774ba59dbf6124"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Lever_1"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "23774ba59dbf6124"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Lever_1"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "23774ba59dbf6124"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [],
+    "missed": [
+     "nothing"
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "urdf set_link_inertial": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "the inertial entry is only editable in CAD mode; use set_inertial in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "the inertial entry is only editable in CAD mode; use set_inertial in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "the inertial entry is only editable in CAD mode; use set_inertial in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "the inertial entry is only editable in CAD mode; use set_inertial in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_mass_only": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mass-only is edited via set_types in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mass-only is edited via set_types in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mass-only is edited via set_types in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mass-only is edited via set_types in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_mass_reviewed": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mass review is a CAD-mode concept"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mass review is a CAD-mode concept"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mass review is a CAD-mode concept"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mass review is a CAD-mode concept"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_masses": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "target mass is only editable in CAD mode; use set_inertial in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "target mass is only editable in CAD mode; use set_inertial in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "target mass is only editable in CAD mode; use set_inertial in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "target mass is only editable in CAD mode; use set_inertial in URDF-input mode"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_material": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_mimic": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Lever_2"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "d63ec24f2391a5c0"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Lever_2"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "d63ec24f2391a5c0"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Lever_2"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "d63ec24f2391a5c0"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [],
+    "missed": [
+     "nothing"
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "urdf set_mirror_limb": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mirroring a limb needs a CAD package (graph.json)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package/link"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mirroring a limb needs a CAD package (graph.json)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mirroring a limb needs a CAD package (graph.json)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "mirroring a limb needs a CAD package (graph.json)"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_physics": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Lever_1"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "011d24f47412789e"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Lever_1"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "011d24f47412789e"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     "Lever_1"
+    ],
+    "missed": []
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "011d24f47412789e"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [],
+    "missed": [
+     "nothing"
+    ]
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "urdf set_root_pose": {
+  "absolute": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "rpy": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_sw2urdf_mode": {
+  "bad_mode": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "unknown mode 'bogus'; use one of auto, off, require, sw2urdf_compat"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "compat_without_payload": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "this package carries no embedded SW2URDF payload to migrate",
+    "sw2urdf": {
+     "marker": null,
+     "mode": "auto",
+     "payload": false
+    }
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "joints.yaml not found"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  }
+ },
+ "urdf set_types": {
+  "good": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     {
+      "child": "Lever_1",
+      "name": "Plate_1__Lever_1"
+     }
+    ],
+    "joints": {
+     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+     "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+    },
+    "missed": [],
+    "origins": {
+     "Plate_1__Lever_1": {
+      "axis": "0 0 1",
+      "rpy": "0 0 0",
+      "xyz": "0 0 0.005"
+     },
+     "Plate_1__Lever_2": {
+      "axis": "0 0 -1",
+      "rpy": "0 0 0",
+      "xyz": "0.3 0 0.005"
+     }
+    }
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "84b53240feb8f304"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "malformed": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+   },
+   "sidecar": {},
+   "status": 500,
+   "undo": 0
+  },
+  "no_package": {
+   "joints_yaml": {},
+   "reply": {
+    "error": "no package open"
+   },
+   "sidecar": {},
+   "status": 400,
+   "undo": 0
+  },
+  "no_yaml": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     {
+      "child": "Lever_1",
+      "name": "Plate_1__Lever_1"
+     }
+    ],
+    "joints": {
+     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+     "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+    },
+    "missed": [],
+    "origins": {
+     "Plate_1__Lever_1": {
+      "axis": "0 0 1",
+      "rpy": "0 0 0",
+      "xyz": "0 0 0.005"
+     },
+     "Plate_1__Lever_2": {
+      "axis": "0 0 -1",
+      "rpy": "0 0 0",
+      "xyz": "0.3 0 0.005"
+     }
+    }
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "84b53240feb8f304"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "refused": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [
+     {
+      "child": "Lever_1",
+      "name": "Plate_1__Lever_1"
+     }
+    ],
+    "joints": {
+     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+     "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+    },
+    "missed": [],
+    "origins": {
+     "Plate_1__Lever_1": {
+      "axis": "0 0 1",
+      "rpy": "0 0 0",
+      "xyz": "0 0 0.005"
+     },
+     "Plate_1__Lever_2": {
+      "axis": "0 0 -1",
+      "rpy": "0 0 0",
+      "xyz": "0.3 0 0.005"
+     }
+    }
+   },
+   "sidecar": {
+    "levers.sw2robot.json": "84b53240feb8f304"
+   },
+   "status": 200,
+   "undo": 1
+  },
+  "unknown": {
+   "joints_yaml": {},
+   "reply": {
+    "applied": [],
+    "joints": {
+     "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+     "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+    },
+    "missed": [
+     {
+      "child": "nothing",
+      "name": "nothing"
+     }
+    ],
+    "origins": {
+     "Plate_1__Lever_1": {
+      "axis": "0 0 1",
+      "rpy": "0 0 0",
+      "xyz": "0 0 0.005"
+     },
+     "Plate_1__Lever_2": {
+      "axis": "0 0 -1",
+      "rpy": "0 0 0",
+      "xyz": "0.3 0 0.005"
+     }
+    }
+   },
+   "sidecar": {},
+   "status": 200,
+   "undo": 0
+  }
+ },
+ "urdf steps: axis good": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d8cbe918a32f4e2e"
+  },
+  "undo": 1
+ },
+ "urdf steps: axis of a follower and its master": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}",
+      "{JB}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "a292689b7030e70d"
+  },
+  "undo": 3
+ },
+ "urdf steps: axis of fixed": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{JA}"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: axis of planar": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "fe1456b425bc429f"
+  },
+  "undo": 2
+ },
+ "urdf steps: axis one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": [
+      "nothing"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d8cbe918a32f4e2e"
+  },
+  "undo": 1
+ },
+ "urdf steps: axis twice": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{JA}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "90f486d4616a63f5"
+  },
+  "undo": 2
+ },
+ "urdf steps: limits continuous and back": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is continuous: a range needs a revolute or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "bd5932ba779b6e8c"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits good": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "cc4dcfff74485afc"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits lower not sent": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d701da356d69bb9f"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits on fixed": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is fixed: a range needs a revolute or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [
+      "nothing"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "23774ba59dbf6124"
+  },
+  "undo": 1
+ },
+ "urdf steps: limits sweep on continuous": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "742a20430449a110"
+  },
+  "undo": 2
+ },
+ "urdf steps: mimic cleared": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "90f486d4616a63f5"
+  },
+  "undo": 2
+ },
+ "urdf steps: mimic good": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "b3cf1ff1031ceb45"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic multiplier not sent": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d63ec24f2391a5c0"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic of a fixed master": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{B}"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic of a floating master": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{B}"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "9910e6e355d96ba0"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic on a fixed follower": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [],
+     "missed": [
+      "{A}"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": [
+      "nothing"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d63ec24f2391a5c0"
+  },
+  "undo": 1
+ },
+ "urdf steps: mimic ring": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{B}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    409,
+    {
+     "error": "the mimic was not saved: joint 'Plate_1__Lever_2' already follows 'Plate_1__Lever_1' (mimic ring Plate_1__Lever_1 -> Plate_1__Lever_2 -> Plate_1__Lever_1); unlink the mimic of 'Plate_1__Lever_2' first",
+     "mimic_ring": {
+      "child": "{A}",
+      "master": "{JB}",
+      "ring": [
+       "{JA}",
+       "{JB}"
+      ]
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "d63ec24f2391a5c0"
+  },
+  "undo": 1
+ },
+ "urdf steps: physics field not sent and cleared": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "430c24f56b96751c"
+  },
+  "undo": 2
+ },
+ "urdf steps: physics good": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": []
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "f67e62c62aa5bb7f"
+  },
+  "undo": 1
+ },
+ "urdf steps: physics on fixed": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    409,
+    {
+     "error": "'Plate_1__Lever_1' is fixed: physics needs a revolute or continuous or prismatic joint"
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: physics one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      "{A}"
+     ],
+     "missed": [
+      "nothing"
+     ]
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "35405831b4e94754"
+  },
+  "undo": 1
+ },
+ "urdf steps: types back to revolute": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ],
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "90f486d4616a63f5"
+  },
+  "undo": 2
+ },
+ "urdf steps: types continuous": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"continuous\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "bd5932ba779b6e8c"
+  },
+  "undo": 1
+ },
+ "urdf steps: types fixed": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "84b53240feb8f304"
+  },
+  "undo": 1
+ },
+ "urdf steps: types floating": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"floating\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": null,
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "9910e6e355d96ba0"
+  },
+  "undo": 1
+ },
+ "urdf steps: types mass_only": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"fixed\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "629112de84b538c7"
+  },
+  "undo": 1
+ },
+ "urdf steps: types not an editor type": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 0
+ },
+ "urdf steps: types one unknown": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-0.05\" upper=\"0.05\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [
+      {
+       "child": "nothing",
+       "name": "nothing"
+      }
+     ],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "96af296d302814ab"
+  },
+  "undo": 1
+ },
+ "urdf steps: types planar": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"planar\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "a949aabb61f7823a"
+  },
+  "undo": 1
+ },
+ "urdf steps: types prismatic": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"prismatic\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-0.05\" upper=\"0.05\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {
+   "levers.sw2robot.json": "96af296d302814ab"
+  },
+  "undo": 1
+ },
+ "urdf steps: types revolute": {
+  "joints_yaml": {},
+  "replies": [
+   [
+    200,
+    {
+     "applied": [
+      {
+       "child": "{A}",
+       "name": "{JA}"
+      }
+     ],
+     "joints": {
+      "Plate_1__Lever_1": "<joint name=\"Plate_1__Lever_1\" type=\"revolute\">\n    <origin xyz=\"0 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_1\" />\n    <axis xyz=\"0 0 1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>",
+      "Plate_1__Lever_2": "<joint name=\"Plate_1__Lever_2\" type=\"revolute\">\n    <origin xyz=\"0.3 0 0.005\" rpy=\"0 0 0\" />\n    <parent link=\"base_link\" />\n    <child link=\"Lever_2\" />\n    <axis xyz=\"0 0 -1\" />\n    <limit lower=\"-3.141592\" upper=\"3.141592\" effort=\"10\" velocity=\"3.14\" />\n    \n    \n    \n  </joint>"
+     },
+     "missed": [],
+     "origins": {
+      "Plate_1__Lever_1": {
+       "axis": "0 0 1",
+       "rpy": "0 0 0",
+       "xyz": "0 0 0.005"
+      },
+      "Plate_1__Lever_2": {
+       "axis": "0 0 -1",
+       "rpy": "0 0 0",
+       "xyz": "0.3 0 0.005"
+      }
+     }
+    }
+   ]
+  ],
+  "sidecar": {},
+  "undo": 0
+ }
+}

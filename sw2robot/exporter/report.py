@@ -11,7 +11,10 @@ What the user asked for and the build cannot honour is not a note: that stops
 the build (``ConfigError``, ``VariantError``, ``OutputInvalid``).
 
 Use :func:`note` where the build used to print a ``WARN`` line; it prints the
-same line, and records it when a :func:`collecting` block is open.
+same line, and records it when a :func:`collecting` block is open.  A step
+whose console lines are kept to be shown again (a reused answer) prints them
+with :func:`say`, which also keeps them when a :func:`keeping_lines` block is
+open.
 """
 from __future__ import annotations
 
@@ -22,7 +25,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 
-from sw2robot._text_io import open_lf
+from sw2robot._cached_file import replace_text
 
 #: The kinds of note, and what each means.
 KINDS = {
@@ -56,6 +59,35 @@ class Note:
 
 _notes: contextvars.ContextVar[list[Note] | None] = contextvars.ContextVar(
     "sw2robot_build_notes", default=None)
+_lines: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "sw2robot_console_lines", default=None)
+
+
+def say(line: str) -> None:
+    """Print ``line`` and keep it in the open :func:`keeping_lines` block.
+
+    The line goes to the ``sys.stdout`` of the moment as it is made; nothing
+    here replaces ``sys.stdout``, which other threads share.
+    """
+    print(line)
+    lines = _lines.get()
+    if lines is not None:
+        lines.append(line)
+
+
+@contextlib.contextmanager
+def keeping_lines() -> Iterator[list[str]]:
+    """Keep the lines :func:`say` prints in the block, in the list it yields.
+
+    The list is the block's own and the context's own: a line another thread
+    prints meanwhile, or one printed without :func:`say`, is not in it.
+    """
+    lines: list[str] = []
+    token = _lines.set(lines)
+    try:
+        yield lines
+    finally:
+        _lines.reset(token)
 
 
 def note(kind: str, message: str, subject: str | None = None,
@@ -87,7 +119,7 @@ def note(kind: str, message: str, subject: str | None = None,
         raise ValueError(f"unknown build note kind {kind!r}; "
                          f"one of {sorted(KINDS)}")
     if echo:
-        print(f"{indent}WARN: {message}")
+        say(f"{indent}WARN: {message}")
     notes = _notes.get()
     if notes is not None:
         notes.append(Note(kind, message, subject, unit_check))
@@ -106,6 +138,18 @@ def collecting() -> Iterator[list[Note]]:
         yield notes
     finally:
         _notes.reset(token)
+
+
+def record(notes: list[Note], indent: str = "      ",
+           echo: bool = True) -> None:
+    """Print and record again ``notes`` a :func:`collecting` block took.
+
+    For a step whose answer is reused from an earlier run with the same
+    inputs: its build reports the same notes as the run that worked it out.
+    ``echo`` is False when the notes were printed as they were taken.
+    """
+    for n in notes:
+        note(n.kind, n.message, n.subject, indent=indent, echo=echo)
 
 
 @contextlib.contextmanager
@@ -163,9 +207,7 @@ def write_report(pkg_dir: str, urdf_path: str, notes: list[Note], *, unit_checks
     data = {"urdf": rel.replace(os.sep, "/"), "notes": unique}
     if unit_checks is not None:
         data["unit_checks"] = unit_checks
-    with open_lf(path) as f:
-        json.dump(data, f, indent=1, ensure_ascii=False)
-        f.write("\n")
+    replace_text(path, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
     return path
 
 

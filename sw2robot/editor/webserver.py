@@ -24,6 +24,17 @@ purpose (that's the file picker). Only use --host outside loopback on a
 trusted network.  No third-party server deps; mesh conversion reuses trimesh which
 sw2robot.exporter already requires.
 """
+from sw2robot._log import configure_cli_logging
+from sw2robot.exporter.package_file import PackageFileError
+from .server.commit import EditRefused
+from .server.edit_front import plain_urdf_refusals
+from .server.export import _export_snapshot
+from .server.package_lock import holding_open_package, package_lock
+from .server.paths import HERE
+from .server.routes_collision import COLLISION_EDITS
+from .server.routes_joints import JOINT_EDITS
+from .server.routes_links import LINK_EDITS
+from .server.routes_robot import ROBOT_EDITS
 import argparse
 import contextlib
 import errno
@@ -195,6 +206,97 @@ from .server.yamldoc import (  # noqa: F401
     _parse_doc,
     _read_cfg,
 )
+
+
+
+logger = logging.getLogger(__name__)
+
+
+POST_CHANGES = {
+    "/api/configuration": "_post_configuration",
+    "/api/set_limits": "_post_set_limits",
+    "/api/set_physics": "_post_set_physics",
+    "/api/set_axis": "_post_set_axis",
+    "/api/set_types": "_post_set_types",
+    "/api/set_mimic": "_post_set_mimic",
+    "/api/redetect_couplings": "_post_redetect_couplings",
+    "/api/set_base": "_post_set_base",
+    "/api/set_root_pose": "_post_set_root_pose",
+    "/api/set_exclude": "_post_set_exclude",
+    "/api/set_sw2urdf_mode": "_post_set_sw2urdf_mode",
+    "/api/set_material": "_post_set_material",
+    "/api/set_masses": "_post_set_masses",
+    "/api/set_link_inertial": "_post_set_link_inertial",
+    "/api/set_mass_reviewed": "_post_set_mass_reviewed",
+    "/api/set_joint_reviewed": "_post_set_joint_reviewed",
+    "/api/set_mass_only": "_post_set_mass_only",
+    "/api/set_collision": "_post_set_collision",
+    "/api/set_frame_only": "_post_set_frame_only",
+    "/api/set_mirror_limb": "_post_set_mirror_limb",
+    "/api/set_color": "_post_set_color",
+    "/api/set_inertial": "_post_set_inertial",
+    "/api/rename": "_post_rename",
+    "/api/add_port": "_post_add_port",
+    "/api/remove_port": "_post_remove_port",
+    "/api/clear_mesh_cache": "_post_clear_mesh_cache",
+    "/api/reset_names": "_post_reset_names",
+    "/api/undo": "_post_undo",
+    "/api/redo": "_post_undo",
+    **dict.fromkeys(sorted(VARIANT_POSTS), "_post_variant"),
+}
+
+
+POST_READS = {
+    "/api/collision": "_post_collision",          # a live query, saves nothing
+    "/api/collision/fit": "_post_collision_fit",  # returns primitives only
+    "/api/client_log": "_post_client_log",        # writes the data folder
+    "/api/mesh_versions": "_post_mesh_versions",
+    "/api/update/apply": "_post_update_apply",    # the program, not a package
+}
+
+
+GET_CHANGES = {"/api/open"}
+
+
+def _post_route(path):
+    """``(handler name, changes the package)`` of the POST ``path``, or
+    ``None`` when there is no such route."""
+    if path in POST_CHANGES:
+        return POST_CHANGES[path], True
+    if path in POST_READS:
+        return POST_READS[path], False
+    return None
+
+
+MAX_BODY = 256 * 1024 * 1024
+
+
+REFUSED_BODY_WAIT = 2.0
+
+
+def mesh_versions(pkg_dir, paths, resolve):
+    """Say which file each ``/pkg/...`` mesh path is right now.
+
+    The page keys its loaded meshes on ``(package, version)``: the same
+    ``/pkg/meshes/<file>`` path names another file once another package is
+    open or the file was rewritten (a new extract), so the path alone is no
+    identity.  A version is the file's mtime and size; a path that names no
+    file gets None.
+    """
+    versions = {}
+    for path in paths:
+        if not path.startswith("/pkg/"):
+            versions[path] = None
+            continue
+        full = resolve(pkg_dir, path[len("/pkg/"):])
+        try:
+            st = os.stat(full) if full else None
+        except OSError:
+            st = None
+        versions[path] = (f"{st.st_mtime_ns:x}-{st.st_size:x}"
+                          if st is not None and os.path.isfile(full) else None)
+    return {"package": os.path.realpath(pkg_dir), "versions": versions}
+
 
 DEFAULT_HOST = "127.0.0.1"
 
@@ -578,7 +680,93 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 "colcon_ignore_owned": owns_colcon_ignore(cls.pkg_dir),
                 "cad_source": self._cad_source_report()}
 
+    def _take_body(self):
+        """Read the body into ``self._body``; ``False`` when it was refused
+        (the refusal has been sent and the connection will close)."""
+        self._body = b""
+        if self.headers.get("Transfer-Encoding"):
+            return self._refuse_body(411, "chunked bodies are not accepted; "
+                                          "send a Content-Length")
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            return True
+        try:
+            n = int(raw.strip())
+        except ValueError:
+            return self._refuse_body(400, f"bad Content-Length {raw!r}")
+        if n < 0:
+            return self._refuse_body(400, f"bad Content-Length {raw!r}")
+        if n > MAX_BODY:
+            return self._refuse_body(
+                413, f"body of {n} bytes is over the {MAX_BODY} accepted")
+        data = self.rfile.read(n)
+        if len(data) < n:          # the client went away mid-body
+            self.close_connection = True
+            return False
+        self._body = data
+        return True
+
+    def _refuse_body(self, code, message):
+        self.close_connection = True
+        data = json.dumps({"error": message}).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+        self.wfile.flush()
+        # Closing a socket with unread data resets the connection, and the
+        # client can lose the answer.  So say that the answer is complete,
+        # then throw away what still arrives until the client closes too,
+        # for a short time at most.
+        until = time.monotonic() + REFUSED_BODY_WAIT
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            left = REFUSED_BODY_WAIT
+            while left > 0:
+                self.connection.settimeout(left)
+                if not self.connection.recv(65536):
+                    break
+                left = until - time.monotonic()
+        except OSError:
+            pass  # the client has gone, or sends for longer than we wait
+        return False
+
+    def body_bytes(self):
+        """The request's body, as read by ``_take_body``."""
+        return self._body
+
+    def json_body(self):
+        """The request's JSON body (``{}`` when empty).
+
+        Raises
+        ------
+        ValueError
+            The body is not JSON.
+        """
+        return json.loads(self._body or b"{}")
+
+    def _post_mesh_versions(self, parsed):
+        """POST /api/mesh_versions  {"paths": ["/pkg/meshes/a.stl", ...]}"""
+        cls = type(self)
+        body = self.json_body()
+        paths = body.get("paths") if isinstance(body, dict) else None
+        if not isinstance(paths, list) \
+                or not all(isinstance(p, str) for p in paths):
+            return self._send_json({"error": "paths must be a list"}, 400)
+        if not cls.pkg_dir:
+            return self._send_json({"error": "no package open"}, 400)
+        return self._send_json(mesh_versions(cls.pkg_dir, paths,
+                                             self._resolve))
+
+    def _post_variant(self, parsed):
+        """POST one of VARIANT_POSTS"""
+        return self._variant_post(parsed.path)
+
     def do_GET(self):
+        if not self._take_body():
+            return None
         parsed = urllib.parse.urlparse(self.path)
         path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
         if path in ("/api/export/zip", "/api/export/zip/start"):
@@ -657,7 +845,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             if path == "/api/extract/cancel":
                 return self._get_extract_cancel(path, query, cls)
             if path == "/api/open":
-                return self._get_open(path, query, cls)
+                with holding_open_package(lambda: cls.pkg_dir):
+                    return self._get_open(path, query, cls)
             if (path in ("/api/export/zip", "/api/export/zip/start")
                     and ("ros_pkg_dir" in query or "colcon_ignore" in query)):
                 # A normal ZIP link stays a plain GET. Opting into server-side
@@ -746,10 +935,20 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         return self._send_json(self._info())
 
     def do_POST(self):
+        if not self._take_body():
+            return None
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/mesh_versions":
+            return self._post_mesh_versions(urllib.parse.urlparse(self.path))
+        if path in POST_READS:
+            return self._dispatch_post()
+        with holding_open_package(lambda: type(self).pkg_dir):
+            return self._dispatch_post()
+
+    def _dispatch_post(self):
         parsed = urllib.parse.urlparse(self.path)
         live = parsed.path in _LIVE_CAD_EDIT_PATHS
         if live and _job["running"] and _cad_mode(type(self).pkg_dir):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
             return self._send_json({"error": "an extraction is running"}, 409)
         keys = _SHARED_CAD_EDITS.get(parsed.path, set())
         if parsed.path in VARIANT_POSTS:
@@ -765,7 +964,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             def read_json():
                 nonlocal raw_body
                 if raw_body is None:
-                    raw_body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                    raw_body = self.body_bytes()
                 return json.loads(raw_body or b"{}")
 
             try:
@@ -781,7 +980,6 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                             try:
                                 shared, layers = configuration_layers(_yaml_config(txt))
                             except ValueError as e:
-                                self.rfile.read(int(self.headers.get("Content-Length", 0)))
                                 return self._send_json({"error": f"invalid joints.yaml: {e}"}, 400)
                             override = layers.get(active, {})
                             masked = shared_keys & override.keys()
@@ -820,8 +1018,6 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                                         not isinstance(override[name], dict) or key in override[name]
                                     ) else set()
                             if masked:
-                                if raw_body is None:
-                                    self.rfile.read(int(self.headers.get("Content-Length", 0)))
                                 return self._send_json({
                                     "error": f"{active} overrides {', '.join(sorted(masked))}. "
                                              "Edit those settings in Joint configuration."
@@ -1189,8 +1385,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
 
     def _post_client_log(self, parsed):
         """POST /api/client_log"""
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        n = len(self.body_bytes())
+        body = json.loads(self.body_bytes() or b"{}")
         out = os.path.join(_DATA_DIR, "_client_report.json")
         with open_lf(out) as f:
             json.dump(body, f, ensure_ascii=False, indent=1)
@@ -1231,9 +1427,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         # relaunch (frozen build only).  Returns immediately; the UI
         # polls /api/update/status for progress.
         from . import update
-        n = int(self.headers.get("Content-Length", 0))
-        if n:
-            self.rfile.read(n)          # drain body so keep-alive survives
+        n = len(self.body_bytes())
         return self._send_json(update.start_update())
 
 

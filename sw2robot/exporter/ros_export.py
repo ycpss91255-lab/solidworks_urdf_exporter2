@@ -21,6 +21,13 @@ zip it in memory and the CLI can write it to disk.
 
 from __future__ import annotations
 
+import functools
+from sw2robot._cached_file import make_once, replace_bytes, write_bytes
+from .joint_types import is_multi_dof, is_single_dof
+from .package_file import PackageFileError
+from .urdf_writer import LOOP_RELAY_LAUNCH, cmake_install_dirs, loop_relay_controllers_yaml, loop_relay_fields, loop_relay_launch
+from .inertia import mesh_to_metres
+import contextlib
 import copy
 import dataclasses
 import hashlib
@@ -88,6 +95,116 @@ from .urdf_writer import (
 
 # fallback <material> colour for an STL <visual> with no per-link override (STL
 # carries no colour, so without this RViz would show the link in its default grey)
+
+
+_JOINT_STATE_BROADCASTER = "joint_state_broadcaster"
+
+
+MJCF_WORLD_LINK = "world"
+
+
+def free_base_link(root):
+    """The link whose body gets the free joint when the URDF is converted to
+    MJCF with a free base, or None when no body gets one.
+
+    This is where scikit-robot's ``urdf_to_mjcf(floating_base=True)`` puts
+    its ``<freejoint>``.  A root named :data:`MJCF_WORLD_LINK` is MuJoCo's own
+    world body, not a body of the model: its only child gets the free joint
+    (a ``world_link:`` root), and with several children it is ambiguous, so
+    none does and the robot stays welded.  A root of any other name (a
+    ``world_link:`` named after a frame included) is a body and gets it
+    itself.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, as it goes to the converter.
+
+    Returns
+    -------
+    str or None
+    """
+    top = urdf_root_link(root)
+    if top != MJCF_WORLD_LINK:
+        return top
+    children = [joint.find("child").get("link")
+                for joint in root.findall("joint")
+                if joint.find("parent").get("link") == top]
+    return children[0] if len(children) == 1 else None
+
+
+def _moving_bodies(root, free_root=False):
+    """The links that head a moving body of the output, each with the links
+    held to it by fixed joints (one rigid body in a simulator).
+
+    A body moves when its head is the child of a joint that is not fixed, or
+    when ``free_root`` says the base is free and its head is the link that
+    gets MuJoCo's free joint (:func:`free_base_link`; the joint is added on
+    the way to the MJCF and is in no joint of the URDF).
+
+    Returns
+    -------
+    dict of str to list of str
+        ``{head link: [head link, its fixed descendants...]}``.
+    """
+    moving = [joint.find("child").get("link") for joint in root.findall("joint")
+              if joint.get("type") != "fixed"]
+    heads = {name: [name] for name in moving}
+    base = free_base_link(root) if free_root else None
+    if base is not None and base not in heads:
+        fixed_children = {}
+        for joint in root.findall("joint"):
+            if joint.get("type") == "fixed":
+                fixed_children.setdefault(
+                    joint.find("parent").get("link"), []).append(
+                    joint.find("child").get("link"))
+        group, todo = [], [base]
+        while todo:
+            name = todo.pop()
+            if name in group:
+                continue
+            group.append(name)
+            todo.extend(fixed_children.get(name, ()))
+        heads[base] = group
+    return heads
+
+
+def _read_loop_closures(pkg_dir):
+    """The loop-closure data build() persisted beside the package, or None
+    when there is no sidecar or it holds no closures.
+
+    Raises
+    ------
+    PackageFileError
+        The sidecar exists but cannot be read or is not a mapping (the ZIP
+        would otherwise ship without its closures, unnoticed).
+    """
+    import yaml
+    side = os.path.join(pkg_dir, "loop_closures.yaml")
+    try:
+        with open(side, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, yaml.YAMLError) as e:
+        raise PackageFileError(side, e) from e
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise PackageFileError(side, f"it holds a {type(data).__name__}, "
+                                     "not a mapping")
+    return data if data.get("closures") else None
+
+
+def isaac_pkg_name(robot_name, pkg_name=None):
+    """The Isaac Sim package's name: an explicit ``pkg_name`` (validated as
+    by :func:`ros_pkg_name`) or ``<robot_name>_isaac``, sanitized."""
+    if pkg_name:
+        return ros_pkg_name(robot_name, pkg_name)
+    # <robot>_isaac, not ..._description
+    return ros_pkg_name(robot_name + "_isaac", None)[:-len("_description")]
+
+
 _DEFAULT_VISUAL_RGBA = (191, 191, 191, 255)   # neutral light grey (~0.75)
 
 # package-relative paths of the ROS 2 control configs
@@ -181,7 +298,7 @@ _FRAMED_SENSOR_TYPES = ("imu",)
 
 
 def place_sensor_frames(model, entries, link_overrides=None,
-                        joint_overrides=None):
+                        joint_overrides=None, cad_names=None):
     """Give each rotated sensor a frame link of its own.
 
     A sensor reports its readings in the frame its ``gz_frame_id`` names.
@@ -205,23 +322,37 @@ def place_sensor_frames(model, entries, link_overrides=None,
         that link's URDF name.
     link_overrides, joint_overrides : dict, optional
         The config's ``link_names`` / ``joint_names`` renames.
+    cad_names : set of str, optional
+        :func:`~.name_index.cad_part_names` of the graph.  A sensor whose
+        ``link`` names no link of the model but a part this build does not
+        make (:func:`~.name_index.names_unbuilt_link`: one the saved
+        configuration being built suppresses, say) is skipped with a log
+        line, as a port on such a part is.
 
     Returns
     -------
     list of dict
-        The entries, rotated sensors moved onto their frame links.
+        The entries, rotated sensors moved onto their frame links, those on
+        a part this build does not make left out.
 
     Raises
     ------
     ValueError
-        When a sensor's ``link`` names no link of the model at all,
+        When a sensor's ``link`` names no link of the model and no part
+        this build leaves out,
         or a frame link's or its joint's name is already taken.
     """
     import numpy as np
 
     from .geometry import matrix_to_xyz_rpy
-    from .linkref import component_index
+    from .linkref import (
+        component_index,
+        report_left_out,
+        unknown_line,
+        unknown_stops,
+    )
     from .model import Port
+    from .namecfg import rename_inverse
     from .names import emitted_names
 
     out = []
@@ -236,19 +367,38 @@ def place_sensor_frames(model, entries, link_overrides=None,
             # not a URDF link name: a link's key (or another name of it)
             outputs = {key[1]: name for key, name in links.items()
                        if key[0] == "comp"}
-            found = component_index(model.components, outputs).match(ref)
+            # a link_names display name stands for its link key
+            ref_key = rename_inverse({"link_names": link_overrides or {}},
+                                     "link_names").get(str(ref), ref)
+            index = component_index(
+                model.components, outputs,
+                excluded=list(getattr(model, "excluded", ()))
+                + list(getattr(model, "excluded_keys", ())),
+                cad_names=cad_names)
+            found = index.match(ref)
+            gone = (index.presence(ref_key) if found.how == "none"
+                    else None)
+            subject = f"{entry.get('name')!r} on link {ref!r}"
             if found.key in outputs:
                 if found.note:
                     print(f"note: gazebo_sensors: {found.note}")
                 entry = dict(entry, link=outputs[found.key])
-            elif found.how == "none":
+            elif gone is not None and gone.state == "left_out":
+                report_left_out("gazebo_sensors", subject, "sensor",
+                                gone.why)
+                continue
+            elif gone is not None:
                 # the sidecar would name a link the URDF does not have, and
                 # the ROS export refuses that later (_gz_sensor_elements);
                 # say so now, as for a turned sensor below
-                raise ValueError(
-                    f"gazebo_sensors: {entry.get('name')!r} is on link "
-                    f"{ref!r}, which the model does not have; its links "
-                    f"are {sorted(set(links.values()))}")
+                message = unknown_line(
+                    "gazebo_sensors", subject,
+                    "a link which the model does not have; its links are "
+                    f"{sorted(set(links.values()))}")
+                if unknown_stops("gazebo_sensors"):
+                    raise ValueError(message)
+                print("      WARN: " + message)
+                continue
             else:
                 print(f"      WARN: gazebo_sensors: {entry.get('name')!r}: "
                       f"{found.note}")
@@ -382,20 +532,27 @@ def _fixed_parents(root):
     return up
 
 
-def _weigh_moving_frames(root):
-    """Give each link with no ``<inertial>`` on a moving joint a negligible
-    one (:data:`NEGLIGIBLE_MASS`, :data:`NEGLIGIBLE_INERTIA`).
+def _weigh_moving_frames(root, free_root=False):
+    """Give each moving body with no ``<inertial>`` a negligible one
+    (:data:`NEGLIGIBLE_MASS`, :data:`NEGLIGIBLE_INERTIA`) on its head link.
 
     A ``frame_only:`` link (or a hidden part kept as a frame) has no
     ``<inertial>`` by request.  On a fixed joint that is fine, but on a
     moving one MuJoCo refuses the model (``mjMINVAL``) and Gazebo's
-    URDF-to-SDF converter drops the link and every link below it.  Returns
-    the names of the links given one."""
-    moving = {joint.find("child").get("link") for joint in root.findall("joint")
-              if joint.get("type") != "fixed"}
+    URDF-to-SDF converter drops the link and every link below it.  Which
+    bodies move is :func:`_moving_bodies`'s answer; ``free_root`` counts the
+    body that gets a free-base model's free joint among them.  That body is
+    weighed only when none of the links fixed to it has mass; a link on a
+    moving joint is weighed when it has none itself.  Returns the names of
+    the links given one."""
+    bodies = _moving_bodies(root, free_root)
+    links = {link.get("name"): link for link in root.findall("link")}
     weighed = []
     for link in root.findall("link"):
-        if link.get("name") not in moving or link.find("inertial") is not None:
+        group = bodies.get(link.get("name"))
+        if group is None or any(
+                links[n].find("inertial") is not None
+                for n in group if n in links):
             continue
         inertial = ET.SubElement(link, "inertial")
         ET.SubElement(inertial, "origin", xyz="0 0 0", rpy="0 0 0")
@@ -1214,15 +1371,153 @@ _CONVERTIBLE = (".3dxml", ".glb", ".stl", ".dae", ".obj")
 def _load_mesh_metres(src):
     """Load a mesh (``.3dxml`` is mm, everything else is already metres), flatten
     any scene to a single geometry, and return it pinned to metres."""
+    return _decode_mesh_metres(src)[0]
+
+
+class MeshScaleError(ValueError):
+    """A URDF ``<mesh scale>`` that is not three finite, nonzero numbers."""
+
+
+def mesh_scale(mesh_el):
+    """The ``scale`` of a URDF ``<mesh>`` element: three floats, or ``None``
+    when it is absent or ``1 1 1``.
+
+    The shape of a ``<mesh>`` is its file's vertices (metres) times this
+    scale, then its block's ``<origin>`` (:func:`mesh_element_matrix`); every
+    reader of an element's mesh asks here.
+
+    Raises
+    ------
+    MeshScaleError
+        When the attribute is not three finite numbers, or one is zero (the
+        mesh would be flattened and its inverse is needed to keep it in the
+        URDF).
+    """
+    import math
+    text = mesh_el.get("scale")
+    if text is None:
+        return None
+    where = f"(<mesh filename={mesh_el.get('filename')!r}>)"
+    try:
+        scale = tuple(float(x) for x in text.split())
+    except ValueError:
+        scale = ()
+    if len(scale) != 3 or not all(math.isfinite(v) for v in scale):
+        raise MeshScaleError(f"mesh scale must have three finite components, "
+                             f"got {text!r} {where}")
+    if any(v == 0 for v in scale):
+        raise MeshScaleError(f"mesh scale must be nonzero on every axis, "
+                             f"got {text!r} {where}")
+    return None if scale == (1.0, 1.0, 1.0) else scale
+
+
+def mesh_element_matrix(mesh_el, placement):
+    """4x4 that takes a ``<mesh>`` element's file vertices (metres) to where
+    ``placement`` (its block's ``<origin>``, or a baked one) puts them:
+    ``placement @ diag(scale)``.  A negative scale mirrors; trimesh turns
+    the faces back outward when it applies such a matrix."""
+    import numpy as np
+    placement = np.asarray(placement, float)
+    scale = mesh_scale(mesh_el)
+    if scale is None:
+        return placement
+    return placement @ np.diag([*scale, 1.0])
+
+
+def apply_mesh_scale(mesh, scale):
+    """``mesh`` (changed in place) times a :func:`mesh_scale`; ``None``
+    leaves it as it is."""
+    if scale is not None:
+        import numpy as np
+        mesh.apply_transform(np.diag([*map(float, scale), 1.0]))
+    return mesh
+
+
+def scaled_mesh_metres(src, scale):
+    """The mesh file ``src`` in metres times ``scale`` (:func:`mesh_scale`):
+    the shape a ``<mesh>`` element has before its ``<origin>``.  A new mesh
+    each call."""
+    return apply_mesh_scale(_load_mesh_metres(src), scale)
+
+
+# Meshes decoded inside shared_meshes(): (abspath, size, mtime) -> what
+# _decode_mesh_metres returned.  A build reads each source in several places
+# (the dropped-geometry check, the RViz view, the origin baking, the
+# conversion), and decoding it again for each was most of a large build.
+_shared_decoded = {}
+_shared_depth = 0
+_shared_guard = threading.Lock()
+
+
+@contextlib.contextmanager
+def shared_meshes():
+    """Within this block :func:`shared_mesh_metres` decodes each mesh file once
+    and hands every later caller the same mesh; the meshes are dropped when
+    the outermost block ends."""
+    global _shared_depth
+    with _shared_guard:
+        _shared_depth += 1
+    try:
+        yield
+    finally:
+        with _shared_guard:
+            _shared_depth -= 1
+            if not _shared_depth:
+                _shared_decoded.clear()
+
+
+def _shared_key(src):
+    st = os.stat(src)
+    return os.path.abspath(src), st.st_size, st.st_mtime_ns
+
+
+def shared_mesh_metres(src):
+    """``(mesh, plain)`` of :func:`_decode_mesh_metres`, decoded once inside
+    :func:`shared_meshes` (outside it, every call decodes).  The mesh is
+    shared by every caller: read it or ``copy()`` it, never change it."""
+    if not _shared_depth:
+        return _decode_mesh_metres(src)
+    key = _shared_key(src)
+    decoded = _shared_decoded.get(key)
+    if decoded is None:
+        decoded = _shared_decoded[key] = _decode_mesh_metres(src)
+    return decoded
+
+
+def shared_trimesh_load(path):
+    """``trimesh.load(path, force="mesh")``, loaded once inside
+    :func:`shared_meshes` like :func:`shared_mesh_metres`: never change it."""
     import trimesh
 
+    if not _shared_depth:
+        return trimesh.load(path, force="mesh")
+    key = ("trimesh.load", *_shared_key(path))
+    mesh = _shared_decoded.get(key)
+    if mesh is None:
+        mesh = _shared_decoded[key] = trimesh.load(path, force="mesh")
+    return mesh
+
+
+def share_mesh(src, decoded):
+    """Keep ``decoded`` (``_decode_mesh_metres(src)`` run elsewhere, e.g. in
+    a worker process) for the callers of :func:`shared_mesh_metres`."""
+    if _shared_depth:
+        _shared_decoded.setdefault(_shared_key(src), decoded)
+
+
+def _decode_mesh_metres(src):
+    """``(mesh, plain)``: the mesh :func:`_load_mesh_metres` returns, and
+    whether it was loaded from the file as it is -- False when the texture
+    images of a ``.3dxml`` were dropped first."""
+    import trimesh
+
+    loaded = None
     if str(src).lower().endswith(".3dxml"):
         from .textures import load_3dxml
         loaded = load_3dxml(src, strip_textures=True)
-    else:
+    loaded_plain = loaded is None
+    if loaded is None:
         loaded = trimesh.load(src)
-    if str(src).lower().endswith((".glb", ".gltf")):
-        _pbr.restore_glb_face_colors(loaded)
     if isinstance(loaded, trimesh.Scene):
         # to_geometry() is trimesh's current single-mesh flatten; fall back to
         # the older dump() on versions that predate it
@@ -1234,13 +1529,7 @@ def _load_mesh_metres(src):
             mesh = loaded.dump(concatenate=True)
     else:
         mesh = loaded
-    scale = mesh_scale_to_metres(src)      # 3DXML tessellation is in mm
-    if scale != 1.0:
-        mesh.apply_scale(scale)
-    # the 'mm' units tag survives apply_scale; leaving it makes unit-aware
-    # loaders shrink the mesh 1000x, so pin it to metres
-    mesh.units = "meter"
-    return mesh
+    return mesh_to_metres(mesh, src), loaded_plain
 
 
 def _hex_to_rgba(hex_color):
@@ -4053,3 +4342,35 @@ def write_isaac_package(pkg_dir, robot_name, dest_dir, pkg_name=None,
     files.append((f"{pkg}/README.md", readme.encode("utf-8")))
     _write_files(dest_dir, files)
     return os.path.join(os.path.abspath(dest_dir), pkg)
+
+
+def urdf_base_link(root):
+    """The model's base link: the URDF's root, or, when that root is a
+    ``world_link:`` root, the one link it holds.
+
+    A ``world_link:`` root (``world``, or a coordinate system such as a
+    ``base_footprint`` on the floor) is a bare link -- no visual, collision
+    or inertial -- with one fixed joint to the base, as the URDF writer
+    writes it.  It only places the robot; the base link is the robot's own
+    body, the one an IMU sits on.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element.
+
+    Returns
+    -------
+    str or None
+        None when the URDF has no root link.
+    """
+    top = urdf_root_link(root)
+    link = next((ln for ln in root.findall("link") if ln.get("name") == top),
+                None)
+    if link is None or len(link):
+        return top
+    hangs = [joint for joint in root.findall("joint")
+             if joint.find("parent").get("link") == top]
+    if len(hangs) != 1 or hangs[0].get("type") != "fixed":
+        return top
+    return hangs[0].find("child").get("link")

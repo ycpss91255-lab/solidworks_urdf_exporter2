@@ -56,6 +56,46 @@ const sum = counts => Object.values(counts).reduce((a, b) => a + b, 0);
 const preview = () => page.evaluate(async () =>
   (await fetch('/api/collapse_preview')).json());
 
+// Click something that loads a robot, then wait until that robot is really in:
+// the page's view mode is the one asked for, and the robot of that mode has
+// sent geometry-loaded and been set up (the frame after it).  The log line the
+// page writes comes right after loadRobot() starts, long before that, and the
+// load draws the tree again when it ends -- going on early lets a later step
+// find an element that the redraw then removes.  The normal robot also asks
+// /api/components again and draws the tree once more when that answers (it
+// puts a new packageState.compMeta in first), so for it wait for that too.
+async function clickAndWaitForRobot(mode, click) {
+  await page.evaluate(async want => {
+    const { viewer } = await import('./dom.js');
+    const { packageState, treeState } = await import('./state.js');
+    window.__e2eRobotLoaded = null;
+    window.__e2eCompMetaBefore = packageState.compMeta;
+    const onLoaded = () => {
+      // a late event of the robot being replaced does not count
+      if (treeState.robotViewMode !== want || treeState.pendingRobotViewMode) { return; }
+      viewer.removeEventListener('geometry-loaded', onLoaded);
+      const robot = viewer.robot;
+      // load.js sets the robot up in the next frame; one more to be after it
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        window.__e2eRobotLoaded = robot;
+      }));
+    };
+    viewer.addEventListener('geometry-loaded', onLoaded);
+  }, mode);
+  await page.evaluate(click);
+  try {
+    await page.waitForFunction(async want => {
+      const { viewer } = await import('./dom.js');
+      const { packageState, treeState } = await import('./state.js');
+      return treeState.robotViewMode === want && !treeState.pendingRobotViewMode
+        && !!viewer.robot && window.__e2eRobotLoaded === viewer.robot
+        && (want !== 'normal' || packageState.compMeta !== window.__e2eCompMetaBefore);
+    }, { timeout: 60000 }, mode);
+  } catch (e) {
+    throw new Error(`the ${mode} robot did not finish loading: ${e.message}`);
+  }
+}
+
 await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
 await page.waitForFunction(
   () => [...document.querySelectorAll('#log div')]
@@ -67,6 +107,19 @@ check('package has collapsed sub-assemblies',
       (api.collapsed_subassemblies || []).length > 0,
       String((api.collapsed_subassemblies || []).length));
 
+// ---- side card: every decision + the summary -----------------------------
+// opened from the expanded tree, so this also proves the card brings the
+// tree panel into its sub-assembly view
+await page.select('#treemode', 'expanded');
+async function openPreview() {
+  await page.click('#subassemblybtn');
+  await page.waitForFunction(() => [...document.querySelectorAll('#renamelist button')]
+    .some(b => b.textContent.includes('preview')), { timeout: 30000 });
+  await page.evaluate(() => [...document.querySelectorAll('#renamelist button')]
+    .find(b => b.textContent.includes('preview')).click());
+  await page.waitForSelector('#renamelist .subasm-preview-apply', { timeout: 30000 });
+}
+await openPreview();
 // ---- tree panel: the collapsed tree only ---------------------------------
 // A redraw replaces the rows with a loading message until the preview arrives.
 // Read the rendered panel in the same browser task that detects its rows.
@@ -206,8 +259,102 @@ try {
         `${undo} ${JSON.stringify(row?.configured_upper)}`);
 }
 
+// ---- preview robot: view only ---------------------------------------------
+// the variant's links map to other joints.yaml rows (or none), so while it is
+// shown the link panel and the edit keys must not write anything and the
+// preview must stay open
+{
+  const posts = [];
+  const onReq = req => {
+    if (req.method() === 'POST' && /\/api\/set_/.test(req.url())) { posts.push(req.url()); }
+  };
+  page.on('request', onReq);
+  await clickAndWaitForRobot('collapsed_preview', () =>
+    document.querySelector('#renamelist .subasm-preview-robot').click());
+  const link = await page.evaluate(async () => {
+    const { viewer } = await import('./dom.js');
+    const names = Object.keys(viewer.robot?.links ?? {});
+    const name = names.find(n => viewer.robot.links[n].parent?.isURDFJoint);
+    const { selectLink } = await import('./link-info.js');
+    selectLink(name);
+    return name;
+  });
+  check('preview robot has a child link to select', !!link, String(link));
+  const panel = await page.evaluate(() => {
+    const el = document.getElementById('linkinfo');
+    const fs = el.querySelector('fieldset.li-readonly');
+    return {
+      shown: el.style.display !== 'none',
+      note: !!el.querySelector('.li-readonly-note')?.textContent,
+      fieldset: !!fs?.disabled,
+      free: [...el.querySelectorAll('input, select, button, textarea')]
+        .filter(c => !c.closest('#selbar') && !c.matches(':disabled')).length,
+      exclude: document.getElementById('selexclude').disabled,
+      root: document.getElementById('selroot').disabled,
+    };
+  });
+  check('preview link panel is read-only with a reason',
+        panel.shown && panel.note && panel.fieldset && panel.free === 0
+        && panel.exclude && panel.root, JSON.stringify(panel));
+  await page.focus('body');
+  for (const key of ['Delete', 't', 'f', 'r']) { await page.keyboard.press(key); }
+  await new Promise(r => setTimeout(r, 1500));
+  const after = await page.evaluate(async () => {
+    const { treeState } = await import('./state.js');
+    const { viewer } = await import('./dom.js');
+    return { mode: treeState.robotViewMode,
+             links: Object.keys(viewer.robot?.links ?? {}).length };
+  });
+  check('edit keys write nothing during the preview', posts.length === 0,
+        JSON.stringify(posts));
+  check('the preview stays open after the edit keys',
+        after.mode === 'collapsed_preview' && after.links > 0, JSON.stringify(after));
+  // the heat map speaks about the robot on screen: its heaviest link and
+  // every mass it reads are the preview URDF's, not the built robot's
+  const heaviest = async () => page.evaluate(async () => {
+    const { viewer } = await import('./dom.js');
+    const { packageState } = await import('./state.js');
+    const url = viewer.urdf;
+    const doc = new DOMParser().parseFromString(
+      await (await fetch(url)).text(), 'application/xml');
+    const shown = {};
+    for (const l of doc.querySelectorAll('robot > link')) {
+      const m = l.querySelector('inertial > mass');
+      if (m) { shown[l.getAttribute('name')] = Number(m.getAttribute('value')); }
+    }
+    const top = Object.entries(shown).sort((a, b) => b[1] - a[1])[0];
+    const row = document.querySelector('#heatlegend .heatrow');
+    const table = packageState.urdfMasses;
+    return { top, row: row?.dataset.link,
+             same: Object.keys(shown).length === Object.keys(table).length
+               && Object.entries(shown).every(([k, v]) => Math.abs(table[k] - v) < 1e-9) };
+  });
+  await page.click('#massheat');
+  await page.waitForSelector('#heatlegend .heatrow', { visible: true, timeout: 10000 });
+  const heat = await heaviest();
+  check('heat map over the preview reads the preview URDF\'s masses',
+        heat.same && heat.row === heat.top?.[0], JSON.stringify(heat));
+  if (process.env.E2E_SHOT) { await page.screenshot({ path: process.env.E2E_SHOT }); }
+  page.off('request', onReq);
+  await clickAndWaitForRobot('normal', () => [...document.querySelectorAll('#renamelist button')]
+    .find(b => b.textContent.includes('normal robot')).click());
+  await page.waitForFunction(async () => {
+    const { packageState } = await import('./state.js');
+    const { viewer } = await import('./dom.js');
+    return Object.keys(packageState.urdfMasses).every(k => viewer.robot?.links[k]);
+  }, { timeout: 15000 });
+  const back = await heaviest();
+  check('heat map over the normal robot reads its own masses again',
+        back.same && back.row === back.top?.[0], JSON.stringify(back));
+  await page.click('#massheat');
+}
+
 // ---- unresolved issues: a one-line pointer that opens the card -----------
 await page.click('#renamelist .card button:last-child');   // close the card
+await page.waitForFunction(() => !document.querySelector('#joints .subasmrow')
+  && document.querySelector('#joints .joint'));
+check('closing the card brings the expanded tree back',
+      await page.$eval('#treemode', e => e.value) === 'expanded');
 await page.setRequestInterception(true);
 page.on('request', req => {
   if (!req.url().includes('/api/collapse_preview')) { req.continue(); return; }
@@ -219,7 +366,8 @@ page.on('request', req => {
   }).catch(() => req.continue());
 });
 await page.select('#treemode', 'expanded');
-await page.select('#treemode', 'subassembly');
+await page.waitForSelector('#joints .joint');
+await openPreview();
 await page.waitForSelector('#joints .subasm-issues-pointer', { timeout: 30000 })
   .catch(() => {});
 const pointer = await page.$$eval('#joints .subasm-issues-pointer',

@@ -76,6 +76,58 @@ function logBuildReport(notes) {
   }
 }
 
+let shownCompError = '';  // the /api/components failure last logged ('' = none since)
+
+// GET /api/components, the per-link data the panels show; null when there is
+// none.  Without an open package that is quiet; with one, a failure (a package
+// file that cannot be read, the server's error) goes to the log as an error,
+// once per distinct message (every edit refreshes this data), or the masses,
+// colours and marks would just be missing.  `again` logs it even when it is the
+// one last logged: the user asked for a panel this data fills.
+export async function fetchComponents({ again = false } = {}) {
+  let r;
+  try {
+    const resp = await fetch('/api/components');
+    r = await resp.json();
+    if (!resp.ok && !r?.error) { r = { error: `HTTP ${resp.status}` }; }
+  } catch (e) {
+    r = { error: e.message ?? String(e) };
+  }
+  if (!r.error) { shownCompError = ''; return r; }
+  if (packageState.currentInfo && (again || r.error !== shownCompError)) {
+    shownCompError = r.error;
+    log(t('common.compFail', { e: r.error }), 'err');
+  }
+  return null;
+}
+
+// The per-link tables of the URDF the viewer shows: its mass-only links,
+// masses, placeholder-mass links and mesh sizes, keyed by its link names.
+// The one place they are stored -- from /api/components for the built robot,
+// from /api/collapsed_preview_urdf for a variant's preview -- so the views
+// that read them (mass total, heat map, tree) always speak about the robot
+// on screen.
+function setViewTables(r) {
+  packageState.massOnlyLinks = new Set(r.mass_only ?? []);
+  packageState.urdfMasses = r.urdf_masses ?? {};
+  packageState.defaultMassLinks = r.default_mass_links ?? [];
+  packageState.urdfMeshBytes = r.urdf_mesh_bytes ?? {};
+  packageState.urdfMeshMissing = r.urdf_mesh_missing ?? [];
+}
+
+function repaintViewTables(r) {
+  updateMassChip(r);
+  refreshMassHeat();
+}
+
+// Show the tables of a URDF other than the built one (a variant preview).
+// An /api/components answer still on its way is the built robot's: drop it.
+export function showViewTables(r) {
+  compMetaGen += 1;
+  setViewTables(r);
+  repaintViewTables(r);
+}
+
 export async function refreshCompMeta() {
   const gen = ++compMetaGen;
   try {
@@ -404,9 +456,61 @@ export function applyGroupVisualColors(robot) {
 
 // NOTE: the element property is loadMeshFunc (NOT the loader's loadMeshCb)
 // meshCache: a rebuild after a joint edit only changes the URDF, never the
-// meshes -- serve repeat loads from memory (clone) so the reload is instant
-const meshCache = new Map();
-const objSidecars = new Map();
+// meshes -- serve repeat loads from memory (clone) so the reload is instant.
+// The /pkg/<file> path is the same in every package and across extracts, so
+// an entry is only reused while the server says the path is still the same
+// file (meshIdentity); otherwise it is replaced.  Both maps hold one entry per
+// path of the open package and are emptied when another package opens.
+const meshCache = new Map();      // path -> { id, obj }
+const objSidecars = new Map();    // path -> { id, text, url, shaded, failed }
+let meshPackage = null;
+let pendingIdentities = null;
+
+function fetchMeshIdentities(batch) {
+  fetch('/api/mesh_versions', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths: [...batch.keys()] }),
+  }).then(async resp => {
+    const r = await resp.json();
+    if (!resp.ok || r.error) throw new Error(r.error ?? `HTTP ${resp.status}`);
+    if (r.package !== meshPackage) {
+      meshCache.clear();
+      objSidecars.clear();
+      meshPackage = r.package;
+    }
+    for (const [path, waiters] of batch) {
+      const version = r.versions[path];
+      const id = version ? `${r.package}\n${version}` : null;
+      for (const w of waiters) w.resolve({ id, version });
+    }
+  }).catch(error => {
+    for (const waiters of batch.values()) for (const w of waiters) w.reject(error);
+  });
+}
+
+// Which file a mesh path names now: one request for all the meshes a URDF
+// load asks for (urdf-loader asks for them in one synchronous pass).
+function meshIdentity(path) {
+  if (packageState.dropMode) {
+    return Promise.resolve({ id: `drop\n${path}`, version: null });
+  }
+  const pathname = new URL(path, location.href).pathname;
+  if (!pendingIdentities) {
+    pendingIdentities = new Map();
+    const batch = pendingIdentities;
+    setTimeout(() => { pendingIdentities = null; fetchMeshIdentities(batch); }, 0);
+  }
+  return new Promise((resolve, reject) => {
+    const waiters = pendingIdentities.get(pathname) ?? [];
+    waiters.push({ resolve, reject });
+    pendingIdentities.set(pathname, waiters);
+  });
+}
+
+function withVersion(url, version) {
+  if (!version) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'v=' + encodeURIComponent(version);
+}
 
 function flatObjMesh(group) {
   // A single Mesh lets urdf-loader apply inline and named URDF materials.
@@ -485,6 +589,20 @@ function mtlFailed(sidecar, error) {
   meshTick(sidecar.url.split('/').pop(), false, detail);
 }
 
+// The one way a cached mesh becomes a placed copy: Object3D.clone(true) copies
+// nodes but shares materials, and a colour or dim painted on one placement must
+// stay on that placement, so every copy gets its own materials.
+export function placeMeshInstance(cached) {
+  const instance = cached.clone(true);
+  instance.traverse(node => {
+    if (!node.isMesh) return;
+    node.material = Array.isArray(node.material)
+      ? node.material.map(m => m.clone())
+      : node.material.clone();
+  });
+  return instance;
+}
+
 function useObjSidecar(flat, sidecar, manager) {
   // urdf-loader synchronously attaches the flat mesh inside its callback.
   // Its parent carries the source XML for this particular mesh placement,
@@ -494,11 +612,7 @@ function useObjSidecar(flat, sidecar, manager) {
       || [...visual.urdfNode.children].some(child => child.localName === 'material')) return;
   const apply = shaded => {
     flat.removeFromParent();
-    const instance = shaded.clone(true);
-    instance.traverse(node => {
-      if (node.isMesh) node.material = node.material.clone();
-    });
-    visual.add(instance);
+    visual.add(placeMeshInstance(shaded));
   };
   if (sidecar.shaded) {
     apply(sidecar.shaded);
@@ -539,39 +653,53 @@ viewer.loadMeshFunc = (path, manager, done) => {
   // becomes an empty Group so the rest of the robot keeps loading.  Wrap done()
   // too, so a throw deeper in the loader can't take the whole load down either.
   const safeDone = obj => { try { done(obj); } catch (e) { /* keep loading */ } };
-  const show = cached => {
-    const instance = cached.clone(true);
-    safeDone(instance);
-    const sidecar = objSidecars.get(path);
-    if (sidecar) useObjSidecar(instance, sidecar, manager);
-  };
-  if (meshCache.has(path)) {
-    meshStats.want += 1; meshStats.done += 1;
-    show(meshCache.get(path));
-    return;
-  }
   meshStats.want += 1;
-  const ok = obj => {
-    meshCache.set(path, obj);
-    meshTick(name, true);
-    show(obj);
-  };
   const fail = err => {
     meshTick(name, false, err?.message ?? String(err));
     safeDone(new THREE.Group());      // empty placeholder, not null
   };
+  // keep the loading manager open while the identity is asked for, so a
+  // geometry-loaded event cannot fire before this mesh is placed
+  const token = path + '#identity';
+  manager.itemStart(token);
+  meshIdentity(path).then(({ id, version }) => {
+    loadIdentifiedMesh(path, clean, name, lower, id, version, manager, safeDone, fail);
+  }, fail).finally(() => manager.itemEnd(token));
+};
+
+function loadIdentifiedMesh(path, clean, name, lower, id, version, manager, safeDone, fail) {
+  const show = cached => {
+    const instance = placeMeshInstance(cached);
+    safeDone(instance);
+    const sidecar = objSidecars.get(path);
+    if (sidecar?.id === id) useObjSidecar(instance, sidecar, manager);
+  };
+  const hit = meshCache.get(path);
+  if (id && hit?.id === id) {
+    meshStats.done += 1;
+    show(hit.obj);
+    return;
+  }
+  if (hit) meshCache.delete(path);
+  if (objSidecars.get(path)?.id !== id) objSidecars.delete(path);
+  const ok = obj => {
+    if (id) meshCache.set(path, { id, obj });
+    meshTick(name, true);
+    show(obj);
+  };
+  const url = withVersion(path, version);
   if (lower.endsWith('.3dxml')) {
-    const url = packageState.dropMode ? path : path + '?glb=1';
-    new GLTFLoader(manager).load(url, g => ok(_unmetal(g)), null, fail);
+    const glb = packageState.dropMode ? path : withVersion(path + '?glb=1', version);
+    new GLTFLoader(manager).load(glb, g => ok(_unmetal(g)), null, fail);
   } else if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
-    new GLTFLoader(manager).load(path, g => ok(_unmetal(g)), null, fail);
+    new GLTFLoader(manager).load(url, g => ok(_unmetal(g)), null, fail);
   } else if (lower.endsWith('.stl')) {
-    new STLLoader(manager).load(path, geom => ok(new THREE.Mesh(geom,
+    new STLLoader(manager).load(url, geom => ok(new THREE.Mesh(geom,
       new THREE.MeshPhongMaterial({ color: 0x999999 }))), null, fail);
   } else if (lower.endsWith('.dae')) {
-    loadLinkFrameDae(path, manager, ok, fail);
+    loadLinkFrameDae(url, manager, ok, fail);
   } else if (lower.endsWith('.obj')) {
-    new THREE.FileLoader(manager).load(path, text => {
+    new THREE.FileLoader(manager).load(url, text => {
       try {
         const parsed = new OBJLoader().parse(text);
         const flat = flatObjMesh(parsed);
@@ -580,11 +708,13 @@ viewer.loadMeshFunc = (path, manager, done) => {
         // the mesh while keeping unrelated paths out of the fallback lookup.
         const library = parsed.materialLibraries[0]?.trim();
         if (library && !/[/\\:]/.test(library) && /\.mtl$/i.test(library)) {
-          const url = clean.slice(0, clean.lastIndexOf('/') + 1)
+          const mtl = clean.slice(0, clean.lastIndexOf('/') + 1)
             + encodeURIComponent(library);
           // Placements that ask before the first load finishes load the
           // OBJ again; keep one sidecar so its MTL is read (and reported) once.
-          if (!objSidecars.has(path)) objSidecars.set(path, { text, url, shaded: null });
+          if (objSidecars.get(path)?.id !== id) {
+            objSidecars.set(path, { id, text, url: mtl, shaded: null });
+          }
         }
         ok(flat);
       } catch (error) {
@@ -594,5 +724,4 @@ viewer.loadMeshFunc = (path, manager, done) => {
   } else {
     fail(new Error(t('mesh.unsupported')));
   }
-};
-
+}

@@ -154,6 +154,49 @@ def test_overlay_applies_and_clears_physics(tmp_path):
     assert j2.find("calibration") is not None
 
 
+_URDF_PHYS = _URDF.replace(
+    '<limit lower="-1" upper="1" effort="10" velocity="3.14"/>',
+    '<limit lower="-1" upper="1" effort="10" velocity="3.14"/>'
+    '<dynamics damping="0.5"/>'
+    '<safety_controller soft_lower_limit="-0.8" soft_upper_limit="0.6"'
+    ' k_position="5" k_velocity="2"/>')
+
+
+def test_base_physics_kept_until_the_overlay_holds_them(tmp_path):
+    """An edit of something else keeps the base URDF's physics; a physics
+    edit takes them over, so a field not sent keeps the base's value."""
+    from sw2robot.editor import core
+    st = _state(tmp_path, _URDF_PHYS)
+    core.rename_joint(st, "j1", "swing")
+    j = ET.fromstring(core.build_urdf(st, sanitize=False)).find("joint")
+    assert j.find("dynamics").get("damping") == "0.5"
+    assert j.find("safety_controller").get("k_velocity") == "2"
+    core.set_joint_physics(st, "j1", friction=0.1)
+    j = ET.fromstring(core.build_urdf(st, sanitize=False)).find("joint")
+    assert j.find("dynamics").attrib == {"damping": "0.5", "friction": "0.1"}
+    core.set_joint_physics(st, "j1", damping=None, friction=None)
+    j = ET.fromstring(core.build_urdf(st, sanitize=False)).find("joint")
+    assert j.find("dynamics") is None
+
+
+def test_reverse_direction_turns_the_base_soft_limits(tmp_path):
+    from sw2robot.editor import core
+    st = _state(tmp_path, _URDF_PHYS)
+    core.reverse_direction(st, "j1")
+    sc = ET.fromstring(core.build_urdf(st, sanitize=False)).find(
+        "joint").find("safety_controller")
+    assert (sc.get("soft_lower_limit"), sc.get("soft_upper_limit")) == (
+        "-0.6", "0.8")
+
+
+def test_sidecar_without_physics_flag_still_holds_its_physics():
+    from sw2robot.editor.state import JointEdit
+    assert JointEdit.model_validate({"damping": None}).physics is False
+    assert JointEdit.model_validate({"damping": 0.2}).physics is True
+    assert JointEdit.model_validate(
+        {"damping": 0.2, "physics": False}).physics is False
+
+
 def test_overlay_physics_skipped_on_fixed(tmp_path):
     from sw2robot.editor import core
     st = _state(tmp_path, _URDF)
@@ -183,6 +226,8 @@ _FULL = {"child": "arm", "effort": 5.0, "velocity": 2.0, "damping": 0.1,
          "friction": None, "soft_lower_limit": -0.9, "soft_upper_limit": 0.9,
          "k_position": 100, "k_velocity": 10, "cal_rising": 0.0,
          "cal_falling": None}
+# every field sent, and emptied: what clears a joint's physics
+_CLEARED = {k: None for k in _FULL if k != "child"} | {"child": "arm"}
 
 
 def test_yaml_patch_insert_idempotent_clear():
@@ -206,7 +251,7 @@ def test_yaml_patch_insert_idempotent_clear():
     ws._set_joint_physics_yaml(doc, "arm", _FULL)
     assert doc.text == out
     # clearing drops every physics line again
-    ws._set_joint_physics_yaml(doc, "arm", {"child": "arm"})
+    ws._set_joint_physics_yaml(doc, "arm", _CLEARED)
     cleared = doc.text
     assert cleared == _YAML
     assert "dynamics:" not in cleared and "effort:" not in cleared
@@ -232,7 +277,7 @@ def test_physics_judged_from_the_built_joint():
     # a value the build rounded to six significant digits still matches
     assert ws._physics_in_joint(full, dict(_FULL, damping=0.1000001))
     # a cleared field the joint still has, or a value it lacks, does not
-    assert not ws._physics_in_joint(full, {"child": "arm"})
+    assert not ws._physics_in_joint(full, _CLEARED)
     assert not ws._physics_in_joint(full, dict(_FULL, effort=6.0))
     assert not ws._physics_in_joint(
         joint('<limit lower="-1" upper="1" effort="5" velocity="2"/>'),

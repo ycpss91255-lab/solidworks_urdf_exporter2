@@ -58,10 +58,12 @@ import sys
 
 from sw2robot._text_io import open_lf
 
+from .sw_user_prefs import SEARCH_REFERENCED_DOCUMENTS, SearchPrefs
 from .swcom import (
     PACK_MARKER,
     SW_DOC_ASSEMBLY,
     doc_type_for,
+    is_embedded,
     resolve_lightweight_components,
     safe_call,
     safe_prop,
@@ -71,10 +73,6 @@ from .swcom import (
 #: checked empty, so nothing there needs overwriting.
 COPY_PLAIN = 0
 
-#: ``swSearchFolderTypes_e.swDocumentType``: the "Referenced Documents"
-#: folders of Tools > Options > File Locations.
-SEARCH_REFERENCED_DOCUMENTS = 0
-
 #: Google Drive for desktop's top folders, English and Japanese.
 DRIVE_FOLDER_NAMES = (
     ("\\Shared drives\\", "\\共有ドライブ\\"),
@@ -82,26 +80,11 @@ DRIVE_FOLDER_NAMES = (
 )
 
 
-#: A component kept INSIDE its parent assembly (a STEP imported into the
-#: assembly, a virtual component) is stored as a path in a temporary folder,
-#: ``...\Temp\swx<pid>\IC~~\`` or ``VC~~``.  SolidWorks writes it out to a
-#: fresh such folder named after its own process each time the parent
-#: opens: MEVIUS stored ``swx8964`` and, opened by SolidWorks pid 6156,
-#: loaded those components fully from ``swx6156`` (sw-asus, 2026-12-05).
-#: So the stored path never exists, and nothing has to be copied.
-EMBEDDED = re.compile(r"(?i)\\swx\d+\\[iv]c~~\\")
-
-
 #: A Toolbox part: SolidWorks' standard-part library, under its data
 #: folder's ``browser`` (``C:\\SOLIDWORKS Data 2024\\browser\\jis\\...`` on
 #: sw-asus, 2026-12-05).  The assembly does not list it as a reference and
 #: SolidWorks loads it from the library on any PC with Toolbox installed.
 TOOLBOX = re.compile(r"(?i)\\solidworks data[^\\]*\\browser\\")
-
-
-def is_embedded(path):
-    """True for a component that travels inside its parent assembly."""
-    return bool(EMBEDDED.search(path or ""))
 
 
 class PackError(RuntimeError):
@@ -247,7 +230,7 @@ def plan(document, references, out_dir, aliases=(), exists=os.path.exists,
         ``unloaded_pick``: kept namesakes that no component loads;
         ``below_stood_in``: stored references that only stood-in files
         refer to, copied all the same; ``embedded``: references kept inside their
-        parent (:data:`EMBEDDED`), which need no copy; ``beside``: stored
+        parent (:func:`.swcom.is_embedded`), which need no copy; ``beside``: stored
         references found by name beside their referrer rather than at any
         stored form.
     """
@@ -803,9 +786,10 @@ def open_check(app, document, folder, missing=()):
         from ``folder``), ``toolbox`` (the Toolbox files used) and
         ``unresolved`` (a list of ``{"name", "path", "suppression"}``).
     """
-    saved = _search_folders(app)
+    prefs = SearchPrefs(app, SEARCH_REFERENCED_DOCUMENTS)
+    saved = prefs.capture()[0]
     before = {_norm(d) for d in _open_documents(app) if d}
-    app.SetSearchFolders(SEARCH_REFERENCED_DOCUMENTS, "")
+    prefs.set("")
     try:
         doc = _open_editable(app, document)
         try:
@@ -879,7 +863,7 @@ def open_check(app, document, folder, missing=()):
             safe_call(app, "CloseDoc", safe_prop(doc, "GetTitle"))
             _close_left_open(app, folder, before)
     finally:
-        app.SetSearchFolders(SEARCH_REFERENCED_DOCUMENTS, saved or "")
+        prefs.restore()
         if (_search_folders(app) or "") != (saved or ""):
             raise PackError("could not restore the referenced-document "
                             f"search folders; they were: {saved!r}")
@@ -1729,6 +1713,10 @@ def _alias(text):
 
 
 def main(argv=None):
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
     ap = argparse.ArgumentParser(
         prog="sw2robot-pack",
         description="Copy an assembly and every file it references into "
@@ -1749,15 +1737,18 @@ def main(argv=None):
     ap.add_argument("--visible", action="store_true")
     args = ap.parse_args(argv)
 
-    from .swcom import SolidWorks
-    with SolidWorks(visible=args.visible) as sw:
-        try:
+    from .swcom import SolidWorks, SolidWorksUnavailable
+    try:
+        with SolidWorks(visible=args.visible) as sw:
             report = pack(sw.app, args.document, args.out, args.alias,
                           check=not args.no_check,
                           allow_missing=args.allow_missing)
-        except PackError as e:
-            print(f"[pack] refused: {e}", file=sys.stderr)
-            return 1
+    except PackError as e:
+        print(f"[pack] refused: {e}", file=sys.stderr)
+        return 1
+    except SolidWorksUnavailable as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     print(f"[pack] done: {report['document']}")
     return 0
 

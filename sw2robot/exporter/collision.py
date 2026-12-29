@@ -57,7 +57,6 @@ properties (or the visual mesh), never from the collision geometry.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import math
 import os
@@ -66,6 +65,14 @@ import threading
 from urllib.parse import quote, unquote
 
 import numpy as np
+
+from sw2robot._cached_file import (
+    Source,
+    input_key,
+    make_once,
+    replace_bytes,
+    write_bytes,
+)
 
 # the joint config's top-level key
 COLLISION_KEY = "collision"
@@ -567,58 +574,7 @@ def unparse_collision_config(specs):
     return out
 
 
-# ------------------------------------------------- applying to the model
-def apply_collision_config(comps, config, warn=True, index=None):
-    """Set ``comp.collision`` from the joint config's ``collision:``.
-
-    Keys resolve to one link through :class:`~.linkref.LinkIndex`, like the
-    other per-link settings: the link's key, its SolidWorks name, an old key,
-    its URDF name or the mesh only it uses.  A key naming several links, or
-    a part inside a link, applies to none.
-
-    Parameters
-    ----------
-    comps : list of Component
-    config : dict or None
-    warn : bool
-        Print the notes, and a warning for a key that names no single link.
-    index : LinkIndex, optional
-        The index the keys resolve in; a key resolving to a link not in
-        ``comps`` is skipped.  Default: an index of ``comps``.
-
-    Raises
-    ------
-    CollisionConfigError
-        On a malformed entry.
-    """
-    if not config or not config.get(COLLISION_KEY):
-        return
-    from .linkref import component_index
-
-    specs = parse_collision_config(config[COLLISION_KEY])
-    if index is None:
-        index = component_index(comps)
-    by_ln = {c.link_name: c for c in comps}
-    resolved = index.resolve_map(specs, COLLISION_KEY,
-                                 report=print if warn else None)
-    for key, spec in resolved.items():
-        if key in by_ln:
-            by_ln[key].collision = spec
-
-
 # ------------------------------------------------- generated mesh parts
-_cache_locks = {}
-_cache_locks_guard = threading.Lock()
-
-
-def _key_lock(key):
-    with _cache_locks_guard:
-        lock = _cache_locks.get(key)
-        if lock is None:
-            lock = _cache_locks[key] = threading.Lock()
-        return lock
-
-
 def _write_if_changed(path, data):
     try:
         with open(path, "rb") as f:
@@ -626,28 +582,18 @@ def _write_if_changed(path, data):
                 return
     except OSError:
         pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(data)
+    replace_bytes(path, data)
 
 
 def _hull_parts(src, cache_dir):
     """``[stl bytes]``: the convex hull of ``src``, cached by its content."""
     from .ros_export import _hull_part_stls
 
-    with open(src, "rb") as f:
-        digest = hashlib.sha1(f.read())
-    digest.update(json.dumps([MODE_HULL]).encode())
-    path = os.path.join(cache_dir, "hull", digest.hexdigest()[:16] + ".stl")
-    with _key_lock(path):
-        try:
-            with open(path, "rb") as f:
-                return [f.read()]
-        except OSError:
-            pass
-        data = _hull_part_stls(src)[0]
-        _write_if_changed(path, data)
-        return [data]
+    key = input_key(Source(src), json.dumps([MODE_HULL]))
+    path = os.path.join(cache_dir, "hull", key.hexdigest()[:16] + ".stl")
+    make_once(path, lambda tmp: write_bytes(tmp, _hull_part_stls(src)[0]))
+    with open(path, "rb") as f:
+        return [f.read()]
 
 
 def generated_parts(src, spec, cache_dir):

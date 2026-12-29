@@ -28,8 +28,20 @@ import zipfile
 from pathlib import Path
 
 from sw2robot.exporter.geometry import fmt_joint_num
-from sw2robot.exporter.state import MULTI_DOF_URDF_JOINT_TYPES, URDF_JOINT_TYPES
+from sw2robot.exporter.joint_types import (
+    URDF_JOINT_TYPES,
+    can_mimic,
+    has_range,
+    is_multi_dof,
+    is_single_dof,
+    placeholder_range,
+    retype_drops,
+    takes_axis,
+)
+from sw2robot.exporter.sectioncfg import colors_section
+from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
 
+from .state import PHYSICS_FIELDS as _PHYSICS_FIELDS
 from .state import RobotCompilerState
 
 __all__ = [
@@ -45,7 +57,9 @@ __all__ = [
     "load_state",
     "movable_names",
     "register_module",
+    "rename_in_urdf",
     "rename_joint",
+    "rename_link",
     "reverse_direction",
     "save_state",
     "set_actuator",
@@ -64,7 +78,15 @@ __all__ = [
 ]
 
 JOINT_TYPES = URDF_JOINT_TYPES
-_SAFE_NAME = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
+#: what a link or joint name the editor gives may be: letters, digits and
+#: underscore, not starting with a digit (the one rule; the editor's
+#: server/link_edits.py asks :func:`name_is_valid`)
+NAME_PATTERN = re.compile(r"^[A-Za-z_][0-9A-Za-z_]*$")
+
+
+def name_is_valid(name: str) -> bool:
+    """Whether ``name`` may name a link or joint (:data:`NAME_PATTERN`)."""
+    return bool(NAME_PATTERN.match(name))
 
 
 # --------------------------------------------------------------- topology
@@ -307,7 +329,12 @@ def sw_session_status() -> dict:
     """READ-ONLY snapshot of the user's SolidWorks session, for UI guidance.
 
     Returns ``{running, instances, attachable, active_doc, active_assembly,
-    dirty}``.  Never saves, closes or modifies anything.
+    dirty, pin_error}``.  Never saves, closes or modifies anything.
+
+    ``pin_error`` is None, or the message of the :class:`SolidWorksPinError`
+    that ``dedicated_pid()`` raises for an unusable ``$SOLIDWORKS_PID`` -- the
+    same line an extraction refuses with.  It is decided before anything else,
+    whether or not a SolidWorks runs, and nothing is attached to then.
 
     Empirics on this machine: the user's interactive SolidWorks registers in
     the COM Running Object Table only for processes in the SAME login session
@@ -318,20 +345,33 @@ def sw_session_status() -> dict:
     so a dirty active document means the user should save first (themselves;
     this tool never saves)."""
     st = {"running": False, "instances": 0, "attachable": False,
-          "active_doc": None, "active_assembly": None, "dirty": None}
+          "active_doc": None, "active_assembly": None, "dirty": None,
+          "pin_error": None}
+    import subprocess
+
+    from sw2robot.exporter.swcom import (
+        SolidWorks,
+        SolidWorksPinError,
+        dedicated_pid,
+        safe_prop,
+    )
     try:
-        import subprocess
+        dedicated_pid()
+    except SolidWorksPinError as e:
+        # a status poll answers rather than fails: the page shows this line
+        # in its SolidWorks status, and an extraction refuses with it
+        st["pin_error"] = str(e)
+    try:
         out = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq SLDWORKS.exe", "/FO", "CSV",
              "/NH"], capture_output=True, text=True, timeout=15).stdout
         st["instances"] = out.count("SLDWORKS.exe")
         st["running"] = st["instances"] > 0
-    except Exception:
-        pass
-    if not st["running"]:
+    except (OSError, subprocess.SubprocessError):
+        pass        # no tasklist (not Windows) or it hung: "not running"
+    if not st["running"] or st["pin_error"]:
         return st
     try:
-        from sw2robot.exporter.swcom import SolidWorks, safe_prop
         sw = SolidWorks(attach=True)
     except Exception:
         return st          # running but not attachable from this process
@@ -447,8 +487,7 @@ def export_mjcf_package(state: RobotCompilerState, dest_dir, **options) -> Path:
     from sw2robot.exporter.mjcf_export import write_mjcf_package
 
     colors = dict(options.get("colors") or {})
-    colors.update({link: edit.color for link, edit in state.link_edits.items()
-                   if getattr(edit, "color", None)})
+    colors.update(state.link_colors())
     options["colors"] = colors or None
     return Path(write_mjcf_package(state.package_dir, state.robot_name,
                                    dest_dir, **options))
@@ -468,13 +507,27 @@ def _require_link(state, link):
 def rename_joint(state: RobotCompilerState, joint: str, new_name: str) -> None:
     _require_joint(state, joint)
     new_name = (new_name or "").strip()
-    if not _SAFE_NAME.match(new_name):
+    if not name_is_valid(new_name):
         raise ValueError(f"invalid joint name '{new_name}' "
                          f"(letters/digits/underscore, not starting with a digit)")
     for other in (j["name"] for j in state.joints):
         if other != joint and state.effective_name(other) == new_name:
             raise ValueError(f"name '{new_name}' already used by '{other}'")
     state.edit_for(joint).rename = new_name
+
+
+def rename_link(state: RobotCompilerState, link: str, new_name: str) -> None:
+    """Serve and export the link ``link`` (its base-URDF name) as
+    ``new_name``, with everything that names it (:func:`rename_in_urdf`)."""
+    _require_link(state, link)
+    new_name = (new_name or "").strip()
+    if not name_is_valid(new_name):
+        raise ValueError(f"invalid link name '{new_name}' "
+                         f"(letters/digits/underscore, not starting with a digit)")
+    for other in (ln["name"] for ln in state.links):
+        if other != link and state.effective_link_name(other) == new_name:
+            raise ValueError(f"name '{new_name}' already used by '{other}'")
+    state.link_edit_for(link).rename = new_name
 
 
 def set_limits(state: RobotCompilerState, joint: str, lower: float, upper: float) -> None:
@@ -490,17 +543,53 @@ def set_mimic(state: RobotCompilerState, joint: str, mimic_joint: str,
     _require_joint(state, joint)
     if mimic_joint not in set(movable_names(state)):
         raise ValueError(f"mimic target '{mimic_joint}' is not a movable joint")
-    if mimic_joint == joint:
-        raise ValueError("a joint cannot mimic itself")
+    from sw2robot.exporter.modelparts.loops import check_mimic_ring
+    check_mimic_ring(mimic_masters(state), joint, mimic_joint)
     # NOTE: no same-chain restriction -- the parent/child relationship is not
     # always reliably known from CAD, so any movable joint may be a driver.
     e = state.edit_for(joint)
     e.mimic_joint, e.mimic_multiplier, e.mimic_offset = mimic_joint, multiplier, offset
 
 
+def mimic_masters(state: RobotCompilerState) -> dict:
+    """``{joint: master}`` (original names) of the mimics the export writes:
+    the overlay's, else the base URDF's own ``<mimic>`` unless the overlay
+    takes it away (:func:`clear_mimic`)."""
+    return {j: m["joint"] for j, m in _mimics_now(state).items()}
+
+
+def _mimics_now(state: RobotCompilerState) -> dict:
+    """``{joint: {"joint", "multiplier", "offset"}}`` (original names) of
+    the mimics the export writes, as :func:`mimic_masters` picks them."""
+    out = {}
+    try:
+        root = ET.parse(state.urdf_path).getroot()
+    except (OSError, ET.ParseError):
+        root = None
+    for je in (root.findall("joint") if root is not None else ()):
+        mim = je.find("mimic")
+        if mim is not None and mim.get("joint"):
+            out[je.get("name")] = {
+                "joint": mim.get("joint"),
+                "multiplier": float(mim.get("multiplier", 1.0)),
+                "offset": float(mim.get("offset", 0.0))}
+    for j, e in state.edits.items():
+        if e.mimic_joint:
+            out[j] = {"joint": e.mimic_joint,
+                      "multiplier": e.mimic_multiplier,
+                      "offset": e.mimic_offset}
+        elif e.taken_away("mimic_joint"):
+            out.pop(j, None)
+    return out
+
+
 def clear_mimic(state: RobotCompilerState, joint: str) -> None:
+    """Unlink ``joint``: no ``<mimic>``, neither the overlay's nor the one
+    the base URDF has."""
     _require_joint(state, joint)
-    state.edit_for(joint).mimic_joint = None
+    e = state.edit_for(joint)
+    e.take_away("mimic_joint")
+    e.mimic_multiplier, e.mimic_offset = 1.0, 0.0
 
 
 def set_servo(state: RobotCompilerState, joint: str, servo_id: int,
@@ -534,13 +623,34 @@ def set_actuator(state: RobotCompilerState, joint: str,
         e.velocity = float(velocity)
 
 
-# Joint-physics overlay fields (JointEdit attr -> None clears it). Grouped by
-# the URDF element they populate; used by set_joint_physics and build_urdf.
-_PHYSICS_FIELDS = (
-    "damping", "friction",
-    "soft_lower_limit", "soft_upper_limit", "k_position", "k_velocity",
-    "cal_rising", "cal_falling",
-)
+def _physics_now(state: RobotCompilerState, joint: str) -> dict:
+    """``{field: value}`` of ``joint``'s physics as built: the overlay's when
+    it holds them (``JointEdit.physics``), else the base URDF's."""
+    e = state.edits.get(joint)
+    if e is not None and e.physics:
+        return {k: getattr(e, k) for k in _PHYSICS_FIELDS}
+    out = dict.fromkeys(_PHYSICS_FIELDS)
+    root = ET.parse(state.urdf_path).getroot()
+    je = next((j for j in root.findall("joint") if j.get("name") == joint),
+              None)
+    for tag, pairs in _PHYSICS_ELEMENTS:
+        el = None if je is None else je.find(tag)
+        for attr, fld in pairs:
+            if el is not None and el.get(attr) is not None:
+                out[fld] = float(el.get(attr))
+    return out
+
+
+def _hold_physics(state: RobotCompilerState, joint: str):
+    """The overlay of ``joint``, made to hold its physics (from the base URDF
+    the first time) so that they can be changed."""
+    now = _physics_now(state, joint)
+    e = state.edit_for(joint)
+    if not e.physics:
+        for k, v in now.items():
+            setattr(e, k, v)
+        e.physics = True
+    return e
 
 
 def check_joint_physics(state: RobotCompilerState, joint: str,
@@ -549,12 +659,10 @@ def check_joint_physics(state: RobotCompilerState, joint: str,
     leave ``joint`` a ``<safety_controller>`` without ``k_velocity``."""
     from sw2robot.exporter.jointcfg import safety_problem
 
-    e = state.edits.get(joint)
+    now = _physics_now(state, joint)
     keys = ("soft_lower_limit", "soft_upper_limit", "k_position",
             "k_velocity")
-    safety = {k: (fields[k] if k in fields
-                  else getattr(e, k, None) if e is not None else None)
-              for k in keys}
+    safety = {k: (fields[k] if k in fields else now[k]) for k in keys}
     message = safety_problem(safety)
     if message is not None:
         raise ValueError(f"joint '{joint}': {message}")
@@ -566,12 +674,13 @@ def set_joint_physics(state: RobotCompilerState, joint: str, **fields) -> None:
     k_position, k_velocity) and ``<calibration>`` (cal_rising, cal_falling).
 
     Pass a field as ``None`` to clear it (drop that attribute); omit it to leave
-    it unchanged.  Unknown keys are ignored.  Raises ValueError, changing
+    it unchanged (as the base URDF has it, until the overlay holds it).
+    Unknown keys are ignored.  Raises ValueError, changing
     nothing, when the result is a ``<safety_controller>`` without
     ``k_velocity``, which URDF does not allow."""
     _require_joint(state, joint)
     check_joint_physics(state, joint, **fields)
-    e = state.edit_for(joint)
+    e = _hold_physics(state, joint)
     for key, val in fields.items():
         if key not in _PHYSICS_FIELDS:
             continue
@@ -606,15 +715,28 @@ def set_joint_type(state: RobotCompilerState, joint: str, jtype: str) -> None:
     state.edit_for(joint).jtype = jtype
 
 
+def _base_range(e, parsed):
+    """``(lower, upper)`` the served URDF gives the joint ``parsed`` before
+    the edit ``e``'s own limits: the base URDF's, or, for a joint the edit
+    gave another type, the placeholder of that type (as :func:`build_urdf`
+    writes it)."""
+    if e.jtype and e.jtype != parsed.get("type") and has_range(e.jtype):
+        return placeholder_range(e.jtype)
+    return parsed.get("lower_limit", 0.0), parsed.get("upper_limit", 0.0)
+
+
 def reverse_direction(state: RobotCompilerState, joint: str) -> None:
     """Reverse the joint's rotation sense: flip the axis AND remap the limits to
     ``[-upper, -lower]`` (negate+swap, so the range stays valid), and the
-    overlay's soft limits and calibration edges the same way.  The physical
-    motion range is preserved; the sign of the joint command is inverted."""
+    overlay's soft limits and calibration edges the same way, and every
+    ``<mimic>`` that names its value (its own and its followers').  The
+    physical motion range is preserved; the sign of the joint command is
+    inverted."""
     from sw2robot.exporter.jointcfg import CALIBRATION_RANGE, SAFETY_RANGE, turned_range
 
     _require_joint(state, joint)
-    e = state.edit_for(joint)
+    # the base's soft limits and calibration edges turn too
+    e = _hold_physics(state, joint)
     parsed = next((j for j in state.joints if j["name"] == joint), {})
     e.flip_axis = not e.flip_axis
     for fields, pair in (
@@ -626,10 +748,22 @@ def reverse_direction(state: RobotCompilerState, joint: str) -> None:
             setattr(e, f, turned.get(k))
     # only revolute/prismatic joints carry a travel range -- don't fabricate a
     # degenerate [0, 0] limit on a continuous/fixed joint that has none
-    if state.effective_type(parsed) in ("revolute", "prismatic"):
-        lo = e.lower if e.lower is not None else parsed.get("lower_limit", 0.0)
-        hi = e.upper if e.upper is not None else parsed.get("upper_limit", 0.0)
+    if has_range(state.effective_type(parsed)):
+        base_lo, base_hi = _base_range(e, parsed)
+        lo = e.lower if e.lower is not None else base_lo
+        hi = e.upper if e.upper is not None else base_hi
         e.lower, e.upper = -hi, -lo
+    # the mimics that name this joint's value, its own and its followers',
+    # turned for -q as the CAD side turns them (exporter _turned_mimic)
+    from sw2robot.exporter.variant import _turned_mimic
+    for follower, m in _mimics_now(state).items():
+        own, master = follower == joint, m["joint"] == joint
+        if not (own or master):
+            continue
+        t = _turned_mimic(m, own, master)
+        fe = state.edit_for(follower)
+        fe.mimic_joint = m["joint"]
+        fe.mimic_multiplier, fe.mimic_offset = t["multiplier"], t["offset"]
 
 
 # --------------------------------------------------------------- link edits
@@ -641,14 +775,30 @@ def set_color(state: RobotCompilerState, link: str, color: str | None) -> None:
     ``<visual><material>`` by :func:`build_urdf`).  ``color=None`` / ``''``
     clears the override (keeping whatever the base URDF carries)."""
     _require_link(state, link)
-    if not color:
+    color = hex_color(color)
+    if color is None:
         if link in state.link_edits:     # clear without creating a stray entry
             state.link_edits[link].color = None
         return
+    state.link_edit_for(link).color = color
+
+
+def hex_color(color) -> str | None:
+    """A colour as sent (``'#RRGGBB'``, ``'rrggbb'``, padded or upper case)
+    as ``'#rrggbb'``; None for none (``None`` / ``''``, which removes an
+    override).
+
+    Raises
+    ------
+    ValueError
+        Not six hex digits.
+    """
+    if not color:
+        return None
     h = str(color).strip().lstrip("#").lower()
     if not _HEX6.fullmatch(h):
         raise ValueError(f"invalid color {color!r}: want #RRGGBB")
-    state.link_edit_for(link).color = "#" + h
+    return "#" + h
 
 
 def set_mass_only(state: RobotCompilerState, link: str, on: bool = True) -> None:
@@ -673,6 +823,26 @@ def set_inertial(state: RobotCompilerState, link: str,
     _require_link(state, link)
     # validate EVERYTHING before touching state, so a rejected request leaves no
     # partial override behind (matches the fail-fast contract of the setters)
+    mass, com, inertia = inertial_values(mass, com, inertia)
+    e = state.link_edit_for(link)
+    if mass is not None:
+        e.mass = mass
+    if com is not None:
+        e.com = com
+    if inertia is not None:
+        e.inertia = inertia
+
+
+def inertial_values(mass=None, com=None, inertia=None):
+    """``(mass, com, inertia)`` of an inertial override, checked and as
+    floats; a None is a value not set (the base URDF's is kept).
+
+    Raises
+    ------
+    ValueError, TypeError
+        A value that is not a number, a list of the wrong length, a mass
+        that is not finite and > 0, or a tensor no simulator takes.
+    """
     if mass is not None:
         mass = float(mass)
         if not math.isfinite(mass) or mass <= 0:
@@ -695,13 +865,7 @@ def set_inertial(state: RobotCompilerState, link: str,
         probs = validate_inertia(mass if mass is not None else 1.0, inertia)
         if probs:
             raise ValueError("invalid inertia: " + "; ".join(probs))
-    e = state.link_edit_for(link)
-    if mass is not None:
-        e.mass = mass
-    if com is not None:
-        e.com = com
-    if inertia is not None:
-        e.inertia = inertia
+    return mass, com, inertia
 
 
 # --------------------------------------------------------------- validation
@@ -831,8 +995,9 @@ _PHYSICS_ELEMENTS = (
 def _apply_joint_physics(je, edit) -> None:
     """Bake the overlay's ``<dynamics>`` / ``<safety_controller>`` /
     ``<calibration>`` onto a movable joint element.  Each element is (re)built
-    from the set fields, or removed when the overlay clears them all."""
-    if je.get("type") not in ("revolute", "prismatic", "continuous"):
+    from the set fields, or removed when the overlay clears them all.  A
+    joint whose overlay does not hold its physics keeps the base's."""
+    if not edit.physics or not is_single_dof(je.get("type")):
         return
     for tag, pairs in _PHYSICS_ELEMENTS:
         attrs = {attr: getattr(edit, fld) for attr, fld in pairs
@@ -848,6 +1013,148 @@ def _apply_joint_physics(je, edit) -> None:
             el.attrib.clear()
         for attr, val in attrs.items():
             el.set(attr, fmt_joint_num(val))
+
+
+def _apply_limit(je, edit) -> None:
+    """Bake the overlay's range and actuator limits onto a movable joint's
+    ``<limit>``.  A taken-away effort / velocity is the URDF writer's
+    default, as a joint config without one builds; a continuous joint with
+    both taken away has no ``<limit>``, as the writer leaves it."""
+    keys = ("effort", "velocity")
+    gone = [k for k in keys if edit.taken_away(k)]
+    if not is_single_dof(je.get("type")) or not (
+            gone or any(v is not None for v in
+                        (edit.lower, edit.upper, edit.effort, edit.velocity))):
+        return
+    lim = je.find("limit")
+    if not has_range(je.get("type")) and len(gone) == len(keys):
+        if lim is not None:
+            je.remove(lim)
+        return
+    created = lim is None
+    if created:
+        lim = ET.SubElement(je, "limit")
+    defaults = {"effort": DEFAULT_EFFORT, "velocity": DEFAULT_VELOCITY}
+    # continuous joints carry no lower/upper, only effort/velocity
+    bounds = ("lower", "upper") if has_range(je.get("type")) else ()
+    for k in (*bounds, *keys):
+        v = getattr(edit, k)
+        if v is None and (k in gone or created) and k in defaults:
+            v = defaults[k]
+        if v is not None:
+            lim.set(k, fmt_joint_num(v))
+
+
+#: Sensor elements whose whole text is the frame (a link) the sensor is in.
+_SENSOR_FRAME_TAGS = ("frame_name", "frameName", "gz_frame_id",
+                      "ignition_frame_id", "frame_id", "bodyName",
+                      "body_name")
+
+
+def rename_in_urdf(root, joints=None, links=None) -> list[str]:
+    """Rename joints and links of the URDF ``root`` in place, with every
+    place that names them.
+
+    ``joints`` / ``links`` are ``{old name: new name}``; all are applied at
+    once from the old names, so names swapped between two joints (or two
+    links) come out right.  Changed: the ``<joint>`` / ``<link>`` names,
+    a joint's ``<parent>`` / ``<child>``, ``<mimic joint=>``, the joints of
+    every ``<transmission>`` (top-level or in ``<ros2_control>``), the
+    joints of ``<ros2_control>``, ``<gazebo reference=>`` (a link first, as
+    the SDF converter reads it), a URDF ``<sensor>``'s ``<parent link=>``
+    and the frame of a sensor (:data:`_SENSOR_FRAME_TAGS`, or a ros2_control
+    ``<param name="frame_id">``).
+
+    A free-form plugin block (``<plugin>`` anywhere) is not guessed at: an
+    element in it whose whole text, ``name`` or ``joint`` attribute is an
+    old name is left as it is and returned.
+
+    Returns
+    -------
+    list of str
+        ``"<where> still names joint|link '<old>' (now '<new>')"`` for each
+        such element, in document order.
+    """
+    joints = {k: v for k, v in (joints or {}).items() if v != k}
+    links = {k: v for k, v in (links or {}).items() if v != k}
+    if not joints and not links:
+        return []
+    parent = {c: p for p in root.iter() for c in p}
+
+    def inside(el, tag):
+        while el is not None:
+            if el.tag == tag:
+                return True
+            el = parent.get(el)
+        return False
+
+    def swap(el, attr, names):
+        v = el.get(attr)
+        if v in names:
+            el.set(attr, names[v])
+
+    def swap_text(el, names):
+        v = (el.text or "").strip()
+        if v in names:
+            el.text = names[v]
+
+    for le in root.findall("link"):
+        swap(le, "name", links)
+    for je in root.findall("joint"):
+        swap(je, "name", joints)
+        for tag in ("parent", "child"):
+            for el in je.findall(tag):
+                swap(el, "link", links)
+        for el in je.findall("mimic"):
+            swap(el, "joint", joints)
+    for tr in root.iter("transmission"):
+        for el in tr.findall("joint"):
+            swap(el, "name", joints)
+    for rc in root.iter("ros2_control"):
+        for el in rc.findall("joint"):
+            swap(el, "name", joints)
+        for el in rc.iter("param"):
+            if el.get("name") == "frame_id" and not inside(el, "plugin"):
+                swap_text(el, links)
+    for gz in root.iter("gazebo"):
+        ref = gz.get("reference")
+        if ref in links:
+            gz.set("reference", links[ref])
+        elif ref in joints:
+            gz.set("reference", joints[ref])
+    for se in root.iter("sensor"):
+        for el in se.findall("parent"):
+            swap(el, "link", links)
+        for tag in _SENSOR_FRAME_TAGS:
+            for el in se.iter(tag):
+                if not inside(el, "plugin"):
+                    swap_text(el, links)
+
+    notes = []
+    for kind, names in (("joint", joints), ("link", links)):
+        for pl in root.iter("plugin"):
+            for el in pl.iter():
+                vals = [(el.text or "").strip(), el.get("name"),
+                        el.get("joint")]
+                for old in names:
+                    if old in vals:
+                        notes.append(f"<{el.tag}> in <plugin "
+                                     f"{pl.get('name') or ''}> still names "
+                                     f"{kind} '{old}' (now '{names[old]}')")
+    return notes
+
+
+def _base_urdf_root(state: RobotCompilerState):
+    """The base URDF of ``state`` parsed with its comments kept."""
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    return ET.fromstring(Path(state.urdf_path).read_text(encoding="utf-8"),
+                         parser=parser)
+
+
+def rename_leftovers(state: RobotCompilerState) -> list[str]:
+    """What the overlay's renames leave naming an old name, as
+    :func:`rename_in_urdf` returns it."""
+    return rename_in_urdf(_base_urdf_root(state), *state.renames())
 
 
 def build_urdf(state: RobotCompilerState, sanitize: bool = True,
@@ -885,52 +1192,39 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
 
     for je in root.findall("joint"):
         e = state.edits.get(je.get("name"))
-        if e is None:
+        if e is None or e.is_empty():
             continue
-        if e.jtype:
+        # a type the base already has is no type edit: it keeps the base's
+        # <limit>/<axis>, as a joint changed away and back must be the base
+        if e.jtype and e.jtype != je.get("type"):
             je.set("type", e.jtype)
-            if e.jtype in ("fixed", "continuous", *MULTI_DOF_URDF_JOINT_TYPES):
-                tags = ["limit"]
-                if e.jtype in ("fixed", "floating"):
-                    tags.append("axis")
-                if e.jtype in MULTI_DOF_URDF_JOINT_TYPES:
-                    tags.extend(("mimic", "dynamics", "safety_controller", "calibration"))
-                for tag in tags:
-                    el = je.find(tag)
-                    if el is not None:
-                        je.remove(el)
+            for tag in retype_drops(e.jtype):
+                el = je.find(tag)
+                if el is not None:
+                    je.remove(el)
+            # the base's range was for another type (radians, metres or
+            # none): the joint gets the placeholder of its new type, as a
+            # CAD build gives a row without lower/upper; a range the edit
+            # states is applied over it below
+            lim = je.find("limit")
+            if has_range(e.jtype) and lim is not None:
+                lo, up = placeholder_range(e.jtype)
+                lim.set("lower", fmt_joint_num(lo))
+                lim.set("upper", fmt_joint_num(up))
         # backfill the <axis> BEFORE the flip, so flipping a joint that this same
         # edit just made movable (it had no axis) still takes effect
-        if je.get("type") in ("revolute", "prismatic", "continuous", "planar") \
-                and je.find("axis") is None:
+        if takes_axis(je.get("type")) and je.find("axis") is None:
             ET.SubElement(je, "axis").set("xyz", "0 0 1")
         if e.flip_axis:
             ax = je.find("axis")
             if ax is not None:
                 cur = [float(x) for x in ax.get("xyz", "0 0 1").split()]
                 _set_xyz(ax, [-v for v in cur])
-        if e.rename:
-            je.set("name", e.rename)
-        _edits_limit = any(v is not None for v in
-                           (e.lower, e.upper, e.effort, e.velocity))
-        if _edits_limit and je.get("type") in ("revolute", "prismatic", "continuous"):
-            lim = je.find("limit")
-            if lim is None:
-                lim = ET.SubElement(je, "limit")
-                lim.set("effort", "10")
-                lim.set("velocity", "3.14")
-            # continuous joints carry no lower/upper, only effort/velocity
-            if je.get("type") != "continuous":
-                if e.lower is not None:
-                    lim.set("lower", fmt_joint_num(e.lower))
-                if e.upper is not None:
-                    lim.set("upper", fmt_joint_num(e.upper))
-            if e.effort is not None:
-                lim.set("effort", fmt_joint_num(e.effort))
-            if e.velocity is not None:
-                lim.set("velocity", fmt_joint_num(e.velocity))
-        if e.mimic_joint and je.get("type") not in ("fixed", *MULTI_DOF_URDF_JOINT_TYPES):
-            mim = je.find("mimic")
+        _apply_limit(je, e)
+        mim = je.find("mimic")
+        if e.taken_away("mimic_joint") and mim is not None:
+            je.remove(mim)
+        elif e.mimic_joint and can_mimic(je.get("type")):
             if mim is None:
                 mim = ET.SubElement(je, "mimic")
             mim.set("joint", e.mimic_joint)
@@ -941,26 +1235,28 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         # the type edit didn't supply one (the <axis> was backfilled above), so
         # the type change alone never yields an invalid URDF.
         ftype = je.get("type")
-        if ftype in ("revolute", "prismatic") and je.find("limit") is None:
+        if has_range(ftype) and je.find("limit") is None:
             lim = ET.SubElement(je, "limit")
-            lim.set("lower", "-3.14159" if ftype == "revolute" else "0")
-            lim.set("upper", "3.14159" if ftype == "revolute" else "0.1")
-            lim.set("effort", "10")
-            lim.set("velocity", "3.14")
+            lo, up = placeholder_range(ftype)
+            lim.set("lower", fmt_joint_num(lo))
+            lim.set("upper", fmt_joint_num(up))
+            lim.set("effort", fmt_joint_num(DEFAULT_EFFORT))
+            lim.set("velocity", fmt_joint_num(DEFAULT_VELOCITY))
         # optional <dynamics>/<safety_controller>/<calibration> from the overlay
         _apply_joint_physics(je, e)
 
-    # A scalar mimic cannot follow a joint with several coordinates.
+    # A scalar mimic cannot follow a joint with several coordinates, and a
+    # joint that is not one coordinate itself (fixed, planar, floating)
+    # follows nothing; the overlay keeps the coupling, so the joint made
+    # movable again follows again (as the CAD build: resolve_mimic_masters).
     multi_dof = {je.get("name") for je in root.findall("joint")
-                 if je.get("type") in MULTI_DOF_URDF_JOINT_TYPES}
+                 if is_multi_dof(je.get("type"))}
     for je in root.findall("joint"):
         mim = je.find("mimic")
         if mim is not None:
             master = mim.get("joint")
-            if renames.get(master, master) in multi_dof:
+            if not can_mimic(je.get("type")) or master in multi_dof:
                 je.remove(mim)
-            elif master in renames:
-                mim.set("joint", renames[master])
 
     # per-link overlay: visual colour + inertial (keyed by the base-URDF name,
     # applied before the name sanitize so references stay consistent)
@@ -999,6 +1295,9 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         else:
             merge_fixed_links(root, only=mass_only)
 
+    # the overlay is keyed by the base URDF's names: the renames go last
+    rename_in_urdf(root, *state.renames())
+
     # final guarantee: no hyphens/spaces/etc. in any emitted link or joint name
     if sanitize:
         from skrobot.urdf.sanitize import sanitize_urdf_names
@@ -1034,8 +1333,7 @@ def _portable_urdf(state: RobotCompilerState):
     -- the same conversion the editor's ROS ZIP export does."""
     from sw2robot.exporter.ros_export import build_ros_description
 
-    colors = {link: edit.color for link, edit in state.link_edits.items()
-              if getattr(edit, "color", None)} or None
+    colors = state.link_colors() or None
     files = build_ros_description(state.package_dir, state.robot_name,
                                   colors=colors, urdf_text=build_urdf(state),
                                   url_style="relative")

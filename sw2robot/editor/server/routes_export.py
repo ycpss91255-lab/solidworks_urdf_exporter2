@@ -52,7 +52,6 @@ class ExportRoutes:
 
         cls = type(self)
         # Consume the request body, including on error, for HTTP keep-alive.
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
         with _cad_config_lock, _ros2_package_lock:
             pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
             if not (pkg_dir and urdf_rel and _cad_mode(pkg_dir)):

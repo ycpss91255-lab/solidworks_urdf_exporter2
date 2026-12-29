@@ -17,6 +17,7 @@ import sys
 
 from .export import extract, refresh_frames
 from .swcom import SolidWorksUnavailable
+from .write_failure import OutputNotWritten
 
 
 def main():
@@ -24,7 +25,9 @@ def main():
 
     A SolidWorks that cannot be reached -- or that died part-way through
     (:class:`~sw2robot.exporter.swcom.SolidWorksDied`) -- ends the run with its
-    message and status 1, never with a package that only looks extracted."""
+    message and status 1, never with a package that only looks extracted;
+    so does an output file that could not be written
+    (:class:`~sw2robot.exporter.write_failure.OutputNotWritten`)."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("assembly",
                     help="path to a .SLDASM/.SLDPRT -- or, with --refresh, "
@@ -53,6 +56,9 @@ def main():
     ap.add_argument("--single-configuration", action="store_true",
                     help="capture only the selected or active configuration (implied by --attach)")
     args = ap.parse_args()
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
     import os
     if args.refresh is None and os.path.isdir(args.assembly):
         # without --refresh the positional is a CAD FILE; a bare directory

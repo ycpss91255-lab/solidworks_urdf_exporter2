@@ -17,7 +17,6 @@ data, never path components: a name may hold characters no file name can.
 """
 import json
 import shutil
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,6 +26,9 @@ import yaml
 from .cad_source import MANIFEST_FILE
 from .package_paths import GLB_CACHE_SUFFIX
 from .ros_export import _atomic_write
+
+from sw2robot._cached_file import replace_bytes
+from sw2robot.exporter.write_failure import temporary_folder
 
 INDEX = "configurations.yaml"
 STORE = ".sw2robot-configurations"
@@ -94,7 +96,7 @@ def read(pkg):
 
 def write(pkg, index):
     """Write the index (UTF-8, LF, CAD names as they are)."""
-    _atomic_write(Path(pkg, INDEX), yaml.safe_dump(
+    replace_bytes(Path(pkg, INDEX), yaml.safe_dump(
         index, allow_unicode=True, sort_keys=False).encode("utf-8"))
 
 
@@ -112,11 +114,29 @@ def snapshot_dir(pkg, index, name):
     return Path(pkg, paths[name])
 
 
+def saved_graphs(graph_path):
+    """``(name, folder)`` of every saved configuration of the package that
+    holds ``graph_path`` (its root graph.json or one snapshot's), or ``[]``
+    when the package saved no configurations.
+
+    Raises
+    ------
+    ValueError
+        When the package's index exists but is malformed.
+    """
+    folder = Path(graph_path).parent
+    store = folder.parent
+    pkg = store.parent if store.name == STORE else folder
+    index = read(pkg)
+    return [(name, snapshot_dir(pkg, index, name))
+            for name in index.get("snapshots") or {}]
+
+
 @contextmanager
 def publication(pkg, source):
     """Restore the package files ``source`` would overwrite if any step of
     publishing it fails."""
-    with tempfile.TemporaryDirectory(dir=pkg) as tmp:
+    with temporary_folder(pkg, prefix=".sw2robot_") as tmp:
         backup = Path(tmp)
         touched = {p.relative_to(source) for p in source.rglob("*") if p.is_file()}
         # Activating a legacy snapshot removes the previous manifest.
@@ -189,12 +209,8 @@ def activate(pkg, index):
             for mesh in path.rglob("*.3dxml", case_sensitive=False):
                 _invalidate_viewer_cache(pkg / mesh.relative_to(source))
         elif path.name in _SIDE_FILES or path.name == graph["robot_name"] + "_assembly.3dxml":
-            _atomic_write(pkg / path.name, path.read_bytes())
-            if path.suffix == ".3dxml":
-                _invalidate_viewer_cache(pkg / path.name)
-    if not (source / MANIFEST_FILE).exists():
-        (pkg / MANIFEST_FILE).unlink(missing_ok=True)
-    _atomic_write(pkg / GRAPH_FILE, (source / GRAPH_FILE).read_bytes())
+            replace_bytes(pkg / path.name, path.read_bytes())
+    replace_bytes(pkg / GRAPH_FILE, (source / GRAPH_FILE).read_bytes())
 
 
 def capture(pkg, names, selected, extract_one, say):
@@ -222,7 +238,7 @@ def capture(pkg, names, selected, extract_one, say):
         raise ValueError(f"unknown SolidWorks configuration {selected!r}; "
                          f"the assembly has {names}")
     paths = {name: f"{STORE}/{i}" for i, name in enumerate(names)}
-    with tempfile.TemporaryDirectory(dir=pkg) as tmp:
+    with temporary_folder(pkg, prefix=".sw2robot_") as tmp:
         stage = Path(tmp)
         remaining = list(names)
         active = None

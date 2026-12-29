@@ -25,6 +25,13 @@ def _cad_inertial_aliases(graph):
     return aliases
 
 
+# --- joints.yaml edits ---------------------------------------------------------
+# Every write goes through sw2robot.exporter.jointsdoc.JointsDoc: an edit
+# splices the text inside the spans the YAML parser reports, so comments,
+# alignment and every line the edit does not touch stay as they were.  The
+# helpers below hold the editor's own rules on top of it; a handler parses
+# the file once, applies its edits and hands ``doc.text`` to commit.edit_package.
+
 def _parse_doc(txt):
     """The joints.yaml text ``txt`` as a
     :class:`sw2robot.exporter.jointsdoc.JointsDoc`.

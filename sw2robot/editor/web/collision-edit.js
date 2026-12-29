@@ -1,7 +1,8 @@
+import { queueEdit } from './edit-queue.js';
 import { escAttr, markHelper } from './bootstrap.js';
 import { pickHit } from './camera-reroot.js';
 import { viewer } from './dom.js';
-import { resetOverrides } from './reset-overrides.js';
+import { keepPanelState } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, selectionState } from './state.js';
@@ -341,7 +342,8 @@ function commitGizmo() {
 }
 
 // ---- save --------------------------------------------------------------------
-let saveChain = Promise.resolve();
+// saves go in the page's one line of edits (edit-queue.js)
+let lastSave = Promise.resolve();
 let pendingSaves = 0;      // saves queued or in flight
 function save(label) {
   const link = collState.link;
@@ -351,14 +353,10 @@ function save(label) {
   renderCollisionOverlay();
   renderPanel();
   pendingSaves += 1;
-  saveChain = saveChain.then(async () => {
+  lastSave = queueEdit(async post => {
     let failed = false;
     try {
-      const resp = await fetch('/api/set_collision', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link, key, entry, label }) });
-      const r = await resp.json();
-      if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+      const r = await post('/api/set_collision', { link, key, entry, label });
       if (r.changed) { log(t('coll.saved', { link }), 'ok'); }
       refreshHistory();
     } catch (e) {
@@ -370,9 +368,9 @@ function save(label) {
     // put a draft the next queued edit already changed back in the panel)
     if (pendingSaves === 0 || failed) { await refreshCollisionConfig(); }
   });
-  return saveChain;
+  return lastSave;
 }
-export function collisionSaveIdle() { return saveChain; }
+export function collisionSaveIdle() { return lastSave; }
 
 // ---- panel -------------------------------------------------------------------
 const num = (cls, v, scale, step = 'any') =>
@@ -478,7 +476,13 @@ function renderPanel() {
   const modeOpts = meta.modes.map(m => [m, t(`coll.mode.${m}`)]);
   let modeSel = sel('cl-mode', modeOpts, replaced ? meta.default_mode : d.mode);
   if (replaced) { modeSel = modeSel.replace('<select ', '<select disabled '); }
-  let html = `<div class="cl-row">${t('coll.source')} ` + modeSel;
+  // a mirror_limbs: copy without an entry of its own holds its source's
+  const held = meta.links?.[collState.link];
+  let html = held?.from === 'source'
+    ? `<div class="cl-row cl-from"><span class="cl-note">` +
+      `${escAttr(t('coll.fromSource', { src: held.source }))}</span></div>`
+    : '';
+  html += `<div class="cl-row">${t('coll.source')} ` + modeSel;
   if (replaced) { html += ` <span class="cl-note">${t('coll.replaced')}</span>`; }
   if (packageState.currentInfo?.mode === 'cad') {
     html += ' ' + btn('cl-reset', t('common.resetDefault'))
@@ -520,7 +524,7 @@ function renderPanel() {
     html += primEditorHtml(prims[collState.sel]);
   }
   html += fitHtml();
-  el.innerHTML = html;
+  keepPanelState(el, () => { el.innerHTML = html; });   // an edit's repaint
   wirePanel(el);
 }
 function fillPrimFields(p) {

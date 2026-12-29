@@ -1,5 +1,9 @@
+import { queueEdit } from './edit-queue.js';
+import { restoreTreeViewMode } from './cad-tree.js';
 import { viewer } from './dom.js';
+import { showViewTables } from './capture-progress.js';
 import { loadRobot } from './load.js';
+import { replacePanel } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState, treeState } from './state.js';
@@ -64,7 +68,7 @@ function cycleBreakChoicesHtml(cycleChoices, nm) {
     rows + `</div>`;
 }
 
-async function setSubassemblyCycleBreakChoice(sourceJoint, previousSourceJoint, ov) {
+function setSubassemblyCycleBreakChoice(sourceJoint, previousSourceJoint, ov) {
   const label = sourceJoint || t('subasm.cycleBreakAuto');
   const target = sourceJoint || previousSourceJoint;
   op('subassembly_cycle_break', {
@@ -72,27 +76,24 @@ async function setSubassemblyCycleBreakChoice(sourceJoint, previousSourceJoint, 
     previous_source_joint: previousSourceJoint,
   });
   log(t('subasm.cycleBreakSetting', { sourceJoint: label }));
-  try {
-    const resp = await fetch('/api/set_subassembly_cycle_break', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(withVariant({
+  return queueEdit(async post => {
+    try {
+      await post('/api/set_subassembly_cycle_break', withVariant({
         source_joint: sourceJoint,
         previous_source_joint: previousSourceJoint,
         drop: !!sourceJoint,
-      })) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('subasm.cycleBreakSetOk', { sourceJoint: target || label }), 'ok');
-    refreshHistory();
-    await openSubassemblyPreview(ov);
-    if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-      buildJointRows(viewer.robot);
+      }));
+      log(t('subasm.cycleBreakSetOk', { sourceJoint: target || label }), 'ok');
+      refreshHistory();
+      await openSubassemblyPreview(ov);
+      if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
+        buildJointRows(viewer.robot);
+      }
+    } catch (e) {
+      log(t('subasm.cycleBreakSetFail', { e: e.message ?? e }), 'err');
+      await openSubassemblyPreview(ov);
     }
-  } catch (e) {
-    log(t('subasm.cycleBreakSetFail', { e: e.message ?? e }), 'err');
-    await openSubassemblyPreview(ov);
-  }
+  });
 }
 
 function bindSubassemblyCycleBreakChoices(root, ov) {
@@ -114,6 +115,7 @@ async function loadCollapsedPreviewRobot() {
     const resp = await fetch('/api/collapsed_preview_urdf' + variantQuery());
     const r = await resp.json();
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
+    showViewTables(r);       // the masses etc. of the robot about to show
     loadRobot({
       ...packageState.currentInfo,
       name: `${packageState.currentInfo.name} [${r.variant}]`,
@@ -188,26 +190,23 @@ function subasmOverrideLabel(v) {
   return tKeyword('subasm.overrideAuto', 'auto');
 }
 
-async function setSubassemblyMode(name, mode, ov) {
+function setSubassemblyMode(name, mode, ov) {
   op('subassembly_mode', { name, mode });
   log(t('subasm.settingPreview', { name, mode }));
-  try {
-    const resp = await fetch('/api/set_subassembly_mode', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(withVariant({ name, mode })) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('subasm.setPreviewOk', { name, mode }), 'ok');
-    refreshHistory();
-    await openSubassemblyList(ov);
-    if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
-      buildJointRows(viewer.robot);
+  return queueEdit(async post => {
+    try {
+      await post('/api/set_subassembly_mode', withVariant({ name, mode }));
+      log(t('subasm.setPreviewOk', { name, mode }), 'ok');
+      refreshHistory();
+      await openSubassemblyList(ov);
+      if (viewer.robot && effectiveTreeViewMode() === 'subassembly') {
+        buildJointRows(viewer.robot);
+      }
+    } catch (e) {
+      log(t('subasm.setFail', { e: e.message ?? e }), 'err');
+      await openSubassemblyList(ov);
     }
-  } catch (e) {
-    log(t('subasm.setFail', { e: e.message ?? e }), 'err');
-    await openSubassemblyList(ov);
-  }
+  });
 }
 
 // resolves true when the card was drawn, false when the server refused
@@ -288,7 +287,8 @@ export async function openSubassemblyList(ov) {
     close.addEventListener('click', () => owned.remove());
     bar.append(preview, close);
     card.appendChild(bar);
-    owned.replaceChildren(card);
+    owned.dataset.panelView = 'subasm-list';
+    replacePanel(owned, card);
     bindVariantPicker(card, owned);
     card.querySelectorAll('.subasm-mode').forEach(sel => {
       sel.addEventListener('change', () => {
@@ -409,17 +409,27 @@ export async function openSubassemblyPreview(ov, preparedPayload = null) {
     close.addEventListener('click', () => owned.remove());
     bar.append(back, applyCoordinates, previewRobot, normalRobot, close);
     card.appendChild(bar);
-    owned.replaceChildren(card);
+    owned.dataset.panelView = 'subasm-preview';
+    replacePanel(owned, card);
     if (!owned.parentElement) {
       (document.getElementById('viewer').parentElement || document.body)
         .appendChild(owned);
     }
     // the card holds the decisions; the collapsed tree they produce is shown
     // in the tree panel, so bring that into its sub-assembly view
-    if (treeState.treeViewMode !== 'subassembly') {
-      treeState.treeViewMode = 'subassembly';
-      if (viewer.robot) { buildJointRows(viewer.robot); }
-    }
+    treeState.treeViewMode = 'subassembly';
+    if (viewer.robot) { buildJointRows(viewer.robot); }
+    // Other panels can replace this card or remove its container directly.
+    const observer = new MutationObserver(() => {
+      if (card.isConnected) { return; }
+      observer.disconnect();
+      if (viewer.robot && !owned.querySelector('[data-subasm-view="preview"]')?.isConnected) {
+        restoreTreeViewMode();
+        buildJointRows(viewer.robot);
+      }
+    });
+    observer.observe(owned, { childList: true });
+    observer.observe(owned.parentElement, { childList: true });
   } catch (e) {
     log(t('subasm.fail', { e: e.message ?? e }), 'err');
   }

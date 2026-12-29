@@ -6,16 +6,17 @@ reads back ``Default``.  Only the feature-tree folder is named ``URDF Export
 Configuration``.  The attribute still carries the add-in's parameters:
 ``data`` (the link XML), ``name``, ``date`` and ``exporterVersion``.
 """
+from sw2robot.exporter import model
 from types import SimpleNamespace
 
 import pytest
 from sw2urdf_folder import _ConfigurationFolder
 
-from sw2robot.exporter import model
 from sw2robot.exporter.model import (
     extract_reference_geometry,
     extract_sw2urdf_attribute,
 )
+from sw2robot.exporter.modelparts import com_document, com_parts
 
 V13 = '<Link xmlns="http://schemas.datacontract.org/2004/07/SW2URDF">v13</Link>'
 V14 = '<Link xmlns="http://schemas.datacontract.org/2004/07/SW2URDF">v14</Link>'
@@ -73,7 +74,8 @@ class _Document:
 
 @pytest.fixture(autouse=True)
 def _no_com(monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    for module in (com_parts, com_document):
+        monkeypatch.setattr(module, "as_iface", lambda obj, _name: obj)
 
 
 def _folder():

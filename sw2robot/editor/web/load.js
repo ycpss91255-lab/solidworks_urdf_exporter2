@@ -1,5 +1,7 @@
 import { resetExportChecks, showExportDiagnostics, showMassNotice } from './notices.js';
 import { refreshCadSource, showCadSource } from './cad-source.js';
+
+import { queueEdit } from './edit-queue.js';
 import {
   addAxisMarkers, applyPoseDrag, axisGlyphs, axisMarkers,
 } from './axis-markers.js';
@@ -36,6 +38,7 @@ import { cancelMimic } from './mimic.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
 import { refreshCadRoot, refreshRootBox } from './root-frame.js';
 import { refreshMassHeat } from './mass-heatmap.js';
+import { syncRefusedControls } from './refused-edits.js';
 import { mimicFollowers } from './selection.js';
 import { _cancelTweens, _resetSessionLogs, op } from './session-log.js';
 import {
@@ -64,18 +67,76 @@ function captureJointAngles(robot) {
   return angles;
 }
 
-// the same angles keyed by each joint's CHILD link: a joint rename keeps the
-// child's name, so the restore can still find the joint by it
+// Which joint is which across a rebuild, by what does not change with a name:
+// where a joint sits in the tree, its type, origin and axis.  A snapshot holds,
+// per link, the joints hanging from it; pairJoints() walks the old and the new
+// tree together from the root and pairs a joint with the one new joint below
+// the paired parent that has the same type, origin and axis.  An edit that only
+// changes names (one rename, reset all, their undo/redo, a port or mirror name)
+// pairs every joint whatever names it changed; after a re-root the new root's
+// joints are other ones, so a link that now hangs from another joint is not
+// paired by its old joint.
 function childLinkOf(j) { return j.children.find(c => c.isURDFLink)?.name ?? null; }
-function captureAnglesByChild(robot) {
-  const byChild = {};
+function numsOf(el, attr, n) {
+  const v = (el?.getAttribute(attr) ?? '').trim().split(/\s+/).filter(Boolean).map(Number);
+  return v.length === n ? v : Array(n).fill(0);
+}
+function jointSig(j) {
+  const node = j.urdfNode;
+  const kid = tag => [...(node?.children ?? [])].find(e => e.tagName === tag) ?? null;
+  const o = kid('origin');
+  const axis = kid('axis') ? numsOf(kid('axis'), 'xyz', 3) : [1, 0, 0];
+  return { type: j.jointType, nums: [...numsOf(o, 'xyz', 3), ...numsOf(o, 'rpy', 3), ...axis] };
+}
+function sameSig(a, b) {
+  return a.type === b.type && a.nums.every((v, i) => Math.abs(v - b.nums[i]) < 1e-6);
+}
+function treeSnapshot(robot, withPose) {
+  const below = new Map();       // link name -> [{name, sig, child, pose}]
+  let root = null;
+  for (const l of Object.values(robot?.links ?? {})) {
+    if (!l.parent?.isURDFJoint) { root = root ?? l.name; }
+  }
   for (const j of Object.values(robot?.joints ?? {})) {
-    const c = childLinkOf(j);
-    if (c && j.jointType !== 'fixed' && !j.mimicJoint) {
-      byChild[c] = { type: j.jointType, values: j.jointValue.slice() };
+    const parent = j.parent?.isURDFLink ? j.parent.name : null;
+    if (parent === null) { continue; }
+    const movable = j.jointType !== 'fixed' && !j.mimicJoint;
+    const e = { name: j.name, sig: jointSig(j), child: childLinkOf(j),
+                pose: withPose && movable
+                  ? { type: j.jointType, values: j.jointValue.slice() } : null };
+    if (!below.has(parent)) { below.set(parent, []); }
+    below.get(parent).push(e);
+  }
+  return { root, below };
+}
+// -> Map(new joint name -> old joint entry) for every joint paired by place
+function pairJoints(before, after) {
+  const pairs = new Map();
+  const todo = before.root && after.root ? [[before.root, after.root]] : [];
+  while (todo.length) {
+    const [ol, nl] = todo.pop();
+    const olds = [...before.below.get(ol) ?? []], news = [...after.below.get(nl) ?? []];
+    const pair = (o, n) => {
+      olds.splice(olds.indexOf(o), 1);
+      news.splice(news.indexOf(n), 1);
+      pairs.set(n.name, o);
+      if (o.child && n.child) { todo.push([o.child, n.child]); }
+    };
+    // a joint that kept its place and its name first; then, of those left, one
+    // old and one new joint alike in place.  Several alike (joints an edit
+    // added or took away at the same place) are not told apart by a guess.
+    for (const n of [...news]) {
+      const o = olds.find(x => x.name === n.name && sameSig(x.sig, n.sig));
+      if (o) { pair(o, n); }
+    }
+    for (const n of [...news]) {
+      const fit = olds.filter(o => sameSig(o.sig, n.sig));
+      if (fit.length === 1 && news.filter(x => sameSig(x.sig, n.sig)).length === 1) {
+        pair(fit[0], n);
+      }
     }
   }
-  return byChild;
+  return pairs;
 }
 
 // a captured pose fits a joint of the same type, or one scalar joint another
@@ -93,6 +154,20 @@ function removeLoadCover() {
 }
 
 viewer.addEventListener('geometry-loaded', () => {
+  const gen = startedGen;
+  if (!viewer.robot) {           // the viewer ended this load with no robot
+    loadFailed(gen, t('urdf.seeConsole'));
+    return;
+  }
+  try {
+    showLoadedRobot(gen);
+  } catch (e) {
+    endLoad(gen, false);         // a broken handler must not hold the load open
+    throw e;
+  }
+});
+
+function showLoadedRobot(gen) {
   applyGroupVisualColors(viewer.robot);
   hideLoadbar();
   document.getElementById('loadbackdrop').style.display = 'none';  // new model in
@@ -116,15 +191,19 @@ viewer.addEventListener('geometry-loaded', () => {
     // geometry-loaded will set its scene up.  Hand it the pending restore.
     if (!viewer.robot || viewer.robot !== loaded) {
       if (restore && !loadState.pendingRestore) { loadState.pendingRestore = restore; }
+      endLoad(gen, false);       // cleared away; a newer load ends with its own
       return;
     }
+    let shown = false;
     try {
       setUpLoadedRobot(restore);
+      shown = true;
     } finally {
       // even if a step above threw (the error still surfaces), never leave the
-      // new robot hidden behind a stale cover
+      // new robot hidden behind a stale cover, nor the load open
       loaded.visible = true;
       removeLoadCover();
+      endLoad(gen, shown);
     }
   });
   statusEl.textContent = t('status.summary', {
@@ -133,10 +212,29 @@ viewer.addEventListener('geometry-loaded', () => {
     done: meshStats.done, want: meshStats.want,
     tail: meshStats.fail ? t('status.summaryFail', { n: meshStats.fail })
                          : t('status.summaryOk') });
-});
+}
 
 // scene setup for a robot urdf-viewer has just finished loading; runs in the
 // first frame after geometry-loaded, while the robot is still hidden (above)
+// [new joint name, pose] for every joint the rebuild keeps: the joint paired by
+// place first (pairJoints), by its name only where the trees do not pair it
+// and that name's old joint went to no other joint
+function restoredPoses(restore) {
+  if (!restore.tree) { return Object.entries(restore.angles); }
+  const pairs = pairJoints(restore.tree, treeSnapshot(viewer.robot, false));
+  const taken = new Set([...pairs.values()].map(o => o.name));
+  const out = [];
+  for (const name of Object.keys(viewer.robot.joints)) {
+    const o = pairs.get(name);
+    if (o) {
+      if (o.pose) { out.push([name, o.pose]); }
+    } else if (name in restore.angles && !taken.has(name)) {
+      out.push([name, restore.angles[name]]);
+    }
+  }
+  return out;
+}
+
 function setUpLoadedRobot(restore) {
   addAxisMarkers(viewer.robot);
   addOriginTriad(viewer.robot);
@@ -145,7 +243,7 @@ function setUpLoadedRobot(restore) {
   buildGrid();
   hiddenLinks.forEach(n => applyLinkVisibility(n));
   viewState.tfNodes = [];                  // old robot's TF nodes died with it
-  undimAll();                    // restore shared (cached) materials!
+  undimAll();                    // restore dimmed materials before forgetting them
   applyPersistedColors();        // re-paint server-saved colour overrides
   refreshMassHeat();             // ...then re-apply the heat view over them
   collisionState.collisionLinks = new Set();    // fresh meshes wear no stale red
@@ -156,17 +254,9 @@ function setUpLoadedRobot(restore) {
     // joint edit reload: keep the camera, put the pose back
     let n = 0;
     withJointOpSuppressed(() => {
-      for (const [name, pose] of Object.entries(restore.angles)) {
+      for (const [name, pose] of restoredPoses(restore)) {
         const j = viewer.robot.joints[name];
         if (j && poseFits(j, pose)) {
-          viewer.setJointValue(name, ...pose.values);
-          n += 1;
-        }
-      }
-      // joints the names above missed (renamed): find them by child link
-      for (const [name, j] of Object.entries(viewer.robot.joints)) {
-        const pose = restore.byChild?.[childLinkOf(j)];
-        if (!(name in restore.angles) && pose !== undefined && poseFits(j, pose)) {
           viewer.setJointValue(name, ...pose.values);
           n += 1;
         }
@@ -205,12 +295,23 @@ function setUpLoadedRobot(restore) {
     if (viewer.robot.links[rl]) { selectLink(rl); }   // keep the panel open
   }
 }
+// the load ended with no robot (its URDF was not fetched or not parsed, see
+// three-setup.js): say so where the user looks; the next edit still goes on
+function loadFailed(gen, detail) {
+  try {
+    treeState.pendingRobotViewMode = null;
+    removeLoadCover();
+    hideLoadbar();
+    document.getElementById('loadbackdrop').style.display = 'none';
+    const msg = t('urdf.error', { detail });
+    log(msg, 'err');
+    statusEl.textContent = msg;
+  } finally {
+    endLoad(gen, false);         // the failure is what the view shows now
+  }
+}
 viewer.addEventListener('urdf-error', e => {
-  treeState.pendingRobotViewMode = null;
-  removeLoadCover();
-  hideLoadbar();
-  document.getElementById('loadbackdrop').style.display = 'none';
-  log(t('urdf.error', { detail: e.detail ?? t('urdf.seeConsole') }), 'err');
+  loadFailed(startedGen, e.detail ?? t('urdf.seeConsole'));
 });
 
 export function resetPose() {
@@ -293,6 +394,8 @@ function clearViewer() {
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
   refreshRos2Package(null);
+
+  syncRefusedControls();
   document.getElementById('title').textContent = t('ui.title');
   document.title = 'sw2robot';
   statusEl.textContent = t('view.cleared');
@@ -319,26 +422,64 @@ function syncOfflineConfigurations(info) {
   picker.value = info.configuration || '';
   picker.onchange = async () => {
     picker.disabled = true;
-    try {
-      const response = await fetch('/api/configuration', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ configuration: picker.value }),
-      });
-      const updated = await response.json();
-      if (!response.ok || updated.error) { throw new Error(updated.error || response.status); }
-      log(t('cfg.switched', { c: updated.configuration }), 'ok');
-      loadRobot(updated);
-    } catch (err) {
-      picker.value = info.configuration || '';
-      log(String(err.message || err), 'err');
-      statusEl.textContent = String(err.message || err);
-    } finally {
-      picker.disabled = false;
-    }
+    const configuration = picker.value;
+    await queueEdit(async post => {
+      try {
+        const updated = await post('/api/configuration', { configuration });
+        log(t('cfg.switched', { c: updated.configuration }), 'ok');
+        await loadRobot(updated);
+      } catch (err) {
+        picker.value = info.configuration || '';
+        log(String(err.message || err), 'err');
+        statusEl.textContent = String(err.message || err);
+      } finally {
+        picker.disabled = false;
+      }
+    });
   };
 }
 
 // ---- loading entry points -----------------------------------------------
+// Each load counts one generation and ends in one place, endLoad, for every
+// way it can end: set up in the scene, its URDF not fetched or not parsed
+// (urdf-error), no robot from the viewer, an exception in our own setup,
+// cleared away, or replaced by a later load (which ends it with its own end).
+// loadRobot's promise resolves once the view has taken the load in (the robot
+// set up, or its failure shown, and the root box holding the root frame it was
+// loaded with) -- or once LOAD_STALL_MS pass with no progress at all, which
+// is said in the log: with no animation frame (a hidden tab) or a URDF
+// request never answered, the load does not end, and an edit waiting for it
+// (edit-queue.js) must not keep the next ones from being sent.
+// loadGeneration() is the generation the view shows, null while the last
+// load is on its way or did not show: an edit that changes the view in place
+// applies only to the generation it was made for (rootPoseApplied).
+const LOAD_STALL_MS = 10000;
+let loadGen = 0;
+let startedGen = 0;              // the load the viewer last started to fetch
+let shownGen = null;
+let loadWaiters = [];
+export function loadGeneration() { return shownGen; }
+viewer.addEventListener('urdf-change', () => { startedGen = loadGen; });
+function endLoad(gen, shown) {
+  if (gen !== loadGen) { return; }   // replaced: the later load ends it
+  const w = loadWaiters;
+  loadWaiters = [];
+  w.forEach(resolve => resolve(shown));
+}
+// `tookIn`, or LOAD_STALL_MS without a mesh requested or answered, said once
+function boundedWait(tookIn) {
+  return new Promise(resolve => {
+    const progress = () => meshStats.want + meshStats.done + meshStats.fail;
+    let seen = progress();
+    const timer = setInterval(() => {
+      if (progress() !== seen) { seen = progress(); return; }
+      clearInterval(timer);
+      log(t('load.stalled', { s: LOAD_STALL_MS / 1000 }), 'wrn');
+      resolve();
+    }, LOAD_STALL_MS);
+    tookIn.then(() => { clearInterval(timer); resolve(); });
+  });
+}
 let exportDiagnosticsRequest = 0;
 
 function renderExportDiagnostics(info) {
@@ -358,13 +499,12 @@ function renderExportDiagnostics(info) {
 
 export function loadRobot(info, { drop = false, keepPose = false,
                            followCamera = false, previewOnly = false,
-                           restoreAngles = null, renamed = false } = {}) {
-  const resetExportLayout = !keepPose && !previewOnly
-    && (drop || info !== packageState.currentInfo);
+                           restoreAngles = null } = {}) {
   // a keepPose reload is the SAME session (edit rebuild); anything else is a
   // fresh package -> drop the old actions/camera so they can't replay onto it
   if (!keepPose) { _resetSessionLogs(); }
   if (!keepPose) { resetFrameLinkPicker(drop ? null : info); }
+  const resetExportLayout = !keepPose && !previewOnly && (drop || info !== packageState.currentInfo);
   if (!keepPose && !previewOnly) { document.getElementById('cadmotionpanel')?.remove(); }
   // a fresh package must not inherit another robot's collision overlay (it
   // would be reattached by link name); only keepPose reloads reattach it
@@ -383,10 +523,10 @@ export function loadRobot(info, { drop = false, keepPose = false,
         linkWorlds.set(n, l.matrixWorld.clone());
       }
     }
-    // only a rename keeps every joint's child link: after a re-root a link
-    // may hang from a different joint
-    const byChild = renamed && viewer.robot ? captureAnglesByChild(viewer.robot) : null;
-    loadState.pendingRestore = { angles, byChild, linkWorlds };
+    // the old tree, to find each joint again whatever names the edit changed;
+    // angles handed in (restoreAngles) are known by name only
+    const tree = !restoreAngles && viewer.robot ? treeSnapshot(viewer.robot, true) : null;
+    loadState.pendingRestore = { angles, tree, linkWorlds };
   }
   if (!previewOnly) {
     if (resetExportLayout || drop) showMassNotice(0);
@@ -412,6 +552,8 @@ export function loadRobot(info, { drop = false, keepPose = false,
   syncSubassemblyAccessButton();
   syncSw2urdfButton();
   if (!previewOnly) renderExportDiagnostics(packageState.currentInfo);
+
+  syncRefusedControls();
   syncClearMeshButton();
   if (!previewOnly) { refreshRos2Package(packageState.currentInfo); }
   if (!previewOnly && !keepPose) syncJointConfigButton(drop ? null : info);
@@ -448,8 +590,14 @@ export function loadRobot(info, { drop = false, keepPose = false,
   document.getElementById('title').textContent = info.name;
   syncOfflineConfigurations(info);
   document.title = `${info.name} — sw2robot`;
+  loadGen += 1;
+  const gen = loadGen;
+  shownGen = null;
+  // a dropped file may set the same URL again, which the viewer ignores
+  const shown = drop ? null : new Promise(resolve => loadWaiters.push(resolve));
+  let rootBox = null;
   if (!drop) {
-    refreshRootBox({ resetBaseline: true });
+    rootBox = refreshRootBox({ resetBaseline: true });
     if (!previewOnly) { refreshCompMeta(); }
   }
   refreshCadRoot({ previewOnly });
@@ -459,7 +607,15 @@ export function loadRobot(info, { drop = false, keepPose = false,
   // cached edit-reloads finish before it ever appears)
   showLoadbar(t('urdf.loadingBar', { name: info.name }), { indet: true, delay: 300 });
   // cache-bust so a rebuilt URDF is never served stale by the browser
-  viewer.urdf = drop ? info.urdf
-    : info.urdf + '?v=' + Date.now() + (viewState.mergedView ? '&merged=1' : '');
+  viewer.urdf = drop ? info.urdf : servedUrdfUrl(info);
+  return boundedWait(Promise.all([shown, rootBox]).then(([ok]) => {
+    if (ok && gen === loadGen) { shownGen = gen; }
+  }));
+}
+
+// the URL of the URDF the server builds for `info`, as the viewer loads it
+// (cache-busted, so a rebuilt URDF is never served stale)
+export function servedUrdfUrl(info) {
+  return info.urdf + '?v=' + Date.now() + (viewState.mergedView ? '&merged=1' : '');
 }
 

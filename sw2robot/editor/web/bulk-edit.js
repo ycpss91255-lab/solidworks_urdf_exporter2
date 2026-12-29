@@ -1,10 +1,12 @@
+import { queueEdit } from './edit-queue.js';
 import { axisGlyphs, axisMarkers, dirsOn } from './axis-markers.js';
 import { setTreeViewMode } from './cad-tree.js';
-import { viewer } from './dom.js';
-import { rows } from './joint-rows.js';
+import { jointsEl, viewer } from './dom.js';
+import { pickAllRows, pickedJoints, rows, updatePickCount } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
+import { editRefusal } from './refused-edits.js';
 import { refreshHistory } from './root-frame.js';
 import { _markerRestVisible } from './selection.js';
 import { op } from './session-log.js';
@@ -13,23 +15,21 @@ import {
 } from './state.js';
 import { buildJointRows, syncTreeModeControls } from './tree.js';
 // 🗑 = REALLY remove from the built URDF (yaml exclude:), not just hide
-export async function setExclude(body, what) {
+export function setExclude(body, what) {
+  const why = editRefusal('set_exclude');
+  if (why !== null) { log(t('refused.title', { e: why }), 'wrn'); return Promise.resolve(); }
   op('exclude', body);
-  log(t('common.rebuilding', { what }));
-  try {
-    const resp = await fetch('/api/set_exclude', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body) });
-    const r = await resp.json();
-    if (r.code === 'all_links_excluded') { throw new Error(t('excl.allLinks')); }
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('excl.now', { n: r.excluded.length }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('excl.fail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    log(t('common.rebuilding', { what }));
+    try {
+      const r = await post('/api/set_exclude', body);
+      log(t('excl.now', { n: r.excluded.length }), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('excl.fail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 document.getElementById('selexclude').addEventListener('click', () => {
   if (!selectionState.selectedLink || !packageState.currentInfo) { return; }
@@ -210,17 +210,20 @@ syncTreeModeControls();
 
 // bulk select / set
 document.getElementById('selall').addEventListener('change', e => {
-  rows.forEach(r => { r.pick.checked = e.target.checked; });
+  pickAllRows(e.target.checked);
+});
+jointsEl.addEventListener('change', e => {
+  if (e.target.classList.contains('pick')) { updatePickCount(); }
 });
 document.getElementById('bulkset').addEventListener('click', () => {
   // not `t`: that is the i18n lookup used for the messages below
   const type = document.getElementById('bulktype').value;
-  const picked = [...rows.values()].filter(r => r.pick.checked);
+  const picked = pickedJoints();
   if (!picked.length) {
     log(t('bulk.noneSelected'), 'wrn');
     return;
   }
-  const changes = picked.filter(r => r.typeSel.value !== type)
+  const changes = picked.filter(r => r.type !== type)
     .map(r => ({ name: r.joint.name, parent: r.parent, child: r.child, type }));
   if (!changes.length) {
     log(t('bulk.alreadyType', { type }), 'wrn');
@@ -234,7 +237,7 @@ document.getElementById('bulkset').addEventListener('click', () => {
 // restores.  Pairs with the filter: filter to "flange", select-all, Delete.
 document.getElementById('bulkdel').addEventListener('click', () => {
   if (!packageState.currentInfo) { return; }
-  const picked = [...rows.values()].filter(r => r.pick.checked);
+  const picked = pickedJoints();
   if (!picked.length) { log(t('bulk.delNone'), 'wrn'); return; }
   // expand each picked link to its whole subtree, mapped to component names
   const links = new Set();

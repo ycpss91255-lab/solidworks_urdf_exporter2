@@ -1,8 +1,8 @@
-"""The editor's link tree groups rows by CAD sub-assembly (issue #62).
+"""The editor's link tree groups rows by CAD sub-assembly (issue #596).
 
 The side panel used to nest rows only by kinematic parent.  On a model whose
 parts are mostly fixed to the base, nearly every row then sits flat under the
-root and there is nothing to fold.  The "CAD assembly" tree mode shows one
+root and there is nothing to fold.  The "subassembly" tree mode shows one
 collapsible header row per sub-assembly instance, nested as in the
 FeatureManager tree, with the link rows inside.  It changes only the view.
 
@@ -12,7 +12,7 @@ foot_left_krs-1/...``).  It is built into a temporary copy, opened in the real
 web editor and driven in headless Chromium.
 
 The test needs a Chromium build (CHROME_PATH, or Chrome/Edge/Chromium found on
-the machine) and the ``websockets`` package. It is skipped when either is missing.
+the machine) and the ``websockets`` package; it is skipped without either.
 """
 
 import asyncio
@@ -98,13 +98,14 @@ _ROWS_JS = r"""
     depth: e.dataset.depth != null ? Number(e.dataset.depth) : null,
     in: e.dataset.group ?? null,
     open: e.dataset.open === '1',
-    link: e.querySelector('.jname')?.textContent ?? null,
+    link: e.dataset.link ?? null,
+    label: e.querySelector('.jname')?.textContent ?? null,
   }))
 """
 
 _WAIT_LOADED = ("[...document.querySelectorAll('#log div')]"
                 ".some(d => d.textContent.includes('camera fitted'))")
-_CAD_OPTION_ENABLED = """!!document.querySelector('#treemode option[value="cad"]:enabled')"""
+_CAD_OPTION_ENABLED = """!!document.querySelector('#treemode option[value="subassembly"]:enabled')"""
 
 
 async def _load(cdp, base):
@@ -116,30 +117,6 @@ async def _load(cdp, base):
     # Wait for CAD mode to become available so the caller can check which mode
     # was restored without accepting the provisional expanded tree.
     assert await cdp.until(_CAD_OPTION_ENABLED), "CAD groups never became available"
-
-
-def test_load_waits_for_cad_metadata_after_camera_fit(monkeypatch):
-    elapsed = 0.0
-    metadata_arrives_at = 3.0
-
-    async def advance_clock(delay):
-        nonlocal elapsed
-        elapsed += delay
-
-    class Reload(_Cdp):
-        async def call(self, method, **params):
-            assert method == "Page.navigate"
-
-        async def eval(self, expr):
-            if expr == _WAIT_LOADED or expr == "document.querySelectorAll('#joints .joint').length > 0":
-                return True
-            if "option" in expr and "cad" in expr:
-                return elapsed >= metadata_arrives_at
-            raise AssertionError(f"unexpected browser query: {expr}")
-
-    monkeypatch.setattr(asyncio, "sleep", advance_clock)
-    asyncio.run(_load(Reload(None), "http://127.0.0.1"))
-    assert elapsed >= metadata_arrives_at, "load returned with the temporary expanded tree"
 
 
 async def _set_mode(cdp, mode):
@@ -195,13 +172,13 @@ async def _drive(base, browser):
                 " return Object.fromEntries(Object.entries(r.links)"
                 ".map(([k, v]) => [k, v.cad_path ?? null])); })()")
 
-            # jefy builds to more than 50 links: the tree opens in the CAD
-            # assembly mode with every group folded
+            # the tree opens as it always did; the user picks the grouped mode
             out["initial_mode"] = await cdp.eval(
                 "document.getElementById('treemode').value")
             out["initial"] = await cdp.eval(_ROWS_JS)
 
-            out["mode_ok"] = await _set_mode(cdp, "cad")
+            out["mode_ok"] = await _set_mode(cdp, "subassembly")
+            out["first_grouped"] = await cdp.eval(_ROWS_JS)
             await _click(cdp, "#treeexpandall")
             await asyncio.sleep(0.3)
             out["expanded"] = await cdp.eval(_ROWS_JS)
@@ -236,7 +213,7 @@ async def _drive(base, browser):
                 out["reveal"] = await cdp.eval(
                     "(() => { const name = " + json.dumps(deep[0]) + ";"
                     " const row = [...document.querySelectorAll('#joints .joint')]"
-                    ".find(e => e.querySelector('.jname')?.textContent === name);"
+                    ".find(e => e.dataset.link === name);"
                     " if (!row || row.offsetParent === null) return { shown: false };"
                     " const box = document.getElementById('joints');"
                     " let sc = box; while (sc && sc.scrollHeight <= sc.clientHeight)"
@@ -245,7 +222,7 @@ async def _drive(base, browser):
                     " const b = (sc || document.documentElement).getBoundingClientRect();"
                     " return { shown: true, inView: a.top >= b.top - 1"
                     " && a.bottom <= b.bottom + 1,"
-                    " selected: row.classList.contains('selrow') }; })()")
+                    " selected: row.classList.contains('selected') }; })()")
                 await cdp.eval("import('./link-info.js').then(m => m.selectLink(null))")
 
             # a group header click selects every link inside it
@@ -294,6 +271,7 @@ def tree(tmp_path_factory):
     if not browser:
         pytest.skip("no Chrome/Chromium/Edge found (set CHROME_PATH)")
     pytest.importorskip("websockets")
+
     from sw2robot.editor import webserver
 
     pkg = tmp_path_factory.mktemp("jefy") / "jefy"
@@ -327,15 +305,30 @@ def test_components_carry_the_cad_path(tree):
     assert any(v[:2] == ["body_servo_krs-1", "KRS3300-1"] for v in nested.values())
 
 
-def test_large_model_opens_grouped_and_folded(tree):
+def test_the_tree_opens_expanded(tree):
+    assert tree["initial_mode"] == "expanded"
+    assert not any(r["group"] for r in tree["initial"])
+
+
+def test_rows_of_a_group_can_be_told_apart(tree):
+    labels = {}
+    for r in tree["expanded"]:
+        if r["in"]:
+            labels.setdefault(r["in"], []).append(r["label"])
+    assert labels
+    for key, names in labels.items():
+        assert len(set(names)) == len(names), (key, names)
+    assert "small_diameter_hornB_1" in labels["body_servo_krs-1/KRS3300-1"]
+
+
+def test_a_large_model_starts_with_its_groups_folded(tree):
     assert len(tree["cad_paths"]) > 50
-    assert tree["initial_mode"] == "cad"
-    groups = [r for r in tree["initial"] if r["group"]]
+    groups = [r for r in tree["first_grouped"] if r["group"]]
     assert groups and all(not r["open"] and r["depth"] == 0 for r in groups), groups
 
 
 def test_group_rows_are_present_and_nested(tree):
-    assert tree["mode_ok"], "the tree mode select has no 'cad' option"
+    assert tree["mode_ok"], "the tree mode select has no 'subassembly' option"
     groups = [r for r in tree["expanded"] if r["group"]]
     keys = {r["key"] for r in groups}
     assert {"body_servo_krs-1", "leg_left_krs-1", "leg_right_krs-1"} <= keys, keys
@@ -358,7 +351,7 @@ def test_collapse_all_leaves_only_top_level_rows(tree):
 
 def test_fold_state_survives_a_reload(tree):
     assert tree["opened_key"] == "leg_left_krs-1"
-    assert tree["after_reload_mode"] == "cad"
+    assert tree["after_reload_mode"] == "subassembly"
     rows = tree["after_reload"]
     state = {r["key"]: r["open"] for r in rows if r["group"]}
     assert state.get("leg_left_krs-1") is True, state

@@ -1,4 +1,11 @@
 """Requests about collision: the live check, its settings and the preview of the parts."""
+from sw2robot.exporter.collision import COLLISION_KEY
+from .collision import _preview_urdf_text
+from .commit import want_setting
+from .edit_front import Answer, Edit, Save, refuse, run_edit, with_requests
+from .link_edits import LINK_REQUESTS
+from .package_lock import holding_open_package
+from .yamldoc import _yaml_config
 import json
 import os
 import threading
@@ -27,6 +34,54 @@ from .jobs import (
 )
 from .variants import _collision_payload, _set_link_collision_yaml
 from .yamldoc import _parse_doc
+
+
+
+
+def _set_collision(ctx, body):
+    """One link's ``collision:`` entry (mode + primitives); entry None
+    clears it.  Validated, saved with an undo step, and rebuilt -- a build
+    the entry breaks (a missing file, CoACD not installed) rolls the config
+    back and says why."""
+    link = body.get("link")
+    try:
+        doc = ctx.doc
+        key, entry = _set_link_collision_yaml(
+            doc, link, body.get("entry"), key=body.get("key"),
+            pkg_dir=ctx.pkg_dir)
+    except ValueError as e:
+        raise refuse(str(e)) from e
+    txt = doc.text
+    if txt == ctx.txt:
+        raise Answer({"link": link, "key": key, "entry": entry,
+                      "changed": False})
+
+    def checked(res):
+        # a failed build is answered as this edit's own 400
+        if res.error is not None:
+            raise refuse(f"rebuild failed, collision of {link} not "
+                         f"changed: {res.error}")
+
+    def reply(_res):
+        _invalidate_preview_parts()
+        print(f"[sw2robot.web] set_collision: {link} ({key}) -> {entry}")
+        return {"link": link, "key": key, "entry": entry, "changed": True}
+    # the entry reaches the link it names (key), as the build
+    # resolves it, and changes no other link
+    return Save(
+        body.get("label") or f"collision of {link[:30]}", "link",
+        [want_setting(link, key, COLLISION_KEY,
+                      (_yaml_config(txt).get(COLLISION_KEY) or {}).get(key)
+                      if entry else None)],
+        reply, checked=checked)
+
+
+COLLISION_EDITS = with_requests({
+    "set_collision": Edit(
+        cad=_set_collision,
+        urdf="collision geometry is set in a CAD package's joints.yaml",
+        needs=lambda b: b.get("link"), needs_message="no package/link"),
+}, LINK_REQUESTS)
 
 
 class CollisionRoutes:
@@ -139,8 +194,8 @@ class CollisionRoutes:
     def _post_collision(self, parsed):
         """POST /api/collision"""
         _t0 = time.time()
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        n = len(self.body_bytes())
+        body = json.loads(self.body_bytes() or b"{}")
         angles = body.get("angles") or {}
         cls = type(self)
         if not cls.pkg_dir:
@@ -218,8 +273,8 @@ class CollisionRoutes:
         # fit primitives to a link's mesh (or a box of it); returns
         # them for the panel to add -- nothing is saved here
         cls = type(self)
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        n = len(self.body_bytes())
+        body = json.loads(self.body_bytes() or b"{}")
         link = body.get("link")
         if not cls.pkg_dir or not link:
             return self._send_json({"error": "no package/link"}, 400)

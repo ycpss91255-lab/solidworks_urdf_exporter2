@@ -1,4 +1,8 @@
 """Build the ROS / MuJoCo package zip."""
+from sw2robot.exporter import sectioncfg
+from .jobs import _prog_log
+from .package_lock import package_lock
+from .urdf_mode import _um_export_urdf
 import logging
 import os
 import secrets
@@ -13,6 +17,65 @@ from .jobs import _prog_finish, _prog_gen, _prog_stage, _prog_update, _ros2_pack
 from .package import _default_mass_links, _default_mass_names, _read_colors
 from .urdf_mode import _um, _um_colors, _um_materialized
 from .variants import _require_variant, _variant_preview_cached
+
+
+
+
+logger = logging.getLogger(__name__)
+
+
+def _um_export_params(pkg_dir, params):
+    """:func:`_export_params` for a URDF opened directly: the overlay
+    rendered in memory (:func:`_um_export_urdf`) and the sidecars beside it
+    read now, so the job never reads the opened file again and nothing
+    writes over it.
+
+    Raises
+    ------
+    ValueError
+        When no overlay is loaded for the package, or a sidecar cannot be
+        read (:class:`~sw2robot.exporter.package_file.PackageFileError`).
+    """
+    from sw2robot.exporter.ros_export import (
+        _read_gz_sensors,
+        _read_loop_closures,
+        _read_mass_only,
+    )
+    state = _um["state"]
+    if state is None:
+        raise ValueError(f"no URDF overlay is loaded for {pkg_dir}")
+    out = dict(params, urdf_text=_um_export_urdf(state),
+               mass_only=_read_mass_only(pkg_dir),
+               loop_closures=_read_loop_closures(pkg_dir))
+    if out.get("target") != "mujoco":
+        out["gazebo_sensors"] = _read_gz_sensors(pkg_dir)
+    return out
+
+
+def _export_colors(pkg_dir, urdf_rel):
+    """``{link -> '#RRGGBB'}`` the export repaints meshes with: the joint
+    config's ``colors:`` of a CAD package, the overlay's of a URDF."""
+    return (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
+            else _um_colors(_um["state"]))
+
+
+def _export_snapshot(pkg_dir, urdf_rel, robot_name, params):
+    """``(robot name, export params, colours)``: everything an export
+    packages, taken at one moment under the package's lock.
+
+    The job then reads only this and the mesh files (replaced whole), so an
+    edit made while it runs is neither in the zip nor lost.  The lock is held
+    only while the state is taken, never during the mesh conversion, and
+    nothing here waits for another thread (see :mod:`.package_lock`).
+
+    Raises
+    ------
+    _VariantExportError, ValueError
+        As :func:`_export_params`.
+    """
+    with package_lock(pkg_dir):
+        robot, out = _export_params(pkg_dir, urdf_rel, robot_name, params)
+        return robot, out, _export_colors(pkg_dir, urdf_rel)
 
 
 def _read_root_pose(cfg):

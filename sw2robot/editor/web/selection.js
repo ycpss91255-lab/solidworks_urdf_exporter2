@@ -1,9 +1,13 @@
+import { queueEdit } from './edit-queue.js';
 import {
   axesOn, axisGlyphs, axisMarkers, ownLinkBox,
 } from './axis-markers.js';
 import { markHelper } from './bootstrap.js';
 import { viewer } from './dom.js';
 import { makeTriad } from './frames.js';
+import {
+  EDITOR_JOINT_TYPES, isEditorOnly, isMovable, isSingleDof, URDF_JOINT_TYPES,
+} from './joint-types.js';
 import {
   attachInlineRename, isMultiDof, multiDofFields, previewJoint, rows,
   wireJointSliderKeys, wireMultiDofFields,
@@ -98,10 +102,12 @@ export function showSelectionVisuals(name) {
 
 // --- in-viewer joint editor: clicking a link surfaces its parent joint so the
 // type and angle can be edited right on the model (no scrolling the sidebar) --
-const JTYPES = ['revolute', 'continuous', 'prismatic', 'planar', 'floating', 'fixed'];
+// the URDF types, the movable ones first
+const JTYPES = [...URDF_JOINT_TYPES.filter(isMovable),
+                ...URDF_JOINT_TYPES.filter(ty => !isMovable(ty))];
 // the type dropdowns also offer "mass-only": a fixed joint whose child link
-// keeps its weight but drops its geometry (value 'mass_only')
-const JTYPES_SEL = [...JTYPES, 'mass_only'];
+// keeps its weight but drops its geometry (value 'mass_only', shown 'mass-only')
+const JTYPES_SEL = [...JTYPES, ...EDITOR_JOINT_TYPES.filter(isEditorOnly)];
 // one name per type, shared by the bulk editor and the joint menus: the
 // catalog's type-button names, the English keyword in brackets
 const TYPE_KEYS = {
@@ -132,16 +138,24 @@ export function _jointUnit(jtype) {
         toDisp: v => v * 180 / Math.PI, toNat: v => v * Math.PI / 180 };
 }
 
-// native [lo, hi] limits, falling back to a sensible range for continuous /
-// unlimited joints (mirrors the sidebar slider's behaviour)
+// native [lo, hi] travel of a joint: what the URDF says, which is also what
+// the viewer clamps a revolute/prismatic value to.  Only a continuous joint
+// (which has no ends) gets a display range of one turn.  Every slider, field
+// and snap list asks this one function, so the row, the panel, the play
+// panel and the robot agree -- a revolute with lower="0" upper="0" reads
+// 0 … 0 (and jointRangeUnset() says a range is needed), not a full turn the
+// robot would never follow.
 export function _jointLimits(j) {
-  let lo = Number(j.limit?.lower), hi = Number(j.limit?.upper);
-  const ang = j.jointType !== 'prismatic';
-  if (j.jointType === 'continuous' || !(hi > lo)) {
-    if (ang) { lo = -Math.PI; hi = Math.PI; }
-    else { lo = -0.05; hi = 0.05; }
-  }
-  return [lo, hi];
+  if (j.jointType === 'continuous') { return [-Math.PI, Math.PI]; }
+  const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  return [num(j.limit?.lower), num(j.limit?.upper)];
+}
+
+// a one-DOF joint that should move but has no travel in the URDF
+export function jointRangeUnset(j) {
+  if (!isSingleDof(j.jointType) || j.jointType === 'continuous') { return false; }
+  const [lo, hi] = _jointLimits(j);
+  return !(hi > lo);
 }
 
 // current joint physics read straight off the URDF node (source of truth on
@@ -166,13 +180,11 @@ function _readPhysics(j) {
 // <calibration> (blank clears). CAD placeholders appear as input hints.
 function physicsSectionHtml(j) {
   const p = _readPhysics(j);
-  const defaults = packageState.currentInfo?.default_actuator_limits
-    ?.find(entry => entry.joint === j.name)?.limits;
+  // a joint whose type just changed waits for the rebuilt file's values
+  const wait = j.awaitingFile ? ` disabled title="${t('jp.awaitFile')}"` : '';
   const num = (key, val) =>
     `<input type="number" class="jp-num jp-phys" data-key="${key}" ` +
-    (defaults?.[key] == null
-      ? `step="any" value="${val}">`
-      : `step="any" placeholder="${defaults[key]}">`);
+    `step="any" value="${wait ? '' : val}"${wait}>`;
   const row = (lbl, ...inputs) =>
     `<div class="jp-row"><span class="jp-lbl">${lbl}</span>${inputs.join('')}</div>`;
   return (
@@ -191,37 +203,32 @@ function physicsSectionHtml(j) {
       row(t('jp.calRising'), num('cal_rising', p.cal_rising)) +
       row(t('jp.calFalling'), num('cal_falling', p.cal_falling)) +
       `<div class="jp-row jp-physrow">` +
-        `<button class="jp-phys-apply">${t('jp.physApply')}</button></div>` +
+        `<button class="jp-phys-apply"${wait}>${t('jp.physApply')}</button></div>` +
       `<div class="jp-hint">${t('jp.physHint')}</div>` +
     `</details>`);
 }
 
 // gather the physics inputs (blank -> null = clear) and POST /api/set_physics
-async function applyPhysics(child, phys) {
-  if (!packageState.currentInfo) { return; }
-  log(t('phys.applying'));
-  statusEl.textContent = t('status.rebuilding');
-  try {
-    const resp = await fetch('/api/set_physics', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ physics: [{ child, ...phys }] }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    if (!r.applied?.length) {
-      log(t('limits.noneMatched', { child }), 'err');
+function applyPhysics(child, phys) {
+  return queueEdit(async post => {
+    if (!packageState.currentInfo) { return; }
+    log(t('phys.applying'));
+    statusEl.textContent = t('status.rebuilding');
+    try {
+      const r = await post('/api/set_physics', { physics: [{ child, ...phys }] });
+      if (!r.applied?.length) {
+        log(t('limits.noneMatched', { child }), 'err');
+        selectionState.reselectAfterLoad = null;
+        return;
+      }
+      log(t('phys.done'), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('phys.fail', { e: e.message ?? e }), 'err');
       selectionState.reselectAfterLoad = null;
-      return;
     }
-    log(t('phys.done'), 'ok');
-    if (r.default_actuator_limits) {
-      packageState.currentInfo.default_actuator_limits = r.default_actuator_limits;
-    }
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('phys.fail', { e: e.message ?? e }), 'err');
-    selectionState.reselectAfterLoad = null;
-  }
+  });
 }
 
 export function jointPanelHtml(j, parentLink, childLink) {
@@ -252,18 +259,21 @@ export function jointPanelHtml(j, parentLink, childLink) {
     // POST to /api/set_limits (the same path the auto-limit sweep writes) so a
     // joint WITHOUT a SolidWorks limit mate -- e.g. the Z gantry -- can still
     // be given its travel range straight from the browser.
+    const wait = j.awaitingFile ? ` disabled title="${t('jp.awaitFile')}"` : '';
+    const limVal = v => (wait ? '' : v.toFixed(um.dec));
     const limRow = (j.jointType === 'continuous')
       ? `<div class="jp-lim">${t('jp.contLimit')}</div>`
       : `<div class="jp-row jp-limedit">` +
           `<span class="jp-lbl">${t('jp.range')}</span>` +
           `<input type="number" class="jp-num jp-lo" step="${um.step}" ` +
-            `value="${dLo.toFixed(um.dec)}">` +
+            `value="${limVal(dLo)}"${wait}>` +
           `<span class="jp-dash">…</span>` +
           `<input type="number" class="jp-num jp-hi" step="${um.step}" ` +
-            `value="${dHi.toFixed(um.dec)}">` +
+            `value="${limVal(dHi)}"${wait}>` +
           `<span class="jp-unit">${um.unit}</span>` +
-          `<button class="jp-lim-apply">${t('jp.limApply')}</button>` +
-        `</div>`;
+          `<button class="jp-lim-apply"${wait}>${t('jp.limApply')}</button>` +
+        `</div>` +
+        (jointRangeUnset(j) ? `<div class="jp-lim jp-norange">${t('jp.noRange')}</div>` : '');
     // the pose is view state (data-session): moving it writes nothing
     body =
       `<div class="jp-row" data-session>` +
@@ -279,7 +289,7 @@ export function jointPanelHtml(j, parentLink, childLink) {
       `<div class="jp-row jp-fliprow">` +
         `<button class="jp-flip" title="${t('jp.flipTitle')}">` +
         `${t('jp.flip')}</button>` +
-      `</div>` + physicsSectionHtml(j);
+      `</div>` + mimicRingHtml(childLink) + physicsSectionHtml(j);
   } else if (mimic) {
     // read the live coupling from the URDF <mimic> element (the loader exposes
     // only the master link, not multiplier/offset)
@@ -321,6 +331,17 @@ export function jointPanelHtml(j, parentLink, childLink) {
           ? `<button class="jp-reset">${t('common.resetOverrides')}</button>` : '') +
       `</div>` + body +
     `</div>`);
+}
+
+// a joints.yaml mimic on a ring: the build dropped it (no <mimic> in the
+// URDF), so this is the only place left to unlink it
+function mimicRingHtml(childLink) {
+  const ring = packageState.mimicRings?.[childLink];
+  if (!ring) { return ''; }
+  const loop = [...ring, ring[0]].join(' → ');
+  return `<div class="jp-lim jp-mim-ring">${t('jp.mimicRing', { ring: loop })}</div>` +
+    `<div class="jp-row"><button class="jp-mim-unlink">` +
+      `${t('jp.mimicUnlink')}</button></div>`;
 }
 
 export function wireJointPanel(el, j) {
@@ -372,11 +393,15 @@ export function wireJointPanel(el, j) {
 
   // actuator & physics: gather the inputs (blank -> null) and apply
   panel.querySelector('.jp-phys-apply')?.addEventListener('click', () => {
+    // only the fields the user changed: the server keeps the others as the
+    // file has them (an emptied field clears)
     const phys = {};
     panel.querySelectorAll('.jp-phys').forEach(inp => {
+      if (inp.value === inp.defaultValue) { return; }
       const v = inp.value.trim();
       phys[inp.dataset.key] = v === '' ? null : parseFloat(v);
     });
+    if (!Object.keys(phys).length) { log(t('jp.noChange'), 'wrn'); return; }
     selectionState.reselectAfterLoad = childLink;      // keep this panel open after rebuild
     applyPhysics(childLink, phys);
   });
@@ -423,9 +448,15 @@ export function wireJointPanel(el, j) {
         log(t('jp.limBad'), 'err');
         return;
       }
+      // only the ends the user changed: the server keeps the other as the
+      // file has it (the field shows it rounded)
+      const bounds = {};
+      if (loIn.value !== loIn.defaultValue) { bounds.lower = um.toNat(dlo); }
+      if (hiIn.value !== hiIn.defaultValue) { bounds.upper = um.toNat(dhi); }
+      if (!Object.keys(bounds).length) { log(t('jp.noChange'), 'wrn'); return; }
       limApply.disabled = true;
       selectionState.reselectAfterLoad = childLink;     // keep this panel open after rebuild
-      applyJointLimits(childLink, um.toNat(dlo), um.toNat(dhi));
+      applyJointLimits(childLink, bounds);
     });
   }
 }

@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { markHelper } from './bootstrap.js';
 import { boxSelected, clearBoxSelection } from './box-select.js';
 import { deleteSelectedSubtree } from './bulk-edit.js';
@@ -17,7 +18,7 @@ import { applyMimic, cancelMimic, enterMimicMode } from './mimic.js';
 import { refreshHistory } from './root-frame.js';
 import { refreshRos2Package } from './ros2-package.js';
 import {
-  mimicState, packageState, selectionState, viewState,
+  mimicState, packageState, selectionState, treeState, viewState,
 } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- batch look (colour / material / reset) over the box selection ----------
@@ -36,44 +37,45 @@ if (bulkMatSel) {
       `</option>`).join('');
 }
 
-async function bulkSetColor(hex) {       // colour every selected link (no rebuild)
-  const info = packageState.currentInfo;
+function bulkSetColor(hex) {             // colour every selected link (no rebuild)
   const links = [...boxSelected];
   if (!links.length) { return; }
-  for (const n of links) {
-    applyLinkColor(n, hex);              // live
-    try {
-      const resp = await fetch('/api/set_color', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: n, color: hex }) });
-      const r = await resp.json();
-      if (resp.ok && !r.error) {
+  for (const n of links) { applyLinkColor(n, hex); }   // live
+  return queueEdit(async post => {
+    for (const n of links) {
+      // one link refused does not stop the others; say which
+      try {
+        const r = await post('/api/set_color', { link: n, color: hex });
         packageState.linkColors[n] = r.color; if (packageState.compMeta[n]) { packageState.compMeta[n].color = r.color; }
+      } catch (e) {
+        log(t('bulk.colorLinkFail', { l: n, e: e.message ?? e }), 'err');
       }
-    } catch (_e) { /* per-link failure is non-fatal */ }
-  }
-  pushRecentColor(hex);
-  for (const n of boxSelected) { _tintLink(n, 'sel'); }   // keep the box tint
-  log(t('bulk.colorOk', { n: links.length, hex }), 'ok');
-  if (packageState.currentInfo === info) { await refreshRos2Package(info); }
+    }
+    pushRecentColor(hex);
+    for (const n of boxSelected) { _tintLink(n, 'sel'); }   // keep the box tint
+    log(t('bulk.colorOk', { n: links.length, hex }), 'ok');
+    await refreshRos2Package(packageState.currentInfo);
+  });
 }
 
-async function bulkResetColor() {        // clear the colour override on selection
-  const info = packageState.currentInfo;
+function bulkResetColor() {              // clear the colour override on selection
   const links = [...boxSelected];
   if (!links.length) { return; }
-  for (const n of links) {
-    resetLinkColor(n);
-    try {
-      await fetch('/api/set_color', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: n, color: null }) });
-    } catch (_e) { /* non-fatal */ }
-    delete packageState.linkColors[n]; if (packageState.compMeta[n]) { packageState.compMeta[n].color = null; }
-  }
-  for (const n of boxSelected) { _tintLink(n, 'sel'); }
-  log(t('bulk.colorReset', { n: links.length }), 'ok');
-  if (packageState.currentInfo === info) { await refreshRos2Package(info); }
+  for (const n of links) { resetLinkColor(n); }
+  return queueEdit(async post => {
+    for (const n of links) {
+      // one link refused does not stop the others; say which
+      try {
+        await post('/api/set_color', { link: n, color: null });
+        delete packageState.linkColors[n]; if (packageState.compMeta[n]) { packageState.compMeta[n].color = null; }
+      } catch (e) {
+        log(t('bulk.colorLinkFail', { l: n, e: e.message ?? e }), 'err');
+      }
+    }
+    for (const n of boxSelected) { _tintLink(n, 'sel'); }
+    log(t('bulk.colorReset', { n: links.length }), 'ok');
+    await refreshRos2Package(packageState.currentInfo);
+  });
 }
 
 async function bulkSetDensity(d) {       // set material density on all (rebuilds)
@@ -158,6 +160,14 @@ window.addEventListener('keydown', ev => {
     return;
   }
   const target = selectionState.selectedLink ?? selectionState.hoveredLink;
+  // the variant preview robot is view-only: keys that edit the robot (or
+  // reload the normal one) would write the normal robot's joints.yaml rows
+  if (treeState.robotViewMode === 'collapsed_preview'
+      && ['Delete', 'Backspace', 't', 'T', 'f', 'F', 'm', 'M', 'r', 'R'].includes(ev.key)) {
+    ev.preventDefault();
+    log(t('li.previewReadonly'), 'wrn');
+    return;
+  }
   if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectionState.selectedLink) {
     ev.preventDefault();                // Backspace must not navigate back
     deleteSelectedSubtree();            // remove the link + its whole subtree
