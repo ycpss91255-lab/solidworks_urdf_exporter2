@@ -3,6 +3,7 @@ import { ownLinkBox } from './axis-markers.js';
 import { setOpen as openGroup, setTreeViewMode } from './cad-tree.js';
 import { setViewDir } from './camera-reroot.js';
 import { viewer } from './dom.js';
+import { isSingleDof } from './joint-types.js';
 import { jointLinkOf } from './joint-rows.js';
 import { packageState, treeState } from './state.js';
 import { THREE } from './three-setup.js';
@@ -202,7 +203,7 @@ export function showExportDiagnostics(data) {
       if ([...siblings].filter(el => el.tagName === 'joint' && el.getAttribute('name') === joint).length > 1) {
         return 'notice.duplicate';
       }
-      if (j.mimicJoint || !['prismatic', 'revolute', 'continuous'].includes(j.jointType)) {
+      if (j.mimicJoint || !isSingleDof(j.jointType)) {
         return 'notice.noFields';
       }
       return navigate(child);

@@ -51,6 +51,7 @@ from .inertia import (
     INERTIA_KEYS,
     InertialOverrideError,
 )
+from .joint_types import has_range
 from .jointcfg import ConfigError
 from .mass_model import (
     INERTIA_FIELDS,
@@ -247,7 +248,7 @@ DEFAULT_ACTUATOR_LIMITS = {"effort": 10, "velocity": 3.14}
 
 def default_actuator_limits(joint):
     """Return only the placeholder fields for a bounded movable joint."""
-    if joint.jtype not in ("revolute", "prismatic"):
+    if not has_range(joint.jtype):
         return {}
     return {field: value for field, value in DEFAULT_ACTUATOR_LIMITS.items()
             if getattr(joint, field, None) is None}
@@ -546,7 +547,7 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n, *, axis_sources=None):
     vel = getattr(joint, "velocity", None)
     eff = DEFAULT_ACTUATOR_LIMITS["effort"] if eff is None else eff
     vel = DEFAULT_ACTUATOR_LIMITS["velocity"] if vel is None else vel
-    if joint.jtype in ("revolute", "prismatic"):
+    if has_range(joint.jtype):
         lo = joint.lower if joint.lower is not None else -3.14159
         up = joint.upper if joint.upper is not None else 3.14159
         lines.append(f'    <limit lower="{fmt_joint_num(lo)}" upper="{fmt_joint_num(up)}" '
