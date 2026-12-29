@@ -75,7 +75,7 @@ def _copy(tmp_path, **extra):
 def _mass(comp):
     return {"masses": comp.mass_target,
             "densities": comp.density if comp.density_override else None,
-            "inertial": comp.inertial_entry is not None or None,
+            "inertial": comp.cad_inertial is not None or None,
             "mass_only": comp.mass_only or None}
 
 
