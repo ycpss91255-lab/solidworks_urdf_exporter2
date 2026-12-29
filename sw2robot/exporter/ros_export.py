@@ -4300,6 +4300,10 @@ def write_ros_description_files(pkg_dir, dest_dir, pkg, files, ros_version, *,
                                 remove_colcon_ignore=False):
     validate_ros_package_layout(pkg_dir, dest_dir, pkg, colcon_ignore=colcon_ignore,
                                 remove_colcon_ignore=remove_colcon_ignore)
+    if ros_version == 2:
+        from .write_failure import check_room
+        check_room(dest_dir, [os.path.join(dest_dir, pkg, ".sw2robot-generated.json")],
+                   "package export")
     _write_files(dest_dir, files)
     from .cad_source import MANIFEST_FILE
 
@@ -4393,9 +4397,14 @@ def _update_generated_manifest(manifest, files, *, retained_mesh_dir=None):
 
 
 def _write_files(dest_dir, files):
-    # Templates and OBJ/MTL payloads are already encoded with LF. Write
-    # them and binary assets verbatim, just as the ZIP download does.
+    """Write the package ``files`` (``(arc, bytes)``) under ``dest_dir``,
+    after :func:`~.write_failure.check_room` found room for every one of
+    them: names that come from the links are known only here, and a package
+    too long for its folder is not written at all."""
+    from .write_failure import check_room
     root = os.path.abspath(dest_dir)
+    check_room(root, [os.path.join(root, *arc.split("/"))
+                      for arc, _data in files], "package export")
     for arc, data in files:
         dst = os.path.join(root, *arc.split("/"))
         os.makedirs(os.path.dirname(dst), exist_ok=True)

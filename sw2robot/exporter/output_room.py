@@ -61,7 +61,12 @@ def _build_files(pkg_dir, robot_name, urdf_stem):
     there = ([os.path.join(meshes, f) for f in sorted(os.listdir(meshes))
               if os.path.isfile(os.path.join(meshes, f))]
              if os.path.isdir(meshes) else [])
+    from .urdf_writer import cad_axes_path, root_axis_path
+
     return [*there, urdf, table_path(urdf),
+            str(root_axis_path(urdf)), str(cad_axes_path(urdf)),
+            os.path.join(pkg_dir, "root_frame.json"),
+            os.path.join(pkg_dir, urdf_stem + ".diagnostics.json"),
             report.report_path(pkg_dir, urdf),
             os.path.join(pkg_dir, robot_name + ".joints.yaml"),
             os.path.join(pkg_dir, "loop_closures.yaml"),
@@ -90,6 +95,7 @@ def _package_files(pkg_dir, urdf_stem, *, ros_pkg=False, ros_pkg_name=None,
     files.append(os.path.join(
         cache, f"{_SHA1}.measure{ros_export._MESH_CACHE_VERSION}.json"))
     if ros_pkg:
+        files.append(os.path.join(pkg_dir, "urdf", urdf_stem + ".ros2-package.json"))
         pkg = ros_export.ros_pkg_name(urdf_stem, ros_pkg_name)
         stem = ros_export.ros_urdf_stem(pkg, ros_urdf_name)
         files += [os.path.join(dest, pkg, "urdf", stem + ".urdf"),
