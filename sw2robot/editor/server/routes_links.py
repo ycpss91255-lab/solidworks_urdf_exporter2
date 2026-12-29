@@ -43,7 +43,6 @@ from .edit_front import SAME_AS_CAD, Edit, Save, refuse, run_edit, with_requests
 from .jobs import _cad_config_lock, _invalidate_preview_parts
 from .joint_rows import (
     _built_model,
-    _model_parts,
     _part_names,
     frames_riding_on,
 )
@@ -1021,7 +1020,10 @@ class LinkRoutes:
             from sw2robot.exporter.state import GraphState
 
             try:
-                known = _model_parts(cls.pkg_dir, txt)
+                model = _built_model(cls.pkg_dir, txt)
+                known = _part_names(model)
+                riding = frames_riding_on(model, names)
+                names = [x for x in names if x not in riding]
             except ValueError as e:
                 return self._send_json({"error": str(e)}, 400)
             gs = GraphState.load(
