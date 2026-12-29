@@ -1112,13 +1112,13 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
             continue
         source = info.get("limit_source")
         given_lo, given_hi = info.get("configured_bounds", (False, False))
-        restated = False
-        if source and (source != "joint config" or (given_lo and given_hi)):
+        restated = source == "joint config"
+        if source and not restated:
             continue
         pl = link_of(parent)
         for pair, lj in limits:
-            if source and not lj.get("assembly_datum"):
-                continue
+            fill_datum = lj.get("assembly_datum") and not (given_lo and given_hi)
+            restated = bool(source and not fill_datum)
             links = [link_of(x) for x in pair]
             if set(links) != {child, pl} or child == pl:
                 continue
@@ -1149,10 +1149,6 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
             reversed_axis = _axis_cos(info["axis"][1], d) < 0
             if reversed_axis:
                 lo, up = -up, -lo
-            if given_lo:
-                lo = info["lower"]
-            if given_hi:
-                up = info["upper"]
             carried = range_end(RANGE_LIMIT_MATE, mate)
             if restated:
                 found = row_range_origin(
@@ -1162,8 +1158,12 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
                     if info["range_origin"][end]["source"] == RANGE_CONFIG:
                         info["range_origin"][end] = found[end]
                 break
-            info["lower"], info["upper"] = lo, up
-            info["range_origin"] = range_origin(carried)
+            if not info.get("range_origin"):
+                info["range_origin"] = range_origin(carried)
+            for end, given, value in (("lower", given_lo, lo), ("upper", given_hi, up)):
+                if not given:
+                    info[end] = value
+                    info["range_origin"][end] = carried
             via = f"; {lj['carried']}" if lj.get("carried") else ""
             info["limit_source"] = (
                 ("joint config + " if source else "") + f"limit mate {mate} carried"
