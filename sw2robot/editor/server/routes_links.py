@@ -798,7 +798,18 @@ class LinkRoutes:
         # read joints.yaml once and reuse for every block below
         yml_txt = (open(yml, encoding="utf-8").read()
                    if os.path.exists(yml) else "")
-        ycfg = _load_joint_cfg(cls.pkg_dir, cls.urdf_rel)
+        try:
+            ycfg = _load_joint_cfg(cls.pkg_dir, cls.urdf_rel)
+        except ConfigError as exc:
+            # The last served URDF still has usable metadata. Do not guess
+            # which overrides are active or silently rewrite the bad file.
+            inertials = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
+            return self._send_json({
+                "links": {name: {"urdf_inertial": inertials.get(name)}
+                          for name in _urdf_link_names(cls.pkg_dir, cls.urdf_rel)},
+                "urdf_masses": {name: row["mass"] for name, row in inertials.items()},
+                "config_error": str(exc),
+            })
         effective_txt = _effective_joint_text(yml_txt, cls.pkg_dir) if ycfg else ""
         yml_txt = effective_txt
 
