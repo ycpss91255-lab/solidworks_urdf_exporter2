@@ -92,8 +92,6 @@ from .urdf_mode import (
 )
 from .variant_edits import (
     _apply_variant_body,
-    _drop_root_variant_settings,
-    _move_link_frame_settings,
     _tidy_spec,
 )
 from .variants import (
@@ -1205,135 +1203,8 @@ class RobotRoutes:
              "redo": [l for l, _t in h["redo"]]})
 
     def _post_set_base(self, parsed):
-        if not _cad_mode(type(self).pkg_dir):
-            return run_edit(self, ROBOT_EDITS["set_base"])
         """POST /api/set_base"""
-        cls = type(self)
-        body = json.loads(self.body_bytes() or b"{}")
-        new_root = body.get("link")
-        if not cls.pkg_dir or not new_root:
-            return self._send_json({"error": "no package/link"}, 400)
-        name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
-        yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        if not os.path.exists(yml):
-            return self._send_json(
-                {"error": "joints.yaml not found"}, 400)
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-        # a renamed link comes back as its display name -> component
-        inv = package_names(txt, cls.pkg_dir).link_row_refs
-        new_root = inv.get(new_root, new_root)
-        if _cad_mode(cls.pkg_dir):
-            try:
-                parts = _model_parts(cls.pkg_dir, txt)
-                limb = _mirrored_limb_holding(cls.pkg_dir, txt,
-                                              new_root)
-            except ValueError as e:
-                return self._send_json({"error": str(e)}, 400)
-            if new_root not in parts:
-                # a link the build makes without a part of its own
-                # (a mirrored copy, a port, a frame): `base:` names a
-                # part, and the build would keep the old root
-                return self._send_json(
-                    {"error": f"'{body.get('link')}' is not a part "
-                              f"of the assembly (a generated link, "
-                              f"a port or a frame), so it cannot be "
-                              f"the root"}, 400)
-            if limb is not None:
-                return self._send_json(
-                    {"error": f"'{body.get('link')}' is in the limb "
-                              f"mirror_limbs copies from '{limb}': "
-                              f"as the root, that limb would hold "
-                              f"the rest of the robot and the copy "
-                              f"with it.  Turn that mirrored limb "
-                              f"off first"}, 409)
-        # a directed joints list must stay a tree rooted at `base:`
-        # or _config_parent_map drops edges.  FIRST compute the
-        # path new_root -> old_root from the original text, THEN
-        # flip those entries (flipping while walking ping-pongs on
-        # the entry just flipped)
-        doc = _parse_doc(txt)
-        up = {str(r.child): str(r.parent) for r in doc.rows()
-              if r.parent is not None and r.child is not None}
-        path, cur, seen = [], new_root, set()
-        while cur in up and cur not in seen:
-            seen.add(cur)
-            path.append((up[cur], cur))      # original (parent,child)
-            cur = up[cur]
-        # each row keeps its joint id (pinned with `name:`) and
-        # the relative motion its range allows
-        graph_path = (os.path.join(cls.pkg_dir, "graph.json")
-                      if _cad_mode(cls.pkg_dir) else None)
-        try:
-            flips, ranges_reversed = _reroot_rows(graph_path, doc,
-                                                  path)
-        except ValueError as e:
-            return self._send_json({"error": str(e)}, 400)
-        if flips != len(path):
-            return self._send_json(
-                {"error": f"re-root inconsistent: {flips}/"
-                          f"{len(path)} edges flipped"}, 500)
-        # a commented-out `# base:` line becomes the entry
-        doc.set_section("base", new_root, at="start", uncomment=True)
-        # root_rpy/root_xyz were authored relative to the OLD base;
-        # carrying them onto a new base puts the origin in a
-        # nonsense place -- re-rooting starts from the new
-        # component's own frame (undo restores the whole yaml)
-        for key in ("root_rpy", "root_xyz", "root_z_offset"):
-            doc.remove_section(key)
-        planes = []
-        if graph_path:
-            try:
-                planes = _keep_mirror_planes(
-                    graph_path, _yaml_config(txt), doc)
-            except ValueError as e:
-                return self._send_json(
-                    {"error": f"{e}; joints.yaml not changed"}, 409)
-        dropped, frame_moved = [], []
-        if graph_path:
-            from sw2robot.exporter.state import GraphState
-
-            gs = GraphState.load(graph_path)
-            try:
-                frame_moved = _move_link_frame_settings(
-                    doc, gs, _yaml_config(txt),
-                    meshes_dir=os.path.join(
-                        os.path.dirname(graph_path), "meshes"))
-            except ValueError as e:
-                return self._send_json(
-                    {"error": f"re-root: {e}; joints.yaml not "
-                              f"changed"}, 400)
-            dropped = _drop_root_variant_settings(doc, gs)
-        txt = doc.text
-        err = _commit_and_build(
-            cls.pkg_dir, yml, txt, f"re-root to {new_root}",
-            cls.urdf_rel)
-        if err is not None:
-            return self._send_json(
-                {"error": f"rebuild failed, joints.yaml not "
-                          f"changed: {err}"}, 500)
-        _invalidate_preview_parts()
-        print(f"[sw2robot.web] set_base: {new_root} "
-              f"({flips} edges re-rooted)")
-        if ranges_reversed:
-            print("[sw2robot.web] set_base: range and mimic turned "
-                  "around to keep the motion of: "
-                  + ", ".join(ranges_reversed))
-        if dropped:
-            print("[sw2robot.web] set_base: dropped the parent/joint "
-                  "settings of variant root links: "
-                  + ", ".join(dropped))
-        if frame_moved:
-            print("[sw2robot.web] set_base: re-expressed in the new "
-                  "link frames: " + ", ".join(frame_moved))
-        if planes:
-            print("[sw2robot.web] set_base: mirror planes renamed "
-                  "for the new base link: " + ", ".join(planes))
-        return self._send_json({"base": new_root, "flipped": flips,
-                                "ranges_reversed": ranges_reversed,
-                                "variant_root_settings_dropped": dropped,
-                                "frame_settings_moved": frame_moved,
-                                "mirror_planes_renamed": planes})
+        return run_edit(self, ROBOT_EDITS["set_base"])
 
     def _post_root_cad_frame(self, parsed):
         """POST /api/root_cad_frame"""
