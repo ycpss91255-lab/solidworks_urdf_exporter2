@@ -163,7 +163,7 @@ def _capture_with_no_components(monkeypatch, tmp_path, app):
     sw.search_folders = lambda _path: []
     export._capture_assembly(sw, "base.SLDASM", str(tmp_path),
                              str(tmp_path / "meshes"), "base", lambda m: None,
-                             None, False, object(), [], None)
+                             None, False, object(), [], None, None)
 
 
 def test_no_components_from_a_dead_solidworks_names_solidworks(
