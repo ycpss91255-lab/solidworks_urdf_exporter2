@@ -75,7 +75,7 @@ def server(tmp_path):
     build(str(pkg), config_path=str(cfg))
 
     s = socket.socket()
-    s.bind(("", 0))
+    s.bind(("127.0.0.1", 0))
     free = s.getsockname()[1]
     s.close()
     httpd, port = webserver._bind_free_port(webserver._Handler, free)

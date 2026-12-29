@@ -85,7 +85,7 @@ def _graph():
 def _free_port():
     import socket
     s = socket.socket()
-    s.bind(("", 0))
+    s.bind(("127.0.0.1", 0))
     p = s.getsockname()[1]
     s.close()
     return p

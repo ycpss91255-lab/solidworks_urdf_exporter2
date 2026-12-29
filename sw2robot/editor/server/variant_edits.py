@@ -97,7 +97,7 @@ def _drop_stranded_settings(spec, preview):
     def codes(plan, link):
         return {i["code"] for i in plan.issues if i.get("link") == link}
 
-    removed = set(before.groups) - set(after.groups)
+    removed = before.links_without_exclude - after.links_without_exclude
     for link in removed:
         spec.links.pop(link, None)
     for link, ls in spec.links.items():

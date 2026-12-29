@@ -1646,7 +1646,9 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         _atomic_write(tmpl, yaml.safe_dump(
             {"configurations": layers}, allow_unicode=True, sort_keys=False).encode("utf-8"))
     elif not config_path:
-        jointcfg.write_template(model, tmpl)
+        jointcfg.write_template(model, tmpl, settings={
+            "exclude": exclude, "world_link": world_link,
+            "density": density_arg})
     elif not os.path.exists(tmpl):
         _atomic_write(tmpl, config_bytes)
     elif not os.path.samefile(config_path, tmpl):
@@ -2014,6 +2016,11 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
 # that each option of both parsers is named here.
 _PACKAGE = "shapes an exported package, not the package's URDF"
 CLI_OPTIONS = {
+    "export_log": ("not robot", "diagnostic transcript"),
+    "single_configuration": ("not robot", "selects the saved CAD snapshot"),
+    **dict.fromkeys(("description_only", "allow_incomplete_meshes",
+                     "package_revision", "ros_pkg_dir", "colcon_ignore"),
+                    ("not robot", _PACKAGE)),
     "exclude": ("template", "exclude"),
     "world_link": ("template", "world_link"),
     "base": ("template", "base"),  # written as the base the build chose
