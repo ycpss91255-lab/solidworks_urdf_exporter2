@@ -57,7 +57,7 @@ def _row(path, child):
 
 
 def test_link_panel_edits_reach_the_expanded_row(tmp_path):
-    pkg, path = _expanded(tmp_path, FIXTURES / "issue541_wheels", "wheels",
+    pkg, path = _expanded(tmp_path, FIXTURES / "issue541_rover", "rover",
                           ["wheel"], built_first=False)
     hub, hub2 = "wheel_1__hub_1", "wheel_2__hub_1"
     with _editor(pkg) as base:

@@ -22,7 +22,7 @@ from sw2robot.exporter.state import GraphState
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = [ROOT / "examples" / n
             for n in ("quadruped", "hook_robot", "fingertip", "jefy")] + [
-    ROOT / "tests" / "fixtures" / "issue541_wheels"]
+    ROOT / "tests" / "fixtures" / "issue541_rover"]
 BASE_REFUSED = "names a part this build excludes"
 
 
