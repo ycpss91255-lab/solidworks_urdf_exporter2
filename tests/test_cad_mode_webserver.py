@@ -872,6 +872,31 @@ def test_variant_preview_urdf_rejects_invalid_joints_yaml(server):
     assert "invalid joints.yaml" in payload["error"]
 
 
+def test_components_offer_unlink_for_an_existing_mimic_ring(server):
+    import yaml
+
+    base, pkg = server
+    code, result = _post(base, "/api/set_types",
+                         {"changes": [{"child": SCREW_LINK, "type": "revolute"}]})
+    assert code == 200, result
+    path = next(pkg.glob("*.joints.yaml"))
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    masters = {TIP_LINK: FIXED_JOINT, SCREW_LINK: REV_JOINT}
+    for row in cfg["joints"]:
+        if row["child"] in masters:
+            row["mimic"] = {"joint": masters[row["child"]]}
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    rings = json.loads(_get(base, "/api/components"))["mimic_rings"]
+    assert set(rings) == set(masters)
+    assert all(set(ring) == set(masters.values()) for ring in rings.values())
+    code, result = _post(base, "/api/set_mimic",
+                         {"changes": [{"child": TIP_LINK, "clear": True}]})
+    assert code == 200, result
+    assert not json.loads(_get(base, "/api/components"))["mimic_rings"]
+    rows = yaml.safe_load(path.read_text(encoding="utf-8"))["joints"]
+    assert [r["child"] for r in rows if "mimic" in r] == [SCREW_LINK]
+
+
 def test_set_mimic_reflected_without_rebuild(server):
     base, pkg = server
     # make the fixed joint movable first (set_types still uses build() in CAD --

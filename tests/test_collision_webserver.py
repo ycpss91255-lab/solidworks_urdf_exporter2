@@ -430,6 +430,37 @@ def _set_state(monkeypatch, state, **new):
         monkeypatch.setitem(state, k, v)
 
 
+@pytest.mark.parametrize("missing", [False, True])
+def test_preview_snapshots_the_open_urdf_before_start(server, monkeypatch, missing):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from sw2robot.editor.server import routes_collision as routes
+
+    base, pkg = server
+    path = pkg / "urdf/fingertip.urdf"
+    text = path.read_text(encoding="utf-8")
+    thread = Mock()
+    start = Mock(return_value=True)
+    monkeypatch.setattr(routes, "threading", SimpleNamespace(Thread=thread))
+    monkeypatch.setattr(routes, "_prog_start", start)
+    _set_state(monkeypatch, routes._coll_preview_job, running=False)
+    url = "/api/collision/preview/init?mode=hull"
+    if missing:
+        path.unlink()
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _get(base, url)
+        assert exc.value.code == 400
+        assert "cannot read the URDF to preview" in json.load(exc.value)["error"]
+        start.assert_not_called()
+        thread.assert_not_called()
+        return
+    assert _get(base, url)["running"]
+    path.write_text("<robot name='later'/>", encoding="utf-8")
+    thread.return_value.start.assert_called_once()
+    assert thread.call_args.kwargs["args"] == (str(pkg), "fingertip", text, "balanced", "hull")
+
+
 def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
     """An already running decomposition may finish after the edit."""
     from sw2robot.editor import webserver as web
@@ -437,7 +468,10 @@ def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
 
     base, pkg = server
 
-    def generate(*args, progress, should_cancel, **kwargs):
+    text = (pkg / "urdf/fingertip.urdf").read_text(encoding="utf-8")
+
+    def generate(*args, progress, should_cancel, urdf_text, **kwargs):
+        assert urdf_text == text
         progress(1, 2, BACK, "first.glb")
         assert _post(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
         progress(2, 2, "base_link", "late.glb")
@@ -445,7 +479,7 @@ def test_frame_edit_rejects_late_preview_parts(server, monkeypatch):
     monkeypatch.setattr(ros_export, "collision_preview_glbs", generate)
     _set_state(monkeypatch, web._coll_preview_job,
                running=True, parts={}, inflight=[])
-    web._run_coll_preview_job(str(pkg), "fingertip", "urdf/fingertip.urdf", "balanced")
+    web._run_coll_preview_job(str(pkg), "fingertip", text, "balanced")
     status = _get(base, "/api/collision/preview/status")
     assert not status["error"]
     assert not status["parts"]

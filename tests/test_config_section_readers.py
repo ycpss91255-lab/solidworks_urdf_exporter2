@@ -25,7 +25,11 @@ PKG = pathlib.Path(__file__).resolve().parent.parent / "sw2robot"
 READERS = {"exporter/namecfg.py": set(namecfg.SECTIONS),
            "exporter/sectioncfg.py": set(sectioncfg.SECTIONS)}
 MOVED = set().union(*READERS.values())
-OTHER = set(jointcfg.TOP_LEVEL_KEYS) - MOVED
+# Only sections absent from the upstream schema get a separate budget.
+FORK_ONLY = {"configurations", "frames", "keep_cad_case", "keep_hidden",
+             "lock_rotation", "package_revision", "packages", "solving",
+             "sw2urdf_mapping", "world_link_name"}
+OTHER = set(jointcfg.TOP_LEVEL_KEYS) - MOVED - FORK_ONLY
 
 
 def _key(node):
@@ -38,7 +42,17 @@ def _key(node):
     return None
 
 
-def _reads(tree):
+# Exact non-config lookups in fork reports and the separate actuator file.
+# These are not exemptions for other receivers using the same key.
+NON_CONFIG = {
+    ("exporter/actuators.py", "profile", "actuators"): 2,  # actuators.yaml
+    ("exporter/unit_check.py", "row", "collision"): 1,  # per-link result
+    ("exporter/validate.py", "emitted_names", "ports"): 1,  # exported names
+}
+
+
+def _reads(tree, rel):
+    remaining = NON_CONFIG.copy()
     """``(section, line)`` of each direct read in ``tree``: ``x.get(K)``,
     ``x[K]`` and ``K in x``."""
     for node in ast.walk(tree):
@@ -47,6 +61,11 @@ def _reads(tree):
             k = _key(node.args[0])
         elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
             k = _key(node.slice)
+            if isinstance(node.value, ast.Name):
+                lookup = rel, node.value.id, k
+                if remaining.get(lookup, 0):
+                    remaining[lookup] -= 1
+                    continue
         elif (isinstance(node, ast.Compare) and len(node.ops) == 1
               and isinstance(node.ops[0], (ast.In, ast.NotIn))):
             k = _key(node.left)
@@ -54,6 +73,7 @@ def _reads(tree):
             continue
         if k is not None:
             yield k, node.lineno
+    assert not [key for key, n in remaining.items() if key[0] == rel and n]
 
 
 def _all_reads():
@@ -61,7 +81,7 @@ def _all_reads():
     for path in sorted(PKG.rglob("*.py")):
         rel = path.relative_to(PKG).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        out[rel] = list(_reads(tree))
+        out[rel] = list(_reads(tree, rel))
     return out
 
 
@@ -111,33 +131,23 @@ def _forbidden(rel, k):
 # Direct reads of the sections not moved yet (``mimic``, ``ports``,
 # ``masses`` ...), per file.  The same words are keys of other dicts too (a
 # parsed URDF's ``links``), which the count includes.
-# Includes the fork's CAD, configuration, ROS package and actuator sections.
 OTHER_READS = {
-    "editor/server/commit.py": 1,
     "editor/server/export.py": 2,
     "editor/server/joint_rows.py": 1,
     "editor/server/mirror.py": 2,
-    "editor/server/package.py": 10,
-    "editor/server/routes_joints.py": 3,
-    "editor/server/routes_links.py": 4,
-    "editor/server/routes_robot.py": 8,
+    "editor/server/package.py": 3,
+    "editor/server/routes_joints.py": 1,
+    "editor/server/routes_links.py": 3,
+    "editor/server/routes_robot.py": 3,
     "editor/server/urdf_mode.py": 3,
-    "editor/server/variant_edits.py": 4,
-    "editor/server/yamldoc.py": 3,
-    "editor/vendor_fetch.py": 1,
-    "editor/webserver.py": 1,
-    "exporter/actuators.py": 2,
-    "exporter/cad_motion.py": 2,
-    "exporter/cad_source.py": 3,
+    "editor/server/variant_edits.py": 3,
     "exporter/check.py": 3,
-    "exporter/export.py": 9,
+    "exporter/export.py": 4,
     "exporter/graph_builder.py": 1,
     "exporter/jointcfg.py": 2,
-    "exporter/jointcfg_text.py": 2,
-    "exporter/link_table.py": 1,
     "exporter/mate_relation.py": 3,
     "exporter/mirror.py": 4,
-    "exporter/modelparts/assemble.py": 45,
+    "exporter/modelparts/assemble.py": 27,
     "exporter/modelparts/com_document.py": 1,
     "exporter/modelparts/config_tree.py": 9,
     "exporter/modelparts/hardware.py": 1,
@@ -145,16 +155,32 @@ OTHER_READS = {
     "exporter/modelparts/sw2urdf.py": 2,
     "exporter/modelparts/tree.py": 2,
     "exporter/names.py": 1,
-    "exporter/package_mounts.py": 1,
-    "exporter/pipeline.py": 4,
-    "exporter/representation.py": 8,
-    "exporter/ros2_package_state.py": 3,
-    "exporter/ros_export.py": 7,
-    "exporter/snapshots.py": 1,
-    "exporter/unit_check.py": 1,
-    "exporter/urdf_writer.py": 1,
-    "exporter/validate.py": 1,
+    "exporter/pipeline.py": 3,
+    "exporter/representation.py": 6,
+    "exporter/ros_export.py": 2,
     "exporter/variant.py": 13,
+}
+
+
+FORK_READS = {
+    "editor/server/commit.py": 1,
+    "editor/server/routes_joints.py": 2,
+    "editor/server/routes_robot.py": 3,
+    "editor/server/yamldoc.py": 2,
+    "editor/vendor_fetch.py": 1,
+    "exporter/cad_motion.py": 2,
+    "exporter/cad_source.py": 3,
+    "exporter/export.py": 5,
+    "exporter/jointcfg_text.py": 1,
+    "exporter/link_table.py": 1,
+    "exporter/modelparts/assemble.py": 8,
+    "exporter/package_mounts.py": 1,
+    "exporter/pipeline.py": 1,
+    "exporter/representation.py": 2,
+    "exporter/ros2_package_state.py": 3,
+    "exporter/ros_export.py": 5,
+    "exporter/snapshots.py": 1,
+    "exporter/urdf_writer.py": 1,
 }
 
 
@@ -179,11 +205,12 @@ def test_other_kinds_are_still_read():
     assert not stale, f"remove from OTHER_KINDS: {stale}"
 
 
-def test_other_sections_do_not_gain_readers():
-    now = {rel: sum(k in OTHER for k, _ in reads)
+@pytest.mark.parametrize("sections,limits", [(OTHER, OTHER_READS), (FORK_ONLY, FORK_READS)])
+def test_other_sections_do_not_gain_readers(sections, limits):
+    now = {rel: sum(k in sections for k, _ in reads)
            for rel, reads in _all_reads().items()}
-    grown = [f"{rel}: {n} direct reads, {OTHER_READS.get(rel, 0)} allowed"
-             for rel, n in sorted(now.items()) if n > OTHER_READS.get(rel, 0)]
+    grown = [f"{rel}: {n} direct reads, {limits.get(rel, 0)} allowed"
+             for rel, n in sorted(now.items()) if n > limits.get(rel, 0)]
     assert not grown, (
         "new direct reads of joints.yaml sections; a new reader belongs in "
         "one module of sw2robot/exporter that reads the section (as "
@@ -191,13 +218,14 @@ def test_other_sections_do_not_gain_readers():
         + "\n".join(grown))
 
 
-def test_counts_only_go_down():
+@pytest.mark.parametrize("sections,limits", [(OTHER, OTHER_READS), (FORK_ONLY, FORK_READS)])
+def test_counts_only_go_down(sections, limits):
     # a file whose count went down: lower its entry, so it cannot go back up
-    now = {rel: sum(k in OTHER for k, _ in reads)
+    now = {rel: sum(k in sections for k, _ in reads)
            for rel, reads in _all_reads().items()}
-    stale = [f"{rel}: {OTHER_READS[rel]} allowed, {now.get(rel, 0)} now"
-             for rel in sorted(OTHER_READS) if now.get(rel, 0) < OTHER_READS[rel]]
-    assert not stale, "lower OTHER_READS for:\n" + "\n".join(stale)
+    stale = [f"{rel}: {limits[rel]} allowed, {now.get(rel, 0)} now"
+             for rel in sorted(limits) if now.get(rel, 0) < limits[rel]]
+    assert not stale, "lower the reader budget for:\n" + "\n".join(stale)
 
 
 # --- what the reader answers ----------------------------------------------
