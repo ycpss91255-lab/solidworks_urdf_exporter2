@@ -11,6 +11,7 @@ from .collision import (
     _build_collision,
     _collision_key,
     _link_poses,
+    _preview_urdf_text,
     _run_coll_preview_job,
     _select_collision_model,
     _set_collision_pose,
@@ -28,6 +29,7 @@ from .jobs import (
     _reset_coll_preview_job,
 )
 from .link_edits import LINK_REQUESTS
+from .package_lock import holding_open_package
 from .variants import _collision_payload, _set_link_collision_yaml
 from .yamldoc import _yaml_config
 
@@ -121,8 +123,6 @@ class CollisionRoutes:
     def _get_collision_preview_init(self, path, query, cls):
         """GET /api/collision/preview/init"""
         cls = type(self)
-        if not cls.pkg_dir:
-            return self._send_json({"error": "no package open"}, 400)
         from sw2robot.exporter.ros_export import PREVIEW_COLLISION_MODES
         mode = (query.get("mode") or ["coacd"])[0]
         if mode not in PREVIEW_COLLISION_MODES:
@@ -136,29 +136,34 @@ class CollisionRoutes:
             return self._send_json(
                 {"error": f"unsupported collision quality: {quality}"},
                 400)
-        # same standard-layout requirement as the ZIP export: the
-        # generator reads urdf/<name>.urdf + meshes/
-        if not _cad_mode(cls.pkg_dir) \
-                and os.path.normpath(os.path.join(cls.pkg_dir, cls.urdf_rel)) \
-                != os.path.normpath(os.path.join(
-                    cls.pkg_dir, "urdf", cls.robot_name + ".urdf")):
-            return self._send_json(
-                {"error": "collision generation needs the standard "
-                 "<pkg>/urdf/<name>.urdf + <pkg>/meshes/ layout"}, 400)
         with _coll_preview_lock:
             if _coll_preview_job["running"]:
                 return self._send_json({"error": "already running"}, 409)
-        if not _prog_start("collision", ["build collision preview"]):
-            return self._send_json(
-                {"error": "a job is already running"}, 409)
-        _reset_coll_preview_job()
-        with _coll_preview_lock:
-            _coll_preview_job.update(running=True, quality=quality, mode=mode)
+        with holding_open_package(lambda: cls.pkg_dir) as pkg_dir:
+            if not pkg_dir:
+                return self._send_json({"error": "no package open"}, 400)
+            robot_name, urdf_rel = cls.robot_name, cls.urdf_rel
+            if not _cad_mode(pkg_dir) and os.path.normpath(urdf_rel) != os.path.join(
+                    "urdf", robot_name + ".urdf"):
+                return self._send_json(
+                    {"error": "collision generation needs the standard "
+                     "<pkg>/urdf/<name>.urdf + <pkg>/meshes/ layout"}, 400)
+            try:
+                urdf_text = _preview_urdf_text(pkg_dir, urdf_rel)
+            except (OSError, ValueError) as e:
+                return self._send_json(
+                    {"error": f"cannot read the URDF to preview: {e}"}, 400)
+            # Publish the job before an edit can invalidate this snapshot.
+            if not _prog_start("collision", ["build collision preview"]):
+                return self._send_json(
+                    {"error": "a job is already running"}, 409)
+            _reset_coll_preview_job()
+            with _coll_preview_lock:
+                _coll_preview_job.update(running=True, quality=quality, mode=mode)
         try:
             threading.Thread(
                 target=_run_coll_preview_job,
-                args=(cls.pkg_dir, cls.robot_name, cls.urdf_rel, quality,
-                      mode),
+                args=(pkg_dir, robot_name, urdf_text, quality, mode),
                 daemon=True).start()
         except (RuntimeError, OSError) as e:
             # release the guard the never-started worker can't (see the

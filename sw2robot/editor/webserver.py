@@ -42,13 +42,14 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from sw2robot._log import configure_cli_logging
 from sw2robot._text_io import open_lf
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.package_file import PackageFileError
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import graph_origin as _graph_origin
-from sw2robot.exporter.sectioncfg import JOINTS, joints_section
+from sw2robot.exporter.sectioncfg import JOINTS, collision_section, joints_section
 
 from . import vendor_fetch
 
@@ -907,13 +908,13 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         A package file that cannot be read (joints.yaml, graph.json, the
         URDF, a sidecar) is the user's to repair, and the message names it:
         400.  Anything else is the server's failure: 500."""
-        logging.error(f"[sw2robot.web] {self.path}: {exc!r}")
+        logger.error(f"[sw2robot.web] {self.path}: {exc!r}")
         code = 400 if isinstance(exc, (ConfigError, PackageFileError)) else 500
         try:
             self._send_json({"error": str(exc) or type(exc).__name__}, code)
         except OSError as e:
             # the client is gone, or the route had begun its answer
-            logging.warning(f"[sw2robot.web] {self.path}: the error was not sent: {e!r}")
+            logger.warning(f"[sw2robot.web] {self.path}: the error was not sent: {e!r}")
 
     def _switch_configuration(self, body):
         """Make saved configuration ``body["configuration"]`` the package's
@@ -1010,7 +1011,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                                     keys = {inverse.get(n, n) for n in links if isinstance(n, str)} \
                                         if isinstance(links, list) else set()
                                 if parsed.path == "/api/set_collision" and edit.get("key") in (
-                                    shared.get("collision") or {}
+                                    collision_section(shared) or {}
                                 ):
                                     keys = {edit["key"]}
                                 masked = {name for name in masked if not isinstance(override[name], dict)
@@ -1151,7 +1152,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             except Exception as e:
                 # HTTP boundary: rollback has unwound. Give the editor a JSON error
                 # even for an unexpected exception instead of dropping the connection.
-                logging.exception("POST %s failed", parsed.path)
+                logger.exception("POST %s failed", parsed.path)
                 try:
                     self._send_json({"error": f"{type(e).__name__}: {e}"}, 500)
                 except OSError:
@@ -1786,6 +1787,7 @@ def _relocate_to_install_dir():
 
 
 def main():
+    configure_cli_logging()
     # self-dispatch: the auto-limit sweep re-invokes this exe as a subprocess
     # (a frozen .exe has no `python -m` to call) with a sentinel first arg.
     if len(sys.argv) > 1 and sys.argv[1] == "__autolimits__":

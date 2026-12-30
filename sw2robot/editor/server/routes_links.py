@@ -39,6 +39,7 @@ from .edit_front import SAME_AS_CAD, Answer, Edit, Save, refuse, run_edit, with_
 from .jobs import _cad_config_lock, _invalidate_preview_parts
 from .joint_rows import (
     _built_model,
+    _mimic_ring_links,
     _part_names,
     frames_riding_on,
 )
@@ -185,9 +186,14 @@ def _set_exclude(ctx, body):
     return Save(commit_label, "exclude", wants, reply, checked=checked)
 
 
+def _requested_density(body):
+    """Both single and bulk requests clear the override when omitted."""
+    return body.get("density")
+
+
 def _set_material(ctx, body):
     link = body.get("link")
-    density = body.get("density")     # None = remove override
+    density = _requested_density(body)
     link = ctx.names.link_keys.get(link, link)
     if density:
         ctx.txt = _release_cad_inertial_mass(ctx.txt, ctx.pkg_dir, link)
@@ -770,11 +776,16 @@ class LinkRoutes:
         # read joints.yaml once and reuse for every block below
         yml_txt = (open(yml, encoding="utf-8").read()
                    if os.path.exists(yml) else "")
-        from sw2robot.exporter.jointcfg import ConfigError
-
         try:
             ycfg = _load_joint_cfg(cls.pkg_dir, cls.urdf_rel)
         except ConfigError as exc:
+            # A named CAD configuration can still be inspected while its
+            # configuration overlay is being repaired (see jointcfg_strict).
+            from sw2robot.exporter.jointcfg_text import top_level_block_span
+
+            if not (gs.configuration and gs.configuration in gs.configurations
+                    and top_level_block_span(yml_txt, "configurations") is not None):
+                raise
             # The last served URDF still has usable metadata. Do not guess
             # which overrides are active or silently rewrite the bad file.
             inertials = _urdf_link_inertials(cls.pkg_dir, cls.urdf_rel)
@@ -807,6 +818,7 @@ class LinkRoutes:
         # `name:`, else parent__child), which a rename or a re-root
         # does not change; each link shows its parent joint's
         jid_of = joint_ids_by_child(cls.pkg_dir, cls.urdf_rel, yml_txt)
+        mimic_rings = _mimic_ring_links(yml_txt, jid_of)
         jreviewed = set(_joint_reviewed_ids(yml_txt))
         # why each joint came out as it did + whether it is one of the
         # guesses the user should check (see _JOINT_ATTENTION).  Prefer
@@ -946,6 +958,7 @@ class LinkRoutes:
         from sw2robot.exporter.report import read_report
         from sw2robot.exporter.ros_export import _read_mass_only
         return self._send_json({"links": links,
+                                "mimic_rings": mimic_rings,
                                 "hidden_paths": hidden_paths,
                                 "excluded": excluded,
                                 "colors": colors,
@@ -987,7 +1000,7 @@ class LinkRoutes:
         body = read_json()
         bulk = "links" in body
         links = body["links"] if bulk else [body.get("link")]
-        density = body.get("density")     # None = remove override
+        density = _requested_density(body)
         if not cls.pkg_dir:
             return self._send_json({"error": "no package/link"}, 400)
         if (not isinstance(links, list) or not links

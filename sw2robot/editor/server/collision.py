@@ -164,7 +164,7 @@ def _build_collision(urdf_path, key, pkg_dir=None, multi_dof=None):
         print(f"[sw2robot.web] collision model FAILED: {e!r}")
 
 
-def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
+def _run_coll_preview_job(pkg_dir, robot_name, urdf_text, quality, mode="coacd"):
     def _on_start(link):                  # a link's decomposition began
         with _coll_preview_lock:
             if link not in _coll_preview_job["inflight"]:
@@ -197,7 +197,7 @@ def _run_coll_preview_job(pkg_dir, robot_name, urdf_rel, quality, mode="coacd"):
         from sw2robot.exporter.ros_export import collision_preview_glbs
 
         collision_preview_glbs(pkg_dir, robot_name, quality=quality, mode=mode,
-                               urdf_text=_preview_urdf_text(pkg_dir, urdf_rel),
+                               urdf_text=urdf_text,
                                progress=_progress, on_start=_on_start,
                                should_cancel=_should_cancel)
         with _coll_preview_lock:
