@@ -275,6 +275,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None, models=None):
             doc.set_value(("gazebo_sensors", i, "link"), link)
         if T is not None or repoint:
             out.append(f"sensor {entry.get('name', i)}")
+    density = before.get("density")
     raw = sectioncfg.link_map(after, "inertial")
     if raw:
         from sw2robot.exporter.geometry import rpy2homogeneous
@@ -302,7 +303,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None, models=None):
                         # Freeze omitted terms in the old axes. Recomputing them
                         # in the new link frame would rotate them a second time.
                         if not set(INERTIA_KEYS).issubset(entry):
-                            info = link_inertial(comp_of[link], pkg_dir, before.get("density"))
+                            info = link_inertial(comp_of[link], pkg_dir, density)
                             for term, value in zip(INERTIA_KEYS, info["inertia"]):
                                 if term not in entry:
                                     entry[term] = format_number(float(value), None)
@@ -311,7 +312,7 @@ def _move_link_frame_settings(doc, graph, before, meshes_dir=None, models=None):
                         entry["rpy"] = Flow([format_number(float(x), ".16g") for x in angles])
                     elif entry.keys() & set(INERTIA_KEYS):
                         # Fill omitted terms in the old link frame before rotating.
-                        info = link_inertial(comp_of[link], pkg_dir, before.get("density"))
+                        info = link_inertial(comp_of[link], pkg_dir, density)
                         xx, xy, xz, yy, yz, zz = (
                             entry.get(k, v) for k, v in zip(INERTIA_KEYS, info["inertia"]))
                         tensor = R @ np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]]) @ R.T

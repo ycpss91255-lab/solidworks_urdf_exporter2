@@ -1180,6 +1180,15 @@ variant keys: `build --variant three_wheels`, the editor's variant panels,
 preview and export all read them, and the normal build never does. A
 `joints.yaml` without them builds as before.
 
+## Build outputs in v0.5.29
+
+Starting with v0.5.29, a build writes `urdf/<robot>.links.json` so the editor
+can match exported links to CAD parts and joint rows. When CAD provides no
+range, the generated `<robot>.joints.yaml` template comments on the missing
+range instead of writing the URDF placeholder as a measured limit. Both
+changes are automatic and have no opt-out. Supply your existing file with
+`--config` to build with your own limits.
+
 ## `graph.json` — the intermediate representation
 
 Everything after `extract` reads only `graph.json` and the meshes beside it, so

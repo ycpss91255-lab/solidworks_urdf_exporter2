@@ -42,7 +42,7 @@ def link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
         return {}
     explicit = namecfg.names_section(cfg, "link_names") or {}
     inv = {display: key for key, display in explicit.items() if display}
-    base = cfg.get("base")
+    base = sectioncfg.base_part(cfg)
     root_name = (namecfg.root_link_name(cfg) if namecfg.has_root_link_name(cfg) else "base_link")
     if base and root_name:
         inv[root_name] = base

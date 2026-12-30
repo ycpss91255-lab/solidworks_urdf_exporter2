@@ -16,7 +16,7 @@ from sw2robot.exporter.modelparts.loops import MimicRingError
 from sw2robot.exporter.namecfg import name_map, names_section, root_link_name
 from sw2robot.exporter.names import package_names, port_entry_names, rename_inverse
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
-from sw2robot.exporter.sectioncfg import port_joint_name, port_names
+from sw2robot.exporter.sectioncfg import base_part, port_joint_name, port_names, up_axis
 
 from .commit import (
     BUILD_ERRORS,
@@ -1176,11 +1176,11 @@ class RobotRoutes:
             pose = meta.get("locked_pose", {})
             rpy, xyz = pose.get("rpy"), pose.get("xyz")
         return self._send_json({"rpy": rpy, "xyz": xyz,
-                                "base": cfg.get("base"),
+                                "base": base_part(cfg),
                                 "mapping": meta.get("mapping"),
                                 "mapping_details": meta.get("mapping_details"),
                                 "editable": editable,
-                                "up_axis": meta.get("up_axis", str(cfg.get("up_axis") or "y").lower())})
+                                "up_axis": meta.get("up_axis", up_axis(cfg))})
 
     def _get_subassemblies(self, path, query, cls):
         """GET /api/subassemblies"""

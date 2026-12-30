@@ -951,8 +951,7 @@ def tag_fasteners(comps, adjacency, config):
     Sets ``is_fastener`` on the components and ``fastener`` on their
     ``adjacency`` records, in place.
     """
-    extra = config.get("fastener") if config else None
-    keep = config.get("not_fastener") if config else None
+    extra, keep = sectioncfg.fastener_overrides(config)
     fastener_names = set()
     for c in comps:
         if is_fastener_part(c.name, c.part_path, extra=extra, keep=keep):
@@ -1799,11 +1798,7 @@ def graph_with_joint_settings(graph, config=None, **kwargs):
     """Build the mate graph using the settings shared by export and detection."""
     cfg = config or {}
     return from_graph(
-        graph, expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
-        strict_min_radius_cfg=cfg.get("strict_min_radius"),
-        use_limit_joints=cfg.get("use_limit_joints", True),
-        fasteners=(cfg.get("fastener"), cfg.get("not_fastener")),
-        weld_fasteners=cfg.get("weld_fasteners", True),
+        graph, **sectioncfg.graph_options(cfg),
         keep_hidden=bool(cfg.get("keep_hidden", False)),
         motion_config=config, **kwargs)
 
@@ -1813,18 +1808,7 @@ def weld_configured_fasteners(comps, adjacency, config=None):
     cfg = config or {}
     if not cfg.get("weld_fasteners", True):
         return
-    extra, keep = cfg.get("fastener"), cfg.get("not_fastener")
-    fastener_names = set()
-    for c in comps:
-        if is_fastener_part(c.name, c.part_path, extra=extra, keep=keep):
-            c.is_fastener = True
-            fastener_names.add(c.name)
-    if fastener_names:
-        for key, rec in adjacency.items():
-            if any(n in fastener_names for n in key):
-                rec["fastener"] = True
-        print(f"      fasteners welded fixed: {len(fastener_names)} "
-              f"parts (screws/nuts/washers/pins)")
+    tag_fasteners(comps, adjacency, cfg)
 
 
 class AllLinksExcludedError(ValueError):

@@ -72,8 +72,54 @@ SECTIONS = (JOINTS, COLORS, FRAME_ONLY, MASS_ONLY, MASSES, DENSITIES,
             INERTIAL, EXCLUDE, MATERIALS)
 
 
-def _section(cfg, key):
-    return cfg.get(key) if isinstance(cfg, dict) else None
+def _section(cfg, key, default=None):
+    return cfg.get(key, default) if isinstance(cfg, dict) else default
+
+
+def base_part(cfg):
+    """The authored base before link-name resolution."""
+    return _section(cfg, "base")
+
+
+def world_link(cfg):
+    """The optional reference frame or world-link switch, as written."""
+    return _section(cfg, "world_link")
+
+
+def collision_section(cfg):
+    """Raw per-link collision overrides for edit conflict checks."""
+    return _section(cfg, "collision")
+
+
+def expansion_options(cfg):
+    """The paired expansion choices passed to from_graph."""
+    return {"expand": _section(cfg, "expand"), "no_expand": _section(cfg, "no_expand")}
+
+
+def fastener_overrides(cfg):
+    """Extra fasteners and exceptions, in the order the classifier takes."""
+    return _section(cfg, "fastener"), _section(cfg, "not_fastener")
+
+
+def graph_options(cfg):
+    """Mate graph options. An explicit false differs from an absent switch."""
+    return {
+        **expansion_options(cfg),
+        "strict_min_radius_cfg": _section(cfg, "strict_min_radius"),
+        "use_limit_joints": _section(cfg, "use_limit_joints", True),
+        "fasteners": fastener_overrides(cfg),
+        "weld_fasteners": _section(cfg, "weld_fasteners", True),
+    }
+
+
+def up_axis(cfg):
+    """The normalized up-axis setting for the root pose panel."""
+    return str(_section(cfg, "up_axis") or "y").lower()
+
+
+def sensor_links(cfg):
+    """Links referenced by Gazebo sensors, including frame-only links."""
+    return {row.get("link") for row in _section(cfg, "gazebo_sensors") or []}
 
 
 def refuse(key, expected, value):

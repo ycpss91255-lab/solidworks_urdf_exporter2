@@ -147,7 +147,7 @@ OTHER_READS = {
     "exporter/jointcfg.py": 2,
     "exporter/mate_relation.py": 3,
     "exporter/mirror.py": 4,
-    "exporter/modelparts/assemble.py": 27,
+    "exporter/modelparts/assemble.py": 26,
     "exporter/modelparts/com_document.py": 1,
     "exporter/modelparts/config_tree.py": 9,
     "exporter/modelparts/hardware.py": 1,

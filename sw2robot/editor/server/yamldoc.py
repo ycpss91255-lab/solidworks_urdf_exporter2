@@ -213,7 +213,7 @@ def _update_root_cad_frame(graph, txt, body):
         raise ValueError("expected world_link and/or world_link_name")
     cfg = _yaml_config(txt)
     cfg.update(body)
-    ref = cfg.get("world_link")
+    ref = sectioncfg.world_link(cfg)
     name = cfg.get("world_link_name")
     if ref is not None and not isinstance(ref, (str, bool)):
         raise ValueError("world_link must be a coordinate system reference, boolean or null")

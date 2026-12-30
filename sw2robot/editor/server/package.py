@@ -540,7 +540,7 @@ def _link_components(graph, cfg, pkg_dir=None):
     with contextlib.redirect_stdout(io.StringIO()):
         built, _adjacency, _ground = _M.from_graph(
             graph, exclude=sectioncfg.exclude_entries(cfg),
-            expand=cfg.get("expand"), no_expand=cfg.get("no_expand"),
+            **sectioncfg.expansion_options(cfg),
             pkg_dir=pkg_dir)
     seen = {c.link_name for c in graph.components}
     return list(graph.components) + [c for c in built
@@ -571,7 +571,7 @@ def _refuse_shapeless_with_collision(pkg_dir, urdf_rel, txt, keys, which):
     from sw2robot.exporter.state import GraphState
 
     cfg = _read_cfg(txt)
-    if not cfg.get("collision"):
+    if not sectioncfg.collision_section(cfg):
         return
     graph = GraphState.load(os.path.join(pkg_dir, "graph.json"))
     index = config_link_index(pkg_dir, urdf_rel, graph.components)
@@ -624,7 +624,7 @@ def _link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
         cfg = _effective_joint_config(yml_txt, pkg_dir)
     except (OSError, ValueError, TypeError):
         return inv
-    base = cfg.get("base")
+    base = sectioncfg.base_part(cfg)
     root_name = (namecfg.root_link_name(cfg) if namecfg.has_root_link_name(cfg) else "base_link")
     if base and root_name:
         inv[root_name] = base
@@ -1182,15 +1182,16 @@ def _frame_links_payload(graph, cfg):
     frames = [p for p in complete.ports if p.cad_frame]
     available = {p.cad_frame[1] for p in frames}
     active = {p.cad_frame[1] for p in current.ports if p.cad_frame}
-    references = {row.get("link") for row in cfg.get("gazebo_sensors") or []}
+    references = sectioncfg.sensor_links(cfg)
     required = {p.cad_frame[1] for p in current.ports
                 if p.cad_frame and current_emitted[p.name] in references}
     required.update(p.cad_frame[1] for p in frames if emitted[p.name] in references)
     datums = [c.cad_frame for c in complete.components if c.cad_frame]
     if current.authored_root_frame_name:
         datums.append(current.authored_root_frame_name)
-    if isinstance(cfg.get("world_link"), str):
-        datums.append(cfg["world_link"])
+    world = sectioncfg.world_link(cfg)
+    if isinstance(world, str):
+        datums.append(world)
     for datum in datums:
         ref = _SCOPED_FRAME_REF.match(datum.strip())
         required.add(ref.group(1) if ref else datum.strip())
