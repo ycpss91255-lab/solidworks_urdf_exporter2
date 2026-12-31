@@ -68,6 +68,7 @@ from .linkref import LinkIndex, graph_components, link_key
 from .package_file import PackageFileError
 from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 from .urdf_writer import (
+    CMAKE_PROGRAM_DIRS,
     CMAKELISTS,
     CMAKELISTS_ROS2,
     CMAKELISTS_ROS2_COUPLED,
@@ -4275,13 +4276,23 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # will be restored after the export.
     mesh_root = mesh_rel.split("/", 1)[0]
     installed_roots = {"urdf", "launch", "rviz", "config"} if ros_version == 2 else {"urdf"}
+    # Textures may live outside the configured mesh directory. Keep each
+    # asset root once and retain the mesh root for description-only updates.
+    asset_roots = dict.fromkeys(arc.split("/", 2)[1] for arc, _ in files
+                                if arc.count("/") >= 2)
+    if reused_meshes or (existing_package is not None and (existing_package / mesh_rel).is_dir()):
+        asset_roots[mesh_root] = None
     mesh_install = ""
-    if mesh_root not in installed_roots and (
-        any(arc.startswith(f"{pkg}/{mesh_rel}/") for arc, _ in files)
-        or reused_meshes
-        or (existing_package is not None and (existing_package / mesh_rel).is_dir())
-    ):
-        mesh_install = f" {mesh_root}"
+    for directory in asset_roots:
+        if directory in installed_roots or directory in CMAKE_PROGRAM_DIRS:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", directory):
+            # A URDF texture path is data, including spaces and CMake syntax.
+            delimiter = "="
+            while f"]{delimiter}]" in directory:
+                delimiter += "="
+            directory = f"[{delimiter}[{directory}]{delimiter}]"
+        mesh_install += f" {directory}"
 
     if ros_version == 2:
         # RViz draws the robot relative to its fixed frame, so that is the
