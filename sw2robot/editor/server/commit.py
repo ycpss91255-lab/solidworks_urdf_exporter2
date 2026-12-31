@@ -1581,13 +1581,17 @@ def step_history(pkg_dir, yml, src):
     if text is None:
         raise HistoryConflict(src, step.label, yml)
     history = _hist_copy(pkg_dir)
-    h[src].pop()
-    h[dst].append(back)
-    replace_text(yml, text)
-    try:
-        _rebuild(pkg_dir, yml)
-    except BUILD_ERRORS as e:
+
+    def restore():
         _restore_yaml(pkg_dir, yml, current, history)
+
+    try:
+        with _rollback_on_failure(restore):
+            h[src].pop()
+            h[dst].append(back)
+            replace_text(yml, text)
+            _rebuild(pkg_dir, yml)
+    except BUILD_ERRORS as e:
         return step.label, e, None
     return step.label, None, note
 
