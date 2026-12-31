@@ -3629,7 +3629,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root, graph_components(os.path.join(pkg_dir, "graph.json")))
     colors = index.resolve_map(colors, "colors")
     materials = index.resolve_map(materials, "materials")
-    from skrobot.urdf import merge_fixed_links
 
     def _fold():
         if merge_fixed:
@@ -3641,7 +3640,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         elif mass_only:
             # fold ONLY the mass-only links, leaving the rest of the fixed
             # tree intact
-            merge_fixed_links(root, only=mass_only)
+            fold_fixed_links(root, only=mass_only)
     keep_closures = bool(loop_closures and loop_closures.get("closures")) and (
         ros_version == 2 or closures_out is not None)
     if keep_closures:
@@ -3710,6 +3709,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                        part_frames=_part_frame_blocks(root, _resolve_source))
         gz_placements = _shift_gz_placements(gz_placements, gazebo_sensors,
                                              shifts)
+        links = {el.get("name") for el in root.findall("link")}
+        move_gazebo_references(root, links, (), lambda name: (
+            name, _translation(-np.asarray(shifts.get(name, np.zeros(3)), float))))
     else:
         bake, tf_scale = {}, _tf_marker_scale(root, pkg_dir, own_pkgs, cache)
 
@@ -4234,6 +4236,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         files.append((f"{pkg}/{mesh_rel}/{job['name']}", data))
     _report("meshes", _n_jobs, _n_jobs)
 
+    _ship_textures(root, pkg_dir, own_pkgs, layout, files, errors)
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
 
