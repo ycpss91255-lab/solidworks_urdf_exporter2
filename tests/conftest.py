@@ -11,18 +11,24 @@ for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import pytest  # noqa: E402
 
-from sw2robot.editor.autoinit import is_fcl_available  # noqa: E402
-
 FCL_REQUIRED = "fcl" in os.environ.get("SW2ROBOT_REQUIRE_EXTRAS", "").split(",")
-
-requires_fcl = pytest.mark.skipif(
-    not FCL_REQUIRED and not is_fcl_available(),
-    reason="needs the optional python-fcl package (pip install python-fcl, "
-    'or the [ui] extra: pip install -e ".[ui,test]")',
-)
 
 
 def pytest_configure(config):
+    # Importing the editor can load win32com.client through the exporter.
+    # Set both paths before that first import, even for single-file runs.
+    global requires_fcl
+    _private_com_cache(config)
+    from sw2robot.editor.autoinit import is_fcl_available
+
+    requires_fcl = pytest.mark.skipif(
+        not FCL_REQUIRED and not is_fcl_available(),
+        reason="needs the optional python-fcl package (pip install python-fcl, "
+        'or the [ui] extra: pip install -e ".[ui,test]")',
+    )
+
+
+def _private_com_cache(config):
     if sys.platform != "win32":
         return
     try:

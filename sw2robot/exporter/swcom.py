@@ -536,6 +536,9 @@ def ensure_typelibs():
     global _sld_module
     if _sld_module is not None:
         return _sld_module
+    if gencache is None:
+        # Without pywin32 there is no makepy fallback either.
+        return None
     _prepare_gencache()
     mod = _load_modules()
     if mod is None:
