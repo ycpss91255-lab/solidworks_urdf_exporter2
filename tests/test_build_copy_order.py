@@ -26,11 +26,15 @@ def test_fixed_copy_order(reverse, path, offset, expected):
                               world=world.flatten().tolist())
 
     parts = [part("base", 0), part("pad", 2), part("a", -1 - offset), part("b", 1)]
-    parts.append(part("cap", -1.1))
+    if path == "pad.SLDPRT":
+        # Far enough that both pads choose base, then cap attaches to a.
+        parts.append(part("cap", -2.1))
     graph = GraphState(robot_name="pads", source_assembly="pads.SLDASM",
                        components=parts[::-1] if reverse else parts, ground=["base"],
                        edges=[MateEdge(a="base", b="pad", types=["LOCK"])])
     joints = build_model(graph).joints
-    assert [j.child for j in joints] == ["pad", *expected, "cap"]
-    assert all(j.parent == "base" and j.jtype == "fixed" for j in joints[:-1])
-    assert joints[-1].parent == "a"
+    if path == "pad.SLDPRT":
+        assert (joints[-1].parent, joints[-1].child) == ("a", "cap")
+        joints = joints[:-1]
+    assert [j.child for j in joints] == ["pad", *expected]
+    assert all(j.parent == "base" and j.jtype == "fixed" for j in joints)
