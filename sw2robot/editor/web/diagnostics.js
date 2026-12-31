@@ -16,7 +16,7 @@ import { syncSw2urdfButton } from './lists.js';
 import { syncRefusedControls } from './refused-edits.js';
 import { renderSwStatus } from './main.js';
 import { bulkSetType } from './mimic.js';
-import { doHistory, refreshHistory, renderCadRoot, renderRootMapping, urdfFrameOf, rootDelta } from './root-frame.js';
+import { doHistory, refreshHistory, renderCadRoot, renderRootMapping, urdfFrameOf } from './root-frame.js';
 import {
   actionLogText, camlog, downloadActionLog, fullTimeline, oplog,
   replayCancel, replayLog,

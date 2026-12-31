@@ -22,7 +22,7 @@ import { refreshRootCompLabels } from './tree.js';
 // rootPoseApplied).
 const D2R = Math.PI / 180;
 let rootAtLoad = new THREE.Matrix4();   // yaml root offset when URDF loaded
-export let rootDelta = new THREE.Matrix4();    // load frame -> CURRENT root frame
+let rootDelta = new THREE.Matrix4();    // load frame -> CURRENT root frame (urdfFrameOf)
 const cadControls = document.getElementById('root-cad-controls');
 const cadSelect = document.getElementById('root-cad-frame');
 const cadName = document.getElementById('root-cad-name');
@@ -96,7 +96,6 @@ async function saveCadRoot(body) {
       if (request !== cadRequest || info !== packageState.currentInfo) { return; }
       cadRoot = root;
       await loadRobot(info, { keepPose: true, followCamera: true });
-      refreshHistory();
     } catch (e) {
       log(t('root.fail', { e: e.message }), 'err');
     } finally {
@@ -287,8 +286,7 @@ resetPose.addEventListener('click', async () => {
   resetPose.disabled = true;
   try {
     if (await resetOverrides('root_pose') && packageState.currentInfo === info) {
-      loadRobot(info, { keepPose: true });
-      refreshHistory();
+      await loadRobot(info, { keepPose: true });
     }
   } catch (e) {
     log(t('root.fail', { e: e.message }), 'err');
