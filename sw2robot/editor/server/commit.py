@@ -1448,8 +1448,7 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
     not known to be either (the build refuses it and says why)."""
     from sw2robot.exporter import snapshots
     from sw2robot.exporter.link_table import config_digest, package_table
-
-    from .package import _graph_origin
+    from sw2robot.exporter.package_paths import graph_origin
 
     try:
         index = snapshots.read(pkg_dir)
@@ -1458,7 +1457,7 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
               f"the active configuration: {snapshots.INDEX} cannot be read "
               f"({e!r})")
         return False
-    if index and snapshots.pending(index, _graph_origin(pkg_dir)[1]):
+    if index and snapshots.pending(index, graph_origin(pkg_dir)[1]):
         return False
     try:
         table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
@@ -1517,7 +1516,7 @@ def bring_up_to_date(pkg_dir, urdf_rel):
         logger.info(f"[sw2robot.web] {urdf_rel} is not the build of the "
                     f"saved files; rebuilding it")
         _rebuild(pkg_dir, yml)
-    except Exception as e:
+    except (*BUILD_ERRORS, YAMLError) as e:
         # going on is right: the page still shows (and may edit) the last
         # robot built, and says the saved files do not build
         msg = (f"the saved joints.yaml / configurations.yaml of {pkg_dir} do "

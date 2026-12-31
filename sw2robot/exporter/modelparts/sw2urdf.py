@@ -256,9 +256,6 @@ def _sw2urdf_directed_joints(swcfg):
             "axis_point": [float(x) for x in child_origin],
             "axis_dir": axis_dir,
             "reference_axis": j.get("reference_axis"),
-            "mimic": j.get("mimic"),
-            "effort": j.get("effort"),
-            "velocity": j.get("velocity"),
             # what the add-in states; a joints.yaml row over it decides
             # (jointcfg.over_source)
             "source": {k: j.get(k) for k in SOURCE_VALUES},
