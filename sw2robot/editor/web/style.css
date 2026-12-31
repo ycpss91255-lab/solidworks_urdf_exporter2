@@ -48,6 +48,7 @@
   body { display: flex; flex-direction: column; }
   #updateBar { flex-shrink: 0; }
   #app { display: flex; flex: 1; min-height: 0; }
+
   #viewwrap { flex: 1; position: relative; min-width: 0; --navgizmo-size: 104px; }
   #viewmenu { position: absolute; z-index: 20; padding: 6px; min-width: 9em;
     max-width: 100%; max-height: 100%; overflow: auto; box-sizing: border-box;
@@ -55,12 +56,23 @@
     box-shadow: 0 4px 14px #0006; }
   #viewmenu strong { display: block; padding: 3px 8px; }
   #viewmenu button:not([hidden]) { display: block; width: 100%; text-align: left; }
-  #navcorner { --corner-bottom: 10px;
-    position: absolute; right: 8px; bottom: var(--corner-bottom); z-index: 5;
+  /* everything shown at the viewer's bottom sits in this one row, so none
+     covers another: #keyoverlay left, #bulkbar in the middle (it wraps when
+     the row is short of room), #navcorner right.  The two sides share what
+     the middle leaves (flex basis 0), which keeps the middle centred. */
+  #bottomdock { position: absolute; left: 8px; right: 8px; bottom: 10px;
+    top: calc(var(--navgizmo-size) + 16px); z-index: 8;
+    display: flex; align-items: flex-end; gap: 8px; pointer-events: none; }
+  #bottomdock > * { pointer-events: auto; }
+  #bulkbar { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: center;
+    max-height: 100%; overflow: auto; box-sizing: border-box; }
+  #navcorner { flex: 1 1 0; max-height: 100%;
     display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
-    max-height: calc(100% - var(--navgizmo-size) - 16px - var(--corner-bottom));
     pointer-events: none; }
-  #viewwrap:has(#notice-pill:not([hidden])) #navcorner { --corner-bottom: 50px; }
+  /* Keep the legend 8px above the notice pill without lifting the bulk bar.
+     The dock already reserves 10px of the 50px bottom clearance. */
+  #viewwrap:has(#notice-pill:not([hidden])) #navcorner {
+    margin-bottom: 40px; max-height: calc(100% - 40px); }
   #navgizmo { position: absolute; top: 8px; right: 8px; z-index: 5;
     pointer-events: auto;
     width: var(--navgizmo-size); height: var(--navgizmo-size);
@@ -71,7 +83,7 @@
   #navgizmo [data-axis] { cursor: pointer; }
   #navgizmo .rear circle { fill-opacity: .45; stroke: #ddd; stroke-width: 1; }
   #navgizmo [data-axis]:is(:hover, :focus-visible) circle { stroke: white; stroke-width: 2; }
-  #navgizmo text { fill: white; font: bold var(--text-tick) var(--editor-font);
+  #navgizmo text { fill: white; font: bold var(--text-tiny) var(--editor-font);
     text-anchor: middle; dominant-baseline: central; pointer-events: none; }
   urdf-manipulator { position: absolute; inset: 0; display: block;
     /* renderer is alpha:0, so this IS the 3D background (SolidWorks-ish) */
@@ -105,6 +117,8 @@
      this one is dead for every package that did NOT come from the add-in --
      so grey it out plainly instead of leaving it looking clickable */
   #sw2urdfbtn:disabled { opacity: .35; cursor: not-allowed; }
+  /* a control whose edit the open package refuses (refused-edits.js) */
+  [data-refused-title]:disabled { opacity: .35; cursor: not-allowed; }
   /* recording: red + slow pulse so it's obvious a capture is live */
   #record.active { background: #c0392b; border-color: #ff8a7a; color: #fff;
            animation: recpulse 1.2s ease-in-out infinite; }
@@ -199,18 +213,33 @@
                          border-radius: 3px; padding: 0 3px; flex-shrink: 0; }
   #seleye.off { filter: grayscale(1); opacity: .5; }
   .joint.hiddenlink .jname { opacity: .4; text-decoration: line-through; }
+  /* the single place that positions the boxes opened at the viewer's top left
+     (mimic bar, end-coords panel, selection bar, link information): one
+     column under the view buttons that stacks them, so none covers another or
+     the buttons, and that scrolls when the window is low.  The boxes themselves
+     carry no coordinates.  The column lets clicks through between its cards,
+     so orbit/drag still work beside them. */
+  #ovcol { position: absolute; left: 8px; z-index: 5;
+           top: calc(var(--views-bottom, 36px) + 4px);
+           max-height: calc(100% - var(--views-bottom, 36px) - 12px);
+           /* ends left of the orientation gizmo (top right) */
+           max-width: calc(100% - var(--navgizmo-size) - 24px); box-sizing: border-box;
+           display: flex; flex-direction: column; align-items: flex-start;
+           gap: 4px; overflow-y: auto; pointer-events: none; }
+  #ovcol > * { pointer-events: auto; flex-shrink: 0; }
+  #mimicbar { max-width: 100%; box-sizing: border-box; }
   #linkinfo { border: 1px solid #456; border-radius: 4px; padding: 6px 8px;
-              background: #1c2228cc; font-size: var(--text-compact); display: none;
-              position: absolute; top: calc(var(--views-bottom, 36px) + 40px);
-              left: 8px; z-index: 5; width: 280px; overflow-y: auto;
-              max-height: calc(100vh - var(--update-bar-h, 0px)
-                               - var(--views-bottom, 36px) - 56px);
-              /* interactive so the card scrolls (a tall per-link panel -- joint
-                 editor + colour + inertial -- can exceed the viewport) and all
-                 its controls are clickable; orbit/drag still work everywhere
-                 outside this small top-left card */
-              pointer-events: auto; }
+              background: #1c2228cc; font-size: calc(var(--text-compact) + .5px); display: none;
+              width: 280px;
+              /* takes what the column leaves and scrolls itself (a tall
+                 per-link panel -- joint editor + colour + inertial -- can
+                 exceed the viewport); the column scrolls only when even its
+                 minimum does not fit */
+              flex-shrink: 1; min-height: 120px; overflow-y: auto; }
   #linkinfo h2 { font-size: var(--text-label); margin: 0 0 4px; color: #7fd0ff; }
+  #linkinfo fieldset.li-readonly { border: none; margin: 0; padding: 0; min-width: 0;
+    pointer-events: none; opacity: 0.6; }
+  #linkinfo .li-readonly-note { color: #e8c468; margin: 0 0 6px; }
   #linkinfo table { border-collapse: collapse; width: 100%; }
   #linkinfo td { padding: 1px 4px 1px 0; vertical-align: top; }
   #linkinfo td:first-child { color: #8a93a3; white-space: nowrap; }
@@ -229,11 +258,8 @@
   .joint .row1 { display: flex; align-items: center; gap: 6px; }
   .joint .jname { flex: 1; overflow: hidden; text-overflow: ellipsis;
                   white-space: nowrap; font-size: var(--text-label); }
-  /* Editable rows need room for the link name and translated controls. */
-  .joint .row1:has(> .jtypesel) { flex-wrap: wrap; row-gap: 4px; }
-  .joint .row1:has(> .jtypesel) > .jname { min-width: 6ch; }
-  .joint .jtypesel { max-width: 100%; }
-
+  .jname:has(> .nstart) { display: flex; }
+  .jname .nstart { overflow: hidden; text-overflow: ellipsis; }
   /* the root row's "= <component>" note sits next to the name and can take
      the whole row (flex: 1 gives the name no width of its own); keep the
      start of the name visible */
@@ -361,6 +387,21 @@
     border: 1px solid #456; border-radius: 8px; padding: 14px 16px;
     max-height: 100%; max-width: 46vw; overflow: auto; color: #dde;
     box-shadow: 0 8px 30px #000a; }
+
+  /* the one rule for both docked list panels (rename list, sub-assembly
+     cards, mass list): the panel spans from below the view buttons
+     (dockPanelBelowViews sets its top) to the viewer's bottom, and its card
+     is never taller than that -- border-box, so the card's padding and
+     border are inside the 100%, not added below the window.  A long card
+     scrolls inside itself; the page never scrolls. */
+  :is(#renamelist, #masslist) { position: absolute; top: 8px; right: 8px;
+    bottom: 8px; z-index: 12; display: flex; align-items: flex-start;
+    pointer-events: none; }
+  :is(#renamelist, #masslist) .card { pointer-events: auto;
+    background: #1c2228f2; border: 1px solid #456; border-radius: 8px;
+    padding: 14px 16px; box-sizing: border-box; max-height: 100%;
+    overflow: auto; color: #dde; box-shadow: 0 8px 30px #000a; }
+  #renamelist .card { max-width: 46vw; }
   .rntable { border-collapse: collapse; font-size: var(--text-label); }
   /* sub-assembly cards: long expanded-model names wrap and every control
      fits the card, so nothing scrolls sideways */
@@ -402,13 +443,7 @@
   .cadmotion-row small { grid-column: 1 / -1; color: #a9bfd5; }
   #cadmotionpanel .card > button { margin-top: 8px; }
   /* mass editor: shares #renamelist's docked-card + .rntable styling */
-  #masslist { position: absolute; top: 8px; right: 8px; bottom: 8px;
-    z-index: 12; display: flex; align-items: flex-start;
-    pointer-events: none; }
-  #masslist .card { pointer-events: auto; background: #1c2228f2;
-    border: 1px solid #456; border-radius: 8px; padding: 14px 16px;
-    max-height: 100%; max-width: 92vw; overflow: auto; color: #dde;
-    box-shadow: 0 8px 30px #000a; }
+  #masslist .card { max-width: 92vw; }
   .mass-num { width: 6.5em; text-align: right; }
   /* truncate long link names so the panel stays narrow (full name on hover) */
   .mass-inertial { margin-top: 5px; }
@@ -466,6 +501,9 @@
                                           border-color: #4f78a8; }
   .joint .mimictag { font-size: var(--text-compact); padding: 0 4px; border-radius: 3px;
                      background: #3d3556; color: #c5b3ff; }
+  .joint .norangetag { font-size: var(--text-micro); color: #e0a050; border: 1px solid #6a5030;
+    border-radius: 3px; padding: 0 3px; margin-left: 4px; cursor: help; white-space: nowrap; }
+  .jp-norange { color: #e0a050; }
   .joint .motag { font-size: var(--text-compact); padding: 0 4px; border-radius: 3px;
                   background: #4a3d22; color: #d6b36b; }
   /* a joint the classifier GUESSED at: the note says why, and clicking it
@@ -609,9 +647,7 @@
                      cursor: pointer; }
   #loadbar #lbstop:disabled { opacity: .5; cursor: default; }
   /* end-coords placement panel (Blender-style gizmo HUD) */
-  #ecpanel { position: absolute; left: 8px; z-index: 8;
-             top: calc(var(--views-bottom, 36px) + 8px);
-             display: none; width: 212px; background: #1b2128f2;
+  #ecpanel { display: none; width: 212px; background: #1b2128f2;
              border: 1px solid #3a5168; border-radius: 8px; padding: 9px 10px;
              color: #dde; font-size: var(--text-compact); box-shadow: 0 4px 18px #0008; }
   #ecpanel .ec-hd { font-size: var(--text-base); color: #9fd0ff; margin-bottom: 3px; }
@@ -643,9 +679,10 @@
                        border-color: #2d7d46 !important; }
 
   /* ---- keystroke overlay (screencast keys) for recording demo videos ---- */
-  #keyoverlay { position: absolute; left: 14px; bottom: 14px; z-index: 9;
+  /* in #bottomdock (left side); 6px more inset than the dock, as before */
+  #bottomdock > #keyoverlay { flex: 1 1 0; margin: 0 0 4px 6px;
              display: flex; flex-wrap: wrap-reverse; gap: 6px;
-             max-width: 70%; pointer-events: none; }
+             pointer-events: none; }
   #keyoverlay .keycap {
     display: inline-flex; align-items: center; gap: 5px;
     background: rgba(20, 23, 28, .82); color: #fff;
@@ -702,6 +739,10 @@
                        text-overflow: ellipsis; white-space: nowrap; }
   #linkinfo .cl-item.on .cl-pick { color: #7fe0ff; }
   #linkinfo .cl-note { color: #7f8a96; font-size: var(--text-compact); }
+
+  #linkinfo .cl-note { color: #7f8a96; font-size: calc(var(--text-tiny) + .5px); }
+  /* a mirrored copy's collision that comes from its source: a sentence, wrapped */
+  #linkinfo .cl-from .cl-note { flex: 1 1 100%; min-width: 0; white-space: normal; }
   #linkinfo .cl-edit, #linkinfo .cl-fit { border: 1px solid #2f3b46; border-radius: 4px;
                                           padding: 3px 4px; margin: 4px 0; }
 #frame-link-picker {

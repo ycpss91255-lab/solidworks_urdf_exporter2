@@ -31,9 +31,14 @@ from __future__ import annotations
 import contextlib
 import ntpath
 import os
+import re
 import shutil
 import sys
 import tempfile
+import threading
+
+from . import read_failures
+from .sw_user_prefs import SearchPrefs, join_folders, split_folders
 
 # pywin32 is Windows-only and only needed for the SolidWorks `extract` phase.
 # Guard the imports so the SW-free `build` path (model/urdf_writer/editor.core)
@@ -182,8 +187,8 @@ def sldworks_pids():
         out = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq SLDWORKS.exe", "/FO", "CSV",
              "/NH"], capture_output=True, text=True, timeout=10).stdout
-    except Exception:
-        return None
+    except (OSError, subprocess.SubprocessError):
+        return None             # no tasklist here, or it hung: unknown
     pids = set()
     for line in out.splitlines():
         parts = [p.strip().strip('"') for p in line.split('","')]
@@ -193,6 +198,74 @@ def sldworks_pids():
             except ValueError:
                 pass
     return pids
+
+
+def process_alive(pid):
+    """Whether process ``pid`` is running.  Unknown counts as alive: a
+    caller that acts on "dead" (reaps a SolidWorks, closes a copy) must never
+    act on a process that may still be there.
+
+    Never ``os.kill(pid, 0)`` on Windows -- there it calls TerminateProcess."""
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True        # exists but not ours to signal (EPERM)
+        return True
+    import ctypes
+    from ctypes import wintypes
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL,
+                                     wintypes.DWORD)
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE,
+                                            ctypes.POINTER(wintypes.DWORD))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # access denied means the process exists; anything else
+        # (ERROR_INVALID_PARAMETER) means there is no such process
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+#: :meth:`SolidWorks.open_copy` puts its copies in ``sw2urdf_<pid>_<random>``
+#: directly in the temporary folder; ``<pid>`` is the process that made it.
+#: A copy keeps the name of its file (a virtual part is named after the
+#: document that holds it, so the copy's title ends up in stored names): the
+#: folder is what makes it unique, and what tells it is ours.
+COPY_PREFIX = "sw2urdf_"
+_COPY_FOLDER = re.compile(r"(?i)^sw2urdf_(?:(\d+)_)?[a-z0-9_]+$")
+
+
+def _copy_folder(owner_pid):
+    """A new folder for :meth:`SolidWorks.open_copy` to put copies in."""
+    return tempfile.mkdtemp(prefix=f"{COPY_PREFIX}{owner_pid}_")
+
+
+def copy_owner(path):
+    """Who made the copy at ``path`` (a path SolidWorks reports).
+
+    ``(True, pid)`` for a file in a folder :func:`_copy_folder` made,
+    ``(True, None)`` for one in a folder an older sw2robot made (no owner in
+    its name), ``(False, None)`` for every other file."""
+    folder = ntpath.dirname(str(path or ""))
+    match = _COPY_FOLDER.match(ntpath.basename(folder))
+    if match is None or (_win_path_key(ntpath.dirname(folder))
+                         != _win_path_key(tempfile.gettempdir())):
+        return False, None
+    return True, int(match.group(1)) if match.group(1) else None
 
 
 # One SolidWorks job at a time PER SOLIDWORKS PROCESS -- not per PC.
@@ -231,15 +304,25 @@ class SolidWorksBusy(RuntimeError):
 def dedicated_pid():
     """The SolidWorks process id pinned by ``$SOLIDWORKS_PID``, or None.
 
-    Raises ValueError for a value that is not a process id: silently ignoring
-    it would send the job to whatever SolidWorks Dispatch returns -- possibly
-    another runner's."""
-    raw = os.environ.get(SW_PID_ENV, "").strip()
-    if not raw:
+    None only when the variable is unset.  Raises :class:`SolidWorksPinError`
+    for a value that is not a process id -- including an empty or blank one,
+    which is what ``export SOLIDWORKS_PID=$(sw2robot-solidworks start)`` leaves
+    when ``start`` fails: silently ignoring it would send the job to whatever
+    SolidWorks Dispatch returns -- possibly another runner's.
+
+    This is the one place that reads the variable; everything that decides
+    from it (job lock, session, attach, readiness checks) asks here."""
+    raw = os.environ.get(SW_PID_ENV)
+    if raw is None:
         return None
-    if not raw.isdigit():
-        raise ValueError(f"${SW_PID_ENV}={raw!r} is not a process id")
-    return int(raw)
+    pid = raw.strip()
+    if not pid:
+        raise SolidWorksPinError(
+            f"${SW_PID_ENV} is set but empty -- 'sw2robot-solidworks start' "
+            f"probably failed; unset {SW_PID_ENV} if no pin is wanted")
+    if not pid.isdigit():
+        raise SolidWorksPinError(f"${SW_PID_ENV}={raw!r} is not a process id")
+    return int(pid)
 
 
 @contextlib.contextmanager
@@ -356,7 +439,7 @@ def rot_solidworks(pid):
     for moniker in rot.EnumRunning():
         try:
             name = moniker.GetDisplayName(ctx, None)
-        except Exception:
+        except COM_ERRORS:
             continue
         if name.endswith(suffix):
             unk = rot.GetObject(moniker)
@@ -408,8 +491,8 @@ def _registered_typelib_versions(libid):
                     out.append((int(maj, 16), int(minr or "0", 16)))
                 except ValueError:
                     pass
-    except Exception:
-        pass
+    except (ImportError, OSError):
+        pass                    # no registry, or the type library is not registered
     out.sort(reverse=True)
     return out
 
@@ -436,11 +519,11 @@ def _prepare_gencache():
             try:        # repoint the package too, whatever the import order was
                 import win32com.gen_py as _gp
                 _gp.__path__ = [gen]
-            except Exception:
-                pass
+            except ImportError:
+                pass            # no gen_py package yet: gencache makes it there
         gencache.is_readonly = False
         gencache.GetGeneratePath()      # creates the package + __init__ if absent
-    except Exception as e:
+    except COM_ERRORS as e:
         print(f"  [swcom] gencache prep warning: {e!r}")
 
 
@@ -453,6 +536,9 @@ def ensure_typelibs():
     global _sld_module
     if _sld_module is not None:
         return _sld_module
+    if gencache is None:
+        # Without pywin32 there is no makepy fallback either.
+        return None
     _prepare_gencache()
     mod = _load_modules()
     if mod is None:
@@ -494,7 +580,7 @@ def _load_modules():
         for major, minor in _version_candidates(libid):
             try:
                 m = gencache.EnsureModule(libid, 0, major, minor)
-            except Exception:
+            except COM_ERRORS:
                 continue                      # not this version -- try the next
             if m is not None:
                 if name == "sldworks":
@@ -522,8 +608,65 @@ def _makepy_solidworks():
             try:
                 makepy.GenerateFromTypeLibSpec(hit)
                 print(f"  generated typelib wrapper for {tlbname}")
-            except Exception as e:
+            except COM_ERRORS as e:
                 print(f"  makepy failed for {tlbname}: {e!r}")
+
+
+def iface_class(iface_name):
+    """The early-bound class the installed SolidWorks type library gives the
+    interface ``iface_name`` (its readable properties in
+    ``_prop_map_get_``), or None when there is no type library or it has no
+    such interface."""
+    mod = ensure_typelibs()
+    return getattr(mod, iface_name, None) if mod is not None else None
+
+
+#: ``IID_IDispatch``, the second argument of :func:`query_iface`'s
+#: ``QueryInterface`` (its text form where pywin32 is not installed)
+IID_IDISPATCH = (pythoncom.IID_IDispatch if pythoncom is not None
+                 else "{00020400-0000-0000-C000-000000000046}")
+
+#: the HRESULT ``QueryInterface`` answers for an interface the object has not
+E_NOINTERFACE = -2147467262     # 0x80004002
+
+
+def query_iface(obj, iface_name):
+    """``obj`` as the early-bound ``iface_name`` when it is such an object
+    (it supports that interface), else None: the one question "is this
+    object an X".  :func:`as_iface` does not ask; it wraps whatever it is
+    given.
+
+    pywin32's one-argument ``QueryInterface(iid)`` raises TypeError when
+    the object DOES support the interface but pythoncom has no wrapper
+    registered for that IID (true for every SolidWorks interface), so the
+    question is asked for the interface's IDispatch:
+    ``QueryInterface(iid, IID_IDispatch)`` answers it, and raises
+    E_NOINTERFACE when the object has not the interface.
+
+    None too when there is no type library, or it has no such interface.
+
+    Raises
+    ------
+    pywintypes.com_error
+        Any other failure of the call (a dead SolidWorks among them).
+    """
+    if obj is None:
+        return None
+    cls = iface_class(iface_name)
+    if cls is None:
+        return None
+    if isinstance(obj, cls):
+        return obj
+    raw = getattr(obj, "_oleobj_", None)
+    if raw is None:
+        return None
+    try:
+        raw = raw.QueryInterface(cls.CLSID, IID_IDISPATCH)
+    except COM_ERRORS as e:
+        if com_hresult(e) == E_NOINTERFACE:
+            return None
+        raise
+    return cls(raw)
 
 
 def as_iface(obj, iface_name, *, query=False):
@@ -535,15 +678,16 @@ def as_iface(obj, iface_name, *, query=False):
     ``IFeature``, ``IMathTransform`` are the ones we need."""
     if obj is None:
         return None
-    mod = ensure_typelibs()
-    if mod is None:
-        return obj
-    cls = getattr(mod, iface_name, None)
+    cls = iface_class(iface_name)
     if cls is None:
         return obj
     # The generated DispatchBaseClass wants a raw pythoncom PyIDispatch, NOT a
     # win32com CDispatch wrapper.  SolidWorks dual interfaces expose every
     # method's dispid through the one IDispatch, so no QueryInterface is needed.
+    if isinstance(obj, cls):
+        # already wrapped as this interface where it was obtained: wrapping
+        # again would only repeat the QueryInterface
+        return obj
     raw = getattr(obj, "_oleobj_", obj)
     try:
         if query:
@@ -551,8 +695,167 @@ def as_iface(obj, iface_name, *, query=False):
             # calling feature methods, whose DISPIDs belong to IFeature.
             raw = raw.QueryInterface(cls.CLSID, pythoncom.IID_IDispatch)
         return cls(raw)
-    except Exception:
+    except COM_ERRORS:
         return obj
+
+#: The temporary folder ``...\\Temp\\swx<pid>`` in which SolidWorks puts
+#: a component kept INSIDE its parent assembly (an imported STEP under
+#: ``IC~~``, a virtual component under ``VC~~``).  It is named after the
+#: SolidWorks process, so it changes at every start of SolidWorks.
+_SESSION_FOLDER = re.compile(r"(?i)^.*\\swx\d+(?=\\[iv]c~~\\)")
+
+#: A component kept inside its parent, as ``GetPathName`` gives it
+#: (``...\\swx<pid>\\IC~~\\...``, also what older graph.json files hold) or
+#: as :func:`component_identity` gives it (``<parent>.SLDASM\\IC~~\\...``).
+EMBEDDED = re.compile(r"(?i)\\(?:swx\d+|[^\\]+\.sldasm)\\[iv]c~~\\")
+
+#: ``component_identity(...).lower() -> GetPathName`` in this SolidWorks
+#: session, so a document can still be opened by its identity.
+_SESSION_PATHS = {}
+
+
+def component_identity(path, owner):
+    """What names the component file ``path`` in graph.json and the caches.
+
+    ``path`` is the component's ``GetPathName``; ``owner`` the identity of
+    the assembly that holds it.  A component kept inside its parent lives in
+    ``...\\Temp\\swx<pid>``, which changes with every SolidWorks process: its
+    identity puts the owner in place of that folder
+    (``C:\\robot\\top.SLDASM\\VC~~\\plate^top.SLDPRT``), so it is the same
+    from run to run, and two of one name in different parents stay two.
+    Every other path is its own identity."""
+    match = _SESSION_FOLDER.match(path or "")
+    if match is None or not owner:
+        return path
+    identity = str(owner) + path[match.end():]
+    _SESSION_PATHS[identity.lower()] = path
+    return identity
+
+
+def session_path(path):
+    """Which file on disk holds the component ``path`` now.
+
+    ``path`` names a component as graph.json and the caches do (a
+    :func:`component_identity`): every place that looks at the file, opens it
+    or hands it to SolidWorks asks here.  For a component kept inside its
+    parent that is where this SolidWorks session wrote it out; it is not
+    known before the session met the component, and then ``path`` itself
+    comes back (no such file).  Any other path is itself."""
+    return _SESSION_PATHS.get(str(path).lower(), path) if path else path
+
+
+def is_embedded(path):
+    """True for a component kept inside its parent assembly (:data:`EMBEDDED`),
+    named by its identity or by the session's temporary file."""
+    return bool(EMBEDDED.search(path or ""))
+
+
+#: The nearest parent of an embedded component's identity that is a real
+#: file: the part in front of the first ``<assembly>.SLDASM\\IC~~\\`` or
+#: ``...\\VC~~\\`` (what follows can only be more embedded components).
+_SAVED_IN = re.compile(r"(?i)^(.*?\.sldasm)(?=\\[iv]c~~\\)")
+
+
+def saved_in(path):
+    """The file on disk whose change says the component ``path`` changed.
+
+    A component kept inside its parent is saved in that parent: its
+    session's temporary file is written anew at every start of SolidWorks,
+    so its age says nothing.  For its identity that is the nearest parent
+    that is a real file; for a temporary path of the session (no parent
+    known -- an older graph.json, or a component met without its owner) it is
+    None: the file that holds it cannot be found.  Any other path is itself.
+    """
+    if not is_embedded(path):
+        return path
+    match = _SAVED_IN.match(path)
+    return match.group(1) if match else None
+
+
+#: What :func:`per_document` keeps for the extraction running on this
+#: thread: ``{(path, configuration, what): value}``, or no attribute outside
+#: :func:`extraction_scope`.
+_SCOPE = threading.local()
+
+
+@contextlib.contextmanager
+def extraction_scope():
+    """Keep what :func:`per_document` reads until the extraction ends.
+
+    Nested scopes share the outermost one.  :meth:`SolidWorks.close_doc`
+    drops a closed document's entries, so no wrapped object outlives its
+    document."""
+    outer = getattr(_SCOPE, "cache", None)
+    if outer is None:
+        _SCOPE.cache = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            del _SCOPE.cache
+
+
+def _document_key(doc):
+    """``(path, configuration)`` that names what ``doc`` shows, or None for
+    a document without a path (it cannot be told from another)."""
+    path = safe_prop(doc, "GetPathName")
+    if not path:
+        return None
+    config = safe_call(as_iface(doc, "IModelDoc2"), "GetActiveConfiguration")
+    return (str(path).lower(), safe_prop(config, "Name"))
+
+
+def _doc_key(doc):
+    """What tells the open document ``doc`` from the others in its session:
+    its path (:func:`_win_path_key`), or its title when it has none."""
+    path = safe_prop(doc, "GetPathName")
+    if path:
+        return _win_path_key(str(path))
+    return "title:" + str(safe_prop(doc, "GetTitle") or "").lower()
+
+
+def _same_title(doc, path):
+    """Whether the open document ``doc`` has the title a document of the file
+    ``path`` gets (SolidWorks shows it with or without the extension)."""
+    title = str(safe_prop(doc, "GetTitle") or "")
+    stem = os.path.splitext(ntpath.basename(str(path)))[0]
+    return bool(title) and os.path.splitext(title)[0].lower() == stem.lower()
+
+
+def per_document(doc, what, read):
+    """``read(doc)``, read once per document and shown configuration inside
+    :func:`extraction_scope`; read every time outside one."""
+    cache = getattr(_SCOPE, "cache", None)
+    key = _document_key(doc) if cache is not None else None
+    if key is None:
+        return read(doc)
+    key = (*key, what)
+    if key not in cache:
+        cache[key] = read(doc)
+    return cache[key]
+
+
+def forget_document(doc):
+    """Drop what :func:`per_document` keeps for ``doc`` (it is closing, or
+    shows another configuration)."""
+    cache = getattr(_SCOPE, "cache", None)
+    path = safe_prop(doc, "GetPathName") if cache else None
+    if path:
+        for key in [k for k in cache if k[0] == str(path).lower()]:
+            del cache[key]
+
+
+def show_configuration(doc, name):
+    """``doc.ShowConfiguration2(name)`` on ``doc``, an ``IModelDoc2``: what
+    it returns, or what it raises.
+
+    What :func:`per_document` kept for ``doc`` is dropped first, in every
+    configuration: showing another configuration rebuilds the document, and
+    the COM objects read before (mate features) may then point at what is
+    gone -- also once the first configuration is shown again."""
+    forget_document(doc)
+    return doc.ShowConfiguration2(name)
+
 
 # swDocumentTypes_e
 SW_DOC_PART = 1
@@ -571,20 +874,31 @@ def is_com(val):
     return hasattr(val, "_oleobj_")
 
 
+def read_prop(obj, name):
+    """Read ``obj.name`` whether it is a property or a no-arg method.
+
+    A bound method is truthy, so a member that is a method in one type
+    library and a property in another is called here, not returned.
+
+    Raises
+    ------
+    AttributeError
+        ``obj`` has no member ``name`` (this SolidWorks version lacks it).
+    Exception
+        Whatever reading or calling the member raised.
+    """
+    val = getattr(obj, name)
+    if is_com(val) or not callable(val):
+        return val
+    return val()
+
+
 def safe_prop(obj, name):
     """Read ``obj.name`` whether it is a property or a no-arg method; None on fail."""
     try:
-        val = getattr(obj, name)
-    except Exception:
+        return read_prop(obj, name)
+    except COM_ERRORS:
         return None
-    if is_com(val):
-        return val
-    if callable(val):
-        try:
-            return val()
-        except Exception:
-            return None
-    return val
 
 
 def safe_call(obj, name, *args):
@@ -593,7 +907,7 @@ def safe_call(obj, name, *args):
         if callable(attr) and not is_com(attr):
             return attr(*args)
         return attr
-    except Exception:
+    except COM_ERRORS:
         return None
 
 
@@ -605,6 +919,7 @@ def byref_long(initial=0):
 def open_doc6(app, path, dtype, options=SW_OPEN_SILENT):
     """``IModelDoc2.OpenDoc6`` -> ``(doc, error_code, warning_code)``, tolerant of
     the way win32com marshals its two ``[out]`` long params across versions.
+    ``path`` may be a :func:`component_identity`.
 
     The historical approach passes ``VARIANT(VT_BYREF|VT_I4)`` objects; pywin32
     >= ~311 then raises ``TypeError: int() argument ... not 'VARIANT'`` while
@@ -612,6 +927,7 @@ def open_doc6(app, path, dtype, options=SW_OPEN_SILENT):
     gen_py wrapper builds the byref itself and returns the updated values
     alongside the document.  (A real COM failure -- e.g. an RPC disconnect when
     SolidWorks dies -- is NOT a TypeError, so it propagates to the caller.)"""
+    path = session_path(path)
     try:
         errors, warnings = byref_long(), byref_long()
         doc = app.OpenDoc6(path, dtype, options, "", errors, warnings)
@@ -639,6 +955,12 @@ class SolidWorksUnavailable(RuntimeError):
     license because the license server is unreachable.  Raised instead of
     caching a dead instance that would never recover even once the license is
     restored."""
+
+
+class SolidWorksPinError(SolidWorksUnavailable, ValueError):
+    """``$SOLIDWORKS_PID`` is set but is not a process id (see
+    :func:`dedicated_pid`).  A SolidWorksUnavailable, so every command reports
+    it as one ``error:`` line before any SolidWorks is touched."""
 
 
 # HRESULTs a COM call returns once the SolidWorks process behind the proxy is
@@ -754,12 +1076,18 @@ class NamesakeOpenError(RuntimeError):
         shown = "; ".join(f"{o} is open, the assembly uses {r}"
                           for o, r in self.conflicts[:3])
         more = len(self.conflicts) - 3
+        copies = sorted({ntpath.dirname(o) for o, _r in self.conflicts
+                         if copy_owner(o)[0]})
         super().__init__(
             "SolidWorks already has a same-named file from another folder "
             f"open ({shown}" + (f"; +{more} more" if more > 0 else "")
             + "). SolidWorks would use that file instead of the assembly's "
             "own. Close the document that holds it, or extract with "
-            "SolidWorks closed, then retry.")
+            "SolidWorks closed, then retry."
+            + (" The files in " + ", ".join(copies) + " are copies "
+               "sw2robot made for an extraction (another run's, or one "
+               "that stopped); unless another sw2robot run is still using "
+               "them, they may be closed without saving." if copies else ""))
 
 
 class SolidWorksTypelibError(SolidWorksUnavailable):
@@ -789,6 +1117,38 @@ def _require_typelibs():
     return mod
 
 
+def lightweight_count(doc):
+    """How many components of the assembly ``doc`` are lightweight, asked
+    once (``IAssemblyDoc.GetLightWeightComponentCount``); None when the
+    answer is not to be had."""
+    n = safe_call(as_iface(doc, "IAssemblyDoc"), "GetLightWeightComponentCount")
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
+def suppression_state(ct, kind, part):
+    """``IComponent2.GetSuppression`` of ``ct`` (swComponentSuppressionState_e:
+    0 suppressed, 1 lightweight, 2 fully resolved, 3 resolved, 4 fully
+    lightweight), or None after recording why it could not be read.
+
+    :func:`safe_call` answers None both for a call that raised and for one
+    that answered nothing, so a caller that skips on "not lightweight" would
+    skip a failed read without a word.  Here a failure is recorded as
+    ``kind`` (:func:`read_failures.record`, which stops the run when
+    SolidWorks is gone) and a real answer is an int.  One COM call, as
+    before."""
+    try:
+        attr = ct.GetSuppression
+        state = attr() if callable(attr) and not is_com(attr) else attr
+    except COM_ERRORS as e:      # COM errors of any kind; record sorts dead out
+        read_failures.record(kind, part, e)
+        return None
+    if not isinstance(state, int) or isinstance(state, bool):
+        read_failures.record(kind, part, detail=(
+            f"SolidWorks gave no suppression state ({state!r})"))
+        return None
+    return state
+
+
 def resolve_lightweight_components(doc, deep=True):
     """Force-resolve LIGHTWEIGHT components one by one; return the count.
 
@@ -797,19 +1157,30 @@ def resolve_lightweight_components(doc, deep=True):
     components then report ``GetModelDoc2 = None`` and vanish from mass
     properties and meshes (a whole-sub-assembly 3DXML writes them as HOLES).
     ``SetSuppression2`` works per component without activation.  ``deep``
-    walks nested children too (GetComponents(False))."""
+    walks nested children too (GetComponents(False)).
+
+    The assembly is asked first whether it has any lightweight component
+    (:func:`lightweight_count`); the components are asked one by one only
+    when it has, or when it cannot say."""
+    comps = list(safe_call(doc, "GetComponents", not deep) or [])
+    if not comps or lightweight_count(doc) == 0:
+        return 0
     n = 0
-    try:
-        for c in list(safe_call(doc, "GetComponents", not deep) or []):
-            ct = as_iface(c, "IComponent2")
-            if safe_call(ct, "GetSuppression") == 1:       # lightweight
-                try:
-                    ct.SetSuppression2(2)                  # fully resolved
-                    n += 1
-                except Exception:
-                    pass
-    except Exception:
-        pass
+    for c in comps:
+        ct = as_iface(c, "IComponent2")
+        state = suppression_state(ct, read_failures.RESOLVE,
+                                  safe_prop(ct, "Name2"))
+        if state != 1:          # not lightweight, or recorded as unreadable
+            continue
+        try:
+            ct.SetSuppression2(2)                      # fully resolved
+        except COM_ERRORS as e:
+            # the other components still resolve; this one exports as before,
+            # without its geometry
+            read_failures.record(read_failures.RESOLVE,
+                                 safe_prop(ct, "Name2"), e)
+            continue
+        n += 1
     return n
 
 
@@ -829,18 +1200,57 @@ def resolve_suppressed_components(doc, deep=True):
     try:
         for c in list(safe_call(doc, "GetComponents", not deep) or []):
             ct = as_iface(c, "IComponent2")
-            if safe_call(ct, "GetSuppression") == 0:       # config-suppressed
-                nm = safe_prop(ct, "Name2")
+            nm = safe_prop(ct, "Name2")
+            if suppression_state(ct, read_failures.RESOLVE, nm) == 0:
+                # config-suppressed (an unreadable state is recorded)
                 try:
                     ct.SetSuppression2(2)                  # fully resolved
                     if safe_call(ct, "GetSuppression") != 0:
                         n += 1
                         names.append(nm)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except COM_ERRORS as e:
+                    # most often its file cannot be found: it stays out
+                    read_failures.record(read_failures.RESOLVE, nm, e)
+    except COM_ERRORS as e:
+        read_failures.record(read_failures.RESOLVE,
+                             safe_prop(doc, "GetPathName"), e,
+                             "its components could not be walked")
     return n, names
+
+
+def _settle_poses(doc, path):
+    """Rebuild a freshly opened assembly so its parts stand where it shows them.
+
+    OpenDoc6 can return parts at a stale pose, mostly inside a flexible
+    sub-assembly.  Their mates are solved by the first later call that needs
+    it, such as the mesh export, so poses read before that call disagreed with
+    the exported assembly (by up to 50 mm).  ``EditRebuild3`` rebuilds only
+    what needs it: 0.2-0.7 s on ten assemblies.
+
+    ``SW2URDF_REBUILD=1`` asks for ``ForceRebuild3`` of every level instead.
+    It is off by default: it took 662 s on a 6-part module on a shared drive.
+
+    Parameters
+    ----------
+    doc : object
+        The opened assembly document.
+    path : str
+        Its file, for the messages.
+    """
+    full = os.environ.get("SW2URDF_REBUILD") == "1"
+    name = "ForceRebuild3" if full else "EditRebuild3"
+    try:
+        md = as_iface(doc, "IModelDoc2")
+        done = md.ForceRebuild3(False) if full else md.EditRebuild3()
+    except COM_ERRORS as e:
+        raise_if_dead(e, "rebuilding the assembly", path)
+        print(f"      WARN: {name} failed ({e!r}); "
+              f"component positions may be stale")
+        return
+    if not done:
+        # also the answer when a feature or a mate has an error of its own
+        print(f"      WARN: {name} reported errors in "
+              f"{os.path.basename(path)}; component positions may be stale")
 
 
 class SolidWorks:
@@ -873,22 +1283,21 @@ class SolidWorks:
         if attach:
             try:
                 pythoncom.CoInitialize()
-            except Exception:
-                pass
+            except pythoncom.com_error:
+                pass    # this thread's apartment is set up already
             _require_typelibs()
             try:
                 self.app = win32com.client.GetActiveObject(
                     "SldWorks.Application")
-            except Exception as e:
+            except COM_ERRORS as e:
                 raise SolidWorksUnavailable(
                     "no running SolidWorks to attach to -- start SolidWorks "
                     "(and check its license) first.") from e
             self.visible = True
-            self._open_docs = []
             self._tempdirs = []
             self._source_copies = {}
             self._sibling_dirs = {}      # src dir -> temp dir holding its siblings
-            self._reused_titles = set()  # docs borrowed from the user's session
+            self._reused_titles = set()  # titles of the docs borrowed now
             if not self._responds():     # attached app is the USER's: don't quit
                 raise SolidWorksUnavailable(
                     "the running SolidWorks is not responding (license "
@@ -904,14 +1313,14 @@ class SolidWorks:
         # calling it again is harmless (returns S_FALSE).
         try:
             pythoncom.CoInitialize()
-        except Exception:
-            pass
+        except pythoncom.com_error:
+            pass    # this thread's apartment is set up already
         _require_typelibs()  # load typelibs first so Dispatch returns typed
         before = sldworks_pids()
         try:
             self.app = win32com.client.gencache.EnsureDispatch(
                 "SldWorks.Application")
-        except Exception:
+        except COM_ERRORS:
             # benign here: with the typelib loaded (ensure_typelibs) the dynamic
             # object still resolves OpenDoc6 et al.  Only the frozen build, where
             # makepy can't generate, ends up genuinely late-bound -- handled next.
@@ -925,7 +1334,7 @@ class SolidWorks:
             try:
                 _prepare_gencache()
                 self.app = win32com.client.gencache.EnsureDispatch(self.app)
-            except Exception as e:
+            except COM_ERRORS as e:
                 print(f"  [swcom] could not upgrade to early binding: {e!r}")
             if not hasattr(self.app, "OpenDoc6"):
                 print("  [swcom] WARNING: OpenDoc6 still unavailable -- makepy "
@@ -945,14 +1354,13 @@ class SolidWorks:
         else:
             try:
                 self.app.Visible = visible
-            except Exception:
+            except COM_ERRORS:
                 pass
         self.visible = visible
-        self._open_docs = []
         self._tempdirs = []
         self._source_copies = {}
         self._sibling_dirs = {}          # src dir -> temp dir holding its siblings
-        self._reused_titles = set()      # docs borrowed from the user's session
+        self._reused_titles = set()      # titles of the docs borrowed now
         # A SolidWorks that launched but can't acquire a license comes back as
         # a COM object that fails every real call.  Catch a wholly unresponsive
         # instance here -- with a clear license warning -- and tear it down, so
@@ -960,7 +1368,7 @@ class SolidWorks:
         if not self._responds():
             try:
                 self.shutdown()
-            except Exception:
+            except COM_ERRORS:
                 pass
             raise SolidWorksUnavailable(
                 "SolidWorks launched but is not responding -- it most likely "
@@ -973,8 +1381,8 @@ class SolidWorks:
         runner's SolidWorks."""
         try:
             pythoncom.CoInitialize()
-        except Exception:
-            pass
+        except pythoncom.com_error:
+            pass    # this thread's apartment is set up already
         _require_typelibs()
         app = rot_solidworks(pid)
         if app is None:
@@ -988,14 +1396,13 @@ class SolidWorks:
                    "start' and set " + SW_PID_ENV + " to the pid it prints"))
         try:
             app = win32com.client.gencache.EnsureDispatch(app)
-        except Exception:
+        except COM_ERRORS:
             pass        # dynamic dispatch still reaches OpenDoc6 with typelibs
         self.app = app
         self._attached = True
         self._shared = False
         self._dedicated_pid = pid
         self.visible = bool(safe_prop(app, "Visible"))
-        self._open_docs = []
         self._tempdirs = []
         self._source_copies = {}
         self._sibling_dirs = {}
@@ -1040,7 +1447,7 @@ class SolidWorks:
         External part references (absolute paths, e.g. on a shared drive) still
         resolve from the copy.  Returns the opened ModelDoc2.
         """
-        path = os.path.abspath(path)
+        path = os.path.abspath(session_path(path))
         if not os.path.exists(path):
             raise FileNotFoundError(path)
         if os.path.isdir(path):
@@ -1051,23 +1458,21 @@ class SolidWorks:
         import time as _time
         t0 = _time.time()
         doc = None
-        # If the SAME assembly is already open in the user's reused session, use
-        # THAT document: it is already fully resolved (the user can see it), so
-        # we extract exactly what SolidWorks shows instead of a fragile copy +
-        # reference re-resolution that can come up with 0 components for a
-        # .SLDASM whose parts live elsewhere.  Read-only: extraction never saves,
-        # and attach mode never closes the user's docs.
-        if getattr(self, "_attached", False):
-            existing = self._find_open_doc(path)
-            if existing is not None:
-                print("      reusing the already-open document from your "
-                      "SolidWorks session (references already resolved)")
-                self._reused_open_doc = True
-                title = safe_prop(existing, "GetTitle")
-                if title:
-                    self._reused_titles.add(str(title))
-                doc = existing
+        # A file this session already holds -- the user's open document in an
+        # attached session, or a sub-assembly that a copy we opened loaded --
+        # is used as it is: it is resolved already, and opening a second copy
+        # of the same name fails (swFileWithSameTitleAlreadyOpen, 65536).
+        existing = self._find_open_doc(path)
+        if existing is not None:
+            print("      reusing the document already open in SolidWorks "
+                  "(references already resolved)")
+            doc = existing
+            self._hold(doc, opened=False)
+            # not opened by us: no error value (see open_error)
+            self._open_errors()[os.path.normcase(path)] = None
         t1 = t0
+        if doc is None:
+            self._close_leftover_copies()
         if doc is None and doc_type_for(path) == SW_DOC_ASSEMBLY:
             conflicts = self._namesake_conflicts(path)
             if conflicts:
@@ -1087,16 +1492,17 @@ class SolidWorks:
             tmpdir = self._sibling_dirs.get(src_dir)
             first_for_dir = tmpdir is None
             if first_for_dir:
-                tmpdir = tempfile.mkdtemp(prefix="sw2urdf_")
+                tmpdir = _copy_folder(os.getpid())
                 self._tempdirs.append(tmpdir)
                 self._sibling_dirs[src_dir] = tmpdir
-            # Open the copy under a UNIQUE title so it never clashes with the
-            # SAME assembly already open in the reused session -- OpenDoc6
-            # otherwise fails with swFileWithSameTitleAlreadyOpen (65536).
-            # Referenced parts are resolved by their own names (co-located
-            # below), so renaming the top assembly is safe.
-            stem, ext = os.path.splitext(os.path.basename(path))
-            tmp = os.path.join(tmpdir, f"{stem}_{os.path.basename(tmpdir)}{ext}")
+            # The copy keeps the file's own name: SolidWorks names a virtual
+            # part after the document that holds it (``plate^robot``), and
+            # that name is stored (graph.json, links, meshes, joints.yaml).
+            # The folder is what is unique (one per source folder, see
+            # :data:`COPY_PREFIX`); the file names in it are the source
+            # folder's, so a sibling co-located below IS this copy when a
+            # sub-assembly of the same folder is opened.
+            tmp = os.path.join(tmpdir, os.path.basename(path))
             if not os.path.exists(tmp):
                 shutil.copy2(path, tmp)
             if not hasattr(self, "_source_copies"):
@@ -1142,14 +1548,23 @@ class SolidWorks:
             # lightweight returns that same hollow stub -> empty 3DXML).
             # ResolveAllLightWeightComponents below is kept as a second chance
             # but on some installs it returns instantly without resolving.
-            doc, ecode, wcode = open_doc6(self.app, tmp, doc_type_for(tmp),
-                                          SW_OPEN_SILENT | 0x80)
+            try:
+                doc, ecode, wcode = open_doc6(
+                    self.app, tmp, doc_type_for(tmp), SW_OPEN_SILENT | 0x80)
+            except COM_ERRORS as e:
+                # a SolidWorks that died while opening is told as such
+                raise_if_dead(e, "opening the assembly", path)
+                raise
             if doc is None:
-                # 65536 = swFileWithSameTitleAlreadyOpen: a doc with this title
-                # is already open in the reused session (we copy under a unique
-                # title, so rare -- but a referenced part sharing a title with
-                # the user's open work can still trip it)
+                # 65536 = swFileWithSameTitleAlreadyOpen: a document of this
+                # name from another folder is open (the copy keeps the
+                # file's name; one of this file is reused above)
                 if ecode == 65536:
+                    holders = [(str(safe_prop(d, "GetPathName")), path)
+                               for d in self._session_docs()
+                               if _same_title(d, path)]
+                    if holders:
+                        raise NamesakeOpenError(holders)
                     raise RuntimeError(
                         "SolidWorks refused to open the assembly because a "
                         "document with the same name is already open in your "
@@ -1159,7 +1574,10 @@ class SolidWorks:
                 raise RuntimeError(
                     f"OpenDoc6 failed for {tmp} "
                     f"(errors={ecode}, warnings={wcode})")
-            self._open_docs.append(doc)
+            self._hold(doc, opened=True)
+            # kept: a file SolidWorks did not find comes back as a
+            # suppressed component, told apart by this (see .dropped)
+            self._open_errors()[os.path.normcase(path)] = ecode
         t2 = _time.time()
         t3 = t2
         if doc_type_for(path) == SW_DOC_ASSEMBLY:
@@ -1167,8 +1585,10 @@ class SolidWorks:
             try:
                 # WarnUser=True opens a modal confirmation that blocks unattended runs.
                 asm.ResolveAllLightWeightComponents(False)
-            except Exception:
-                pass
+            except COM_ERRORS as e:
+                # often a no-op here anyway: the per-component resolve below
+                # does the work and reports what it could not resolve
+                raise_if_dead(e, "resolving lightweight components", path)
             # Components SAVED lightweight survive both the 0x80 open flag
             # and the bulk resolve above -- resolve them one by one (see
             # resolve_lightweight_components).
@@ -1187,23 +1607,39 @@ class SolidWorks:
                           f"{', '.join(sp_names[:8])}"
                           f"{' ...' if len(sp_names) > 8 else ''}")
             t3 = _time.time()
-            # ForceRebuild3 was added for stale as-saved poses (propellers
-            # floating off motors), but it was MEASURED to be a no-op for
-            # that bug (the real fix is _snap_unsolved_mates at build time)
-            # while costing minutes on shared-drive assemblies (662 s on a
-            # 6-part module).  Off by default; SW2URDF_REBUILD=1 restores it.
-            if os.environ.get("SW2URDF_REBUILD") == "1":
-                try:
-                    md = as_iface(doc, "IModelDoc2")
-                    md.ForceRebuild3(False)
-                except Exception as e:
-                    print(f"      WARN: ForceRebuild3 failed ({e!r}); "
-                          f"component positions may be stale")
+            if existing is None:
+                # not a borrowed document: a rebuild would mark the user's
+                # open file as changed, and it is live already
+                _settle_poses(doc, path)
         t4 = _time.time()
         print(f"      open timing: copy {t1 - t0:.1f}s | OpenDoc6 "
               f"{t2 - t1:.1f}s | resolve {t3 - t2:.1f}s | rebuild "
               f"{t4 - t3:.1f}s")
+        # the reads above answer None once SolidWorks is gone, which would
+        # look like an assembly with no components (see ensure_alive)
+        ensure_alive(self, "opening the assembly")
         return doc
+
+    def _open_errors(self):
+        errors = getattr(self, "_open_error_of", None)
+        if errors is None:
+            errors = self._open_error_of = {}
+        return errors
+
+    def open_error(self, path):
+        """The error value ``OpenDoc6`` gave when :meth:`open_copy` opened
+        ``path``; None when the document was reused (the user's own, or one
+        the session held) or not opened here: there is none then."""
+        key = os.path.normcase(os.path.abspath(session_path(path)))
+        return self._open_errors().get(key)
+
+    def search_folders(self, path):
+        """Where SolidWorks looks for a file that ``path`` references,
+        besides its saved path: the folder of ``path``, then the search
+        folders :meth:`_register_search_folders` set."""
+        here = os.path.dirname(os.path.abspath(session_path(path)))
+        return list(dict.fromkeys(
+            [here, *getattr(self, "_search_folder_list", ())]))
 
     def _reference_paths(self, src_path):
         """The stored path of every file this assembly references, read from
@@ -1240,8 +1676,8 @@ class SolidWorks:
         for p in paths:
             try:
                 d = os.path.dirname(os.path.abspath(str(p)))
-            except Exception:
-                continue
+            except (TypeError, ValueError):
+                continue        # not a path (an embedded NUL, no text form)
             key = os.path.normcase(d)
             if d and key not in seen and os.path.isdir(d):
                 seen.add(key)
@@ -1263,24 +1699,26 @@ class SolidWorks:
         silently resolve through our folders)."""
         try:
             from win32com.client import constants
-            if not hasattr(self, "_saved_search_prefs"):
-                # swUserPreferenceToggle_e.swUseFolderSearchRules -- with the
-                # "s".  The name without it does not exist, so this capture
-                # used to fail every time: the user's folders were then
-                # REPLACED by ours, never restored, and written to the
-                # registry by ExitApp.  If the capture fails, change nothing:
-                # a setting that cannot be put back must not be touched.
-                try:
-                    saved = (
-                        self.app.GetSearchFolders(constants.swDocumentType),
-                        bool(self.app.GetUserPreferenceToggle(
-                            constants.swUseFolderSearchRules)))
-                except Exception as e:
-                    print(f"      WARN: could not read the current search "
-                          f"folders ({e!r}); leaving them unchanged, so "
-                          f"stale part references may not resolve")
-                    return
-                self._saved_search_prefs = saved
+            prefs = getattr(self, "_search_prefs", None)
+            if prefs is None or prefs.app is not self.app:
+                prefs = self._search_prefs = SearchPrefs(
+                    self.app, constants.swDocumentType,
+                    constants.swUseFolderSearchRules)
+            # swUserPreferenceToggle_e.swUseFolderSearchRules -- with the
+            # "s".  The name without it does not exist, so this capture
+            # used to fail every time: the user's folders were then
+            # REPLACED by ours, never restored, and written to the
+            # registry by ExitApp.  If the capture fails, change nothing:
+            # a setting that cannot be put back must not be touched.
+            # (Read once per session; anew only when a later run took
+            # this session's change back: SearchPrefs.capture.)
+            try:
+                prefs.capture()
+            except COM_ERRORS as e:
+                print(f"      WARN: could not read the current search "
+                      f"folders ({e!r}); leaving them unchanged, so "
+                      f"stale part references may not resolve")
+                return
             src_dir = os.path.dirname(src_path)
             # The marker first: pack wrote it, and it holds when the
             # dependency records give nothing usable (none listed, or a
@@ -1314,7 +1752,7 @@ class SolidWorks:
                         if os.path.isdir(p) and p != src_dir:
                             cand.append(p)
                 except OSError:
-                    pass
+                    pass        # an unreadable parent adds no siblings
                 # the real folders of every referenced part, wherever they
                 # live -- this is what lets a DISTANT shared library resolve
                 # (parent-subfolder scan above only reaches parts near the
@@ -1328,64 +1766,107 @@ class SolidWorks:
             # configured paths interactively, so replacing them (the old
             # behaviour) made everything open unresolved when the .SLDASM sits
             # somewhere its parts are not (e.g. a lone copy in Downloads).
-            prev = ""
-            if getattr(self, "_saved_search_prefs", None):
-                prev = self._saved_search_prefs[0] or ""
-            prev_list = [p for p in str(prev).split(";") if p]
-            merged = list(dict.fromkeys(cand + prev_list))
-            folders = ";".join(merged)
-            try:
-                self.app.SetUserPreferenceToggle(
-                    constants.swUseFolderSearchRules, True)
-            except Exception:
-                pass
-            self.app.SetSearchFolders(constants.swDocumentType, folders)
+            prev_list = split_folders(prefs.saved[0])
+            folders = join_folders(cand + prev_list)
+            self._search_folder_list = split_folders(folders)
+            prefs.set(folders, True)
             print(f"      reference search folders set ({len(cand)} dirs "
                   f"around {os.path.basename(src_dir)}, "
                   f"{len(ref_dirs)} from dependency records + "
                   f"{len(prev_list)} existing)")
-        except Exception as e:
+        except COM_ERRORS as e:
             print(f"      WARN: could not set search folders ({e!r}); "
                   f"stale part references may not resolve")
 
     def _restore_search_folders(self):
         """Put the user's reference-search preferences back (see
         _register_search_folders)."""
-        saved = getattr(self, "_saved_search_prefs", None)
-        if saved is None or self.app is None:
+        prefs = getattr(self, "_search_prefs", None)
+        if prefs is None or prefs.saved is None or self.app is None:
             return
         try:
-            from win32com.client import constants
-            folders, toggle = saved
-            self.app.SetSearchFolders(constants.swDocumentType, folders or "")
-            self.app.SetUserPreferenceToggle(
-                constants.swUseFolderSearchRules, toggle)
-            del self._saved_search_prefs
-        except Exception as e:
+            prefs.restore()
+        except COM_ERRORS as e:
             print(f"      WARN: could not restore the reference search "
-                  f"folders ({e!r})")
+                  f"folders ({e!r}); the next sw2robot run takes them back")
 
     def _find_open_doc(self, path):
-        """The already-open ModelDoc2 of the file at ``path``, or None.  Lets a
-        reused session extract from the user's resolved document instead of
-        opening a (possibly unresolvable) copy.
+        """The ModelDoc2 open in this session that is the file at ``path``,
+        or None: the file itself (the user's resolved document in an attached
+        session), or a copy this session made of it (a sub-assembly that the
+        copy of its parent loaded).  :meth:`open_copy` asks here, in every
+        session: SolidWorks holds one document per name, so a second copy of
+        a file it holds cannot be opened.
 
         Matched on the document's full path: two folders often hold an
         assembly of the same name (a Pack and Go, a variant, a backup), and a
         title match would extract the OTHER one.  The title is compared only
         when SolidWorks reports no path for a document."""
-        want_path = _win_path_key(path)
-        want = os.path.splitext(ntpath.basename(path))[0].lower()
+        want = self._source_of(path)
         for d in self._session_docs():
             doc_path = safe_prop(d, "GetPathName")
             if doc_path:
-                if _win_path_key(str(doc_path)) == want_path:
+                if self._source_of(str(doc_path)) == want:
                     return d
                 continue
-            title = safe_prop(d, "GetTitle") or ""
-            if os.path.splitext(str(title))[0].lower() == want:
+            if _same_title(d, path):
                 return d
         return None
+
+    def _copied(self, copy, source):
+        """Remember that the file ``copy`` is this session's copy of
+        ``source`` (see :meth:`_source_of`)."""
+        self.__dict__.setdefault("_copies", {})[_win_path_key(copy)] = \
+            _win_path_key(source)
+
+    def _source_of(self, path):
+        """The file that ``path``, a file this session holds, stands for
+        (normalised by :func:`_win_path_key`): the source of a copy this
+        session made, else ``path`` itself."""
+        key = _win_path_key(path)
+        return self.__dict__.get("_copies", {}).get(key, key)
+
+    def _hold(self, doc, opened):
+        """Count one more user of ``doc``, which :meth:`open_copy` hands out;
+        :meth:`close_doc` gives it back.  ``opened``: this session opened it,
+        and closes it when its last user is done.  Otherwise it is borrowed
+        (the user's document, or one a copy we opened holds): whoever opened
+        it closes it, so it is left open."""
+        uses = self.__dict__.setdefault("_uses", {})
+        key = _doc_key(doc)
+        use = uses.get(key)
+        if use is None:
+            use = uses[key] = {"doc": doc, "users": 0, "opened": opened}
+            if not opened:
+                self.__dict__.setdefault("_reused_titles", set()).add(
+                    str(safe_prop(doc, "GetTitle")))
+        use["users"] += 1
+
+    def _close_leftover_copies(self):
+        """Close the copies a sw2robot run that stopped left open in this
+        SolidWorks: they hold the names a new copy needs.
+
+        Only in a SolidWorks that outlives our runs (attached, or shared).  A
+        document is closed only when it is surely such a leftover: a file in a
+        folder :func:`_copy_folder` made whose owner process is gone, and with
+        no unsaved changes.  Another live run's copies (another process, or
+        the warm session the editor keeps in this one), copies of an older
+        sw2robot (no owner in the folder name) and the user's documents are
+        left; :class:`NamesakeOpenError` then names them."""
+        if not (getattr(self, "_attached", False)
+                or getattr(self, "_shared", False)):
+            return
+        for d in self._session_docs():
+            ours, pid = copy_owner(safe_prop(d, "GetPathName"))
+            if (not ours or pid is None or pid == os.getpid()
+                    or process_alive(pid)):
+                continue
+            if safe_call(as_iface(d, "IModelDoc2"), "GetSaveFlag") is not False:
+                continue            # unsaved changes, or cannot tell
+            print(f"      closing {safe_prop(d, 'GetPathName')}: a copy left "
+                  f"open by a sw2robot run (pid {pid}) that is no longer "
+                  f"running")
+            self._close(d)
 
     def _session_docs(self):
         """Every ModelDoc2 open in this SolidWorks session."""
@@ -1437,7 +1918,7 @@ class SolidWorks:
         try:
             deps = list(self.app.GetDocumentDependencies2(
                 path, True, False, False) or [])
-        except Exception as e:
+        except COM_ERRORS as e:
             print(f"      WARN: GetDocumentDependencies2 failed ({e!r}); "
                   f"cannot check for same-named files already open")
             return []
@@ -1453,26 +1934,89 @@ class SolidWorks:
             if own is None:
                 continue                  # nothing on disk to compare with
             for o in sorted(open_paths):
-                if _win_path_key(o) != _win_path_key(own):
+                if self._source_of(o) != _win_path_key(own):
                     out.append((o, own))
         return out
 
     def close_doc(self, doc):
+        """Give back ``doc``, which :meth:`open_copy` handed out: closed when
+        this session opened it and no other caller still uses it; a borrowed
+        document (see :meth:`_hold`) is left open."""
+        uses = self.__dict__.get("_uses", {})
+        key = _doc_key(doc)
+        use = uses.get(key)
+        if use is not None:
+            use["users"] -= 1
+            if use["users"] > 0:
+                return
+            del uses[key]
+            if not use["opened"]:
+                # closing it would change the user's session, or pull a
+                # sub-assembly out from under the copy that holds it
+                title = str(safe_prop(doc, "GetTitle"))
+                self.__dict__.get("_reused_titles", set()).discard(title)
+                print(f"      leaving {title} open (opened by whoever holds "
+                      f"it, not by this extraction)")
+                return
+        self._close(doc)
+
+    def _close(self, doc):
+        """Close ``doc`` without saving."""
         title = safe_prop(doc, "GetTitle")
         if not title:
             return
-        # A doc BORROWED from the user's attached session must stay open:
-        # closing it would modify their session AND throw away the resolved
-        # document that makes the next extraction instant (the whole point of
-        # keeping the assembly open while iterating).
-        if title in getattr(self, "_reused_titles", set()):
-            print(f"      leaving {title} open (borrowed from your "
-                  f"SolidWorks session)")
-            return
+        forget_document(doc)
         try:
             self.app.CloseDoc(title)
-        except Exception:
-            pass
+        except COM_ERRORS as e:
+            # going on is right: this runs at the end of a use, also from
+            # shutdown while another error is on its way out, which must not
+            # be masked.  A copy left open only keeps its temp file; a later
+            # open reuses it, and a dead SolidWorks fails the next real call.
+            print(f"      WARN: could not close {title}: {e!r}")
+
+    # -- the copies of one extraction ---------------------------------------
+    def _discard_copies(self):
+        """End the copies :meth:`open_copy` made: they belong to ONE extraction.
+
+        A warm session outlives its jobs (the editor keeps one), while the
+        CAD files may be saved anew between two of them; a copy kept from an
+        earlier job would be read as if it were the file on disk.  So every
+        document of a copy is closed (a document borrowed from the user's
+        session is not: see :meth:`_hold`), and the temp
+        folders are removed and forgotten.  :meth:`api_batch` calls this
+        when a job starts and when it ends, also a failed one."""
+        if self.app is not None:
+            # whoever still uses them: the job is over
+            for use in list(self.__dict__.get("_uses", {}).values()):
+                if use["opened"]:
+                    self._close(use["doc"])
+            # what a copy pulled in by itself (a sub-assembly, a part) is
+            # listed by the session, not in _uses
+            dirs = [_win_path_key(d) + "\\"
+                    for d in getattr(self, "_tempdirs", [])]
+            if dirs:
+                for doc in self._session_docs():
+                    path = _win_path_key(str(safe_prop(doc, "GetPathName") or ""))
+                    if path and path.startswith(tuple(dirs)):
+                        self._close(doc)
+        self._uses = {}
+        self._reused_titles = set()
+        self._remove_copies()
+
+    def _remove_copies(self):
+        """Remove the temp folders of the copies and forget them, so the next
+        :meth:`open_copy` copies the files as they are on disk then.  A folder
+        SolidWorks still locks a file in is kept on the list to be removed
+        later, but it is never handed out again."""
+        from .._cached_file import remove_folder
+        # one try: a folder SolidWorks still locks is tried again after the
+        # next job instead of holding this one up
+        left = [d for d in getattr(self, "_tempdirs", [])
+                if not remove_folder(d, attempts=1)]
+        self._tempdirs = left
+        self._sibling_dirs = {}
+        self._copies = {}
 
     # -- lifecycle --------------------------------------------------------
     def shutdown(self):
@@ -1483,27 +2027,26 @@ class SolidWorks:
         copies we opened, never their documents, and do not exit."""
         self._end_api_batch()
         self._restore_search_folders()
+        uses = self.__dict__.pop("_uses", {})
+        self._reused_titles = set()
         if getattr(self, "_attached", False) or getattr(self, "_shared", False):
-            for doc in list(getattr(self, "_open_docs", [])):
-                self.close_doc(doc)
-            self._open_docs = []
+            # only what this session opened, whoever still uses it
+            for use in uses.values():
+                if use["opened"]:
+                    self._close(use["doc"])
         else:
             try:
                 # True == include unsaved; we opened read-only so nothing is
                 # dirty, but this guarantees no save prompt blocks the run.
                 self.app.CloseAllDocuments(True)
-            except Exception:
+            except COM_ERRORS:
                 pass
             try:
                 self.app.ExitApp()
-            except Exception:
+            except COM_ERRORS:
                 pass
         self.app = None
-        # a part a copy pulled in may stay loaded in a session we do not own,
-        # keeping its file locked -- whatever cannot be removed is left
-        for d in getattr(self, "_tempdirs", []):
-            shutil.rmtree(d, ignore_errors=True)
-        self._tempdirs = []
+        self._remove_copies()
 
     def _begin_api_batch(self):
         """Tell SolidWorks an API command is running, for the whole extraction.
@@ -1531,7 +2074,7 @@ class SolidWorks:
         try:
             self._api_batch_saved = bool(self.app.CommandInProgress)
             self.app.CommandInProgress = True
-        except Exception:
+        except COM_ERRORS:
             self._api_batch_saved = None    # not settable here: just go slow
 
     def _end_api_batch(self):
@@ -1540,7 +2083,7 @@ class SolidWorks:
             return
         try:
             self.app.CommandInProgress = saved
-        except Exception:
+        except COM_ERRORS:
             pass
         finally:
             self._api_batch_saved = None
@@ -1554,12 +2097,14 @@ class SolidWorks:
         editor keeps one for its whole lifetime), and the next job -- possibly
         another process handed the same SolidWorks by Dispatch -- must see the
         user's settings as its "original", not this job's additions."""
+        self._discard_copies()
         self._begin_api_batch()
         try:
             yield self
         finally:
             self._end_api_batch()
             self._restore_search_folders()
+            self._discard_copies()
 
     def __enter__(self):
         return self

@@ -66,7 +66,7 @@ def _placements(link, tag):
 
 
 def _half_diagonal(link, pkg_dir, tag, vertices):
-    from .ros_export import _load_mesh_metres
+    from .ros_export import read_mesh_metres
 
     try:
         # Transform the points, not the corners of their unrotated bounding box.
@@ -76,7 +76,7 @@ def _half_diagonal(link, pkg_dir, tag, vertices):
             for src, scale, pose in mesh_placements(link, pkg_dir, tag):
                 key = os.path.abspath(src)
                 if key not in vertices:
-                    vertices[key] = np.asarray(_load_mesh_metres(src).vertices)
+                    vertices[key] = np.asarray(read_mesh_metres(src).vertices)
                 points = vertices[key]
                 if scale is not None:
                     points = points * scale

@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import pytest
 from test_frame_only import _model_with_frame_only
 
+from sw2robot import _cached_file
 from sw2robot.exporter import urdf_writer
 
 REAL_REPLACE = os.replace
@@ -55,7 +56,7 @@ def test_a_replace_windows_refuses_for_a_moment_is_retried(tmp_path,
         REAL_REPLACE(src, dst)
 
     monkeypatch.setattr(os, "replace", flaky)
-    monkeypatch.setattr(urdf_writer, "REPLACE_WAIT_S", 0.0)
+    monkeypatch.setattr(_cached_file, "REPLACE_WAIT_S", 0.0)
     urdf_writer.replace_text(str(path), "<robot name='new'/>")
     assert path.read_text(encoding="utf-8") == "<robot name='new'/>"
     assert os.listdir(tmp_path) == ["a.urdf"]
@@ -70,7 +71,7 @@ def test_a_replace_refused_for_good_leaves_the_old_file(tmp_path,
         raise PermissionError("in use")
 
     monkeypatch.setattr(os, "replace", refuse)
-    monkeypatch.setattr(urdf_writer, "REPLACE_WAIT_S", 0.0)
+    monkeypatch.setattr(_cached_file, "REPLACE_WAIT_S", 0.0)
     with pytest.raises(PermissionError):
         urdf_writer.replace_text(str(path), "<robot name='new'/>")
     assert path.read_text(encoding="utf-8") == "<robot name='old'/>"

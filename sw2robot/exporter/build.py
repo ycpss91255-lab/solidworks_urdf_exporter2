@@ -17,6 +17,7 @@ from .export import (
 from .export_log import add_export_log_arg, export_transcript
 from .package_mounts import PackageJointConfigError
 from .ros_export import MeshPreflightError, RosPackageLayoutError
+from .write_failure import OutputNotWritten
 
 _MODEL_DESCRIPTION_HELP = {
     "en": (
@@ -53,7 +54,7 @@ def _model_description_help():
     return help_text
 
 
-def main():
+def parser():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("pkg_dir", help="package dir containing graph.json")
     ap.add_argument("--config", default=None)
@@ -123,6 +124,11 @@ def main():
                          "links): writes urdf/<robot>_<NAME>.urdf, and the "
                          "requested packages from it")
     add_export_log_arg(ap)
+    return ap
+
+
+def main():
+    ap = parser()
     args = ap.parse_args()
     visual_format, collision_format = _ros_mesh_formats(args)
     if args.allow_incomplete_meshes and not args.description_only:
@@ -150,9 +156,12 @@ def main():
                   ros_pkg_dir=args.ros_pkg_dir, colcon_ignore=args.colcon_ignore,
                   description_only=args.description_only,
                   allow_incomplete_meshes=args.allow_incomplete_meshes)
+        except OutputNotWritten as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         except (MeshPreflightError, PackageJointConfigError, RosPackageLayoutError) as e:
             ap.exit(1, f"{e}\n")
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

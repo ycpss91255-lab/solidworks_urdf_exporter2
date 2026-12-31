@@ -872,6 +872,31 @@ def test_variant_preview_urdf_rejects_invalid_joints_yaml(server):
     assert "invalid joints.yaml" in payload["error"]
 
 
+def test_components_offer_unlink_for_an_existing_mimic_ring(server):
+    import yaml
+
+    base, pkg = server
+    code, result = _post(base, "/api/set_types",
+                         {"changes": [{"child": SCREW_LINK, "type": "revolute"}]})
+    assert code == 200, result
+    path = next(pkg.glob("*.joints.yaml"))
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    masters = {TIP_LINK: FIXED_JOINT, SCREW_LINK: REV_JOINT}
+    for row in cfg["joints"]:
+        if row["child"] in masters:
+            row["mimic"] = {"joint": masters[row["child"]]}
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    rings = json.loads(_get(base, "/api/components"))["mimic_rings"]
+    assert set(rings) == set(masters)
+    assert all(set(ring) == set(masters.values()) for ring in rings.values())
+    code, result = _post(base, "/api/set_mimic",
+                         {"changes": [{"child": TIP_LINK, "clear": True}]})
+    assert code == 200, result
+    assert not json.loads(_get(base, "/api/components"))["mimic_rings"]
+    rows = yaml.safe_load(path.read_text(encoding="utf-8"))["joints"]
+    assert [r["child"] for r in rows if "mimic" in r] == [SCREW_LINK]
+
+
 def test_set_mimic_reflected_without_rebuild(server):
     base, pkg = server
     # make the fixed joint movable first (set_types still uses build() in CAD --
@@ -951,7 +976,8 @@ def test_multi_dof_ros_description_and_simulator_limits(server):
             {"name": FIXED_JOINT, "child": SCREW_LINK, "type": "floating"},
         ]},
     )
-    assert code == 200 and response["applied"] == [REV_JOINT, FIXED_JOINT], response
+    assert code == 200, response
+    assert [a["name"] for a in response["applied"]] == [REV_JOINT, FIXED_JOINT]
     report = check_package(str(pkg), config_path=pkg / "fingertip.joints.yaml",
                            screw_check=False)
     assert {f["subjects"][0] for f in report["findings"]
@@ -993,7 +1019,8 @@ def test_planar_mate_normal_and_flip_survive_rebuild(server):
         base, "/api/set_types",
         {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": "planar"}]},
     )
-    assert code == 200 and result["applied"] == [REV_JOINT], result
+    assert code == 200, result
+    assert [a["name"] for a in result["applied"]] == [REV_JOINT], result
 
     def normal():
         joint = _joint(_served_urdf(base), REV_JOINT)
@@ -1384,13 +1411,15 @@ def test_reset_joint_restores_exporter_axis(server, monkeypatch):
     base, pkg = server
     auto_parent_map = model._auto_parent_map
 
-    def inferred_axis(comps, adjacency, root):
-        parents, edges = auto_parent_map(comps, adjacency, root)
+    def inferred_axis(comps, adjacency, root, *args):
+        parents, edges = auto_parent_map(comps, adjacency, root, *args)
         edge = next(edge for edge in edges.values() if edge["type"] == "revolute")
         edge["axis"] = ([0.01, 0.02, 0.03], [1.0, 0.0, 0.0])
         return parents, edges
 
-    monkeypatch.setattr(model, "_auto_parent_map", inferred_axis)
+    from sw2robot.exporter.modelparts import config_tree
+
+    monkeypatch.setattr(config_tree, "_auto_parent_map", inferred_axis)
     graph = GraphState.load(str(pkg / "graph.json"))
     defaults = model.build_model(graph)
     path = pkg / "fingertip.joints.yaml"
@@ -1514,7 +1543,8 @@ def test_live_collision_moves_multi_dof_after_type_edit(server, kind, dof):
         base, "/api/set_types",
         {"changes": [{"name": REV_JOINT, "child": TIP_LINK, "type": kind}]},
     )
-    assert code == 200 and result["applied"] == [REV_JOINT], result
+    assert code == 200, result
+    assert [a["name"] for a in result["applied"]] == [REV_JOINT], result
     # the scalar model of the old URDF is not used for the new one
     code, result = _post(base, "/api/collision", {"angles": {REV_JOINT: 0.05}})
     assert code == 200 and result == {"ready": False}, result

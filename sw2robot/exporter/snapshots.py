@@ -17,16 +17,18 @@ data, never path components: a name may hold characters no file name can.
 """
 import json
 import shutil
-import tempfile
 import time
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 import yaml
 
+from .._cached_file import _retry_refused
 from .cad_source import MANIFEST_FILE
 from .package_paths import GLB_CACHE_SUFFIX
 from .ros_export import _atomic_write
+from .write_failure import temporary_folder
 
 INDEX = "configurations.yaml"
 STORE = ".sw2robot-configurations"
@@ -116,7 +118,7 @@ def snapshot_dir(pkg, index, name):
 def publication(pkg, source):
     """Restore the package files ``source`` would overwrite if any step of
     publishing it fails."""
-    with tempfile.TemporaryDirectory(dir=pkg) as tmp:
+    with temporary_folder(pkg) as tmp:
         backup = Path(tmp)
         touched = {p.relative_to(source) for p in source.rglob("*") if p.is_file()}
         # Activating a legacy snapshot removes the previous manifest.
@@ -222,7 +224,7 @@ def capture(pkg, names, selected, extract_one, say):
         raise ValueError(f"unknown SolidWorks configuration {selected!r}; "
                          f"the assembly has {names}")
     paths = {name: f"{STORE}/{i}" for i, name in enumerate(names)}
-    with tempfile.TemporaryDirectory(dir=pkg) as tmp:
+    with temporary_folder(pkg) as tmp:
         stage = Path(tmp)
         remaining = list(names)
         active = None
@@ -245,7 +247,7 @@ def capture(pkg, names, selected, extract_one, say):
             active = active or actual
             target = stage / paths[actual]
             target.parent.mkdir(exist_ok=True)
-            work.rename(target)
+            _retry_refused(partial(work.rename, target))
             say(f"configuration {actual!r} extracted in {time.monotonic() - start:.3f} s")
         index = {"active": active, "snapshots": paths}
         store = pkg / STORE
@@ -266,3 +268,21 @@ def capture(pkg, names, selected, extract_one, say):
                     if old.exists():
                         old.rename(store)
     return index
+
+
+def saved_graphs(graph_path):
+    """``(name, folder)`` of every saved configuration of the package that
+    holds ``graph_path`` (its root graph.json or one snapshot's), or ``[]``
+    when the package saved no configurations.
+
+    Raises
+    ------
+    ValueError
+        When the package's index exists but is malformed.
+    """
+    folder = Path(graph_path).parent
+    store = folder.parent
+    pkg = store.parent if store.name == STORE else folder
+    index = read(pkg)
+    return [(name, snapshot_dir(pkg, index, name))
+            for name in index.get("snapshots") or {}]

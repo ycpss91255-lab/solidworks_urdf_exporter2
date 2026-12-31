@@ -15,37 +15,59 @@ import json
 import os
 import posixpath
 import re
+import shutil
+import tempfile
+import threading
 import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape as xml_escape
 
+from sw2robot._cached_file import remove_folder, replace_file, write_bytes
 from sw2robot._text_io import open_lf
 
+from . import read_failures, write_failure
 from .instance_tree import instances_subassembly, split_subgraph_key
 from .swcom import (
     COM_ERRORS,
+    SW_DOC_PART,
     SW_OPEN_SILENT,
     SW_SAVEAS_COPY,
     SW_SAVEAS_SILENT,
     as_iface,
+    component_identity,
     doc_type_for,
     is_dead_com_error,
+    is_embedded,
     open_doc6,
     raise_if_dead,
     safe_call,
     safe_prop,
+    saved_in,
+    session_path,
+    show_configuration,
+)
+from .write_failure import (
+    OutputNotWritten,
+    raise_if_not_written,
+    raise_if_save_refused,
+    write_room,
 )
 
 _SAVE_OPTS = SW_SAVEAS_SILENT | SW_SAVEAS_COPY  # 3
-# Windows MAX_PATH.  SolidWorks enforces it too: SaveAs to a longer path returns
+# SolidWorks' SaveAs writes no file at a path over 256 characters: it returns
 # swFileSaveError_e 2048 (swFileSaveAsNameExceedsMaxPathLength) and writes
 # NOTHING.  That looked like flaky mesh export -- on one humanoid, 97 of 287
 # meshes "randomly" failed, and which ones changed between runs -- but it is
 # exactly deterministic: every file written was <=245 chars and every file
 # refused was >=257, and the set moved only because two output directories
-# differed by a character.  Since the masses of hull-derived links come from the
-# meshes, dropping some of them also made the exported mass irreproducible.
-_MAX_PATH = 259
+# differed by a character.  So SaveAs never sees the package's path: it writes
+# in a short folder of ours (see save_as_into), and only Python's limit
+# (write_failure.longest_path) applies to the package.  This one matters only
+# when the system temp folder itself is that long.
+_SAVE_AS_MAX_PATH = 256
+# The longest file name (one path component) NTFS and most POSIX file systems
+# take; binds only when long paths are on (write_failure.longest_path).
+_MAX_NAME = 255
 # a 3DXML below this is just the empty-document envelope (no tessellation);
 # lightweight sub-assemblies produce ~850 B files that LOOK successful
 _MIN_MESH_BYTES = 2000
@@ -62,24 +84,39 @@ _recent_opens = []
 _persisted = {}
 
 
+# The fewest characters of a mesh name's stem a cut keeps (hash included):
+# the shortest mesh name mesh_out_path may produce is this plus the extension.
+SHORTEST_CUT = 10
+
+
 def mesh_out_path(meshes_dir, base, ext=".3dxml"):
-    """``meshes_dir/<base><ext>``, with ``base`` shortened if the result would
-    breach :data:`_MAX_PATH`.
+    """``meshes_dir/<base><ext>``, with ``base`` shortened if writing the
+    result would breach the longest path this process can write
+    (:func:`~.write_failure.longest_mesh_path`, asked of :func:`~.write_failure.
+    write_room`, so the temporary file beside it fits too) or the name
+    :data:`_MAX_NAME`.
 
     The names are generated (``<sub-assembly>__<link>``), so they get long
     exactly where assemblies nest deeply -- and the output directory the user
     picked eats into the same budget.  Truncating with a hash of the full name
     keeps them unique and, crucially, STABLE across runs, so the mesh cache
     still recognises its own files.  A name that already fits is returned
-    untouched, so ordinary exports keep the names they have always had."""
-    keep = _MAX_PATH - len(os.path.abspath(meshes_dir)) - 1 - len(ext)
-    if len(base) <= keep:
-        return os.path.join(meshes_dir, base + ext)
+    untouched, so ordinary exports keep the names they have always had.  A
+    folder too long for even the shortest cut name (:data:`SHORTEST_CUT`) is
+    refused before a run starts (:mod:`~.output_room`)."""
+    limit = write_failure.longest_mesh_path()
+    whole = os.path.join(meshes_dir, base + ext)
+    if write_room(whole) <= limit and len(base + ext) <= _MAX_NAME:
+        return whole
+    # a cut name is at least SHORTEST_CUT + len(ext) characters, never
+    # shorter than its temporary file's, so it fits when its length does
+    keep = min(limit - len(os.path.abspath(meshes_dir)) - 1,
+               _MAX_NAME) - len(ext)
     digest = hashlib.md5(base.encode("utf-8")).hexdigest()[:8]
-    if keep < 10:                     # the directory alone is already hopeless
+    if keep < SHORTEST_CUT:           # the directory alone is already hopeless
         print(f"      WARN: {meshes_dir} is too deep for mesh names; "
               f"exports may fail -- use a shorter -o path")
-        keep = 10
+        keep = SHORTEST_CUT
     return os.path.join(meshes_dir, base[:keep - 9] + "_" + digest + ext)
 
 
@@ -245,21 +282,18 @@ def _rewrite_root(path, fix):
         print(f"    could not inspect {os.path.basename(path)}: {e!r}")
         return False
 
-    tmp = os.path.join(os.path.dirname(path), "~sw2robot.uniq")
-    try:
+    def write(tmp):
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as out:
             for info, data in items:
                 zi = zipfile.ZipInfo(info.filename, _safe_date(info.date_time))
                 zi.compress_type = info.compress_type
                 zi.external_attr = info.external_attr
                 out.writestr(zi, fixed if info.filename == root_name else data)
-        os.replace(tmp, path)
+
+    try:
+        replace_file(path, write)
     except OSError as e:
         print(f"    could not rewrite {os.path.basename(path)}: {e!r}")
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
         return False
     return True
 
@@ -369,7 +403,7 @@ def verify_mesh(path):
     try:
         import trimesh
         scene = trimesh.load(path)
-    except Exception as e:
+    except COM_ERRORS as e:
         return f"{os.path.basename(path)}: could not be read back ({e!r})"
     got_geom = len(getattr(scene, "geometry", {}) or {})
     got_nodes = len(getattr(getattr(scene, "graph", None),
@@ -391,7 +425,7 @@ def _verify_one(path):
     take down a pool worker (or the export)."""
     try:
         return path, verify_mesh(path)
-    except Exception as e:
+    except COM_ERRORS as e:
         return path, f"{os.path.basename(path)}: verification raised {e!r}"
 
 
@@ -432,7 +466,7 @@ def _verify_parallel(paths):
         from concurrent.futures import ProcessPoolExecutor
         with ProcessPoolExecutor(max_workers=workers) as pool:
             return dict(pool.map(_verify_one, ordered))
-    except Exception as e:
+    except COM_ERRORS as e:
         print(f"      note: mesh verification fell back to one core ({e!r})")
         return None
 
@@ -474,28 +508,100 @@ def _safe_date(dt):
     return (1980, 1, 1, 0, 0, 0)
 
 
-def _save_3dxml(model_doc, out_path):
-    # SolidWorks resolves a RELATIVE SaveAs path against ITS OWN working
-    # directory (the SLDWORKS.exe process), not ours -- a `-o output` relative
-    # package dir then fails every export with swGenericSaveError (res=1)
-    # while absolute destinations (temp dirs) work.  Absolutise here, the one
-    # choke point every 3DXML export goes through.
+class _Rejected(Exception):
+    """A written mesh is not kept (too small, or refused); nothing replaced."""
+
+
+# the temp file name SolidWorks' SaveAs writes a 3DXML to: its stem is the
+# _TEMP_TITLE the header stamping replaces
+_SAVE_AS_NAME = _TEMP_TITLE.decode() + ".3dxml"
+
+
+def _keep_if_big(export, min_bytes):
+    """A ``write`` for :func:`replace_file` that runs ``export(tmp)`` and
+    refuses (:class:`_Rejected`) a file of ``min_bytes`` or fewer."""
+    def write(tmp):
+        export(tmp)
+        if not (os.path.exists(tmp) and os.path.getsize(tmp) > min_bytes):
+            raise _Rejected("too small")
+    return write
+
+
+# SolidWorks saves one file at a time
+_SAVE_AS_LOCK = threading.Lock()
+
+
+def save_as_into(out_path, save_as, step):
+    """Have SolidWorks' SaveAs write ``out_path``, at a short path of ours.
+
+    Every SaveAs goes through here.  ``save_as(short)`` runs SaveAs on
+    ``short``: the fixed name :data:`_SAVE_AS_NAME` (SaveAs picks the format
+    by the extension and writes the file's stem into ``<Title>``, see
+    :data:`_TEMP_TITLE`) in a new folder of ours in the system temp folder,
+    so SolidWorks' own path limit (:data:`_SAVE_AS_MAX_PATH`) never meets the
+    package's path, and an absolute one (SolidWorks resolves a relative path
+    against its own working directory).  ``save_as`` may fix the file there,
+    and returns whether it is to be kept.  The kept file is then copied next
+    to ``out_path`` and put in place by :func:`replace_file`: the temp folder
+    may be on another drive, where ``os.replace`` cannot move it, and a
+    reader never sees a half-written file.  The temp folder is removed
+    whatever happens (a SolidWorks that died mid-SaveAs included), by
+    :func:`remove_folder`: a removal Windows refuses (a virus scanner or
+    SolidWorks still holds the file) is retried, and one still refused is
+    reported and the folder left, never changing what this returns or
+    raises.  A folder a dead run left is not removed here: whether another
+    run's SaveAs still uses it cannot be told.
+
+    Returns whether ``out_path`` was written.  Raises
+    :class:`OutputNotWritten` naming ``out_path`` when it cannot be written
+    (the folder refuses it, the disk is full, the path is too long), or when
+    the temp folder is too long for SaveAs; whatever ``save_as`` raised
+    otherwise."""
     out_path = os.path.abspath(out_path)
-    # write to a temp name and os.replace on success: a SolidWorks crash
-    # mid-SaveAs must not leave a partial file that later passes the
-    # size-based reuse checks
-    tmp = os.path.join(os.path.dirname(out_path), "~sw2robot.3dxml")
-    ext = as_iface(model_doc.Extension, "IModelDocExtension")
-    try:
-        res = ext.SaveAs(tmp, 0, _SAVE_OPTS, None, 0, 0)
-    except Exception:
+    with _SAVE_AS_LOCK:
+        # in tempfile.gettempdir(), the system temp folder
+        folder = tempfile.mkdtemp(prefix="sw2robot_")
         try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-    ok = bool(res[0]) if isinstance(res, (tuple, list)) else bool(res)
-    if ok and os.path.exists(tmp) and os.path.getsize(tmp) >= _MIN_MESH_BYTES:
+            short = os.path.join(folder, _SAVE_AS_NAME)
+            if len(short) > _SAVE_AS_MAX_PATH:
+                raise OutputNotWritten(
+                    step, out_path,
+                    f"SolidWorks cannot save at {short}: the temporary "
+                    f"folder is longer than its {_SAVE_AS_MAX_PATH}-character "
+                    f"limit; set TEMP to a shorter folder")
+            if not save_as(short):
+                return False
+            try:
+                replace_file(out_path,
+                             lambda tmp: shutil.copyfile(short, tmp))
+            except OSError as e:
+                raise OutputNotWritten(step, out_path, e) from e
+            return True
+        finally:
+            remove_folder(folder)
+
+
+def _save_3dxml(model_doc, out_path):
+    # write at a short temp path and put the file in place on success
+    # (save_as_into, the one choke point every 3DXML export goes through): a
+    # SolidWorks crash mid-SaveAs must not leave a partial file that later
+    # passes the size-based reuse checks.
+    out_path = os.path.abspath(out_path)
+    ext = as_iface(model_doc.Extension, "IModelDocExtension")
+
+    def write(tmp):
+        res = ext.SaveAs(tmp, 0, _SAVE_OPTS, None, 0, 0)
+        ok = bool(res[0]) if isinstance(res, (tuple, list)) else bool(res)
+        if not (ok and os.path.exists(tmp)):
+            # no file: a part without geometry, or a refused write that
+            # SaveAs reported only by its result
+            raise_if_save_refused(out_path, "mesh export", tmp)
+        if not (ok and os.path.exists(tmp)
+                and os.path.getsize(tmp) >= _MIN_MESH_BYTES):
+            # say WHY: a res=True but tiny file is the empty-envelope failure
+            # mode (hollow/lightweight doc), distinct from SaveAs refusing
+            sz = os.path.getsize(tmp) if os.path.exists(tmp) else -1
+            raise _Rejected(f"res={res} size={sz}")
         # one tessellation per configuration means same-named Reference3D
         # nodes, which collapse to one geometry in trimesh -- see
         # _dedupe_reference_names.  Every 3DXML we write goes through here.
@@ -503,44 +609,120 @@ def _save_3dxml(model_doc, out_path):
         if n:
             print(f"    {os.path.basename(out_path)}: disambiguated {n} "
                   f"config variant(s) sharing a part name")
-        os.replace(tmp, out_path)
-        _TEXTURES_OF[_texture_key(out_path)] = _texture_files(model_doc)
         return True
-    # say WHY: a res=True but tiny file is the empty-envelope failure mode
-    # (hollow/lightweight doc), distinct from SaveAs refusing outright
-    sz = os.path.getsize(tmp) if os.path.exists(tmp) else -1
-    print(f"    3dxml rejected for {os.path.basename(out_path)}: "
-          f"res={res} size={sz}")
+
     try:
-        os.remove(tmp)
+        save_as_into(out_path, write, "mesh export")
+    except _Rejected as e:
+        print(f"    3dxml rejected for {os.path.basename(out_path)}: {e}")
+        return False
+    _TEXTURES_OF[_texture_key(out_path)] = _texture_files(model_doc)
+    return True
+
+
+def _mtime_or_none(path):
+    """``os.path.getmtime(path)``, or None when the file cannot be read."""
+    try:
+        return os.path.getmtime(path)
     except OSError:
-        pass
-    return False
+        return None
 
 
-def _cache_is_fresh(cand, source_path):
-    """Whether a cached per-part mesh may be reused instead of re-exported.
+class CadSources:
+    """The files the shape of each component comes from, for one extraction.
 
+    A part's shape comes from the file it is saved in
+    (:func:`~.swcom.saved_in`).  A sub-assembly's comes from its ``.SLDASM``
+    AND every part and assembly below it, at any depth: saving a part inside
+    it leaves the ``.SLDASM`` as it was.  The tree is the one the extraction
+    already read (``subgraphs`` of :func:`~.model.extract_subgraphs`, keyed
+    by file, or by file and configuration), so no COM call is made here; the
+    dict is read when asked, so keys added later (other configurations) count.
+    Each file's mtime is read once per instance, i.e. once per extraction.
+    """
+
+    def __init__(self, subgraphs=None):
+        self._subgraphs = subgraphs if subgraphs is not None else {}
+        self._children = None
+        self._indexed = -1
+        self._mtimes = {}
+
+    def _children_of(self, path):
+        if self._indexed != len(self._subgraphs):
+            self._children = {}
+            for key, value in self._subgraphs.items():
+                file, _config = split_subgraph_key(key)
+                kids = self._children.setdefault(_texture_key(file), [])
+                kids += [c.part_path for c in value[0] if c.part_path]
+            self._indexed = len(self._subgraphs)
+        return self._children.get(_texture_key(path), ())
+
+    def below(self, path):
+        """The component identities below ``path`` at any depth (not
+        ``path`` itself); empty for a part."""
+        seen, out, work = {_texture_key(path)}, [], [path]
+        while work:
+            for child in self._children_of(work.pop()):
+                key = _texture_key(child)
+                if key not in seen:
+                    seen.add(key)
+                    out.append(child)
+                    work.append(child)
+        return out
+
+    def mtime(self, file):
+        key = _texture_key(file)
+        if key not in self._mtimes:
+            self._mtimes[key] = _mtime_or_none(file)
+        return self._mtimes[key]
+
+
+def _cache_is_fresh(cand, source_path, sources=None):
+    """Whether a cached mesh may be reused instead of made again.
+
+    This is THE rule for reusing a file made from CAD; every reuse asks it.
     Reuse only when the cache is real geometry (``>= _MIN_MESH_BYTES``) AND at
-    least as new as its source part file.  The reuse-by-name shortcut speeds up
-    re-runs, but keyed on the part name alone it also survives a CAD EDIT: the
-    edited part re-exports to the same ``<name>.3dxml`` the old (stale) file
-    already occupies, so without this mtime gate the change is silently masked
-    until the user wipes ``%TEMP%\\sw2robot\\output``.  Comparing mtimes lets an
-    edit since the last extract force a fresh export.
+    least as new as every file its shape comes from.  The reuse-by-name
+    shortcut speeds up re-runs, but keyed on the name alone it also survives a
+    CAD EDIT: the edited part re-exports to the same ``<name>.3dxml`` the old
+    (stale) file already occupies, so without this mtime gate the change is
+    silently masked until the user wipes ``%TEMP%\\sw2robot\\output``.
 
-    If the source mtime can't be read (part moved/renamed away), fall back to
-    reusing the cache -- we could not re-export it anyway."""
+    The files are the one ``source_path`` is saved in
+    (:func:`~.swcom.saved_in`: for a component kept inside its parent
+    assembly, that parent) and, with ``sources`` (a :class:`CadSources`),
+    the files of everything below it -- for a sub-assembly, its parts and
+    assemblies at any depth.  Without ``sources`` only the first is known.
+
+    If the own file's mtime can't be read (part moved/renamed away), fall back
+    to reusing the cache -- we could not re-export it anyway.  Not so for a
+    component kept inside its parent: when the parent's file cannot be found
+    its age is unknown, and the cache is not fresh.  A file BELOW that cannot
+    be found is left out: SolidWorks cannot load it either, so a new export
+    would not hold its newer shape, and a machine missing one library folder
+    would otherwise export every sub-assembly again on every run."""
     try:
         if not (os.path.exists(cand)
                 and os.path.getsize(cand) >= _MIN_MESH_BYTES):
             return False
+        made = os.path.getmtime(cand)
     except OSError:
         return False
-    try:
-        return os.path.getmtime(cand) >= os.path.getmtime(source_path)
-    except OSError:
-        return True
+    mtime = sources.mtime if sources is not None else _mtime_or_none
+    source = saved_in(source_path)
+    if source is None:
+        return False
+    own = mtime(source)
+    if own is None:
+        return not is_embedded(source_path)
+    if made < own:
+        return False
+    for child in (sources.below(source_path) if sources is not None else ()):
+        file = saved_in(child)
+        when = mtime(file) if file is not None else None
+        if when is not None and made < when:
+            return False
+    return True
 
 
 # meshes/<MANIFEST>: which (part file, configuration) produced each cached
@@ -585,13 +767,19 @@ def _texture_files(model_doc):
     try:
         ext = as_iface(model_doc, "IModelDoc2").Extension
         mats = as_iface(ext, "IModelDocExtension").GetRenderMaterials2(1, None)
-    except Exception:
+    except COM_ERRORS as e:
+        read_failures.record(read_failures.APPEARANCE,
+                             safe_prop(model_doc, "GetPathName"), e,
+                             "its textures could not be read")
         return []
     out = set()
     for mat in mats or ():
         try:
             name = getattr(mat, "TextureFilename", None)
-        except Exception:
+        except COM_ERRORS as e:
+            read_failures.record(read_failures.APPEARANCE,
+                                 safe_prop(model_doc, "GetPathName"), e,
+                                 "a texture could not be read")
             name = None
         if name:
             out.add(os.path.abspath(str(name)))
@@ -616,18 +804,21 @@ def _manifest_record(meshes_dir, mesh_path, source_path, config, textures=None):
         return
     if textures is None:
         textures = _TEXTURES_OF.pop(_texture_key(mesh_path), [])
-    man = _manifest_load(meshes_dir)
-    man[os.path.basename(mesh_path)] = {"source": str(source_path),
-                                        "config": config or None,
-                                        "textures": _mtimes(textures)}
+    entry = {"source": str(source_path), "config": config or None,
+             "textures": _mtimes(textures)}
+
     if str(mesh_path).lower().endswith(".glb"):
-        man[os.path.basename(mesh_path)]["rounded_colours"] = True
-    dst = os.path.join(meshes_dir, _CACHE_MANIFEST)
-    try:
-        tmp = dst + ".part"
+        entry["rounded_colours"] = True
+
+    def write(tmp):
+        # read under the manifest's lock, so a parallel record is not lost
+        man = _manifest_load(meshes_dir)
+        man[os.path.basename(mesh_path)] = entry
         with open_lf(tmp) as f:
             json.dump(man, f, ensure_ascii=False, indent=1, sort_keys=True)
-        os.replace(tmp, dst)
+
+    try:
+        replace_file(os.path.join(meshes_dir, _CACHE_MANIFEST), write)
     except OSError as e:
         print(f"    could not update the mesh cache manifest: {e!r}")
 
@@ -686,11 +877,12 @@ def _refresh_mass_with_config(app, comp):
     finally:
         try:
             app.CloseDoc(safe_prop(md, "GetTitle"))
-        except Exception:
+        except COM_ERRORS:
             pass
 
 
-def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
+def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None,
+                  sources=None):
     """Fill ``component.mesh_file`` for every component; return mesh count.
 
     ``progress(done, total, name)`` -- if given -- is called as each unique part
@@ -698,7 +890,8 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
     the number of distinct part files (instances share geometry, so it is < the
     component count).  ``by_path`` (part_path -> relative mesh file) may be
     shared with :func:`export_subgraph_meshes` so a part used both at the top
-    level and inside a sub-assembly is exported once."""
+    level and inside a sub-assembly is exported once.  ``sources`` (a
+    :class:`CadSources`) says which files a cached mesh must be as new as."""
     os.makedirs(meshes_dir, exist_ok=True)
 
     # map component Name2 -> live typed IComponent2 (for GetModelDoc2)
@@ -725,6 +918,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
               f"configurations -> per-instance meshes")
     n = 0
     for comp in comps:
+        why = []
         path = comp.part_path
         cfg = getattr(comp, "configuration", None)
         key = _mkey(path, cfg)
@@ -743,7 +937,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
         # a cached file cannot say WHICH configuration it holds -- the
         # manifest can, so reuse only a mesh recorded as THIS config's
         for cand in (out, mesh_out_path(meshes_dir, comp.link_name, ".glb")):
-            if _cache_is_fresh(cand, path) \
+            if _cache_is_fresh(cand, path, sources) \
                     and _cache_holds_config(meshes_dir, cand, cfg) \
                     and _cache_textures_unchanged(meshes_dir, cand):
                 rel = posixpath.join("meshes", os.path.basename(cand))
@@ -772,12 +966,15 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
                 # _compose_from_parts already do.
                 _show_config(md, cfg)
                 ok = _save_3dxml(md, out)
-            except Exception as e:
-                raise_if_dead(e, "mesh export", path)
+                if not ok:
+                    why.append(_why_empty(md, path))
+            except COM_ERRORS as e:
+                export_failed(e, "mesh export", path, out)
+                why.append((read_failures.MESH_EXPORT, repr(e)))
                 print(f"  {comp.name}: in-session export failed ({e!r}); "
                       f"opening file")
         if not ok:
-            ok = _export_by_opening(app, path, out, config=cfg)
+            ok = _export_by_opening(app, path, out, config=cfg, why=why)
         if not ok and instances_subassembly(comp):
             # 3DXML of a sub-assembly doc reliably comes out EMPTY however it
             # is opened; compose the mesh from its child PARTS instead (parts
@@ -786,6 +983,8 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
             print(f"  composing {comp.link_name}.glb from child parts ...")
             ok = _compose_from_parts(app, md, path, out,
                                      meshes_dir=meshes_dir, by_path=by_path)
+            if not ok:
+                why.append(_COMPOSED_NOTHING)
         if ok:
             rel = posixpath.join("meshes", os.path.basename(out))
             by_path[key] = rel
@@ -801,6 +1000,7 @@ def export_meshes(app, doc, comps, meshes_dir, progress=None, by_path=None):
             print(f"  FAILED mesh for {comp.name} ({os.path.basename(path)}) "
                   f"[suppr={st} in-session-md="
                   f"{'OK' if md is not None else 'None'}]")
+            _no_mesh(path, why)
     return n
 
 
@@ -822,10 +1022,14 @@ def export_part_mesh(md, comp, meshes_dir):
         comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
         return 1
     ok = False
+    why = []
     try:
         ok = _save_3dxml(md, out)
-    except Exception as e:
-        raise_if_dead(e, "mesh export", comp.part_path)
+        if not ok:
+            why.append(_why_empty(md, comp.part_path))
+    except COM_ERRORS as e:
+        export_failed(e, "mesh export", comp.part_path, out)
+        why.append((read_failures.MESH_EXPORT, repr(e)))
         print(f"  part mesh in-session export failed ({e!r})")
     if ok:
         comp.mesh_file = posixpath.join("meshes", os.path.basename(out))
@@ -835,11 +1039,12 @@ def export_part_mesh(md, comp, meshes_dir):
         return 1
     print(f"  FAILED part mesh for {comp.name} "
           f"({os.path.basename(comp.part_path)})")
+    _no_mesh(comp.part_path, why)
     return 0
 
 
 def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
-                           used=None, settled=()):
+                           used=None, settled=(), sources=None):
     """Meshes for every sub-assembly-internal component, so a build-time
     expansion has per-child visuals.  ``subgraphs`` is
     ``{key: (comps, adjacency, ground)}``, a key being the file's path, or
@@ -851,10 +1056,13 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
 
     For a call per configuration, ``used`` carries the mesh name prefixes
     taken so far, and ``settled`` holds the :func:`_mkey` of the files whose
-    record is not to be read again."""
+    record is not to be read again.  ``sources``: as for
+    :func:`export_meshes`; made from ``subgraphs`` when not given."""
     os.makedirs(meshes_dir, exist_ok=True)
     if by_path is None:
         by_path = {}
+    if sources is None:
+        sources = CadSources(subgraphs)
     # per-instance configs: see export_meshes -- same rule for sub-children
     cfgs_of = {}
     for _pth, (scs, _a, _g) in (subgraphs or {}).items():
@@ -903,6 +1111,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
             out = mesh_out_path(meshes_dir, base)
             ok = False
             reused = False
+            why = []
             # only a mesh the manifest records as THIS config may be reused
             for cand in (out, mesh_out_path(meshes_dir, base, ".glb")):
                 record = manifest.get(os.path.basename(cand))
@@ -911,18 +1120,20 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
                 # Collision suffixes can shift when the set of sub-assemblies changes.
                 if _texture_key(record["source"]) != _texture_key(p):
                     continue
-                if _cache_is_fresh(cand, p) \
+                if _cache_is_fresh(cand, p, sources) \
                         and _cache_holds_config(meshes_dir, cand, cfg) \
                         and _cache_textures_unchanged(meshes_dir, cand):
                     out, ok, reused = cand, True, True
                     break
             if not ok:
-                ok = _export_by_opening(app, p, out, config=cfg)
+                ok = _export_by_opening(app, p, out, config=cfg, why=why)
             if not ok and p.lower().endswith(".sldasm"):
                 out = mesh_out_path(meshes_dir, base, ".glb")
                 print(f"  composing {base}.glb from child parts ...")
                 ok = _compose_from_parts(app, None, p, out,
                                          meshes_dir=meshes_dir, by_path=by_path)
+                if not ok:
+                    why.append(_COMPOSED_NOTHING)
             if ok:
                 rel = posixpath.join("meshes", os.path.basename(out))
                 by_path[key] = rel
@@ -937,6 +1148,7 @@ def export_subgraph_meshes(app, subgraphs, meshes_dir, by_path=None,
             else:
                 print(f"  FAILED sub-mesh for {sc.name} "
                       f"({os.path.basename(p)})")
+                _no_mesh(p, why)
     return n
 
 
@@ -947,7 +1159,7 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
 
     When ``meshes_dir``/``by_path`` are given, each child PART is ALSO persisted
     as its own part-local ``.glb`` and registered in ``by_path`` (keyed by its
-    file path).  A standalone cold open of these parts reliably comes up empty,
+    :func:`~.swcom.component_identity` under ``path``).  A standalone cold open of these parts reliably comes up empty,
     so this in-session walk is the only place their geometry exports -- saving
     it here gives a build-time sub-assembly expansion real per-child visuals
     (otherwise every expanded leaf link is mesh-less and vanishes)."""
@@ -956,7 +1168,6 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     import numpy as np
     import trimesh
 
-    from .geometry import transform_to_matrix
     from .model import component_appearance_color, safe_name
     from .pbr import mesh_to_glb
 
@@ -984,39 +1195,40 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
             i += 1
             dst = mesh_out_path(meshes_dir, f"{stem}_{i}", ".glb")
         try:
-            tmp = dst + ".part.glb"
-            with open(tmp, "wb") as stream:
-                stream.write(mesh_to_glb(m_local))
-            if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
-                os.replace(tmp, dst)
-                _persisted[dst] = key
-                by_path[key] = posixpath.join("meshes", os.path.basename(dst))
-                _manifest_record(meshes_dir, dst, cpath, ccfg)
-        except Exception as e:
+            replace_file(dst, _keep_if_big(
+                lambda tmp: write_bytes(tmp, mesh_to_glb(m_local)), 500))
+            _persisted[dst] = key
+            by_path[key] = posixpath.join("meshes", os.path.basename(dst))
+            _manifest_record(meshes_dir, dst, cpath, ccfg)
+        except _Rejected:
+            pass
+        except COM_ERRORS as e:
+            export_failed(e, "composing a part mesh", cpath, dst)
             print(f"    compose: could not persist part mesh "
                   f"{os.path.basename(cpath)}: {e!r}")
 
-    def walk(doc_md, T_parent, outer_color=None):
+    def walk(doc_md, T_parent, owner, outer_color=None):
+        # ``owner`` is the identity of ``doc_md``: its children are named
+        # as extract_components names them, so a part met here and in
+        # export_meshes / export_subgraph_meshes has one key in ``by_path``
         for c in list(safe_call(doc_md, "GetComponents", True) or []):
             ct = as_iface(c, "IComponent2")
             if safe_call(ct, "GetSuppression") == 0:
                 continue
-            cpath = safe_prop(ct, "GetPathName")
+            cpath = component_identity(safe_prop(ct, "GetPathName"), owner)
             if not cpath:
                 continue
             # an appearance set on a component (in the assembly it sits in)
             # is not in the part's own mesh; one set further out wins
             color = outer_color or component_appearance_color(ct)
             T = T_parent
-            try:
-                T = T_parent @ transform_to_matrix(
-                    safe_prop(ct, "Transform2").ArrayData)
-            except Exception:
-                pass
+            world = read_failures.component_world(ct, cpath)
+            if world is not None:   # else recorded; kept at the parent's
+                T = T_parent @ world
             cmd = safe_call(ct, "GetModelDoc2")
             if cpath.lower().endswith(".sldasm"):
                 if cmd is not None:
-                    walk(cmd, T, color)
+                    walk(cmd, T, cpath, color)
                 else:
                     # nested sub-assembly not in memory: open it ourselves,
                     # otherwise its whole branch (motors etc.) silently
@@ -1024,11 +1236,11 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     sub = _open_doc(app, cpath)
                     if sub is not None:
                         try:
-                            walk(sub, T, color)
+                            walk(sub, T, cpath, color)
                         finally:
                             try:
                                 app.CloseDoc(safe_prop(sub, "GetTitle"))
-                            except Exception:
+                            except COM_ERRORS:
                                 pass
                     else:
                         print(f"    compose: could NOT open nested "
@@ -1044,8 +1256,8 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     # instance's referenced one (length variants differ)
                     _show_config(cmd, ccfg)
                     ok = _save_3dxml(cmd, f)
-                except Exception:
-                    pass
+                except COM_ERRORS as e:
+                    export_failed(e, "composing a sub-assembly mesh", cpath, f)
             if not ok:
                 ok = _export_by_opening(app, cpath, f, config=ccfg)
             if not ok:
@@ -1070,17 +1282,17 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
                     _paint(m, color)
                 m.apply_transform(T)
                 meshes.append(m)
-            except Exception as e:
+            except COM_ERRORS as e:
                 print(f"    compose: mesh load failed "
                       f"{os.path.basename(cpath)}: {e!r}")
 
     try:
-        walk(md, np.eye(4))
+        walk(md, np.eye(4), path)
     finally:
         if opened is not None:
             try:
                 app.CloseDoc(safe_prop(opened, "GetTitle"))
-            except Exception:
+            except COM_ERRORS:
                 pass
     if not meshes:
         return False
@@ -1088,17 +1300,15 @@ def _compose_from_parts(app, md, path, out_glb, meshes_dir=None, by_path=None):
     merged = trimesh.util.concatenate(meshes)
     merged.units = "meter"
     os.makedirs(os.path.dirname(out_glb), exist_ok=True)
-    tmp = out_glb + ".part.glb"
-    with open(tmp, "wb") as stream:
-        stream.write(mesh_to_glb(merged))
-    if os.path.exists(tmp) and os.path.getsize(tmp) > 500:
-        os.replace(tmp, out_glb)
-        return True
     try:
-        os.remove(tmp)
-    except OSError:
-        pass
-    return False
+        replace_file(out_glb, _keep_if_big(
+            lambda tmp: write_bytes(tmp, mesh_to_glb(merged)), 500))
+    except _Rejected:
+        return False
+    except OSError as e:
+        export_failed(e, "composing a sub-assembly mesh", path, out_glb)
+        raise
+    return True
 
 
 def _paint(mesh, color):
@@ -1124,7 +1334,10 @@ def active_config(md):
     try:
         return str(as_iface(md, "IModelDoc2")
                    .ConfigurationManager.ActiveConfiguration.Name)
-    except Exception:
+    except COM_ERRORS as e:
+        # None is "not known": _show_config then switches all the same
+        raise_if_dead(e, "reading the active configuration",
+                      safe_prop(md, "GetPathName"))
         return None
 
 
@@ -1138,21 +1351,68 @@ def _show_config(md, config):
     if active_config(md) == str(config):
         return
     try:
-        as_iface(md, "IModelDoc2").ShowConfiguration2(config)
-    except Exception as e:
+        show_configuration(as_iface(md, "IModelDoc2"), config)
+    except COM_ERRORS as e:
         raise_if_dead(e, f"switching to configuration {config!r}",
                       safe_prop(md, "GetPathName"))
         print(f"    could not switch to configuration {config!r}: {e!r}")
 
 
-def _export_by_opening(app, path, out, config=None):
-    if not os.path.exists(path):
-        print(f"  part file missing: {path}")
+def export_failed(exc, step, source, out):
+    """What a failed mesh export means, for every place that catches one:
+    a SolidWorks that died (:func:`raise_if_dead`) or a file that could not
+    be written (:func:`raise_if_not_written`) stops the run; anything else
+    returns, and the caller goes on without that mesh (no geometry)."""
+    raise_if_dead(exc, step, source)
+    raise_if_not_written(exc, step, out)
+
+
+#: why a sub-assembly composed from its parts has no mesh
+_COMPOSED_NOTHING = (read_failures.MESH_EXPORT,
+                     "composing it from its parts gave no mesh")
+
+
+def _why_empty(md, path):
+    """Why the export of the open ``md`` (of ``path``) wrote no usable mesh,
+    as ``(reason, detail)`` for :func:`_no_mesh`: a part without a solid
+    body is an ordinary part, any other is a failed export."""
+    if doc_type_for(path) == SW_DOC_PART:
+        try:
+            bodies = as_iface(md, "IPartDoc").GetBodies2(0, False)
+        except COM_ERRORS as e:      # COM errors of any kind
+            raise_if_dead(e, "reading the solid bodies", path)
+            return (read_failures.MESH_EXPORT,
+                    f"wrote nothing; its bodies could not be read ({e!r})")
+        if not bodies:
+            return read_failures.NO_SOLID, "no solid body"
+    return read_failures.MESH_EXPORT, "SolidWorks wrote nothing usable"
+
+
+def _no_mesh(path, why):
+    """Record (:mod:`.read_failures`) why the part file ``path`` got no mesh:
+    the reason the last try gave (``why``, ``[(reason, detail)]``)."""
+    reason, detail = why[-1]
+    read_failures.record(reason, path, detail=detail)
+
+
+def _export_by_opening(app, path, out, config=None, why=None):
+    """Open ``path`` (a component's identity), switch it to ``config`` and
+    save its 3DXML to ``out``; whether that was done.  When it was not, the
+    reason is added to ``why`` (see :func:`_no_mesh`)."""
+    if why is None:
+        why = []
+    if not os.path.exists(session_path(path)):
+        print(f"  part file missing: {session_path(path)}")
+        # named as the user knows it, not by the session's copy
+        why.append((read_failures.PART_FILE, f"{os.path.basename(path)} "
+                    "was not found"))
         return False
     # 0x80 inside _open_doc = swOpenDocOptions_OverrideDefaultLoadLightweight:
     # force a fully resolved load even when the system default is lightweight
     md = _open_doc(app, path)
     if md is None:
+        why.append((read_failures.PART_OPEN,
+                    "SolidWorks could not open it (the log says why)"))
         return False
     try:
         # a sub-assembly opened silent may come up LIGHTWEIGHT; saving it
@@ -1167,8 +1427,10 @@ def _export_by_opening(app, path, out, config=None):
                 # WarnUser=True opens a modal confirmation that blocks unattended runs.
                 as_iface(md, "IAssemblyDoc") \
                     .ResolveAllLightWeightComponents(False)
-            except Exception:
-                pass
+            except COM_ERRORS as e:
+                # often a no-op here anyway: the per-component resolve below
+                # does the work and reports what it could not resolve
+                raise_if_dead(e, "resolving lightweight components", path)
             n_lw = resolve_lightweight_components(md, deep=True)
             if n_lw:
                 print(f"    resolved {n_lw} lightweight child(ren) in "
@@ -1176,17 +1438,21 @@ def _export_by_opening(app, path, out, config=None):
         # the file opens on its SAVED active configuration; the instance may
         # reference a different one (length variants) -- switch before saving
         _show_config(md, config)
-        return _save_3dxml(md, out)
+        if _save_3dxml(md, out):
+            return True
+        why.append(_why_empty(md, path))
+        return False
     except COM_ERRORS as e:
         if is_dead_com_error(e):
             _crash_suspects.update(_recent_opens)
             print(f"  SolidWorks DIED exporting "
                   f"{os.path.basename(path)}; blacklisted for the retry")
-            raise_if_dead(e, "mesh export", path)
+        export_failed(e, "mesh export", path, out)
+        why.append((read_failures.MESH_EXPORT, repr(e)))
         print(f"  export raised for {os.path.basename(path)}: {e!r}")
         return False
     finally:
         try:
             app.CloseDoc(safe_prop(md, "GetTitle"))
-        except Exception:
+        except COM_ERRORS:
             pass

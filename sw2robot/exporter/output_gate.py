@@ -7,7 +7,16 @@ listing every problem.  The rules are scikit-robot's
 ``validate_urdf_structure(parser_rules=True)`` (link and joint references,
 one root, no cycle, what urdfdom rejects, a ``<mimic>`` of a missing joint)
 plus the mesh references, resolved the way the consumer of each output
-resolves them:
+resolves them,
+and, for a URDF the build makes (:func:`require_valid` with
+``model_rules=True``), the rules the model itself keeps
+(:func:`model_problems`): a ``<mimic>`` only between joints of one
+coordinate (:func:`~.joint_types.can_mimic`), no ring of mimics
+(:func:`~.modelparts.loops.mimic_rings`) and numbers that make sense
+(:func:`number_problems`: limits, masses, axes, inertia tensors).  A plain URDF the user brings is
+the user's own file and is held to urdfdom's rules only.
+
+Mesh references are resolved the way the consumer of each output resolves them:
 
 * the working URDF (``<pkg>/urdf/<robot>.urdf``) and the Isaac Sim package:
   relative to the URDF file;
@@ -72,12 +81,169 @@ def structure_problems(urdf_text: str) -> list[str]:
     return list(result.errors)
 
 
-def _mesh_refs(urdf_text: str) -> list[tuple[str, str]]:
-    """``(link name, filename)`` of every ``<mesh>`` in the URDF."""
+def _parse(urdf_text: str) -> ET.Element | None:
+    """The root of ``urdf_text``, None when it is not well-formed XML
+    (:func:`structure_problems` reports that)."""
     try:
-        root = ET.fromstring(urdf_text)
+        return ET.fromstring(urdf_text)
     except ET.ParseError:
-        return []                      # structure_problems reports it
+        return None
+
+
+def model_problems(urdf_text: str | ET.Element) -> list[str]:
+    """Rules every URDF the build makes keeps beyond urdfdom's.
+
+    A ``<mimic>`` is only on a joint of one coordinate, and names a master
+    of one coordinate (:func:`~.joint_types.can_mimic`); mimics form no
+    ring (:func:`~.modelparts.loops.mimic_rings`).  A mimic of a missing
+    joint or of the joint itself is :func:`structure_problems`'s.  Its
+    numbers make sense (:func:`number_problems`).
+
+    Parameters
+    ----------
+    urdf_text : str or Element
+        The URDF document, or its parsed root.
+
+    Returns
+    -------
+    list of str
+        One line per problem; empty when the rules hold.
+    """
+    from .joint_types import can_mimic
+    from .modelparts.loops import mimic_rings
+    root = (urdf_text if isinstance(urdf_text, ET.Element)
+            else _parse(urdf_text))
+    if root is None:
+        return []
+    type_of = {j.get("name"): j.get("type") for j in root.findall("joint")}
+    problems = []
+    master_of = {}
+    for joint in root.findall("joint"):
+        mimic = joint.find("mimic")
+        if mimic is None or mimic.get("joint") is None:
+            continue
+        name, master = joint.get("name"), mimic.get("joint")
+        if master not in type_of or master == name:
+            continue                   # structure_problems reports it
+        master_of[name] = master
+        if not can_mimic(type_of[name]):
+            problems.append(
+                f"Joint '{name}' is {type_of[name]} but has a <mimic> of "
+                f"'{master}': only a joint of one coordinate can follow "
+                "another; drop the mimic or make the joint move")
+        if not can_mimic(type_of[master]):
+            problems.append(
+                f"Joint '{name}' mimics '{master}', which is "
+                f"{type_of[master]}: a master must be a joint of one "
+                "coordinate; drop the mimic or make the master move")
+    for ring in mimic_rings(master_of):
+        if len(ring) > 1:              # one joint: structure_problems
+            problems.append(
+                "Joints " + " -> ".join(f"'{j}'" for j in ring + ring[:1])
+                + " follow each other in a ring of mimics; drop one mimic")
+    return problems + number_problems(root)
+
+
+# How far an axis's length may be from 1, and a principal moment below 0
+# against the largest one, from the rounding of the numbers in the file.
+AXIS_LENGTH_TOLERANCE = 1e-3
+INERTIA_TOLERANCE = 1e-4
+
+
+def _number(el, attr):
+    """``el``'s attribute ``attr`` as a float, None when it is missing or
+    not a number (urdfdom's rules, :func:`structure_problems`, say that)."""
+    try:
+        return float(el.get(attr))
+    except (TypeError, ValueError):
+        return None
+
+
+def number_problems(root: ET.Element) -> list[str]:
+    """The numbers of a URDF the build makes that no robot can have.
+
+    A ``<limit>`` keeps :func:`~.jointcfg.limit_problem` (``lower`` and
+    ``upper`` only on a revolute or prismatic joint), a ``<mass>`` is not
+    negative, the ``<axis>`` of a joint that has one
+    (:func:`~.joint_types.takes_axis`) has length 1 and an inertia tensor has no
+    negative principal moment, both within the rounding of the file
+    (:data:`AXIS_LENGTH_TOLERANCE`, :data:`INERTIA_TOLERANCE`).  Nothing is
+    repaired: each problem is reported.
+
+    Parameters
+    ----------
+    root : Element
+        The parsed URDF.
+
+    Returns
+    -------
+    list of str
+        One line per problem; empty when the numbers hold.
+    """
+    import numpy as np
+
+    from .joint_types import has_range, takes_axis
+    from .jointcfg import limit_problem
+    problems = []
+    for joint in root.findall("joint"):
+        name, jtype = joint.get("name"), joint.get("type")
+        limit = joint.find("limit")
+        if limit is not None:
+            ranged = has_range(jtype)
+            problem = limit_problem(
+                _number(limit, "lower") if ranged else None,
+                _number(limit, "upper") if ranged else None,
+                _number(limit, "effort"), _number(limit, "velocity"))
+            if problem is not None:
+                problems.append(f"Joint '{name}' <limit>: {problem}")
+        axis = joint.find("axis")
+        if takes_axis(jtype) and axis is not None:
+            try:
+                xyz = [float(v) for v in (axis.get("xyz") or "").split()]
+            except ValueError:
+                xyz = []
+            if len(xyz) == 3:
+                length = float(np.linalg.norm(xyz))
+                if abs(length - 1.0) > AXIS_LENGTH_TOLERANCE:
+                    problems.append(
+                        f"Joint '{name}' <axis xyz=\"{axis.get('xyz')}\"> "
+                        f"has length {length:g}, not 1; give a unit vector")
+    for link in root.findall("link"):
+        name = link.get("name")
+        inertial = link.find("inertial")
+        if inertial is None:
+            continue
+        mass_el = inertial.find("mass")
+        mass = None if mass_el is None else _number(mass_el, "value")
+        if mass is not None and mass < 0:
+            problems.append(f"Link '{name}' <mass> {mass:g} is negative; "
+                            "make it 0 or more")
+        inertia = inertial.find("inertia")
+        if inertia is None:
+            continue
+        six = [_number(inertia, k)
+               for k in ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")]
+        if None in six:
+            continue
+        ixx, ixy, ixz, iyy, iyz, izz = six
+        moments = np.linalg.eigvalsh(np.array(
+            [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]]))
+        largest = float(np.max(np.abs(moments)))
+        if float(moments[0]) < -INERTIA_TOLERANCE * largest:
+            problems.append(
+                f"Link '{name}' <inertia> has a negative principal moment "
+                f"{float(moments[0]):g} (moments "
+                + ", ".join(f"{float(m):g}" for m in moments)
+                + "); give a tensor whose principal moments are 0 or more")
+    return problems
+
+
+def _mesh_refs(urdf_text: str | ET.Element) -> list[tuple[str, str]]:
+    """``(link name, filename)`` of every ``<mesh>`` in the URDF."""
+    root = (urdf_text if isinstance(urdf_text, ET.Element)
+            else _parse(urdf_text))
+    if root is None:
+        return []
     refs = []
     for link in root.findall("link"):
         for mesh in link.iter("mesh"):
@@ -85,14 +251,14 @@ def _mesh_refs(urdf_text: str) -> list[tuple[str, str]]:
     return refs
 
 
-def mesh_problems(urdf_text: str,
+def mesh_problems(urdf_text: str | ET.Element,
                   exists: Callable[[str], bool | None]) -> list[str]:
     """Mesh references of ``urdf_text`` that do not resolve.
 
     Parameters
     ----------
-    urdf_text : str
-        The URDF document.
+    urdf_text : str or Element
+        The URDF document, or its parsed root.
     exists : callable
         ``exists(filename)`` is True when the reference resolves, False when
         it should and does not, and None when it is external (not checked).
@@ -192,7 +358,8 @@ def archive_resolver(urdf_arc: str, members: Iterable[str]
 
 
 def require_valid(what: str, urdf_text: str,
-                  exists: Callable[[str], bool | None]) -> None:
+                  exists: Callable[[str], bool | None],
+                  model_rules: bool = False) -> None:
     """Raise :class:`OutputInvalid` unless ``urdf_text`` passes the gate.
 
     Parameters
@@ -203,8 +370,16 @@ def require_valid(what: str, urdf_text: str,
         The URDF document.
     exists : callable
         See :func:`mesh_problems`.
+    model_rules : bool
+        Also hold it to :func:`model_problems`: a URDF the build made, not
+        one the user brought.
     """
-    problems = structure_problems(urdf_text) + mesh_problems(urdf_text, exists)
+    root = _parse(urdf_text)
+    problems = structure_problems(urdf_text)
+    if root is not None:
+        problems += mesh_problems(root, exists)
+        if model_rules:
+            problems += model_problems(root)
     if problems:
         raise OutputInvalid(what, problems)
 
@@ -230,6 +405,31 @@ def require_valid_files(files: list[tuple[str, bytes]]) -> None:
                           archive_resolver(arc, members))
 
 
+# what installs MuJoCo: the ``sim`` extra of pyproject.toml
+MUJOCO_INSTALL = "pip install 'sw2robot[sim]'"
+
+
+def mujoco_module():
+    """The ``mujoco`` module, or None when it is not installed.
+
+    The one place that decides whether the MuJoCo steps of an export (the
+    load check here, the thin-mesh correction of
+    :mod:`sw2robot.exporter.mjcf_export`) can run.
+    """
+    try:
+        import mujoco
+    except ImportError:
+        return None
+    return mujoco
+
+
+def mujoco_unchecked_line(what: str) -> str:
+    """The line an export says, once, when MuJoCo is not installed."""
+    return (f"WARN: {what} was not checked with MuJoCo and its thin meshes "
+            f"were not adjusted: MuJoCo is not installed ({MUJOCO_INSTALL}); "
+            "MuJoCo may refuse to load it")
+
+
 def mjcf_problems(mjcf_path: str) -> list[str] | None:
     """Why MuJoCo refuses to load the MJCF at ``mjcf_path``.
 
@@ -244,9 +444,8 @@ def mjcf_problems(mjcf_path: str) -> list[str] | None:
         MuJoCo's error, or empty when the model loads; None when MuJoCo is
         not installed (nothing was checked).
     """
-    try:
-        import mujoco
-    except ImportError:
+    mujoco = mujoco_module()
+    if mujoco is None:
         return None
     try:
         mujoco.MjModel.from_xml_path(mjcf_path)
@@ -268,14 +467,12 @@ def require_loadable_mjcf(mjcf_path: str, what: str | None = None) -> bool:
     Returns
     -------
     bool
-        False when MuJoCo is not installed: the model was not checked, and
-        a line on the console says so.
+        False when MuJoCo is not installed: the model was not checked.  The
+        caller says so (:func:`mujoco_unchecked_line`), once per export.
     """
     what = what or mjcf_path
     problems = mjcf_problems(mjcf_path)
     if problems is None:
-        print(f"      WARN: {what} was not checked: MuJoCo is not "
-              "installed (the `sim` extra)")
         return False
     if problems:
         raise OutputInvalid(what, problems, kind="MJCF")

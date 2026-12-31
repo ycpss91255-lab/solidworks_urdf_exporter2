@@ -160,13 +160,27 @@ fixed joint that robot-compiler picks up as a connectable port::
 
 from __future__ import annotations
 
+import collections
+import copy
+import re
+import threading
+
 import yaml
 
-from sw2robot._text_io import open_lf
+from sw2robot._cached_file import replace_text
 
 from .geometry import fmt_joint_num
+from .joint_types import (
+    RANGE_CONFIG,
+    RANGE_NONE,
+    URDF_JOINT_TYPES,
+    has_range,
+    is_placeholder_end,
+    range_origin,
+)
 from .jointref import JointIndex, pair_key, row_id
-from .state import URDF_JOINT_TYPES
+from .namecfg import name_map
+from .sectioncfg import check_sections, joint_rows_as_written
 
 
 def _yaml_joint_num(value):
@@ -189,6 +203,97 @@ def yaml_num(v):
         mant, exp = s.split("e")
         s = f"{mant}.0e{exp}"
     return s
+
+#: The joint values a source the build reads besides joints.yaml can state
+#: for a joint (a joint declared in a GraphBuilder graph, the SW2URDF
+#: add-in's configuration).  A joints.yaml row that leaves one out (no key,
+#: or null) takes the source's; ``mimic: false`` (or ``{}``) says the joint
+#: follows nothing although the source states a mimic.
+SOURCE_VALUES = ("effort", "velocity", "mimic")
+
+
+def _no_mimic(value):
+    """Whether a ``mimic:`` value says "no mimic" (``false`` or ``{}``)."""
+    return value is False or (isinstance(value, dict) and not value)
+
+
+def over_source(row, *sources):
+    """The :data:`SOURCE_VALUES` of a joint: the row's, else the first
+    source's that states one; and which of them the sources state.
+
+    The one place that decides both, for the build (a row over a declared
+    joint or a SW2URDF joint) and, through the ``source`` of a joint in
+    the link table, for the editor (an unlink writes ``mimic: false`` only
+    when the source states a mimic).
+
+    Parameters
+    ----------
+    row : dict
+        The values the joints.yaml row gives (None: not given).
+    *sources : dict
+        What each source states, first wins (None: not stated).
+
+    Returns
+    -------
+    values : dict
+        ``{key: value}`` for each of :data:`SOURCE_VALUES`; a ``mimic``
+        that says "no mimic" is None.
+    stated : tuple of str
+        The keys a source states, in :data:`SOURCE_VALUES` order.
+    """
+    values, stated = {}, []
+    for key in SOURCE_VALUES:
+        given = [s.get(key) for s in sources if s
+                 and s.get(key) is not None
+                 and not (key == "mimic" and _no_mimic(s.get(key)))]
+        if given:
+            stated.append(key)
+        own = row.get(key)
+        values[key] = own if own is not None else (given[0] if given
+                                                   else None)
+    if _no_mimic(values["mimic"]):
+        values["mimic"] = None
+    return values, tuple(stated)
+
+
+def row_range_origin(lower, upper, known=()):
+    """Where each end of a joints.yaml row's range comes from.
+
+    The build writes the range a limit mate, a declared joint or an SW2URDF
+    add-in configuration gives into the row (:func:`write_template`), and
+    reads that row back on the next build: an end whose value is the one
+    such a source gives for it is that source's, restated, not a person's.
+
+    Parameters
+    ----------
+    lower, upper : float or None
+        The row's values, None for an end it leaves out.
+    known : iterable of dict
+        The ranges the other sources give the row's pair, each
+        ``{"lower": float or None, "upper": float or None, "origin":
+        range_end}``, oriented and turned as the row's values are.  The
+        first that matches an end wins.
+
+    Returns
+    -------
+    dict
+        A :func:`~.joint_types.range_origin`: ``"none"`` for an end the row
+        leaves out; the ``origin`` of a known range whose value for that end
+        is the row's, compared as this module writes them
+        (``_yaml_joint_num``); ``"config"`` for any other value.
+    """
+    known = list(known)
+
+    def end_origin(end, value):
+        if value is None:
+            return RANGE_NONE
+        text = _yaml_joint_num(value)
+        return next((k["origin"] for k in known if k.get(end) is not None
+                     and _yaml_joint_num(k[end]) == text), RANGE_CONFIG)
+
+    return range_origin(end_origin("lower", lower),
+                        end_origin("upper", upper))
+
 
 def _yaml_vec_num(value):
     """One axis point or direction entry: ``%.9g``, with negative zero as 0.
@@ -233,7 +338,42 @@ def _physics_yaml_lines(j):
     return lines
 
 
-def write_template(model, path):
+# The top-level keys a build's own arguments may set (export.build's
+# ``exclude``, ``world_link``, ``density``): the template writes each one the
+# build was given, so a rebuild from it makes the same robot.  Which command-
+# line option feeds which key is export.CLI_OPTIONS.
+TEMPLATE_SETTINGS = ("exclude", "world_link", "density")
+
+
+def _settings_yaml_lines(settings):
+    """The ``key: value`` lines of the given :data:`TEMPLATE_SETTINGS`.
+
+    A setting that is None (not given) writes nothing, so a build without
+    any writes the template it always wrote.
+    """
+    unknown = set(settings or ()) - set(TEMPLATE_SETTINGS)
+    if unknown:
+        raise ValueError(f"not a template setting: {sorted(unknown)}")
+    lines = []
+    for key in TEMPLATE_SETTINGS:
+        value = (settings or {}).get(key)
+        if value is None:
+            continue
+        if isinstance(value, tuple):
+            value = list(value)
+        text = yaml.safe_dump({key: value}, default_flow_style=False,
+                              allow_unicode=True, width=float("inf"))
+        lines.extend(text.rstrip("\n").split("\n"))
+    return lines
+
+
+def write_template(model, path, settings=None):
+    """Write the joint config of ``model`` to ``path``.
+
+    ``settings`` maps keys of :data:`TEMPLATE_SETTINGS` to what the build
+    was told (None: not told, nothing written).
+    """
+    head = _settings_yaml_lines(settings)
     lines = [
         "# Joint config -- this IS the kinematic tree.  Edit parent/child to",
         "# re-wire the chain and 'type' per edge, then re-run:",
@@ -295,6 +435,7 @@ def write_template(model, path):
         "#   safety_controller: {soft_lower_limit: -1, soft_upper_limit: 1,"
         " k_position: 100, k_velocity: 10}   calibration: {rising: 0.0}",
         f"base: {model.base_link}",
+        *head,
         "joints:",
     ]
     for j in model.joints:
@@ -314,10 +455,21 @@ def write_template(model, path):
         # WITHOUT a SolidWorks limit mate (a promoted concentric slide) has no
         # other home for its limits, so omitting them here silently reset it to
         # the default on the next build.  continuous joints have no endpoints.
-        if j.jtype in ("revolute", "prismatic") \
+        # An end nothing gives (no limit mate, no row value) is only the
+        # placeholder the URDF needs: it is left out, so the next build
+        # still knows it is none and a limit mate added later can fill it.
+        if has_range(j.jtype) \
                 and j.lower is not None and j.upper is not None:
-            lines.append(f"    lower: {_yaml_joint_num(j.lower)}")
-            lines.append(f"    upper: {_yaml_joint_num(j.upper)}")
+            origin = getattr(j, "range_origin", None)
+            open_ends = [end for end in ("lower", "upper")
+                         if is_placeholder_end(origin, end)]
+            if open_ends:
+                lines.append(f"    # {' and '.join(open_ends)}: the CAD "
+                             "gives no range (the URDF has a placeholder)")
+            for end in ("lower", "upper"):
+                if end not in open_ends:
+                    lines.append(
+                        f"    {end}: {_yaml_joint_num(getattr(j, end))}")
         # round-trip an axis the pair's mates do not give back (a slide found
         # by the closed-loop analysis, say): without it the joint reads back
         # with no axis and silently becomes fixed.  Assembly frame, metres.
@@ -341,6 +493,10 @@ def write_template(model, path):
             if m.get("poly"):
                 poly = ", ".join(repr(float(x) + 0.0) for x in m["poly"])
                 lines.append(f"      poly: [{poly}]")
+        elif "mimic" in getattr(j, "source_stated", ()):
+            # the source states a mimic this joint does not follow: a row
+            # without the key would take it back (over_source)
+            lines.append("    mimic: false")
         # round-trip optional joint physics so editor / hand edits survive a
         # rebuild and a re-extract (the editor rebuilds from this config, which
         # would otherwise drop these -- same reasoning as limits/mimic above).
@@ -360,8 +516,7 @@ def write_template(model, path):
     for e in sorted(model.detected_edges, key=lambda x: x["between"]):
         a, b = e["between"]
         lines.append(f"#   {a}  <->  {b}   ({', '.join(e['mates'])})")
-    with open_lf(path) as f:
-        f.write("\n".join(lines) + "\n")
+    replace_text(path, "\n".join(lines) + "\n")
     return path
 
 
@@ -429,13 +584,41 @@ def honors(cfg, key):
     return value
 
 
+def limit_problem(lower=None, upper=None, effort=None, velocity=None):
+    """What is wrong with a joint's ``<limit>`` numbers, or None.
+
+    The one rule every reader of a joint's limits and the output gate
+    (:func:`~.output_gate.model_problems`) hold them to: ``lower`` not above
+    ``upper`` (equal is a joint with no travel, allowed), ``effort`` and
+    ``velocity`` not negative (0 is allowed).  A value that is None is not
+    checked.
+
+    Parameters
+    ----------
+    lower, upper, effort, velocity : float or None
+
+    Returns
+    -------
+    str or None
+        The problem, naming the value and what to change; None when the
+        numbers hold.
+    """
+    if lower is not None and upper is not None and lower > upper:
+        return (f"lower {lower:g} is above upper {upper:g}; make lower at "
+                "most upper")
+    for key, value in (("effort", effort), ("velocity", velocity)):
+        if value is not None and value < 0:
+            return f"{key} {value:g} is negative; make it 0 or more"
+    return None
+
+
 def check_row_values(rows):
     """Refuse a ``joints:`` row whose values the URDF cannot carry.
 
     A row's ``type`` must be one of :data:`JOINT_TYPES` (it is written into
     ``<joint type=>`` as given, and urdfdom refuses any other), and its
-    ``lower`` / ``upper``, when given, must be finite numbers with ``lower``
-    not above ``upper`` -- the checks a variant's ``joint:``
+    ``lower`` / ``upper`` / ``effort`` / ``velocity``, when given, must be
+    finite numbers that keep :func:`limit_problem` -- the checks a variant's ``joint:``
     (:mod:`sw2robot.exporter.variant`) and the editor's limit fields make.
 
     Parameters
@@ -462,7 +645,7 @@ def check_row_values(rows):
             raise ConfigError(f"{where}: type must be one of "
                               f"{list(JOINT_TYPES)}, not {jtype!r}")
         limits = {}
-        for key in ("lower", "upper"):
+        for key in ("lower", "upper", "effort", "velocity"):
             value = row.get(key)
             if value is None:
                 continue
@@ -475,9 +658,9 @@ def check_row_values(rows):
                 raise ConfigError(f"{where}: {key} must be a finite number, "
                                   f"not {value!r}")
             limits[key] = number
-        if len(limits) == 2 and limits["lower"] > limits["upper"]:
-            raise ConfigError(f"{where}: lower {limits['lower']:g} is above "
-                              f"upper {limits['upper']:g}")
+        problem = limit_problem(**limits)
+        if problem is not None:
+            raise ConfigError(f"{where}: {problem}")
 
 
 # The older form of build variants: one coarse model, read as a variant
@@ -638,12 +821,12 @@ def check_keys(cfg):
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
-class StrictLoader(yaml.SafeLoader):
-    """``yaml.SafeLoader`` that refuses a mapping repeating a key.
+class _RefuseDuplicates:
+    """Constructor mixin refusing a mapping that repeats a key.
 
     PyYAML keeps the last of two equal keys without a word, so a row holding
-    ``lower:`` twice loads as if the first were never there.  This loader
-    raises :class:`ConfigError` naming the key and both lines instead.
+    ``lower:`` twice loads as if the first were never there.  This raises
+    :class:`ConfigError` naming the key and both lines instead.
     """
 
     def _duplicate_key(self, key, first_line, second_line):
@@ -669,8 +852,8 @@ class StrictLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
-class _CollectingLoader(StrictLoader):
-    """:class:`StrictLoader` that records every duplicate key, raising none."""
+class _Collecting:
+    """Mixin recording every duplicate key, raising none."""
 
     def __init__(self, stream):
         super().__init__(stream)
@@ -678,6 +861,106 @@ class _CollectingLoader(StrictLoader):
 
     def _duplicate_key(self, key, first_line, second_line):
         self.duplicates.append((key, first_line, second_line))
+
+
+class StrictLoader(_RefuseDuplicates, yaml.SafeLoader):
+    """``yaml.SafeLoader`` that refuses a mapping repeating a key
+    (:class:`ConfigError` naming the key and both lines)."""
+
+
+class _CollectingLoader(_Collecting, StrictLoader):
+    """:class:`StrictLoader` that records every duplicate key, raising none."""
+
+
+# libyaml's loader, where PyYAML was built with it: the same nodes, marks
+# and data as the Python one, about ten times faster (tests/test_yaml_loaders)
+if hasattr(yaml, "CSafeLoader"):
+    class _CStrictLoader(_RefuseDuplicates, yaml.CSafeLoader):
+        """:class:`StrictLoader` on libyaml."""
+
+    class _CCollectingLoader(_Collecting, _CStrictLoader):
+        """:class:`_CollectingLoader` on libyaml."""
+else:                                                   # pragma: no cover
+    _CStrictLoader = _CCollectingLoader = None
+
+
+_READ_DIFFERENTLY = re.compile("[\t\ufeff\ud800-\udfff]")
+
+
+def _libyaml_reads_alike(text):
+    """Whether libyaml reads ``text`` as the Python loader does.
+
+    It takes a tab after ``key:`` that the Python loader refuses, it
+    counts its marks after a byte order mark one character early, wherever
+    the mark is, and it cannot be given half of a surrogate pair (a
+    ``UnicodeEncodeError``, no ``yaml.YAMLError``); such a text is left to
+    the Python loader.
+    """
+    return _READ_DIFFERENTLY.search(text) is None
+
+
+def read_yaml(text, step, collecting=False):
+    """Run ``step(loader)`` on a loader reading joints.yaml ``text``.
+
+    Every reader of a joints.yaml goes through here, so they all read it
+    the same way: with libyaml where PyYAML has it and it reads ``text``
+    as the Python loader does, else with the Python loader.  When libyaml
+    finds a syntax error the Python loader reads the text again, so the
+    error the user sees has the Python loader's wording and snippet (and
+    a text only libyaml refuses is still read).
+
+    Parameters
+    ----------
+    text : str
+        The text (a whole joints.yaml, or a part of one).
+    step : callable
+        ``step(loader) -> object``, e.g. ``lambda l: l.get_single_node()``.
+    collecting : bool
+        Record duplicate keys in ``loader.duplicates`` instead of raising.
+
+    Returns
+    -------
+    tuple
+        ``(step's result, the loader)``; the loader is disposed.
+
+    Raises
+    ------
+    ConfigError
+        A mapping repeats a key (not ``collecting``).
+    yaml.YAMLError
+        The text is not valid YAML.
+    """
+    fast = _CCollectingLoader if collecting else _CStrictLoader
+    if fast is not None and _libyaml_reads_alike(text):
+        loader = fast(text)
+        try:
+            return step(loader), loader
+        except yaml.YAMLError:
+            # not an answer: the Python loader below reads the text again
+            # and raises its own error, worded as users know it
+            pass
+        finally:
+            loader.dispose()
+    loader = (_CollectingLoader if collecting else StrictLoader)(text)
+    try:
+        return step(loader), loader
+    finally:
+        loader.dispose()
+
+
+def compose(text):
+    """The node tree of joints.yaml ``text`` (:func:`yaml.compose`), read
+    by :func:`read_yaml`; None for an empty document.
+
+    A plain scalar's ``style`` is ``None`` from the Python loader and
+    ``""`` from libyaml; both are false.
+
+    Raises
+    ------
+    yaml.YAMLError
+        The text is not valid YAML.
+    """
+    return read_yaml(text, lambda loader: loader.get_single_node())[0]
 
 
 def loads(text):
@@ -699,8 +982,33 @@ def loads(text):
         A mapping repeats a key.
     yaml.YAMLError
         The text is not valid YAML.
+
+    Notes
+    -----
+    One edit reads the same text many times (the page's checks, the build,
+    the variant preview); the parse of each recent text is kept, and every
+    caller gets its own deep copy of it, so a caller that changes the config
+    changes no other's.  A text that does not parse is parsed again each
+    time, so each caller gets its own error.
     """
-    return yaml.load(text, Loader=StrictLoader) or {}
+    with _PARSED_LOCK:
+        parsed = _PARSED.get(text)
+        if parsed is not None:
+            _PARSED.move_to_end(text)
+    if parsed is None:
+        parsed = read_yaml(
+            text, lambda loader: loader.get_single_data())[0] or {}
+        with _PARSED_LOCK:
+            _PARSED[text] = parsed
+            while len(_PARSED) > _PARSED_MAX:
+                _PARSED.popitem(last=False)
+    return copy.deepcopy(parsed)
+
+
+# loads(): text -> its parsed config, the most recent last
+_PARSED = collections.OrderedDict()
+_PARSED_MAX = 8
+_PARSED_LOCK = threading.Lock()
 
 
 def load(path):
@@ -852,6 +1160,8 @@ def validate(cfg, known_joints=None):
 
     Checks only what makes the joint tree or a mimic reference ill-defined:
 
+    - the list and mapping sections have their shape
+      (:func:`~.sectioncfg.check_sections`; the only problem then given);
     - every ``joints:`` row names a parent and a child (``parent``/``child``,
       or the legacy ``between: [parent, child]``);
     - a child appears in at most one row;
@@ -895,9 +1205,14 @@ def validate(cfg, known_joints=None):
     """
     if not isinstance(cfg, dict):
         return [f"the top level must be a mapping, got {type(cfg).__name__}"]
-    rows = cfg.get("joints") or []
-    if not isinstance(rows, list):
-        return [f"'joints' must be a list, got {type(rows).__name__}"]
+    try:
+        check_sections(cfg)
+    except ConfigError as e:
+        # a section of the wrong shape: the one problem the rest cannot
+        # be checked past
+        return [str(e)]
+    rows = joint_rows_as_written(cfg)
+    joint_names = name_map(cfg, "joint_names")
     problems = []
     children = {}
     keys = {}
@@ -921,9 +1236,6 @@ def validate(cfg, known_joints=None):
     for key, n in keys.items():
         if n > 1:
             problems.append(f"joint key {key!r} is used by {n} joints rows")
-    joint_names = cfg.get("joint_names")
-    if not isinstance(joint_names, dict):
-        joint_names = {}
     owners = {}
     for key, display in joint_names.items():
         if display:
@@ -980,13 +1292,12 @@ def text_problems(text, known_joints=None):
         so the same problem compares equal in two versions of a file whose
         lines moved; ``message`` is what to show.
     """
-    loader = _CollectingLoader(text)
     try:
-        cfg = loader.get_single_data() or {}
+        cfg, loader = read_yaml(text, lambda ld: ld.get_single_data(),
+                                collecting=True)
     except yaml.YAMLError as e:
         return [("yaml syntax error", f"not valid YAML: {e}")]
-    finally:
-        loader.dispose()
+    cfg = cfg or {}
     out = [(f"duplicate key {key!r}",
             f"duplicate key {key!r} at lines {first} and {second}")
            for key, first, second in loader.duplicates]

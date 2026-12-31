@@ -1,8 +1,11 @@
+import { queueEdit } from './edit-queue.js';
 import { showMassNotice } from './notices.js';
-import { refreshCompMeta } from './capture-progress.js';
+import { fetchComponents, refreshCompMeta } from './capture-progress.js';
 import { viewer } from './dom.js';
 import { loadRobot } from './load.js';
+import { replacePanel } from './panel-state.js';
 import { refreshHistory } from './root-frame.js';
+import { gateControl } from './refused-edits.js';
 import { packageState } from './state.js';
 import { dockPanelBelowViews } from './subassembly-choices.js';
 import { buildJointRows } from './tree.js';
@@ -85,11 +88,13 @@ export async function openMassList() {
   // on viewer.robot, so reopening right after an edit -- while the robot is
   // still reloading -- always repaints with the freshly-stored values instead
   // of leaving the stale panel up.
-  let data;
-  try {
-    data = await (await fetch('/api/components')).json();
-  } catch { log(t('common.openFirst'), 'wrn'); return; }
-  if (data.error || !data.links || !Object.keys(data.links).length) {
+  // a failure with a package open is logged there, as an error
+  const data = await fetchComponents({ again: true });
+  if (!data) {
+    if (!packageState.currentInfo) { log(t('common.openFirst'), 'wrn'); }
+    return;
+  }
+  if (!data.links || !Object.keys(data.links).length) {
     log(t('common.openFirst'), 'wrn'); return;
   }
   try {
@@ -105,26 +110,25 @@ export async function openMassList() {
 // one per-link edit -> POST -> (optionally) rebuild the robot -> refresh the
 // metadata and repaint both the mass popup and the joint tree.  Shared by the
 // mass panel and the joint rows' frame-only checkbox.
-export async function applyLinkEdit(fetchArgs, { rebuild, okMsg } = {}) {
-  try {
-    const resp = await fetch(...fetchArgs);
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(okMsg ?? t('mass.setOk'), 'ok');
-    if (rebuild) { loadRobot(packageState.currentInfo, { keepPose: true }); }
-    refreshHistory();             // every edit, rebuilt or not, can be undone
-    await refreshCompMeta();      // repaints the mass popup (see refreshCompMeta)
-    // sync the main tree so a mass-only / frame-only toggle shows there too
-    if (viewer.robot) { buildJointRows(viewer.robot); }
-    return true;
-  } catch (e) {
-    log(t('mass.fail', { e: e.message ?? e }), 'err');
-    return false;
-  }
+export function applyLinkEdit([path, body], { rebuild, okMsg } = {}) {
+  return queueEdit(async post => {
+    try {
+      await post(path, body);
+      log(okMsg ?? t('mass.setOk'), 'ok');
+      if (rebuild) { await loadRobot(packageState.currentInfo, { keepPose: true }); }
+      refreshHistory();             // every edit, rebuilt or not, can be undone
+      await refreshCompMeta();      // repaints the mass popup (see refreshCompMeta)
+      // sync the main tree so a mass-only / frame-only toggle shows there too
+      if (viewer.robot) { buildJointRows(viewer.robot); }
+      return true;
+    } catch (e) {
+      log(t('mass.fail', { e: e.message ?? e }), 'err');
+      return false;
+    }
+  });
 }
-export function postArgs(path, body) { return [path, {
-  method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(body) }]; }
+// the edit applyLinkEdit sends: an editing route and its JSON body
+export function postArgs(path, body) { return [path, body]; }
 
 
 const tensorKeys = ['ixx', 'ixy', 'ixz', 'iyy', 'iyz', 'izz'];
@@ -155,7 +159,6 @@ function inertialEditor(meta) {
 
 function _renderMassList(data) {
   document.getElementById('renamelist')?.remove();  // the two panels are exclusive
-  document.getElementById('masslist')?.remove();
   // link order: base link(s) first (no parent joint), then the rest, matching
   // the tree feel of the rename panel; parent_joint gates mass-only (fixed only)
   const links = data.links;
@@ -167,7 +170,8 @@ function _renderMassList(data) {
   const massOnly = new Set(data.mass_only ?? []);
   const flaggedN = (data.default_mass_links ?? []).length;
 
-  const ov = document.createElement('div');
+  // an open list is repainted in place (replacePanel keeps the user's place)
+  const ov = document.getElementById('masslist') ?? document.createElement('div');
   ov.id = 'masslist';
   dockPanelBelowViews(ov);          // sit under the viewer's button row
   const card = document.createElement('div');
@@ -285,6 +289,7 @@ function _renderMassList(data) {
     form?.querySelector('.inertial-clear')?.addEventListener('click', () => {
       apply(post('/api/set_inertial', { link: ln, clear: true }), { rebuild: true });
     });
+    gateControl(tr.querySelector('.md'), 'set_material');
     // the source toggle: check -> pin an explicit target mass at the current
     // computed mass (user then edits it); uncheck -> clear it, back to material
     tr.querySelector('.bm')?.addEventListener('change', e => {
@@ -337,9 +342,11 @@ function _renderMassList(data) {
   close.addEventListener('click', () => ov.remove());
   bar.appendChild(close);
   card.appendChild(bar);
-  ov.appendChild(card);
-  (document.getElementById('viewer').parentElement || document.body)
-    .appendChild(ov);
+  replacePanel(ov, card);
+  if (!ov.parentElement) {
+    (document.getElementById('viewer').parentElement || document.body)
+      .appendChild(ov);
+  }
 }
 // the total chip is a shortcut into the same panel
 document.getElementById('masschip')?.addEventListener('click', () => {

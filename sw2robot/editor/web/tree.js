@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { escAttr, urdfInputMode } from './bootstrap.js';
 import { clearBoxSelection, selectLinksByName } from './box-select.js';
 import { highlightJoint } from './bulk-edit.js';
@@ -11,23 +12,27 @@ import { refreshCompMeta } from './capture-progress.js';
 import { jointsEl, viewer } from './dom.js';
 import { highlightLink } from './frames.js';
 import {
-  attachInlineRename, collapsed, isMultiDof, jointLinkOf, previewJoint,
-  previewJointForPlanRow, rows, wireJointSliderKeys,
+  attachInlineRename, collapsed, jointLinkOf, pickedJoints, previewJoint,
+  previewJointForPlanRow, restorePicks, rows, updatePickCount, wireJointSliderKeys,
 } from './joint-rows.js';
 import { applyTypeChanges } from './joint-type.js';
+import { isSingleDof } from './joint-types.js';
 import { selectLink } from './link-info.js';
 import { hiddenLinks, toggleLinkVisible } from './link-look.js';
 import { applyLinkEdit, postArgs } from './mass-editor.js';
 import {
-  _jointLimits, _jointUnit, labelTypeOptions, typeLabel, typeOptionsHtml, typeShortLabel,
+  _jointLimits, _jointUnit, jointRangeUnset, labelTypeOptions, typeLabel, typeOptionsHtml, typeShortLabel,
 } from './selection.js';
+import { keepPanelState } from './panel-state.js';
+import { shortNames } from './short-names.js';
+import { gateControl } from './refused-edits.js';
 import { packageState, selectionState, treeState } from './state.js';
 import { htmlEsc, variantQuery } from './subassembly-choices.js';
 import { openSubassemblyPreview } from './subassembly-preview.js';
 export function syncTreeModeControls() {
   const subassemblyModeAvailable = packageState.currentInfo?.mode !== 'urdf';
   const effectiveMode = effectiveTreeViewMode();
-  const readonly = effectiveMode === 'subassembly';
+  const readonly = showingPreviewTree();
   const treeMode = document.getElementById('treemode');
   if (treeMode) {
     treeMode.querySelector('option[value="expanded"]').textContent =
@@ -49,6 +54,18 @@ export function syncTreeModeControls() {
     const el = document.getElementById(id);
     if (el) { el.disabled = readonly; }
   }
+  gateControl(document.getElementById('bulkdel'), 'set_exclude', readonly);
+  // the box-selection bar writes colours / densities of the normal robot
+  const preview = treeState.robotViewMode === 'collapsed_preview';
+  for (const id of ['bulk_color', 'bulk_resetcolor']) {
+    const el = document.getElementById(id);
+    if (el) { el.disabled = preview; }
+  }
+  gateControl(document.getElementById('bulk_mat'), 'set_material', preview);
+}
+
+function showingPreviewTree() {
+  return effectiveTreeViewMode() === 'subassembly';
 }
 
 export function effectiveTreeViewMode() {
@@ -84,7 +101,7 @@ export function revealLinkRow(link) {
       node = node.parent;
     }
   }
-  if (changed) { buildJointRows(robot); }
+  if (changed) { buildJointRows(robot, { keepPicks: true }); }
   return changed;
 }
 treeState.revealLink = revealLinkRow;
@@ -114,7 +131,7 @@ function collapsedPreviewSlidersHtml(plan) {
   for (const row of (plan?.joints || [])) {
     const name = row.name || '';
     const j = previewJointForPlanRow(row);
-    if (!j || j.jointType === 'fixed' || isMultiDof(j.jointType) || j.mimicJoint) { continue; }
+    if (!j || !isSingleDof(j.jointType) || j.mimicJoint) { continue; }
     if (!name || seen.has(j.name)) { continue; }
     seen.add(j.name);
     joints.push({ row, joint: j });
@@ -153,7 +170,7 @@ function collapsedPreviewSlidersHtml(plan) {
       `<span class="jname" title="${htmlEsc(previewName)}">` +
       `${htmlEsc(label)}</span>` +
       `<span class="jtype">${htmlEsc(joint.jointType)}</span>` +
-      `<span class="jval">${htmlEsc(fmtDisp(Number(joint.angle) || 0))}</span>` +
+      `<span class="jval" data-session>${htmlEsc(fmtDisp(Number(joint.angle) || 0))}</span>` +
       `</div>` +
       `<div style="color:#6b7480;font-size:var(--text-tiny);overflow:hidden;` +
       `text-overflow:ellipsis;white-space:nowrap;margin-left:17px">` +
@@ -191,7 +208,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
   try {
     const resp = await fetch('/api/collapse_preview' + variantQuery());
     const r = await resp.json();
-    if (req !== treeState.subasmTreeRequest || effectiveTreeViewMode() !== 'subassembly') {
+    if (req !== treeState.subasmTreeRequest || !showingPreviewTree()) {
       return;
     }
     if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
@@ -231,6 +248,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
     for (const row of treeRows) {
       const el = document.createElement('div');
       el.className = 'joint subasmrow';
+      el.dataset.link = row.link;
       el.style.marginLeft = (Math.max(0, Number(row.depth || 0)) * 14) + 'px';
       const marker = row.root ? '⌂' : '·';
       const memberLinks = row.member_links || [];
@@ -264,7 +282,7 @@ async function renderSubassemblyTreeRows(robot, movable) {
       jointsEl.appendChild(el);
     }
   } catch (e) {
-    if (req !== treeState.subasmTreeRequest || effectiveTreeViewMode() !== 'subassembly') {
+    if (req !== treeState.subasmTreeRequest || !showingPreviewTree()) {
       return;
     }
     jointsEl.innerHTML = `<div class="joint" style="color:#ffb4b4">` +
@@ -283,6 +301,12 @@ const DRIVE_ORDER = ['motor', 'authored', 'unknown', 'shaft', 'free', 'hardware'
 const DRIVE_GLYPH = { motor: '⚙', authored: '✎', unknown: '?', shaft: '·',
                       free: '·', hardware: '·' };
 
+// a name cut short to fit keeps its instance number (`M2x4_low…_13`)
+function numberedNameHtml(name) {
+  const [, start, number] = name.match(/^(.*?)([_-]\d+)?$/);
+  return `<span class="nstart">${htmlEsc(start)}</span><span>${number ?? ''}</span>`;
+}
+
 function driveTagHtml(child, isMov) {
   const meta = packageState.compMeta[child];
   // the grouped view says the class in each group's header
@@ -292,9 +316,12 @@ function driveTagHtml(child, isMov) {
     `&#10;${escAttr(meta.joint_drive_why || '')}">${DRIVE_GLYPH[d] ?? '·'}</span>`;
 }
 
-export function buildJointRows(robot) {
+// `keepPicks`: a fold or unfold only, so what the user ticked stays ticked
+export function buildJointRows(robot, { keepPicks = false } = {}) {
   prepareTreePrefs(robot);
-  const movable = renderJointRows(robot);
+  const picks = keepPicks ? pickedJoints().map(p => p.joint.name) : [];
+  const movable = keepPanelState(jointsEl, () => renderJointRows(robot));
+  restorePicks(picks);
   markSelectedRow();
   return movable;
 }
@@ -311,10 +338,11 @@ function renderJointRows(robot) {
     .find(el => el.tagName === tag)?.getAttribute('link') ?? '';
   const movable = Object.values(robot?.joints ?? {})
     .filter(j => j.jointType !== 'fixed').length;
-  if (effectiveTreeViewMode() === 'subassembly') {
+  if (showingPreviewTree()) {
     renderSubassemblyTreeRows(robot, movable);
     return movable;
   }
+  ++treeState.subasmTreeRequest;
   const byParent = new Map();
   const childLinks = new Set();
   for (const j of Object.values(robot.joints)) {
@@ -327,19 +355,18 @@ function renderJointRows(robot) {
     (a, b) => jointLinkOf(a, 'child').localeCompare(jointLinkOf(b, 'child'))));
   const roots = Object.keys(robot.links)
     .filter(n => !childLinks.has(n));
-  function jointRow(j, depth, flat) {
+  function jointRow(j, depth, flat, label = null) {
     const isMimic = !!j.mimicJoint;
-    const isMov = j.jointType !== 'fixed' && !isMultiDof(j.jointType);
+    const isMov = isSingleDof(j.jointType);
     const parent = jointLinkOf(j, 'parent');
     const child = jointLinkOf(j, 'child');
     const kids = byParent.get(child) ?? [];
     const row = document.createElement('div');
     row.className = 'joint';
+    row.dataset.link = child;
     row.style.marginLeft = (depth * 14) + 'px';
-    let lo = Number(j.limit.lower), hi = Number(j.limit.upper);
-    if (j.jointType === 'continuous' || (lo === 0 && hi === 0)) {
-      lo = -3.14; hi = 3.14;
-    }
+    // the slider's range is the one the viewer clamps to (_jointLimits)
+    const [lo, hi] = _jointLimits(j);
     // show the angle in DEGREES (mm for a slide), and draw ruler ticks at the
     // cardinal values (0, ±45, ±90 …) inside the range so the slider can be
     // eyeballed to a round angle.
@@ -379,12 +406,14 @@ function renderJointRows(robot) {
       `<div class="row1">` +
       `<span class="caret">${(!flat && kids.length)
         ? (collapsed.has(child) ? '▸' : '▾') : '·'}</span>` +
-      `<input type="checkbox" class="pick">` +
+      `<input type="checkbox" class="pick" data-session>` +
       `<span class="jname" title="${t('row.jnameTitle',
         { name: j.name, parent, child })}">` +
-      `${child}</span>` +
+      `${label === null ? htmlEsc(child) : numberedNameHtml(label)}</span>` +
       (isMimic ? `<span class="mimictag">mimic</span>` : '') +
       driveTagHtml(child, isMov) +
+      (!isMimic && jointRangeUnset(j)
+        ? `<span class="norangetag" title="${escAttr(t('row.noRange'))}">⚠</span>` : '') +
       (packageState.massOnlyLinks.has(child) ? `<span class="motag">mass</span>` : '') +
       (packageState.compMeta[child]?.frame_only
         ? `<span class="frameonlytag">frame</span>` : '') +
@@ -406,7 +435,7 @@ function renderJointRows(robot) {
       typeOptionsHtml(packageState.massOnlyLinks.has(child) ? 'mass_only' : j.jointType,
                       typeShortLabel) +
       `</select>` +
-      `<span class="jval">${isMov ? fmtDisp(Number(j.angle)) : ''}</span>` +
+      `<span class="jval" data-session>${isMov ? fmtDisp(Number(j.angle)) : ''}</span>` +
       // export this link's shape + weight?  Unchecked = a CAD-only part
       // (dummy axis): the link stays, but exports as a bare frame.  CAD
       // packages only -- a URDF-input link has no graph component behind it.
@@ -416,7 +445,7 @@ function renderJointRows(robot) {
           `${packageState.compMeta[child]?.frame_only ? '' : ' checked'} ` +
           `title="${escAttr(t('row.geoTitle'))}">`) +
       // a mass-only / frame-only link has no geometry to hide/show
-      `<button class="eye${hiddenLinks.has(child) ? ' off' : ''}" ` +
+      `<button class="eye${hiddenLinks.has(child) ? ' off' : ''}" data-session ` +
       (packageState.massOnlyLinks.has(child)
         ? `disabled title="${t('row.eyeMassOnly')}"`
         : packageState.compMeta[child]?.frame_only
@@ -478,10 +507,10 @@ function renderJointRows(robot) {
         const on = !packageState.compMeta[child]?.joint_reviewed;
         // acknowledgement only -- it changes nothing about the model, so
         // there is no rebuild (same contract as /api/set_mass_reviewed)
-        await fetch('/api/set_joint_reviewed', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ link: child, reviewed: on }) });
-        await refreshCompMeta();          // redraws the rows itself
+        await queueEdit(async post => {
+          await post('/api/set_joint_reviewed', { link: child, reviewed: on });
+          await refreshCompMeta();          // redraws the rows itself
+        });
       });
     }
     const geo = row.querySelector('.geo');
@@ -496,6 +525,7 @@ function renderJointRows(robot) {
                      { name: child }) });
       });
     }
+    gateControl(row.querySelector('.mkroot'), 'set_base');
     row.querySelector('.mkroot').addEventListener('click',
       () => reRoot(child));
     row.classList.toggle('hiddenlink', hiddenLinks.has(child));
@@ -525,7 +555,7 @@ function renderJointRows(robot) {
       caret.addEventListener('click', () => {
         collapsed.has(child) ? collapsed.delete(child)
                              : collapsed.add(child);
-        buildJointRows(robot);            // re-render with new fold state
+        buildJointRows(robot, { keepPicks: true });   // re-render with new fold state
       });
     }
     if (!flat && !collapsed.has(child)) {
@@ -578,6 +608,7 @@ function renderJointRows(robot) {
           const r = rows.get(n);
           if (r) { r.pick.checked = true; }
         }
+        updatePickCount();
       });
     }
     return movable;
@@ -676,6 +707,8 @@ function renderJointRows(robot) {
     };
     const linkRows = (list, key, depth) => {
       const inGroup = new Set(list);
+      // the headers above already show the path the names of the rows start with
+      const labels = shortNames(list);
       const kdepth = new Map();
       for (const link of list) {
         const p = layout.parentOf.get(link);
@@ -683,7 +716,7 @@ function renderJointRows(robot) {
         if (!visible(link)) { continue; }
         const j = jointOf.get(link);
         if (!j) { continue; }
-        jointRow(j, depth + kdepth.get(link), true);
+        jointRow(j, depth + kdepth.get(link), true, labels.get(link));
         const rec = rows.get(j.name);
         if (rec) { rec.row.dataset.group = key; }
       }
@@ -721,12 +754,14 @@ function renderJointRows(robot) {
       if (open) { linkRows(g.frames, g.key, depth + 1); }
     };
     renderGroup(layout.top);
+    syncCadTools(true, !q);
   }
 
   function renderRootHeads(rootList, withKids = false) {
   for (const rootName of rootList.sort()) {
     const head = document.createElement('div');
     head.className = 'joint root';
+    head.dataset.link = rootName;
     head.innerHTML = `<div class="row1"><span class="caret">⌂</span>` +
       `<span class="jname" style="color:#fff;font-weight:bold;` +
       `cursor:pointer" title="${t('row.rootLinkTitle')}">${rootName}</span>` +
@@ -744,7 +779,7 @@ function renderJointRows(robot) {
         : `<input type="checkbox" class="geo"` +
           `${packageState.compMeta[rootName]?.frame_only ? '' : ' checked'} ` +
           `title="${escAttr(t('row.geoTitle'))}">`) +
-      `<button class="eye${hiddenLinks.has(rootName) ? ' off' : ''}" ` +
+      `<button class="eye${hiddenLinks.has(rootName) ? ' off' : ''}" data-session ` +
       (packageState.compMeta[rootName]?.frame_only
         ? `disabled title="${t('row.eyeFrameOnly')}"`
         : `title="${t('row.eyeTitle')}"`) + `>👁</button></div>`;

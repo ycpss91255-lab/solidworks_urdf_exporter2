@@ -162,6 +162,137 @@ def scale_mass(mass, inertia, factor):
             None if inertia is None else [float(v) * factor for v in inertia])
 
 
+def shifted_mass(info, com_shift, tensor_per_kg):
+    """An inertial moved by :func:`spread_record`'s share, in its own frame.
+
+    Parameters
+    ----------
+    info : dict
+        The inertial.
+    com_shift : sequence of float
+        Metres the centre of mass moves.
+    tensor_per_kg : sequence of float
+        Six tensor components added per kg of ``info``'s mass.
+
+    Returns
+    -------
+    dict
+        The same mass, its centre of mass moved, its tensor (about the
+        centre of mass) plus ``mass`` times ``tensor_per_kg``.
+    """
+    m = float(info["mass"])
+    return dict(info,
+                com=[float(a) + float(b)
+                     for a, b in zip(info["com"], com_shift)],
+                inertia=tuple(float(a) + m * float(b) for a, b in
+                              zip(info["inertia"], tensor_per_kg)))
+
+
+def spread_record(record, parts):
+    """Share out between a sub-assembly's parts what its record holds
+    beyond them, so they weigh what the record says together.
+
+    SolidWorks' Override Mass Properties may state a sub-assembly's centre
+    of mass and tensor apart from its parts'.  Nothing in the CAD says
+    which part the difference belongs to, so the smallest moves that keep
+    the record are taken, each measured against the part's own spread of
+    mass: the part's second moments about its centre of mass,
+    ``S = trace(I) / 2 * E - I`` (``S / m`` the covariance of its mass).
+    Minimising ``sum(m d^T (S/m)^-1 d)`` over the moves ``d`` with
+    ``sum(m d) = M gap`` gives ``d = (S / m) y`` with
+    ``y = (sum S)^-1 M gap``: a part moves along the directions its mass
+    spreads in, a flat one not through its thickness, a rod along its
+    length.  Each part's tensor then takes a share of the tensor
+    difference left in proportion to its own spread (``trace S``), so each
+    one changes by the same fraction of its size, and the parts have the
+    record's total mass, centre of mass and tensor together.
+
+    A part whose centre of mass would leave the ellipsoid of one standard
+    deviation of its own mass (``d^T (S/m)^-1 d = y^T (S/m) y > 1``) would
+    weigh as no body of its shape does: then no share is given.
+
+    Parameters
+    ----------
+    record : dict
+        The sub-assembly's inertial.
+    parts : list of dict
+        Its parts' inertials, in the record's frame, with the record's
+        total mass.
+
+    Returns
+    -------
+    tuple
+        ``(gap, shares)``: the gap (m) between the record's centre of mass
+        and the parts'; ``shares`` a list of ``(com_shift, tensor_per_kg)``
+        per part in the record's frame (see :func:`shifted_mass`; the
+        tensor share divided by the part's mass), or None
+        when the gap is within :data:`AGREE_TOL` (nothing to share) or a
+        part's centre of mass would leave its own mass (no part may take
+        it).  A share whose tensor is no body's is the caller's to refuse.
+    """
+    whole = combine(*parts)
+    gap_vector = np.subtract(record["com"], whole["com"])
+    gap = float(np.linalg.norm(gap_vector))
+    if gap <= AGREE_TOL:
+        return gap, None
+    spreads = [_second_moments(p) for p in parts]
+    if any(s is None for s in spreads):
+        return gap, None
+    total = sum(spreads)
+    want = gap_vector * whole["mass"]
+    try:
+        y = np.linalg.solve(total, want)
+    except np.linalg.LinAlgError:
+        return gap, None
+    if not np.allclose(total @ y, want, rtol=1e-9, atol=1e-15):
+        return gap, None
+    shifts = [s @ y / p["mass"] if p["mass"] > 0 else np.zeros(3)
+              for p, s in zip(parts, spreads)]
+    if any(p["mass"] > 0 and y @ s @ y / p["mass"] > 1.0
+           for p, s in zip(parts, spreads)):
+        return gap, None
+    moved = combine(*(dict(p, com=np.add(p["com"], d).tolist())
+                      for p, d in zip(parts, shifts)))
+    left = _tensor(record["inertia"]) - _tensor(moved["inertia"])
+    sizes = [float(np.trace(s)) for s in spreads]
+    if not sum(sizes) > 0:
+        return gap, None
+    return gap, [(d, _six(left * size / sum(sizes) / p["mass"]))
+                 if p["mass"] > 0 else (d, (0.0,) * 6)
+                 for p, d, size in zip(parts, shifts, sizes)]
+
+
+def _second_moments(info):
+    """``integral of x x^T dm`` about an inertial's centre of mass, from its
+    tensor; None when that is no body's (a negative spread)."""
+    tensor = _tensor(info["inertia"])
+    spread = np.trace(tensor) / 2.0 * np.eye(3) - tensor
+    if np.linalg.eigvalsh(spread).min() < -1e-12 * max(
+            float(np.abs(tensor).max()), 1e-300):
+        return None
+    return spread
+
+
+def share_in_frame(com_shift, tensor_per_kg, rotation):
+    """A :func:`spread_record` share in a part's own frame.
+
+    Parameters
+    ----------
+    com_shift, tensor_per_kg
+        The share in the record's frame.
+    rotation : numpy.ndarray
+        3x3 turn of the part's frame in the record's.
+
+    Returns
+    -------
+    tuple
+        ``(com_shift, tensor_per_kg)`` in the part's frame.
+    """
+    R = np.asarray(rotation, float)
+    return (R.T @ np.asarray(com_shift, float),
+            _six(R.T @ _tensor(tensor_per_kg) @ R))
+
+
 # A record agrees with an arrangement of its children when its centre of
 # mass is this close to theirs (m).  SolidWorks' own figures for the same
 # arrangement differ by a few tenths of a millimetre when they were taken at
@@ -225,7 +356,11 @@ class MassModel:
 
     A record that matches none of them is kept as it is: what it holds
     beyond its children cannot be told from where they were (see
-    :meth:`unmatched`).
+    :meth:`unmatched`).  A record of Override Mass Properties is the
+    exception: its centre of mass is typed in the sub-assembly's document,
+    so the document's arrangement is the one replaced, and what it holds
+    beyond its children stays with the instance, as expanding it keeps it
+    (``model._keep_overridden_mass``).
     """
 
     def __init__(self, tree):
@@ -234,6 +369,7 @@ class MassModel:
         self._document = {}
         self._moved = {}
         self._unmatched = {}
+        self._beyond = {}
         self._mirrored = {}
         self._planes = {}
 
@@ -256,6 +392,38 @@ class MassModel:
         if key not in self._posed:
             self._posed[key] = self._inertial(node)
         return self._posed[key]
+
+    def without(self, node, left_out):
+        """What ``node`` weighs without the parts below it that
+        ``exclude:`` takes out: the sum of its other parts where the robot
+        poses them, as a build variant that merges them weighs them.
+
+        An instance with nothing taken out weighs its :meth:`inertial`.
+
+        Parameters
+        ----------
+        node : InstanceNode
+            A part or a sub-assembly instance of :attr:`tree`.
+        left_out : collection of str
+            Instance paths below ``node``; each takes what lies inside it.
+
+        Returns
+        -------
+        dict or None
+            In the node's own frame; None when a part left in has no known
+            mass, or nothing left weighs anything.
+        """
+        if not node.topmost(left_out):
+            return self.inertial(node)
+        parts = []
+        for part in node.placements():
+            if part.node.path in left_out:
+                continue
+            info = self.without(part.node, left_out)
+            if info is None:
+                return None
+            parts.append(in_frame(info, part.posed))
+        return combine(*parts)
 
     def moved(self, node):
         """Whether ``node`` weighs other than its record says because the
@@ -296,6 +464,28 @@ class MassModel:
         """
         self.inertial(node)
         return self._unmatched.get(id(node), False)
+
+    def holds_beyond(self, node):
+        """Whether ``node``'s record is Override Mass Properties that says
+        more than its children: its centre of mass agrees with none of the
+        arrangements of them it may have been taken in (:data:`AGREE_TOL`),
+        and it is no opposite-hand configuration.
+
+        Kept whole, such an instance keeps what its record holds beyond
+        its children (:meth:`inertial`); expanded, its parts share it out
+        (``model._keep_overridden_mass``).  Both ask here.
+
+        Parameters
+        ----------
+        node : InstanceNode
+
+        Returns
+        -------
+        bool
+            False too when a child's mass is unknown (nothing to compare).
+        """
+        self.inertial(node)
+        return self._beyond.get(id(node), False)
 
     def mirrored(self, node):
         """Whether ``node`` is an opposite-hand configuration whose parts
@@ -373,22 +563,33 @@ class MassModel:
         shares = [now, combine(*own_documents), combine(*insides_posed)]
         if any(share is None for share in shares):
             return own
+        # the arrangement the record was taken in: nearest by centre of
+        # mass, then by tensor (as for a mirror plane), so an arrangement
+        # that keeps the centre of mass is told apart by its tensor
+        misfits = [_misfit(share, own) for share in shares]
+        best = min(range(len(shares)), key=misfits.__getitem__)
+        apart = misfits[best][0] > AGREE_TOL
+        overridden = bool(_field(node.record, "sw_mass_overridden"))
         if all(_same(share, now) for share in shares):
+            self._beyond[id(node)] = apart and overridden
             return own
         if self._mirror_plane(node) is not None:
             self._mirrored[id(node)] = True
             return own
-        gaps = [np.linalg.norm(np.subtract(share["com"], own["com"]))
-                for share in shares]
-        best = int(np.argmin(gaps))
-        if gaps[best] > AGREE_TOL:
+        if apart and overridden:
+            # an Override Mass Properties centre of mass is typed in the
+            # sub-assembly's own document: it stands apart from every
+            # arrangement, and the document's is the one it was taken in
+            self._beyond[id(node)] = True
+            best = 1
+        elif apart:
             self._unmatched[id(node)] = True
             return own
         then = shares[best]
         if then is now or _same(then, now):
             return own
         scale = 1.0
-        if _field(node.record, "sw_mass_overridden"):
+        if overridden:
             scale = own["mass"] / then["mass"]
         self._moved[id(node)] = True
         return _repose(own, then, now, scale)
@@ -485,8 +686,12 @@ def _placed_through(placements, mirror):
 def _misfit(info, record):
     """How far an arrangement is from a record: the centre-of-mass gap
     (m), then the largest tensor difference relative to the record's
-    largest component."""
+    largest component.  The gap is rounded to :data:`POSE_TOL`, so gaps
+    equal up to the rounding of composed poses tie and the tensor decides;
+    compared as a tuple, it ranks the arrangements a record may have been
+    taken in."""
     gap = float(np.linalg.norm(np.subtract(info["com"], record["com"])))
+    gap = round(gap / POSE_TOL) * POSE_TOL
     tensor = _tensor(record["inertia"])
     scale = float(np.abs(tensor).max()) or 1.0
     return gap, float(np.abs(_tensor(info["inertia"]) - tensor).max()) / scale
@@ -547,7 +752,9 @@ def link_inertial(comp, mesh_dir, density):
     0. A complete authored inertial (``comp.inertial_override``), already in
        the link frame -- currently the SW2URDF payload's own mass properties
        under ``sw2urdf_config: sw2urdf_compat``.  It states the answer
-       outright, so nothing is recomputed and no density applies.
+       outright, so nothing is recomputed and the build's global density
+       does not apply -- but a per-link ``densities:`` entry does: what the
+       user states for the link wins over the add-in's numbers (step 2).
     1. SolidWorks-native mass properties (exact CAD geometry + material /
        manual override), unless the caller passed an explicit global
        ``density`` or the link carries a per-link density override -- both of
@@ -555,7 +762,9 @@ def link_inertial(comp, mesh_dir, density):
     2. With such a density: the density times the volume of the SolidWorks
        solid (its mass over its material density), with that solid's com and
        its inertia scaled to the new mass (``solidworks_volume``).  Exact, and
-       no mesh is involved.
+       no mesh is involved.  Without a SolidWorks solid but with an
+       authored inertial and the CAD material density it was computed with,
+       the authored values are scaled the same way (``sw2urdf_volume``).
     3. Only when SolidWorks gave no usable volume: the mesh estimate (volume x
        density via trimesh), with the part's SolidWorks material density
        winning over the global default.
@@ -586,16 +795,14 @@ def link_inertial(comp, mesh_dir, density):
         ``{'mass', 'com', 'inertia', 'method'}`` in the link frame.
     """
     info = None
-    # 0. an authored inertial: link-frame values to emit unchanged
-    override = getattr(comp, "inertial_override", None)
-    if override:
-        info = {"mass": float(override["mass"]),
-                "com": [float(v) for v in override["com"]],
-                "inertia": tuple(float(v) for v in override["inertia"]),
-                "method": "sw2urdf"}
-    # 1. SolidWorks-native values (only when no density override is in force)
-    if info is None and density is None and not getattr(
-            comp, "density_override", False):
+    authored = _authored_inertial(comp)
+    # the user's per-link `densities:` entry wins over every number computed
+    # for the link (SolidWorks' or the add-in's); the build's global density
+    # only over SolidWorks' own
+    link_density = bool(getattr(comp, "density_override", False))
+    if authored is not None and not link_density:
+        info = authored                                     # 0.
+    elif density is None and not link_density:             # 1.
         # SI already (kg, metres, kg.m^2) and expressed in the part's OWN
         # frame -- the frame the mesh is exported in -- so the visual origin
         # maps them into the link frame exactly as the mesh path does, with
@@ -612,7 +819,7 @@ def link_inertial(comp, mesh_dir, density):
     # inertia.  The volume was taken before an override replaced the density.
     if info is None:
         volume = getattr(comp, "sw_volume", None)
-        if volume is None and not getattr(comp, "density_override", False):
+        if volume is None and not link_density:
             volume = solidworks_solid_volume(comp)
         solid = transform_inertial(
             getattr(comp, "sw_mass", None), getattr(comp, "sw_com", None),
@@ -620,6 +827,13 @@ def link_inertial(comp, mesh_dir, density):
             comp.visual_xyz, comp.visual_rpy, method="solidworks")
         if volume is not None and solid is not None:
             info = scale_to_density(solid, volume, d, "solidworks_volume")
+    # 2b. no SolidWorks solid, but the add-in's inertial and the material it
+    # was computed with: the same scaling, on the add-in's values
+    if info is None and authored is not None:
+        cad = getattr(comp, "cad_density", None)
+        if cad:
+            info = scale_to_density(authored, authored["mass"] / float(cad),
+                                    d, "sw2urdf_volume")
     # 3. Mesh estimate
     if info is None and comp.mesh_file and mesh_dir:
         info = mesh_inertial(
@@ -634,14 +848,147 @@ def link_inertial(comp, mesh_dir, density):
         info = combine(info, transform_inertial(
             carried["mass"], carried["com"], carried["inertia"],
             comp.visual_xyz, comp.visual_rpy, method="hidden"))
-    # 5. per-link target mass: rescale whatever inertial we derived (SW-native,
-    # mesh, or placeholder) to the exact requested weight -- see the `masses:`
-    # override applied in model.build.  Mass and the full tensor scale together;
-    # the com is unchanged (skrobot.utils.inertia.rescale_inertial_to_mass).
-    mass_target = getattr(comp, "mass_target", None)
+    return with_link_mass_settings(
+        info, getattr(comp, "mass_target", None),
+        getattr(comp, "inertial_entry", None), comp.link_name)
+
+
+def _authored_inertial(comp):
+    """The complete inertial authored for ``comp`` (``inertial_override``,
+    link frame), as an inertial dict, or None."""
+    override = getattr(comp, "inertial_override", None)
+    if not override:
+        return None
+    return {"mass": float(override["mass"]),
+            "com": [float(v) for v in override["com"]],
+            "inertia": tuple(float(v) for v in override["inertia"]),
+            "method": "sw2urdf"}
+
+
+def with_link_mass_settings(info, mass_target, entry, link):
+    """A link's computed inertial with its ``masses:`` and ``inertial:``
+    entries applied, as :func:`link_inertial` applies them last.
+
+    The URDF writer applies them the same way to a link of several parts,
+    on the inertial of all its parts folded together.
+
+    Parameters
+    ----------
+    info : dict
+        ``{'mass', 'com', 'inertia', 'method'}`` computed, link frame.
+    mass_target : float or None
+        The ``masses:`` target (kg): the inertial is rescaled to it, mass
+        and the full tensor together, the com unchanged
+        (skrobot.utils.inertia.rescale_inertial_to_mass).
+    entry : dict or None
+        The ``inertial:`` entry (:func:`parse_inertial_entry`): its fields
+        replace the ones computed, as written (link frame of the URDF,
+        about the com).
+    link : str
+        The link, for the error of :func:`with_inertial_entry`.
+
+    Returns
+    -------
+    dict
+    """
     if mass_target:
         info = rescale_inertial_to_mass(info, mass_target)
-    return _without_noise(info)
+    info = _without_noise(info)
+    if entry:
+        info = with_inertial_entry(info, entry, link)
+    return info
+
+
+#: the fields of an ``inertial:`` entry, in the order the tensor tuple keeps
+INERTIA_FIELDS = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
+INERTIAL_FIELDS = ("mass", "com", *INERTIA_FIELDS)
+
+
+def parse_inertial_entry(link, value):
+    """The joint config's ``inertial:`` entry of ``link``, checked.
+
+    Parameters
+    ----------
+    link : str
+        The key the entry is written under, for the error.
+    value : dict
+        Any of ``mass`` (kg), ``com`` ([x, y, z], metres) and ``ixx`` ...
+        ``iyz`` (kg m^2 about the centre of mass, URDF's sign convention:
+        the products are the tensor's off-diagonal entries).
+
+    Returns
+    -------
+    dict
+        The fields given, as floats (``com`` a list of three).
+
+    Raises
+    ------
+    ConfigError
+        On an unknown field, a value that is not a number, a ``com`` that is
+        not three numbers or a mass that is not positive.
+    """
+    from .jointcfg import ConfigError
+
+    where = f"inertial: '{link}'"
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: expected a mapping of "
+                          f"{', '.join(INERTIAL_FIELDS)}, got {value!r}")
+    unknown = [k for k in value if k not in INERTIAL_FIELDS]
+    if unknown:
+        raise ConfigError(f"{where}: unknown field(s) {', '.join(map(str, unknown))}; "
+                          f"use {', '.join(INERTIAL_FIELDS)}")
+    out = {}
+    for key, v in value.items():
+        try:
+            if key == "com":
+                if not isinstance(v, (list, tuple)) or len(v) != 3:
+                    raise TypeError
+                num = [float(x) for x in v]
+                ok = all(np.isfinite(num))
+            else:
+                if isinstance(v, bool):
+                    raise TypeError
+                num = float(v)
+                ok = bool(np.isfinite(num))
+        except (TypeError, ValueError):
+            want = "three numbers [x, y, z]" if key == "com" else "a number"
+            raise ConfigError(f"{where}: {key} {v!r} is not {want}") from None
+        if not ok:
+            raise ConfigError(f"{where}: {key} {v!r} is not finite")
+        out[key] = num
+    if "mass" in out and not out["mass"] > 0:
+        raise ConfigError(f"{where}: mass {out['mass']:g} is not positive")
+    return out
+
+
+def with_inertial_entry(info, entry, link):
+    """``info`` with the fields of an ``inertial:`` entry put in place.
+
+    The fields the entry omits keep their values in ``info``.  The result
+    must be physically valid: a positive mass and a tensor that is positive
+    definite and obeys the triangle inequality.
+
+    Raises
+    ------
+    ConfigError
+        Naming ``link``, when the result is not physically valid.
+    """
+    from .jointcfg import ConfigError
+
+    inertia = list(info["inertia"])
+    for i, key in enumerate(INERTIA_FIELDS):
+        if key in entry:
+            inertia[i] = float(entry[key])
+    out = {"mass": float(entry.get("mass", info["mass"])),
+           "com": [float(v) for v in entry.get("com", info["com"])],
+           "inertia": tuple(inertia), "method": "inertial"}
+    problems = validate_inertia(out["mass"], out["inertia"])
+    if problems:
+        raise ConfigError(
+            f"inertial: link '{link}' is not physically valid: "
+            f"{'; '.join(problems)} -- fix its `inertial:` entry in the "
+            f"joint config")
+    return out
 
 
 # Below these fractions of the link's own scale an inertial's numbers are the

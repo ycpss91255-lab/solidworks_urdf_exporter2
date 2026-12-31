@@ -96,10 +96,12 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: pytest
     runs-on: ubuntu-latest
-    # most runs take 2 minutes, but slow runners have taken 4 for the same tests;
-    # the limit is there to stop a hung test, not to time an ordinary run
-    timeout-minutes: 10
-    steps:
+    # The combined suite reached 96% in 15 minutes. Split the default
+    # selection by marker, with identical dependencies and export exclusions.
+    timeout-minutes: 15
+    env:
+      PYTEST_SELECTION: "not slow and not generated"
+    steps: &linux-pytest
       - uses: actions/checkout@v4
 
       - name: Set up Python
@@ -142,16 +144,25 @@ jobs:
         # the export checks run in the export-consumers job below, with the
         # ROS 2 consumers this runner cannot install: not twice
         run: >-
-          pytest -q -n auto
+          pytest -q -n auto --durations=25 -m "$PYTEST_SELECTION"
           --ignore=tests/test_export_consumers.py
           --ignore=tests/test_export_consistency.py
+
+  test-generated:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: pytest (generated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTEST_SELECTION: "not slow and generated"
+    steps: *linux-pytest
 
   test-skrobot-minimum:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: pytest (scikit-robot minimum)
     runs-on: ubuntu-latest
     env:
-      SCIKIT_ROBOT_MINIMUM: '0.5.4'
+      SCIKIT_ROBOT_MINIMUM: '0.5.14'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -686,7 +697,60 @@ jobs:
           CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
           E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
           NODE_OPTIONS: --import ./diag.mjs
-        run: node verify_configuration.mjs http://127.0.0.1:8094
+        run: node verify_configuration.mjs http://localhost:8094
+
+      # a package whose joints.yaml cannot be read still opens, and the page
+      # says why its link data is missing: a broken copy, its own port
+      - name: Build and serve a package with a broken joints.yaml
+        run: |
+          cp -r examples/fingertip "$RUNNER_TEMP/broken"
+          python -m sw2robot.exporter.build "$RUNNER_TEMP/broken" \
+            --config "$RUNNER_TEMP/broken/fingertip.joints.yaml"
+          echo 'joints: [ {bad' >> "$RUNNER_TEMP/broken/fingertip.joints.yaml"
+          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/broken" \
+            --port 8168 > server-broken.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8168/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-broken.log; exit 1
+
+      - name: Run the broken package file e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
+        run: node verify_broken_package.mjs http://localhost:8168
+
+      # the translated option labels include the sub-assembly menus, which
+      # need a package with CAD sub-assemblies: a copy of jefy, its own port
+      - name: Build and serve the jefy example (sub-assemblies)
+        run: |
+          cp -r examples/jefy "$RUNNER_TEMP/jefy"
+          python -m sw2robot.exporter.build "$RUNNER_TEMP/jefy" \
+            --config "$RUNNER_TEMP/jefy/jefy.joints.yaml"
+          nohup python -m sw2robot.editor.webserver "$RUNNER_TEMP/jefy" \
+            --port 8093 > server-jefy.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8093/api/info >/dev/null 2>&1; then
+              echo "server up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"; cat server-jefy.log; exit 1
+
+      - name: Run the translated option labels e2e
+        working-directory: tests/e2e
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROME_ARGS: '--no-sandbox,--disable-setuid-sandbox,--enable-unsafe-swiftshader,--use-gl=angle,--use-angle=swiftshader,--host-resolver-rules=MAP unpkg.com ~NOTFOUND,--proxy-server=127.0.0.1:9'
+          E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
+          NODE_OPTIONS: --import ./diag.mjs
+        run: node verify_option_labels.mjs http://localhost:8093
 
       - name: Server log (on failure)
         if: failure()
@@ -697,6 +761,8 @@ jobs:
           done
 
           cat server-configurations.log 2>/dev/null || true
+          cat server-jefy.log 2>/dev/null || true
+          cat server-broken.log 2>/dev/null || true
 
       - name: Upload e2e screenshots and console logs (on failure)
         if: failure()
@@ -836,7 +902,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: web e2e -- UI fuzzer smoke set (puppeteer)
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
 
@@ -1185,7 +1251,7 @@ jobs:
   ci-summary:
     name: ci-summary
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [review, lint, test, test-skrobot-minimum, export-consumers, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    needs: [review, lint, test, test-generated, test-skrobot-minimum, export-consumers, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

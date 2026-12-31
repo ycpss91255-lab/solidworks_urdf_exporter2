@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { clearBoxSelection } from './box-select.js';
 import { highlightJoint } from './bulk-edit.js';
 import { pickAxis, pickHit, pickLink } from './camera-reroot.js';
@@ -85,7 +86,7 @@ export function cancelEndcoords() {
   viewer.redraw?.();
 }
 
-async function commitEndcoords() {
+function commitEndcoords() {
   if (!ecTool) { return; }
   ecApplyPanelToFrame();                 // fold in any unsynced numeric edits
   const { link, frame } = ecTool;
@@ -94,20 +95,18 @@ async function commitEndcoords() {
   const name = ecPanel.querySelector('.ec-name').value.trim();
   const jname = ecPanel.querySelector('.ec-jname').value.trim();
   op('add_port');
-  try {
-    const resp = await fetch('/api/add_port', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ link, name, joint_name: jname, xyz, rpy }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('ec.placed', { name: r.name || r.parent }), 'ok');
-    cancelEndcoords();
-    portBtn.classList.remove('active');
-    loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('ec.placeFail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    try {
+      const r = await post('/api/add_port', { link, name, joint_name: jname, xyz, rpy });
+      log(t('ec.placed', { name: r.name || r.parent }), 'ok');
+      cancelEndcoords();
+      portBtn.classList.remove('active');
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('ec.placeFail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 
 // ---- gizmo option toggles -------------------------------------------------
@@ -215,8 +214,10 @@ function ecBuildPanel() {
     `<div class="ec-act">` +
       `<button class="ec-place">${t('ec.place')}</button>` +
       `<button class="ec-cancel">${t('ec.cancel')}</button></div>`;
-  // inside the viewer pane (left), not the far-right sidebar
-  document.getElementById('viewwrap').appendChild(ecPanel);
+  // in the viewer's top-left column (index.html #ovcol), which stacks it with
+  // the selection bar and link information instead of over them; first after
+  // the mimic bar, so the tool being used is the box nearest the view buttons
+  document.getElementById('mimicbar').after(ecPanel);
   ecPanel.querySelectorAll('.ec-mode').forEach(b =>
     b.addEventListener('click', () => ecSetMode(b.dataset.m)));
   ecPanel.querySelectorAll('.ec-space').forEach(b =>

@@ -92,7 +92,8 @@ def test_open_copy_resolves_lightweight_without_dialog(tmp_path, monkeypatch):
         doc = sw.open_copy(str(path))
         copy = Path(doc.GetPathName())
         sibling_copy = copy.with_name(sibling.name)
-        assert copy.name != path.name
+        # Keep virtual component identities stable in the disposable copy.
+        assert copy.parent != path.parent and copy.name == path.name
         assert copy.read_bytes() == path.read_bytes()
         assert sibling_copy.read_bytes() == sibling.read_bytes()
         assert sw.source_original(str(copy)) == str(path)

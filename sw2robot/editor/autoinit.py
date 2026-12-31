@@ -19,6 +19,8 @@ web editor (``sw2robot.editor.webserver``) and the auto-limit subprocess
 
 from __future__ import annotations
 
+import logging
+
 from skrobot.collision import (
     SelfCollision,
     is_fcl_available,
@@ -27,6 +29,8 @@ from skrobot.collision import (
     sweep_limits,
 )
 from skrobot.collision.self_collision import REST_MARGIN
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "REST_MARGIN",
@@ -63,7 +67,10 @@ def load_collision_parts(preview_dir, link_names):
             continue
         try:
             scene = trimesh.load(path)
-        except Exception:
+        except (OSError, ValueError, TypeError, RuntimeError, IndexError) as e:      # trimesh raises many kinds on a bad file
+            # the link is checked without precise parts; say which file
+            logger.warning(f"[sw2robot] collision preview {path} cannot be read "
+                  f"({e}); that link uses its coarse shape")
             continue
         parts = []
         if isinstance(scene, trimesh.Scene):

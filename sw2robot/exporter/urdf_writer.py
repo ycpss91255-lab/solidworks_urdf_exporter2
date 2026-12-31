@@ -16,16 +16,14 @@ locally with no ROS environment.  ROS users can switch these to
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
 import re
 import shutil
-import tempfile
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
 
@@ -34,6 +32,7 @@ from skrobot.utils.inertia import (
     validate_inertia,
 )
 
+from sw2robot._cached_file import make_once, replace_bytes, replace_text
 from sw2robot._text_io import open_lf
 
 from . import names as _names
@@ -50,14 +49,196 @@ from .inertia import (
     INERTIA_KEYS,
     InertialOverrideError,
 )
+from .joint_types import has_range
 from .jointcfg import ConfigError
-from .mass_model import PLACEHOLDER_INERTIAL, link_inertial
+from .mass_model import (
+    INERTIA_FIELDS,
+    PLACEHOLDER_INERTIAL,
+    link_inertial,
+    with_link_mass_settings,
+)
 from .model import (
     _up_axis_matrix,
     safe_name,
 )
+from .rigid_groups import lumped_holders
 from .state import package_path
 from .variant import _pose_matrix
+
+
+def _inertial_lines(info):
+    """The ``<inertial>`` lines of ``info`` (``{'mass', 'com', 'inertia',
+    'method'}``, link frame)."""
+    ixx, ixy, ixz, iyy, iyz, izz = info["inertia"]
+    # 6 significant digits is plenty for a value we computed; an AUTHORED one
+    # is copied, not derived, so print enough digits to round-trip it.
+    g = ".12g" if info["method"] in ("sw2urdf", "inertial") else ".6g"
+    return [
+        "    <inertial>",
+        f'      <origin xyz="{fmt_urdf_vec(info["com"])}" rpy="0 0 0"/>',
+        f'      <mass value="{info["mass"]:{g}}"/>',
+        f'      <inertia ixx="{ixx:{g}}" ixy="{ixy:{g}}" ixz="{ixz:{g}}" '
+        f'iyy="{iyy:{g}}" iyz="{iyz:{g}}" izz="{izz:{g}}"/>',
+        "    </inertial>",
+    ]
+
+
+def _settle_whole_links(root, whole):
+    """Put each link's target mass and ``inertial:`` entry on its folded
+    ``<inertial>``, by the rules of a link of one part
+    (:func:`~.mass_model.with_link_mass_settings`).
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The folded ``<robot>``, modified in place.
+    whole : dict
+        ``{URDF link name: its Component}``.
+    """
+    import xml.etree.ElementTree as ET
+
+    for link in root.findall("link"):
+        comp = whole.get(link.get("name"))
+        el = link.find("inertial") if comp is not None else None
+        if el is None:
+            continue
+        origin, tensor = el.find("origin"), el.find("inertia")
+        info = {"mass": float(el.find("mass").get("value")),
+                "com": [float(v) for v in (origin.get("xyz", "0 0 0")
+                                           if origin is not None
+                                           else "0 0 0").split()],
+                "inertia": tuple(float(tensor.get(k, 0.0)) for k in
+                                 INERTIA_FIELDS),
+                "method": "solidworks"}
+        info = with_link_mass_settings(info, comp.mass_target,
+                                       comp.inertial_entry, comp.link_name)
+        # Apply authored CAD fields to the combined mass and tensor, once.
+        lines, _, _ = _format_inertial(comp, info, comp.cad_inertial or {})
+        new = ET.fromstring("\n".join(lines))
+        link[list(link).index(el)] = new
+
+
+CMAKE_PROGRAM_DIRS = ("scripts",)
+
+
+def cmake_install_dirs(rel_paths):
+    """The ``install(DIRECTORY ...)`` list of a package holding the files
+    ``rel_paths`` (package-relative, ``/``-separated): each top-level directory
+    that holds a file, once, ``urdf`` first and the rest in the order they
+    first appear.  Files at the package root (package.xml, CMakeLists.txt)
+    and :data:`CMAKE_PROGRAM_DIRS` are not listed.  A mesh directory inside
+    another (``urdf/mesh``) is installed with it."""
+    dirs = []
+    for rel in rel_paths:
+        top, sep, _ = rel.partition("/")
+        if sep and top not in CMAKE_PROGRAM_DIRS and top not in dirs:
+            dirs.append(top)
+    if "urdf" in dirs:
+        dirs.remove("urdf")
+        dirs.insert(0, "urdf")
+    return " ".join(dirs)
+
+
+LOOP_RELAY_SOURCE_TOPIC = "joint_states_source"
+
+
+LOOP_RELAY_OUTPUT_TOPIC = "joint_states"
+
+
+LOOP_RELAY_LAUNCH = "launch/loop_closure_relay.launch.py"
+
+
+_LOOP_RELAY_NODE = """        Node(
+            package="{name}",
+            executable="loop_closure_relay.py",
+            output="screen",
+            parameters=[{{
+                "urdf_file": os.path.join(pkg, "urdf", "{robot}.urdf"),
+                "config_file": os.path.join(pkg, "config",
+                                            "loop_closures.yaml"),{sim_time}
+            }}],{remap}
+        ),"""
+
+
+_LOOP_RELAY_LAUNCH_ROS2 = '''import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    pkg = get_package_share_directory("{name}")
+    return LaunchDescription([
+{relay}
+    ])
+'''
+
+
+def loop_relay_source(broadcaster=None):
+    """The topic the relay of a looped package listens to: the one
+    joint_state_broadcaster ``broadcaster`` publishes on once
+    loop_relay_controllers_yaml has set it to its own ``~/joint_states``, or,
+    without a broadcaster, LOOP_RELAY_SOURCE_TOPIC, onto which the GUI is
+    remapped."""
+    if broadcaster is None:
+        return LOOP_RELAY_SOURCE_TOPIC
+    return f"/{broadcaster}/joint_states"
+
+
+def loop_relay_controllers_yaml(broadcaster):
+    """The section the ros2_control controllers config of a looped package
+    ends with: joint_state_broadcaster ``broadcaster`` publishes on its own
+    ``~/joint_states`` (loop_relay_source), which leaves /joint_states to the
+    relay.  ``use_local_topics`` is the broadcaster's own parameter, read the
+    same under ros2_control_node and gz_ros2_control."""
+    return (f"\n{broadcaster}:\n"
+            "  ros__parameters:\n"
+            "    use_local_topics: true\n")
+
+
+def _loop_relay_node(name, robot, broadcaster=None, sim_time=False):
+    source = loop_relay_source(broadcaster)
+    remap = ("" if source == LOOP_RELAY_SOURCE_TOPIC else
+             f'\n            remappings=[("{LOOP_RELAY_SOURCE_TOPIC}", '
+             f'"{source}")],')
+    return _LOOP_RELAY_NODE.format(
+        name=name, robot=robot, remap=remap,
+        sim_time='\n                "use_sim_time": True,' if sim_time else "")
+
+
+def loop_relay_launch(name, robot, broadcaster):
+    """LOOP_RELAY_LAUNCH's text: the relay alone, on Gazebo's clock, fed by
+    joint_state_broadcaster ``broadcaster`` inside gz_ros2_control."""
+    return _LOOP_RELAY_LAUNCH_ROS2.format(
+        name=name, relay=_loop_relay_node(name, robot, broadcaster,
+                                          sim_time=True))
+
+
+def loop_relay_fields(looped, name, robot, broadcaster=None):
+    """The text DISPLAY_LAUNCH_ROS2 and CONTROL_LAUNCH_ROS2 put in their
+    ``{source_remap}`` and ``{relay}`` fields.  With ``looped`` the relay is
+    started, fed by joint_state_broadcaster ``broadcaster`` (see
+    loop_relay_source) or, without one, by the GUI, which ``source_remap``
+    moves onto LOOP_RELAY_SOURCE_TOPIC; without ``looped``, all empty, so the
+    launch file is the plain one."""
+    if not looped:
+        return {"source_remap": "", "relay": ""}
+    source = loop_relay_source(broadcaster)
+    gui_remap = f'("{LOOP_RELAY_OUTPUT_TOPIC}", "{LOOP_RELAY_SOURCE_TOPIC}")'
+    return {
+        "source_remap": ("" if broadcaster is not None else
+                         f"\n            remappings=[{gui_remap}],"),
+        "relay": ("\n        # the loop-closure relay: "
+                  f"{source} -> {LOOP_RELAY_OUTPUT_TOPIC}\n"
+                  + _loop_relay_node(name, robot, broadcaster)),
+    }
+
+
+WORLD_LINK_NAME = "world"
+
+
+
 
 SOURCE_MESH_VISUAL_PREFIX = "source_mesh:"
 DEFAULT_ACTUATOR_LIMITS = {"effort": 10, "velocity": 3.14}
@@ -65,7 +246,7 @@ DEFAULT_ACTUATOR_LIMITS = {"effort": 10, "velocity": 3.14}
 
 def default_actuator_limits(joint):
     """Return only the placeholder fields for a bounded movable joint."""
-    if joint.jtype not in ("revolute", "prismatic"):
+    if not has_range(joint.jtype):
         return {}
     return {field: value for field, value in DEFAULT_ACTUATOR_LIMITS.items()
             if getattr(joint, field, None) is None}
@@ -140,6 +321,10 @@ def _inertial_xml(comp, mesh_dir, density):
     reframe = getattr(comp, "cad_inertial_reframe", None)
     source, transform = reframe if reframe else (comp, None)
     info = link_inertial(source, mesh_dir, density)
+    return _format_inertial(comp, info, cad, transform)
+
+
+def _format_inertial(comp, info, cad, transform=None):
     mass = cad.get("mass", info["mass"])
     com = cad.get("com", info["com"])
     rpy = cad.get("rpy", (0, 0, 0))
@@ -360,7 +545,7 @@ def _joint_xml(joint, rn=lambda n: n, jn=lambda n: n, *, axis_sources=None):
     vel = getattr(joint, "velocity", None)
     eff = DEFAULT_ACTUATOR_LIMITS["effort"] if eff is None else eff
     vel = DEFAULT_ACTUATOR_LIMITS["velocity"] if vel is None else vel
-    if joint.jtype in ("revolute", "prismatic"):
+    if has_range(joint.jtype):
         lo = joint.lower if joint.lower is not None else -3.14159
         up = joint.upper if joint.upper is not None else 3.14159
         lines.append(f'    <limit lower="{fmt_joint_num(lo)}" upper="{fmt_joint_num(up)}" '
@@ -525,59 +710,6 @@ def _remap_cad_axes(root, fold, axes):
             continue
 
 
-# How often, and how long apart, replace_text retries a replace that Windows
-# refuses because a reader has the file open (os.replace raises
-# PermissionError there; POSIX never does).
-REPLACE_ATTEMPTS = 40
-REPLACE_WAIT_S = 0.05
-
-
-def replace_text(path, text):
-    """Write ``text`` to ``path`` so a concurrent reader sees the old file or
-    the new one, never a truncated one.
-
-    Opening the target with ``"w"`` empties it before the new text lands; a
-    reader in that window (the editor's collision fit or auto-limits reading
-    the URDF while a save rebuilds it) parses an empty file.  The text goes
-    to a temporary file in the same directory instead, then ``os.replace``
-    swaps it in.  The temporary name starts with ``.`` and ends in ``.tmp``,
-    so nothing that looks for ``*.urdf`` picks it up.
-
-    Parameters
-    ----------
-    path : str
-        The file to write.
-    text : str
-        Its new content.
-
-    Raises
-    ------
-    PermissionError
-        Windows still refused the replace after :data:`REPLACE_ATTEMPTS`
-        tries, because a reader kept the file open; the target is unchanged.
-    """
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
-    try:
-        with open_lf(fd) as f:
-            f.write(text)
-        for attempt in range(REPLACE_ATTEMPTS):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if attempt == REPLACE_ATTEMPTS - 1:
-                    raise
-                time.sleep(REPLACE_WAIT_S)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
-
-
 def emitted_joint_names(model, joint_overrides=None):
     """Map model joint keys to the names the URDF writer emits."""
     _, joints = _names.emitted_names(model, list(getattr(model, "ports", [])), {},
@@ -624,7 +756,6 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
             print(f"      WARN: mesh '{dst.name}' already belongs to an extracted "
                   f"mesh or another link; keeping '{src.name}'")
             continue
-        tmp = None
         try:
             if dst.exists():
                 # A previous configuration can assign the same display name
@@ -637,16 +768,10 @@ def _renamed_meshes(model, mesh_dir, link_names, link_overrides, extracted_meshe
                           f"keeping the source reference and leaving '{dst.name}' intact")
                     continue
             else:
-                with NamedTemporaryFile(dir=dst.parent, delete=False) as f:
-                    tmp = Path(f.name)
-                shutil.copy2(src, tmp)
-                tmp.replace(dst)
+                make_once(str(dst), lambda tmp: shutil.copy2(src, tmp))
         except OSError as exc:
             print(f"      WARN: cannot copy '{src.name}' to '{dst.name}': {exc}")
             continue
-        finally:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
         protected.add(key)
         renamed[link] = os.path.relpath(dst, mesh_dir).replace(os.sep, "/")
     return renamed
@@ -749,10 +874,7 @@ def write_rendered(model, urdf_path, emitted, markers, text):
                    "occurrence_links": emitted_occurrence_links(model, emitted)}, f)
         f.write("\n")
     path = cad_axes_path(urdf_path)
-    with TemporaryDirectory(dir=path.parent) as directory:
-        tmp = Path(directory) / path.name
-        tmp.write_bytes(data)
-        tmp.replace(path)
+    replace_bytes(str(path), data)
 
 
 def render_urdf(model, urdf_path, ros_pkg=None, density=None,
@@ -850,8 +972,17 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     bad_inertia = {}
     mass_only_links = set()
     configured = getattr(model, "configured_components", ())
+    # a link of several parts: its target mass and `inertial:` entry are the
+    # whole link's, put on the inertial its parts fold into (_fold_lumped_links)
+    whole = {}
     for comp in model.components:
-        xml, method, problems = _link_xml(comp, ros_pkg, rn, mesh_dir=mesh_dir,
+        own = comp
+        if getattr(comp, "folds_parts", False) and (
+                comp.mass_target or comp.inertial_entry or comp.cad_inertial):
+            whole[rn(comp.link_name)] = comp
+            own = copy.copy(comp)
+            own.mass_target = own.inertial_entry = own.cad_inertial = None
+        xml, method, problems = _link_xml(own, ros_pkg, rn, mesh_dir=mesh_dir,
                                           density=density,
                                           mesh_file=renamed.get(comp.link_name),
                                           source_component=comp.name in configured)
@@ -889,7 +1020,11 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
             for c in model.components
             if getattr(c, "collision_name", None)
             and c.collision_name != c.link_name}
-        text = _fold_lumped_links(text, lumped, part_names,
+        # each folded part is stamped with the link it is a part of, whose
+        # colors: / materials: entries then cover it too
+        link_of = {rn(rider): holder for rider, holder
+                   in lumped_holders(model).items()}
+        text = _fold_lumped_links(text, lumped, part_names, whole, link_of,
                                   axes if cad_axes is not None else None)
         mass_only_links -= set(lumped)
     if cad_axes is not None:
@@ -897,7 +1032,8 @@ def render_urdf(model, urdf_path, ros_pkg=None, density=None,
     return text, mass_only_links
 
 
-def _fold_lumped_links(text, lumped, part_names=None, axes=None):
+def _fold_lumped_links(text, lumped, part_names=None, whole=None,
+                       link_of=None, axes=None):
     """Fold the ``lumped`` links into their fixed parents.
 
     A model lists links in ``lumped_links`` when several of its components
@@ -930,12 +1066,13 @@ def _fold_lumped_links(text, lumped, part_names=None, axes=None):
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
     root = ET.fromstring(text, parser=parser)
     def fold():
-        fold_keeping_parts(root, part_names, keep_frames=False, only=lumped)
+        fold_keeping_parts(root, part_names, link_of, keep_frames=False, only=lumped)
 
     if axes is None:
         remap_folded_cad_axes(root, fold)
     else:
         _remap_cad_axes(root, fold, axes)
+    _settle_whole_links(root, whole or {})
     ET.indent(root, space="  ")
     return ('<?xml version="1.0"?>\n'
             + ET.tostring(root, encoding="unicode") + "\n")
@@ -1191,7 +1328,7 @@ def generate_launch_description():
             # publishes as /robot_description
             parameters=[robot_description, controllers],
             remappings=[("~/robot_description", "/robot_description")],
-        ),
+        ),{relay}
         *spawners,
         Node(
             package="rviz2",
@@ -1330,13 +1467,16 @@ loops cut and robot_state_publisher honours the cut joints\' <mimic> only
 linearly -- which a real loop is not.  This node parses the URDF and, on every
 joint-state, sets the DRIVEN (independent) joints, then solves (damped
 least-squares, sub-stepped to stay on the assembly branch) the DEPENDENT joints
-so each cut loop closes (the two link points the dropped hinge joined coincide),
-and republishes the corrected joint_states.  Exact and
-general: any single-DOF-per-loop linkage, planar or spatial.  Needs only rclpy,
+so each cut loop closes in the directions the cut joint constrains (a cut
+hinge leaves the turn about its axis free, a cut slide the travel along it),
+and republishes the corrected joint_states.  A driven joint is never solved,
+so a loop may have several.  Planar or spatial.  Needs only rclpy,
 sensor_msgs, numpy and yaml -- no extra install.
 
 Config (config/loop_closures.yaml): {independent:[...], dependent:[...],
-closures:[{link_a, link_b, point:[xyz], axis:[xyz]}], frame}, point and axis
+closures:[{link_a, link_b, point:[xyz], axis:[xyz], type}], frame}, type the
+cut joint's (revolute, continuous or prismatic; revolute when absent), point
+and axis
 in the frame of the link `frame`, the URDF's root.
 """
 import xml.etree.ElementTree as ET
@@ -1358,6 +1498,13 @@ def _rpy_matrix(rpy):
     m = np.eye(4)
     m[:3, :3] = rzm @ rym @ rxm
     return m
+
+
+# what each cut joint type leaves free besides the turn about its axis that
+# two points on the axis already allow: a hinge only that turn, a slide only
+# the travel along the axis (closed with a third point off the axis and the
+# gap along the axis left open)
+_FREE_ALONG = {"revolute": False, "continuous": False, "prismatic": True}
 
 
 class _FK:
@@ -1430,8 +1577,10 @@ class LoopClosureRelay(Node):
         if path:
             with open(path, encoding="utf-8") as f:
                 cfg = yaml.safe_load(f) or {}
-        self.deps = list(cfg.get("dependent", []))
         self.indep = set(cfg.get("independent", []))
+        # a driven joint keeps its command: it is never solved
+        self.deps = [n for n in cfg.get("dependent", [])
+                     if n not in self.indep]
         self.wit = []
         for c in cfg.get("closures", []):
             la, lb = c["link_a"], c["link_b"]
@@ -1440,14 +1589,31 @@ class LoopClosureRelay(Node):
                 raise ValueError(
                     f"loop closure {la!r} - {lb!r} names {missing}, which "
                     "the URDF does not have; the loop cannot be closed")
-            t0a, t0b =self.fk.world(la, {}), self.fk.world(lb, {})
+            # a file written before the cut joint's type was recorded
+            # means a hinge
+            typ = c.get("type", "revolute")
+            if typ not in _FREE_ALONG:
+                raise ValueError(
+                    f"loop closure {la!r} - {lb!r} cuts a {typ!r} joint, "
+                    "which the relay cannot close (it closes "
+                    f"{sorted(_FREE_ALONG)})")
+            t0a, t0b = self.fk.world(la, {}), self.fk.world(lb, {})
             p = np.asarray(c["point"], float)
             a = np.asarray(c["axis"], float)
             a = a / (np.linalg.norm(a) or 1.0)
-            for q in (p, p + a * 0.03):
+            slide = _FREE_ALONG[typ]
+            pts = [p, p + a * 0.03]
+            if slide:
+                # off the axis too, so the turn about it is closed as well
+                n = np.cross(a, [1.0, 0.0, 0.0])
+                if np.linalg.norm(n) < 0.1:
+                    n = np.cross(a, [0.0, 1.0, 0.0])
+                pts.append(p + n / np.linalg.norm(n) * 0.03)
+            a_loc = np.linalg.inv(t0a)[:3, :3] @ a if slide else None
+            for q in pts:
                 la_loc = (np.linalg.inv(t0a) @ np.append(q, 1.0))[:3]
                 lb_loc = (np.linalg.inv(t0b) @ np.append(q, 1.0))[:3]
-                self.wit.append((la, la_loc, lb, lb_loc))
+                self.wit.append((la, la_loc, lb, lb_loc, a_loc))
         self._x = np.zeros(len(self.deps))        # warm start (tracks branch)
         self._indep_prev = None                   # previous driven-joint values
         if not self.deps or not self.wit:
@@ -1458,10 +1624,14 @@ class LoopClosureRelay(Node):
 
     def _resid(self, q):
         out = []
-        for la, lal, lb, lbl in self.wit:
-            wa = (self.fk.world(la, q) @ np.append(lal, 1.0))[:3]
-            wb = (self.fk.world(lb, q) @ np.append(lbl, 1.0))[:3]
-            out.append(wa - wb)
+        for la, lal, lb, lbl, a_loc in self.wit:
+            ta = self.fk.world(la, q)
+            gap = (ta @ np.append(lal, 1.0))[:3] - (
+                self.fk.world(lb, q) @ np.append(lbl, 1.0))[:3]
+            if a_loc is not None:             # a slide: free along its axis
+                a = ta[:3, :3] @ a_loc
+                gap = gap - a * float(gap @ a)
+            out.append(gap)
         return np.concatenate(out) if out else np.zeros(0)
 
     def _solve(self, q):

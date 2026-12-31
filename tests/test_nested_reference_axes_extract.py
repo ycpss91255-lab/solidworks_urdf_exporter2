@@ -101,7 +101,10 @@ class _Component:
 
 @pytest.fixture
 def top(monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    from sw2robot.exporter.modelparts import com_document, com_parts
+
+    for reader in (com_parts, com_document):
+        monkeypatch.setattr(reader, "as_iface", lambda obj, _name: obj)
     monkeypatch.setattr(mesh, "as_iface", lambda obj, _name: obj)
     part = _Doc([
         _Feature("Origin", "OriginProfileFeature"),

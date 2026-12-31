@@ -58,13 +58,6 @@
     let lastInfo = null;
     let pollTimer = null;
 
-    // the banner is fixed over the top of the window: move the editor down by
-    // its height (0 while hidden) so it never covers the view toolbar.  Its
-    // height changes when it wraps or its message changes, so follow it.
-    const syncBarHeight = () => document.documentElement.style
-      .setProperty('--update-bar-h', `${bar.offsetHeight}px`);
-    new ResizeObserver(syncBarHeight).observe(bar);
-
     function showBar(info) {
       msg.textContent = t('update.available', { v: info.latest, cur: info.current });
       nowBtn.textContent = info.frozen ? t('update.now') : t('update.manual');
@@ -73,7 +66,6 @@
       viewLink.href = info.html_url; viewLink.style.display = '';
       laterBtn.textContent = t('update.later'); laterBtn.style.display = '';
       bar.style.display = 'block';
-      syncBarHeight();
     }
 
     function setChip(info) {
@@ -151,7 +143,6 @@
     nowBtn.addEventListener('click', apply);
     laterBtn.addEventListener('click', () => {
       bar.style.display = 'none';
-      syncBarHeight();
     });
     if (chip) {
       chip.addEventListener('click', () => { chip.title = t('ver.checking'); check(true); });
@@ -174,6 +165,7 @@
   // here rather than via data-i18n (which would clobber them on a lang switch)
   document.getElementById('title').textContent = t('ui.title');
   statusEl.textContent = t('status.starting');
+  document.getElementById('langbar').value = window.__lang;
   // the view toolbar wraps to more rows on a narrow viewer or with long
   // labels (a language switch re-labels it); the overlays below it are placed
   // from --views-bottom (see style.css #views)

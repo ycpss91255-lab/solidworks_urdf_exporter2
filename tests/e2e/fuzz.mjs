@@ -13,6 +13,9 @@
 //   persist     after a page reload the control shows the value that was set
 //               (controls inside [data-session] hold view / tool state the
 //               editor never saves, so an Apply click does not cover them)
+//   stale       after an edit, what the page shows (tree, selected link's
+//               panel, counters, the 3D scene) is what a fresh load of the
+//               same files shows -- for a share of the edits, see STALE_SHARE
 //   undo        undo restores the file bytes, redo brings the edit back
 //   kinematics  an edit that must not move the robot leaves the link poses
 //   urdf        after a rebuild the viewer's URDF matches the CLI build
@@ -35,6 +38,7 @@
 // "uv run python"; CI sets "python"), FUZZ_SW2ROBOT_SRC (a checkout to run
 // the editor from instead of this one).
 import puppeteer from 'puppeteer-core';
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -77,6 +81,9 @@ const NEWTAB_WAIT_MS = 2000;     // for the tab that hid the editor to show up
 const POSE_TOL = 1e-4;           // m / rotation-matrix element
 const URDF_TOL = 1e-6;           // origin / axis components
 const LANG = 'en';
+// the share of landed edits the `stale` oracle checks (a reload each); drawn
+// from its own stream of the seed, so the actions a seed makes stay the same
+const STALE_SHARE = 0.3;
 
 // Controls the fuzzer never touches: they leave the editor (file browser,
 // SolidWorks, downloads of logs, recording), wait on hardware, or only change
@@ -104,6 +111,14 @@ const TRANSIENT = [
   '#loadbar', '#loadbackdrop', 'dialog', '[role=dialog]', '[role=menu]',
   '[role=tooltip]',
 ];
+
+// Groups of controls that are drawn over one another on purpose: the six
+// knobs of the axis widget (view-nav.js), where a near knob lies in front of
+// a far one in an oblique view and the user turns the view to reach it.  A
+// member covered by another member of its own group is out of reach for now,
+// like a control under a TRANSIENT overlay; anything else over it, or a member
+// over any other control, is still a layout bug.
+const STACKED = ['#navgizmo [data-axis]'];
 
 // findings already reported upstream: noted, not fatal (see the file)
 const KNOWN = (() => {
@@ -312,7 +327,7 @@ const snapText = s => Object.entries(s)
 // Installed before the editor's own scripts: counts viewer loads, records
 // unhandled rejections, and offers the DOM enumeration / locator helpers the
 // node side drives the page with.
-function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
+function pageInstrument(DENY_SEL, TRANSIENT_SEL, STACKED_SEL) {
   const fz = window.__fz = {
     loading: false, loads: 0, lastEvent: 0, rejections: [],
   };
@@ -349,11 +364,21 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
     const t = document.getElementById('selname')?.textContent ?? '';
     return t.replace(/^\S+\s/, '') || null;
   };
+  // a tree row is told apart by the link it stands for (data-link, as the
+  // page itself does), a CAD group header by its group key; `text` is only
+  // what the row shows (a short name inside a group), for messages
   const ctxOf = el => {
+    const group = el.closest('#joints .cadgroup');
+    if (group) {
+      return { type: 'group', name: group.dataset.groupKey,
+               text: group.querySelector('.gname')?.textContent ?? '', root: group };
+    }
     const row = el.closest('#joints .joint');
     if (row) {
-      const nm = row.querySelector('.jname')?.textContent ?? '';
-      return { type: 'row', name: nm, root: row };
+      const text = row.querySelector('.jname')?.textContent ?? '';
+      // rows that stand for no link (hints, the preview slider card) are
+      // one of a kind: what they show is all there is to tell them apart
+      return { type: 'row', name: row.dataset.link ?? text, text, root: row };
     }
     if (el.closest('#linkinfo')) {
       return { type: 'link', name: fz.selected(),
@@ -366,7 +391,7 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
     if (el.id) { return `${tag}#${el.id}`; }
     const cls = [...el.classList].filter(c => !STATE_CLASSES.test(c)).sort();
     const data = Object.entries(el.dataset)
-      .filter(([k]) => !k.startsWith('fz') && k !== 'touched')
+      .filter(([k]) => !k.startsWith('fz') && k !== 'touched' && k !== 'session')
       .map(([k, v]) => `[${k}=${v}]`).sort();
     let s = tag + cls.map(c => '.' + c).join('') + data.join('');
     if (el.type && tag === 'input') { s += `[type=${el.type}]`; }
@@ -416,7 +441,7 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
     const same = [...ctx.root.querySelectorAll('*')]
       .filter(e => e !== ctx.root && sigOf(e) === sig && ctxOf(e).name === ctx.name);
     const nth = Math.max(0, same.indexOf(el));
-    const info = { ctx: { type: ctx.type, name: ctx.name }, sig, nth, kind,
+    const info = { ctx: { type: ctx.type, name: ctx.name, text: ctx.text }, sig, nth, kind,
                    overlay: el.closest('#renamelist,#masslist,#exclpop')?.id ?? null,
                    // view or tool state the editor never saves (a pose, a
                    // fit tool's settings): a reload resets it by design
@@ -486,7 +511,9 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
       layer = layer.parentElement;
     }
     const lcs = layer && layer !== document.body ? getComputedStyle(layer) : null;
-    const transient = top ? TRANSIENT_SEL.find(s => top.closest(s)) ?? null : null;
+    const transient = !top ? null
+      : TRANSIENT_SEL.find(s => top.closest(s))
+        ?? STACKED_SEL.find(s => el.closest(s) && top.closest(s)) ?? null;
     return {
       target: sigOf(el), cover: top ? sigOf(top) : '(nothing)',
       layer: lcs ? `${sigOf(layer)} (position:${lcs.position}, z-index:${lcs.zIndex})` : null,
@@ -501,6 +528,35 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
     if (d.kind === 'rename') { return el.textContent.trim(); }
     if (el.type === 'checkbox') { return el.checked; }
     return el.value;
+  };
+  // Where a name shows after a reload.  The robot the page loaded holds it as
+  // a link or a joint ('link' / 'joint' / null); the tree draws a row for a
+  // link only when no folded group hides that row (groups start folded on a
+  // large robot).  A joint's name shows only in its link's panel.
+  fz.nameInModel = n => {
+    const r = document.getElementById('viewer')?.robot;
+    const has = o => Object.prototype.hasOwnProperty.call(o ?? {}, n);
+    return !r ? null : has(r.links) ? 'link' : has(r.joints) ? 'joint' : null;
+  };
+  // a renamed link's row is found by its new identity too: inside a group
+  // the row shows a shorter name
+  fz.nameInTree = n => [...document.querySelectorAll('.jname,.jp-name,.renamable')]
+    .some(el => el.textContent.trim() === n)
+    || !!document.querySelector(`#joints .joint[data-link="${CSS.escape(n)}"]`);
+  // the folded groups of the tree a user can open (a caret to click)
+  fz.foldedGroups = () => [...document.querySelectorAll('#joints .cadgroup[data-open="0"] .caret')]
+    .filter(c => c.style.cursor === 'pointer' && c.getClientRects().length)
+    .map(c => c.closest('.cadgroup').dataset.groupKey);
+  // mark a group's caret for the node side to click
+  fz.markCaret = key => {
+    document.querySelectorAll('[data-fz-target]')
+      .forEach(e => e.removeAttribute('data-fz-target'));
+    const g = [...document.querySelectorAll('#joints .cadgroup')]
+      .find(e => e.dataset.groupKey === key);
+    const c = g?.querySelector('.caret');
+    if (!c) { return false; }
+    c.setAttribute('data-fz-target', '1');
+    return true;
   };
   fz.logCount = () => document.querySelectorAll('#log div').length;
   fz.logSince = n => [...document.querySelectorAll('#log div')].slice(n)
@@ -588,6 +644,131 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL) {
     return { x, y };
   };
   fz.links = () => Object.keys(document.getElementById('viewer')?.robot?.links ?? {});
+  // What the page shows of the robot, flat: "thing" -> value.  Read from the
+  // DOM (the tree, the selected link's panel, the counters) and the three.js
+  // scene, never from the page's own state or the server.  Session state is
+  // left out: anything inside [data-session], the selection, open panels,
+  // joint angles (a slider's value; its range and step are kept), and the
+  // classes that mark the selection or a link the eye button hid.
+  const SELECTION = /^(sel|selected|hl|cur|hover|focus|open|picked|hiddenlink)$/;
+  const fix = x => (typeof x === 'number' ? Math.round(x * 1e6) / 1e6 : x);
+  const ownText = el => [...el.childNodes].filter(n => n.nodeType === 3)
+    .map(n => n.textContent).join('').trim().replace(/\s+/g, ' ');
+  const ROW = '#joints .joint, #joints .cadgroup';
+  const isRow = el => el.matches(ROW);
+  const walkInto = (out, root, base) => {
+    const put = (k, v) => { if (v) { out[k] = String(v); } };
+    const nth = new Map();
+    for (const el of root.querySelectorAll('*')) {
+      if (el.closest('[data-session]') || /^(SCRIPT|STYLE|OPTION|BR)$/.test(el.tagName)) { continue; }
+      // a row nested in a row (a group's members) is its own thing
+      if (isRow(root) && el.closest(ROW) !== root) { continue; }
+      const sig = sigOf(el);
+      const n = nth.get(sig) ?? 0;
+      nth.set(sig, n + 1);
+      const k = `${base}/${sig}#${n}`;
+      const cls = [...el.classList].filter(c => !SELECTION.test(c)).sort().join('.');
+      const st = el.style;
+      const parts = [];
+      if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+        parts.push(`checked=${el.checked}`);
+      } else if (el.tagName === 'INPUT' && el.type === 'range') {
+        parts.push(`range=${el.min}..${el.max} step ${el.step}`);
+      } else if (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') {
+        parts.push(`value=${el.value}`);
+      } else if (ownText(el)) {
+        parts.push(`text=${ownText(el)}`);
+      }
+      if (el.disabled) { parts.push('disabled'); }
+      if (el.hidden || st.display === 'none') { parts.push('hidden'); }
+      if (el.title) { parts.push(`title=${el.title.replace(/\s+/g, ' ')}`); }
+      if (cls) { parts.push(`class=${cls}`); }
+      for (const p of ['color', 'background', 'backgroundColor', 'opacity', 'textDecoration']) {
+        if (st[p]) { parts.push(`${p}=${st[p]}`); }
+      }
+      put(k, parts.join(' | '));
+    }
+  };
+  fz.snapshot = () => {
+    const out = {};
+    const put = (k, v) => { if (v !== undefined && v !== null && v !== '') { out[k] = String(v); } };
+    const walk = (root, base) => walkInto(out, root, base);
+    // the tree: its rows in order, each row's controls and marks
+    const rows = [...document.querySelectorAll('#joints .joint, #joints .cadgroup')]
+      .filter(r => !r.closest('[data-session]'));
+    const rowKey = r => (r.classList.contains('cadgroup') ? `group ${r.dataset.groupKey}`
+      : `row ${r.dataset.link ?? r.querySelector('.jname')?.textContent ?? '?'}`);
+    put('tree rows', rows.map(rowKey).join(', '));
+    for (const r of rows) {
+      put(`${rowKey(r)}/indent`, r.style.marginLeft);
+      walk(r, rowKey(r));
+    }
+    // the counters and badges around the tree
+    for (const id of ['jcheckonly', 'jdriveview', 'jfiltercount', 'treemode', 'treedepth']) {
+      const el = document.getElementById(id);
+      if (el && !el.closest('[data-session]')) {
+        put(`#${id}`, `${el.value ?? ''}|${el.textContent.trim()}|${el.style.display}`);
+      }
+    }
+    // the scene: joints and links as drawn
+    const v = document.getElementById('viewer');
+    const robot = v?.robot;
+    if (robot) {
+      for (const j of Object.values(robot.joints)) {
+        const n = j.urdfNode;
+        const kid = tag => [...(n?.children ?? [])].find(e => e.tagName === tag);
+        const attrs = e => (e ? [...e.attributes].map(a => `${a.name}=${a.value}`).sort().join(' ') : '');
+        const b = `joint ${j.name}`;
+        put(`${b}/type`, j.jointType);
+        put(`${b}/limit`, j.limit ? `${fix(j.limit.lower)}..${fix(j.limit.upper)}` : '');
+        put(`${b}/axis`, j.axis ? j.axis.toArray().map(fix).join(' ') : '');
+        put(`${b}/urdf limit`, attrs(kid('limit')));
+        put(`${b}/urdf dynamics`, attrs(kid('dynamics')));
+        put(`${b}/urdf mimic`, attrs(kid('mimic')));
+        put(`${b}/mimic`, j.mimicJoint ?? '');
+      }
+      for (const [name, l] of Object.entries(robot.links)) {
+        const b = `link ${name}`;
+        const meshes = [], markers = [];
+        // hidden with the eye button: view state (the eye is [data-session])
+        const eyeOff = !!document.querySelector(
+          `#joints .joint[data-link="${CSS.escape(name)}"] .eye.off`);
+        let collisions = 0, hidden = !l.visible;
+        const visit = o => {
+          for (const c of o.children) {
+            if (c.isURDFLink || c.isURDFJoint) { continue; }
+            if (c.userData?.sw2robotMarker) {
+              markers.push(String(c.userData.sw2robotMarker === true ? c.name || c.type
+                : c.userData.sw2robotMarker));
+              continue;
+            }
+            if (c.isURDFCollider) { collisions += 1; continue; }
+            if (c.isURDFVisual && !c.visible) { hidden = true; }
+            if (c.isMesh) {
+              const ms = Array.isArray(c.material) ? c.material : [c.material];
+              meshes.push(ms.map(m => `${m?.color?.getHexString?.() ?? '-'}`
+                + `/${fix(m?.opacity ?? 1)}${m?.map ? '/tex' : ''}`).join('+'));
+            }
+            visit(c);
+          }
+        };
+        visit(l);
+        put(`${b}/drawn`, meshes.join(', '));
+        put(`${b}/hidden`, hidden && !eyeOff ? 'yes' : '');
+        put(`${b}/collision shapes`, collisions || '');
+        put(`${b}/markers`, markers.sort().join(', '));
+      }
+    }
+    return { items: out };
+  };
+  // the selected link's panel, as fz.snapshot reads the tree
+  fz.panelSnapshot = () => {
+    const sel = fz.selected();
+    const info = document.getElementById('linkinfo');
+    const items = {};
+    if (info && sel) { walkInto(items, info, `panel ${sel}`); }
+    return { selected: sel, items };
+  };
 }
 
 // ---- one fuzz session (one example, one page) ------------------------------------
@@ -607,7 +788,7 @@ export function makeSession({ browser, editor, workDir }) {
     const cdp = await page.createCDPSession();
     await cdp.send('Browser.setDownloadBehavior',
       { behavior: 'allow', downloadPath: S.downloadDir }).catch(() => {});
-    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT);
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT, STACKED);
     // the tabs open now; any other is one an action opened (see guardTabs)
     S.ownTabs = new Set(browser.targets().filter(t => t.type() === 'page'));
     page.on('pageerror', e => {
@@ -787,6 +968,92 @@ export function makeSession({ browser, editor, workDir }) {
     }
   };
 
+  // Run fn with every group of the tree open, opened as a user does (a click
+  // on its caret), then fold back the groups this opened, the inner ones
+  // first, so the tree is left as it was.  A row in a folded group is not
+  // drawn: a check that looks for a row must not read that as a lost edit.
+  S.withGroupsOpen = async fn => {
+    const opened = [];
+    try {
+      for (;;) {
+        const next = (await S.eval(() => window.__fz.foldedGroups()))
+          .find(k => !opened.includes(k));
+        if (next === undefined) { break; }
+        opened.push(next);
+        if (!await S.eval(k => window.__fz.markCaret(k), next)) { continue; }
+        await S.click('[data-fz-target]');
+        await S.settle();
+      }
+      return await fn();
+    } finally {
+      for (const k of opened.reverse()) {
+        const open = await S.eval(key => [...document.querySelectorAll('#joints .cadgroup')]
+          .find(e => e.dataset.groupKey === key)?.dataset.open === '1', k);
+        if (!open || !await S.eval(key => window.__fz.markCaret(key), k)) { continue; }
+        await S.click('[data-fz-target]');
+        await S.settle();
+      }
+    }
+  };
+
+  // What the page shows (fz.snapshot): the selected link's panel first (or
+  // that of link `select`, selected for it), then -- with no selection, no
+  // hover and every group open -- the tree, the counters and the scene, so
+  // that selection highlights are no part of it.
+  // The view toggles ([data-session] .toggle: TF view dims every mesh, the
+  // merged view joins links, ...) are set as `view` says first, so both
+  // snapshots see the robot through the same view.
+  S.snapshot = async (select = null, view = null) => {
+    for (const [id, on] of Object.entries(view ?? {})) {
+      const differs = await S.eval((i, o) => {
+        const b = document.getElementById(i);
+        if (!b || b.disabled || b.classList.contains('active') === o) { return false; }
+        b.click();
+        return true;
+      }, id, on);
+      if (differs) { await S.settle(); }
+    }
+    // a tree narrowed to some joints (the name filter, "to check", "by motor")
+    // lists all of them again after a reload: typing in the filter ends each
+    // of the three.  Only then, as it redraws the rows.
+    if (await S.eval(() => {
+      const filter = document.getElementById('jfilter');
+      const on = id => {
+        const b = document.getElementById(id);
+        return !!b && b.style.display !== 'none' && b.style.opacity === '1';
+      };
+      if (!filter?.value && !on('jcheckonly') && !on('jdriveview')) { return false; }
+      filter.value = '';
+      filter.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })) { await S.settle(); }
+    if (select) {
+      await S.ensureCtx({ ctx: { type: 'link', name: select } });
+      await S.settle();
+    }
+    const panel = await S.eval(() => window.__fz.panelSnapshot());
+    await S.page.mouse.move(1, 1);
+    await S.eval(() => document.activeElement?.blur?.());
+    if (panel.selected) {
+      await S.page.keyboard.press('Escape');
+      await S.settle();
+    }
+    const rest = await S.withGroupsOpen(async () => {
+      // a row folded with its caret hides its children's rows: view state
+      while (await S.eval(() => {
+        const c = [...document.querySelectorAll('#joints .joint .caret')]
+          .find(e => e.textContent === '▸' && e.style.cursor === 'pointer');
+        c?.click();
+        return !!c;
+      })) { await S.settle(); }
+      return S.eval(() => window.__fz.snapshot());
+    });
+    const views = await S.eval(() => Object.fromEntries(
+      [...document.querySelectorAll('[data-session] button.toggle[id]')]
+        .map(b => [b.id, b.classList.contains('active')])));
+    return { selected: panel.selected, view: views, items: { ...panel.items, ...rest.items } };
+  };
+
   // establish the context a locator lives in (select its link)
   S.ensureCtx = async loc => {
     if (loc.ctx.type !== 'link') { return true; }
@@ -799,8 +1066,9 @@ export function makeSession({ browser, editor, workDir }) {
         .forEach(e => e.removeAttribute('data-fz-target'));
       // a row a tree filter hides (e.g. "only the classifier's guesses")
       // cannot be clicked: treat the link as out of reach
-      const el = [...document.querySelectorAll('#joints .jname')]
-        .find(e => e.textContent === name && e.getClientRects().length);
+      const el = [...document.querySelectorAll(
+        `#joints .joint[data-link="${CSS.escape(name)}"] .jname`)]
+        .find(e => e.getClientRects().length);
       if (!el) { return false; }
       el.scrollIntoView({ block: 'center' });
       el.setAttribute('data-fz-target', '1');
@@ -917,11 +1185,16 @@ export async function generateAction(S, r) {
   return act;
 }
 
+// a context for messages: its identity, and the text it shows when that differs
+// (replays recorded before rows had an identity carry no text)
+const ctxLabel = ctx => `${ctx.type}:${ctx.name}` +
+  (ctx.text && ctx.text !== ctx.name ? ` ("${ctx.text}")` : '');
+
 const describeAction = a => {
   if (a.kind === 'key') { return `key ${a.key}`; }
   if (a.kind === 'viewerClick') { return `click 3D ${a.link ?? '(empty space)'}`; }
   if (!a.loc) { return a.kind; }
-  const where = a.loc.ctx.type === 'doc' ? '' : `${a.loc.ctx.type}:${a.loc.ctx.name} `;
+  const where = a.loc.ctx.type === 'doc' ? '' : `${ctxLabel(a.loc.ctx)} `;
   const v = a.value === undefined ? '' : ` = ${JSON.stringify(a.value)}`;
   return `${a.kind} ${where}${a.loc.sig}#${a.loc.nth}${v}` +
     (a.commit ? ` +${a.commit}` : '') + (a.label ? `  "${a.label}"` : '');
@@ -1129,11 +1402,45 @@ function urdfDiff(viewer, built) {
 // `plan` is either { seed, steps } (generate) or { actions } (replay);
 // `strict` turns the known-bug list off (a replay must fail on its bug).
 // Resolves { ok, finding, log, actions } -- actions holds what was executed.
+// The differences of two page snapshots (fz.snapshot), one per thing.
+// `what` names the kind of thing and field without the names of the robot's
+// parts, for the finding's key (shrinking and the known list).
+export function snapshotDiff(before, after) {
+  const out = [];
+  const keys = [...new Set([...Object.keys(before.items), ...Object.keys(after.items)])].sort();
+  for (const k of keys) {
+    const shown = before.items[k] ?? null, fresh = after.items[k] ?? null;
+    if (shown === fresh) { continue; }
+    const [head, ...rest] = k.split('/');
+    const what = `${head.split(' ')[0]}/${rest.join('/').replace(/#\d+$/, '')}`;
+    out.push({ thing: k, what, shown, fresh });
+  }
+  return out;
+}
+
+// The persist check of a rename after a reload.  `seen.model`: what the
+// robot the page loaded has of that name ('link', 'joint' or null);
+// `seen.tree`: a row of the tree shows it with every group open.  Returns the
+// finding, or null.
+export function renameFinding(name, seen) {
+  if (!seen.model) {
+    return { key: 'rename',
+             detail: `renamed to ${name} but after a reload the robot has no link or joint of that name` };
+  }
+  if (seen.model === 'link' && !seen.tree) {
+    return { key: 'rename-not-in-tree',
+             detail: `renamed link ${name}: after a reload the robot has it but no row`
+               + ' of the tree shows it, with every group open' };
+  }
+  return null;
+}
+
 export async function runSequence({ browser, example, workRoot, oracle, outDir, plan, quiet }) {
   const say = (...m) => { if (!quiet) { console.log(...m); } };
   const editor = await startEditor(example, workRoot, oracle);
   const S = makeSession({ browser, editor, workDir: workRoot });
   const r = plan.seed !== undefined ? rng(plan.seed) : null;
+  const rStale = plan.seed !== undefined ? rng((plan.seed ^ 0x5eed5) >>> 0) : null;
   const executed = [];
   const logLines = [];
   let finding = null;
@@ -1150,7 +1457,8 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
   // a finding on the known list (fuzz-known.json) is noted and the
   // sequence goes on, so one known bug does not hide the next
   const fail = (oracle, key, detail) => {
-    const k = !plan.strict && KNOWN.find(x => x.oracle === oracle && key.startsWith(x.key));
+    const k = !plan.strict && KNOWN.find(x => x.oracle === oracle
+      && (x.key.startsWith(':') ? key.includes(x.key) : key.startsWith(x.key)));
     if (k) { note(oracle, key, detail, k.why); return; }
     throw new Finding(oracle, key, detail);
   };
@@ -1167,7 +1475,7 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
     await S.settle();
   };
   // how often each oracle had something to check, and how many edits landed
-  const stats = { applied: 0, edits: 0, config: 0, kinematics: 0, urdf: 0, undo: 0, persist: 0 };
+  const stats = { applied: 0, edits: 0, config: 0, kinematics: 0, urdf: 0, undo: 0, persist: 0, stale: 0 };
   try {
     await S.open();
     const ok0 = await S.settle();
@@ -1188,6 +1496,7 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
     const total = plan.actions ? plan.actions.length : plan.steps;
     for (let i = 0; i < total; i++) {
       const a = plan.actions ? plan.actions[i] : await generateAction(S, r);
+      if (!plan.actions && a.verify) { a.verify.stale = rStale.chance(STALE_SHARE); }
       const before = snapshotConfig(editor.dir);
       const posesBefore = await S.eval(() => window.__fz.poses());
       const modeBefore = await S.eval(() => window.__fz.viewerMode());
@@ -1225,7 +1534,7 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
         // TRANSIENT); under anything else: the layout is broken
         if (covered.transient) {
           note('covered', coveredKey(covered),
-            `${coveredDetail(covered)} (an open ${covered.transient} overlay; action skipped)`);
+            `${coveredDetail(covered)} (${covered.transient} in front; action skipped)`);
         } else {
           fail('covered', coveredKey(covered), coveredDetail(covered));
         }
@@ -1390,10 +1699,36 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
           }
         }
       }
+      // (8) what the page shows is what a fresh load shows: a snapshot just
+      // before the (one) reload of this step, compared with one after it
+      const wantStale = changed && a.verify?.stale;
+      let reloaded = false;
+      const reload = async () => {
+        if (reloaded) { return; }
+        reloaded = true;
+        const staleBefore = wantStale ? await S.snapshot() : null;
+        await S.load();
+        if (!staleBefore) { return; }
+        stats.stale += 1;
+        logLines.push('      reload: compare what the page showed with a fresh load');
+        const fresh = await S.snapshot(staleBefore.selected, staleBefore.view);
+        const diffs = snapshotDiff(staleBefore, fresh);
+        if (diffs.length) {
+          const d = diffs[0];
+          fail('stale', `${writes[0] ?? a.kind}:${d.what}`,
+            `after ${describeAction(a)} the page showed ${d.thing} = ${JSON.stringify(d.shown)},`
+            + ` a fresh load shows ${JSON.stringify(d.fresh)}`
+            + (diffs.length > 1 ? `; ${diffs.length - 1} more:\n`
+              + diffs.slice(1, 12).map(x => `  ${x.thing}: ${JSON.stringify(x.shown)}`
+                + ` -> ${JSON.stringify(x.fresh)}`).join('\n') : ''));
+        }
+      };
       // (4) persistence across a reload
       if (changed && a.verify?.persist) {
         const expect = [];
-        if (a.kind === 'rename' && a.commit === 'Enter'
+        if ((resolved ?? a).session) {
+          // view / tool state ([data-session]): a reload resets it by design
+        } else if (a.kind === 'rename' && a.commit === 'Enter'
             && /^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(a.value ?? '')) {
           expect.push({ rename: a.value, loc: a.loc });
         } else if (a.loc && ['type', 'select', 'color', 'range'].includes(a.kind)
@@ -1410,12 +1745,12 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
             const again = await S.eval(l => window.__fz.readValue(l), a.loc).catch(() => null);
             if (again !== null && valuesMatch(entered, again, resolved)) {
               fail('persist', `stale-after-edit:${a.loc.sig}`,
-                `${a.loc.ctx.type}:${a.loc.ctx.name} ${a.loc.sig} was set to ${entered} and the file`
+                `${ctxLabel(a.loc.ctx)} ${a.loc.sig} was set to ${entered} and the file`
                 + ` changed, but the rebuilt UI showed ${shown} until the tree was redrawn`);
               expect.push({ loc: a.loc, value: again, c: resolved, opener: overlayOpener[a.overlay] });
             } else {
               fail('persist', `not-shown:${a.loc.sig}`,
-                `${a.loc.ctx.type}:${a.loc.ctx.name} ${a.loc.sig} was set to ${entered} and the file`
+                `${ctxLabel(a.loc.ctx)} ${a.loc.sig} was set to ${entered} and the file`
                 + ` changed, but the UI shows ${again ?? shown}`);
             }
           }
@@ -1431,17 +1766,16 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
         }
         if (expect.length) {
           stats.persist += expect.length;
-          await S.load();
+          await reload();
           logLines.push('      reload: check the edit persisted');
-          for (const e of expect) {
+          // a row in a folded group is not drawn: look for rows and controls
+          // with every group open (folded back afterwards)
+          await S.withGroupsOpen(async () => { for (const e of expect) {
             if (e.rename) {
-              const seen = await S.eval(n => [...document.querySelectorAll('.jname,.jp-name,.renamable')]
-                .some(el => el.textContent.trim() === n)
-                || Object.keys(document.getElementById('viewer').robot?.joints ?? {}).includes(n), e.rename);
-              if (!seen) {
-                fail('persist', `rename:${e.loc.sig}`,
-                  `renamed to ${e.rename} but after a reload the UI does not show that name`);
-              }
+              const seen = await S.eval(n => ({ model: window.__fz.nameInModel(n),
+                                                tree: window.__fz.nameInTree(n) }), e.rename);
+              const f = renameFinding(e.rename, seen);
+              if (f) { fail('persist', `${f.key}:${e.loc.sig}`, f.detail); }
               continue;
             }
             if (e.opener) {
@@ -1463,19 +1797,20 @@ export async function runSequence({ browser, example, workRoot, oracle, outDir, 
                 const again = await S.eval(l => window.__fz.readValue(l), e.loc);
                 if (again !== null && valuesMatch(e.value, again, e.c)) {
                   fail('persist', `stale-after-reload:${e.loc.sig}`,
-                    `${e.loc.ctx.type}:${e.loc.ctx.name} ${e.loc.sig} showed ${JSON.stringify(e.value)}`
+                    `${ctxLabel(e.loc.ctx)} ${e.loc.sig} showed ${JSON.stringify(e.value)}`
                     + ` after the edit, ${JSON.stringify(shown)} right after a reload, and`
                     + ` ${JSON.stringify(again)} once the tree is redrawn`);
                   continue;
                 }
               }
               fail('persist', `value:${e.loc.sig}`,
-                `${e.loc.ctx.type}:${e.loc.ctx.name} ${e.loc.sig} showed ${JSON.stringify(e.value)}`
+                `${ctxLabel(e.loc.ctx)} ${e.loc.sig} showed ${JSON.stringify(e.value)}`
                 + ` after the edit, ${JSON.stringify(shown)} after a reload`);
             }
-          }
+          } });
         }
       }
+      if (wantStale) { await reload(); }
       // the overlay this click opened, so a later check can reopen it
       if (a.kind === 'click' && a.loc) {
         const ov = await S.eval(() => document.getElementById('renamelist') ? 'renamelist'
@@ -1654,6 +1989,125 @@ function parseArgs(argv) {
   return o;
 }
 
+// two tree rows that show the same short name (rows inside different CAD
+// groups) must stay two targets: the fuzzer tells them apart by their link
+export async function checkRowIdentity(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT, STACKED);
+    await page.goto('about:blank');
+    await page.setContent('<div id="joints">' +
+      '<div class="joint root" data-link="base"><div class="row1"><span class="jname">base</span></div></div>' +
+      ['arm_a__plate', 'arm_b__plate'].map(l =>
+        `<div class="joint" data-link="${l}"><div class="row1"><span class="jname">plate</span>` +
+        '<input type="checkbox" class="geo" checked></div></div>').join('') + '</div>');
+    const res = await page.evaluate(() => {
+      const geo = window.__fz.enumerate().filter(d => d.sig === 'input.geo[type=checkbox]');
+      const second = geo.find(d => d.ctx.name === 'arm_b__plate');
+      if (!second) { return { geo }; }
+      window.__fz.resolve({ ctx: second.ctx, sig: second.sig, nth: second.nth });
+      return { geo, hit: document.querySelector('[data-fz-target]')?.closest('.joint')?.dataset.link };
+    });
+    const names = res.geo.map(d => `${d.ctx.name}/${d.ctx.text}`).sort();
+    assert.deepEqual(names, ['arm_a__plate/plate', 'arm_b__plate/plate']);
+    assert.equal(res.hit, 'arm_b__plate');
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+// the `covered` oracle on the axis widget: a knob behind another knob is out
+// of reach for now (noted); a banner over a knob, or a knob over another
+// control, is a finding.  A small page made up here.
+export async function checkStackedCover(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT, STACKED);
+    await page.goto('about:blank');
+    const at = (x, y) => `position:absolute;left:${x}px;top:${y}px`;
+    await page.setContent(
+      '<svg id="navgizmo" style="position:absolute;left:0;top:0" width="200" height="200">' +
+      '<g data-axis="-x" class="rear" role="button"><circle cx="40" cy="40" r="10"/></g>' +
+      '<g data-axis="+x" role="button"><circle cx="40" cy="40" r="10"/></g>' +
+      '<g data-axis="+y" role="button"><circle cx="120" cy="40" r="10"/></g>' +
+      '<g data-axis="-y" class="rear" role="button"><circle cx="40" cy="120" r="10"/></g>' +
+      '<g data-axis="+z" role="button"><circle cx="160" cy="160" r="10"/></g></svg>' +
+      `<div id="banner" style="${at(110, 30)};width:20px;height:20px;z-index:5"></div>` +
+      `<button id="plate" style="${at(30, 110)};width:20px;height:20px">plate</button>` +
+      `<button id="arm" style="${at(150, 150)};width:20px;height:20px;z-index:-1">arm</button>`);
+    const res = await page.evaluate(() => {
+      const q = s => document.querySelector(s);
+      const cover = (el, x, y) => window.__fz.coverAt(el, x, y);
+      // the widget above the page, as in the editor
+      q('#navgizmo').style.zIndex = '2';
+      return {
+        knob: cover(q('[data-axis="-x"]'), 40, 40),
+        banner: cover(q('[data-axis="+y"]'), 120, 40),
+        overButton: cover(q('#plate'), 40, 120),
+        overButton2: cover(q('#arm'), 160, 160),
+      };
+    });
+    assert.equal(res.knob?.transient, '#navgizmo [data-axis]', JSON.stringify(res.knob));
+    assert.ok(res.banner && res.banner.transient === null, JSON.stringify(res.banner));
+    assert.ok(res.overButton && res.overButton.transient === null, JSON.stringify(res.overButton));
+    assert.ok(res.overButton2 && res.overButton2.transient === null, JSON.stringify(res.overButton2));
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+// the rename check after a reload: a link in a folded group has no row, yet
+// the robot has it; a name the robot lacks is still a lost rename.  A small
+// page made up here: a tree with group "arm" folded over the row of "plate"
+export async function checkRenameAfterReload(browser, workDir) {
+  assert.equal(renameFinding('plate', { model: 'link', tree: true }), null);
+  assert.equal(renameFinding('plate', { model: 'link', tree: false }).key, 'rename-not-in-tree');
+  assert.equal(renameFinding('plate_joint', { model: 'joint', tree: false }), null);
+  assert.equal(renameFinding('plate', { model: null, tree: true }).key, 'rename');
+  assert.equal(renameFinding('plate', { model: null, tree: false }).key, 'rename');
+  const S = makeSession({ browser, editor: { url: 'about:blank' }, workDir });
+  const page = await browser.newPage();
+  S.page = page;
+  // the tab is the session's own (else its new-tab guard closes it)
+  S.ownTabs = new Set(browser.targets().filter(t => t.type() === 'page'));
+  try {
+    await page.evaluateOnNewDocument(pageInstrument, DENY, TRANSIENT, STACKED);
+    await page.goto('about:blank');
+    await page.setContent('<div id="joints"></div><div id="viewer"></div>');
+    await page.evaluate(() => {
+      document.getElementById('viewer').robot = {
+        links: { base: {}, arm: {}, plate: {} }, joints: { arm_joint: {}, plate_joint: {} } };
+      let open = false;
+      const draw = () => {
+        const el = document.getElementById('joints');
+        el.innerHTML = '<div class="joint root" data-link="base"><div class="row1">'
+          + '<span class="jname">base</span></div></div>'
+          + `<div class="cadgroup" data-group-key="arm" data-open="${open ? 1 : 0}">`
+          + '<div class="row1"><span class="caret" style="cursor:pointer">></span>'
+          + '<span class="gname">arm</span></div></div>'
+          + (open ? '<div class="joint" data-link="plate"><div class="row1">'
+                    + '<span class="jname">plate</span></div></div>' : '');
+        el.querySelector('.caret').addEventListener('click', () => { open = !open; draw(); });
+      };
+      draw();
+    });
+    const seen = () => S.eval(n => ({ model: window.__fz.nameInModel(n),
+                                      tree: window.__fz.nameInTree(n) }), 'plate');
+    assert.deepEqual(await seen(), { model: 'link', tree: false });
+    const inside = await S.withGroupsOpen(seen);
+    assert.deepEqual(inside, { model: 'link', tree: true });
+    assert.equal(renameFinding('plate', inside), null);
+    // folded back as it was
+    assert.deepEqual(await S.eval(() => window.__fz.foldedGroups()), ['arm']);
+    // a rename the server dropped: the robot has no such name
+    const lost = await S.withGroupsOpen(() => S.eval(n => ({
+      model: window.__fz.nameInModel(n), tree: window.__fz.nameInTree(n) }), 'fz_plate'));
+    assert.equal(renameFinding('fz_plate', lost).key, 'rename');
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   if (o.replay) { process.exit(await replayFile(path.resolve(o.replay))); }
@@ -1682,6 +2136,14 @@ async function main() {
   const totals = {};
   let ran = 0;
   try {
+    if (o.smoke) {
+      await checkRowIdentity(browser);
+      console.log('row identity: rows with the same text are told apart');
+      await checkStackedCover(browser);
+      console.log('stacked cover: a knob behind another axis knob is noted, other covers fail');
+      await checkRenameAfterReload(browser, workRoot);
+      console.log('rename check: a row in a folded group is looked for with the groups open');
+    }
     for (const job of jobs) {
       if (Date.now() - t0 > o.timeBudget) { console.log('time budget spent'); break; }
       const tag = `${job.example.name} seed ${job.seed}`;

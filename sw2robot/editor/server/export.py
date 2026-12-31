@@ -8,11 +8,76 @@ from pathlib import Path
 
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
+from sw2robot.exporter.sectioncfg import materials_section
 
-from .jobs import _prog_finish, _prog_gen, _prog_stage, _prog_update, _ros2_package_lock
+from .jobs import (
+    _prog_finish,
+    _prog_gen,
+    _prog_log,
+    _prog_stage,
+    _prog_update,
+    _ros2_package_lock,
+)
 from .package import _default_mass_links, _default_mass_names, _read_colors
-from .urdf_mode import _um, _um_colors, _um_materialized
+from .package_lock import package_lock
+from .urdf_mode import _um, _um_colors, _um_export_urdf
 from .variants import _require_variant, _variant_preview_cached
+
+logger = logging.getLogger(__name__)
+
+
+def _um_export_params(pkg_dir, params):
+    """:func:`_export_params` for a URDF opened directly: the overlay
+    rendered in memory (:func:`_um_export_urdf`) and the sidecars beside it
+    read now, so the job never reads the opened file again and nothing
+    writes over it.
+
+    Raises
+    ------
+    ValueError
+        When no overlay is loaded for the package, or a sidecar cannot be
+        read (:class:`~sw2robot.exporter.package_file.PackageFileError`).
+    """
+    from sw2robot.exporter.ros_export import (
+        _read_gz_sensors,
+        _read_loop_closures,
+        _read_mass_only,
+    )
+    state = _um["state"]
+    if state is None:
+        raise ValueError(f"no URDF overlay is loaded for {pkg_dir}")
+    out = dict(params, urdf_text=_um_export_urdf(state),
+               mass_only=_read_mass_only(pkg_dir),
+               loop_closures=_read_loop_closures(pkg_dir))
+    if out.get("target") != "mujoco":
+        out["gazebo_sensors"] = _read_gz_sensors(pkg_dir)
+    return out
+
+
+def _export_colors(pkg_dir, urdf_rel):
+    """``{link -> '#RRGGBB'}`` the export repaints meshes with: the joint
+    config's ``colors:`` of a CAD package, the overlay's of a URDF."""
+    return (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
+            else _um_colors(_um["state"]))
+
+
+def _export_snapshot(pkg_dir, urdf_rel, robot_name, params):
+    """``(robot name, export params, colours)``: everything an export
+    packages, taken at one moment under the package's lock.
+
+    The job then reads only this and the mesh files (replaced whole), so an
+    edit made while it runs is neither in the zip nor lost.  The lock is held
+    only while the state is taken, never during the mesh conversion, and
+    nothing here waits for another thread (see :mod:`.package_lock`).
+
+    Raises
+    ------
+    _VariantExportError, ValueError
+        As :func:`_export_params`.
+    """
+    with package_lock(pkg_dir):
+        robot, out = _export_params(pkg_dir, urdf_rel, robot_name, params)
+        return robot, out, _export_colors(pkg_dir, urdf_rel)
 
 
 def _read_root_pose(cfg):
@@ -166,7 +231,7 @@ def _export_mjcf_zip(pkg_dir, robot_name, pkg_name=None, mjcf_name=None,
         colors=colors, collision=collision, coacd_quality=coacd_quality,
         floating_base=floating_base, armature=armature,
         actuator_kp=actuator_kp, progress=_stage, urdf_text=urdf_text,
-        mass_only=mass_only, loop_closures=loop_closures)
+        mass_only=mass_only, loop_closures=loop_closures, warn=_prog_log)
 
     buf = _io.BytesIO()
     n = len(files)
@@ -576,7 +641,7 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
         (an invalid config, an output that fails the check).
     """
     if not _cad_mode(pkg_dir):
-        return robot_name, params
+        return robot_name, _um_export_params(pkg_dir, params)
     if not (params.get("variant") or ""):
         return robot_name, _normal_export_params(pkg_dir, urdf_rel, params)
     from sw2robot.exporter.state import GraphState
@@ -612,7 +677,7 @@ def _export_params(pkg_dir, urdf_rel, robot_name, params):
             out["authored_root"] = preview["root_axis"][1]
         out["cad_from_root"] = preview["model"].cad_from_root
         out["gazebo_sensors"] = preview["sensors"]
-        out["materials"] = _yaml_config(txt).get("materials")
+        out["materials"] = materials_section(_yaml_config(txt))
     return variant_robot, out
 
 
@@ -648,17 +713,17 @@ def _normal_export_params(pkg_dir, urdf_rel, params):
         result["cad_from_root"] = out.model.cad_from_root
         result["gazebo_sensors"] = out.sensors
         if isinstance(config, dict):
-            result["materials"] = config.get("materials")
+            result["materials"] = materials_section(config)
     return result
 
 
-def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
+def _run_export(pkg_dir, robot_name, colors, params, gen, capture_log=False):
     """Background ZIP export; stashes the bytes for /api/export/zip/download.
     ``gen`` is this job's progress generation: cancelling abandons in-flight
     CoACD parts, so their late progress reports must not touch a newer job."""
     lines = []
     try:
-        message, status = _export_result(pkg_dir, robot_name, urdf_rel, params, gen,
+        message, status = _export_result(pkg_dir, robot_name, colors, params, gen,
                                          capture_log, lines)
     except Exception as exc:
         # Thread boundary: a backend can raise outside the expected export errors.
@@ -686,7 +751,7 @@ def _run_export(pkg_dir, robot_name, urdf_rel, params, gen, capture_log=False):
         _prog_finish(**status)
 
 
-def _export_result(pkg_dir, robot_name, urdf_rel, params, gen, capture_log, lines):
+def _export_result(pkg_dir, robot_name, colors, params, gen, capture_log, lines):
     from sw2robot.exporter.ros_export import ExportCancelled, MeshPreflightError
     _stage_map = {"collision": "collision", "meshes": "convert meshes",
                   "mjcf": "build MJCF", "zip": "package + zip"}
@@ -713,10 +778,6 @@ def _export_result(pkg_dir, robot_name, urdf_rel, params, gen, capture_log, line
         _prog_stage(name, frac=((done / total) if (total and done) else None))
         _prog_update(sub=(f"{done}/{total}" if total else (detail or "")))
     try:
-        # URDF-input mode keeps the on-disk URDF pristine and serves edits live;
-        # materialize them so the exporter picks them up (no-op in CAD mode)
-        colors = (_read_colors(pkg_dir, urdf_rel) if _cad_mode(pkg_dir)
-                  else _um_colors(_um["state"]))
         geometry_diagnostics = []
 
         def report_geometry(kind, message):
@@ -724,8 +785,7 @@ def _export_result(pkg_dir, robot_name, urdf_rel, params, gen, capture_log, line
             if capture_log:
                 lines.append(message)
 
-        with _um_materialized(pkg_dir, urdf_rel):
-            pkg, data = _export_target(pkg_dir, robot_name, colors, params,
+        pkg, data = _export_target(pkg_dir, robot_name, colors, params,
                                        progress=_bp,
                                        should_cancel=_export_cancel.is_set,
                                        diagnostic=report_geometry)

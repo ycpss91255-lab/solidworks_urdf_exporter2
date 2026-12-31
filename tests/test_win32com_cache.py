@@ -7,6 +7,17 @@ from pathlib import Path
 import pytest
 
 
+def test_unavailable_client_keeps_untyped_document(monkeypatch):
+    from sw2robot.exporter import swcom
+
+    monkeypatch.setattr(swcom, "_sld_module", None)
+    monkeypatch.setattr(swcom, "gencache", None)
+    monkeypatch.setattr(swcom, "_HAVE_WIN32", False)
+    monkeypatch.setattr(swcom, "_makepy_solidworks", lambda: pytest.fail("no makepy"))
+    doc = object()
+    assert swcom.as_iface(doc, "IModelDoc2") is doc
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows COM cache")
 def test_pytest_uses_a_private_com_cache():
     gencache = pytest.importorskip("win32com.client.gencache")

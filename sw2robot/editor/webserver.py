@@ -42,12 +42,14 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from sw2robot._log import configure_cli_logging
 from sw2robot._text_io import open_lf
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
+from sw2robot.exporter.package_file import PackageFileError
 from sw2robot.exporter.package_paths import cad_mode as _cad_mode
 from sw2robot.exporter.package_paths import graph_origin as _graph_origin
-from sw2robot.exporter.package_paths import resolve_package as _resolve_package
+from sw2robot.exporter.sectioncfg import JOINTS, collision_section, joints_section
 
 from . import vendor_fetch
 
@@ -58,6 +60,7 @@ from .server.collision import (  # noqa: F401
     _run_coll_preview_job,
 )
 from .server.commit import (  # noqa: F401
+    EditRefused,
     JointsYamlRefused,
     _commit_and_build,
     _commit_yaml,
@@ -67,9 +70,11 @@ from .server.commit import (  # noqa: F401
     _rebuild_cad,
     _urdf_joint_names,
 )
+from .server.edit_front import BadRequest, check_request, plain_urdf_refusals
 from .server.export import (  # noqa: F401
     _export_gate,
     _export_params,
+    _export_snapshot,
     _export_target,
     _export_zip,
     _parse_export_query,
@@ -135,18 +140,20 @@ from .server.package import (  # noqa: F401
     _read_colors,
     _read_frame_only,
     _rename_in_urdf,
+    _resolve_package,
     _urdf_link_mesh_bytes,
     _urdf_root_link,
 )
+from .server.package_lock import holding_open_package
 from .server.paths import (
     _DATA_DIR,
     WEB_DIR,
 )
-from .server.routes_collision import CollisionRoutes
+from .server.routes_collision import COLLISION_EDITS, CollisionRoutes
 from .server.routes_export import ExportRoutes
-from .server.routes_joints import JointRoutes
-from .server.routes_links import LinkRoutes
-from .server.routes_robot import RobotRoutes
+from .server.routes_joints import JOINT_EDITS, JointRoutes
+from .server.routes_links import LINK_EDITS, LinkRoutes
+from .server.routes_robot import ROBOT_EDITS, RobotRoutes
 from .server.solidworks import (  # noqa: F401
     _SW_PID_FILE,
     _SW_PID_FILE_LEGACY,
@@ -170,7 +177,6 @@ from .server.urdf_mode import (  # noqa: F401
     _um_colors,
     _um_live_urdf,
     _um_load,
-    _um_materialized,
     _um_set_types,
 )
 from .server.variant_edits import (  # noqa: F401
@@ -195,6 +201,96 @@ from .server.yamldoc import (  # noqa: F401
     _parse_doc,
     _read_cfg,
 )
+
+logger = logging.getLogger(__name__)
+
+
+POST_CHANGES = {
+    "/api/configuration": "_post_configuration",
+    "/api/set_limits": "_post_set_limits",
+    "/api/set_physics": "_post_set_physics",
+    "/api/set_axis": "_post_set_axis",
+    "/api/set_types": "_post_set_types",
+    "/api/set_mimic": "_post_set_mimic",
+    "/api/redetect_couplings": "_post_redetect_couplings",
+    "/api/set_base": "_post_set_base",
+    "/api/set_root_pose": "_post_set_root_pose",
+    "/api/root_cad_frame": "_post_root_cad_frame",
+    "/api/set_exclude": "_post_set_exclude",
+    "/api/set_sw2urdf_mode": "_post_set_sw2urdf_mode",
+    "/api/set_material": "_post_set_material",
+    "/api/set_masses": "_post_set_masses",
+    "/api/set_link_inertial": "_post_set_link_inertial",
+    "/api/set_mass_reviewed": "_post_set_mass_reviewed",
+    "/api/set_joint_reviewed": "_post_set_joint_reviewed",
+    "/api/set_mass_only": "_post_set_mass_only",
+    "/api/set_collision": "_post_set_collision",
+    "/api/set_frame_only": "_post_set_frame_only",
+    "/api/set_mirror_limb": "_post_set_mirror_limb",
+    "/api/set_color": "_post_set_color",
+    "/api/set_inertial": "_post_set_inertial",
+    "/api/rename": "_post_rename",
+    "/api/add_port": "_post_add_port",
+    "/api/remove_port": "_post_remove_port",
+    "/api/clear_mesh_cache": "_post_clear_mesh_cache",
+    "/api/reset_names": "_post_reset_names",
+    "/api/undo": "_post_undo",
+    "/api/redo": "_post_undo",
+    **dict.fromkeys(sorted(VARIANT_POSTS), "_post_variant"),
+}
+
+
+POST_READS = {
+    "/api/collision": "_post_collision",          # a live query, saves nothing
+    "/api/collision/fit": "_post_collision_fit",  # returns primitives only
+    "/api/client_log": "_post_client_log",        # writes the data folder
+    "/api/mesh_versions": "_post_mesh_versions",
+    "/api/update/apply": "_post_update_apply",    # the program, not a package
+}
+
+
+GET_CHANGES = {"/api/open"}
+
+
+def _post_route(path):
+    """``(handler name, changes the package)`` of the POST ``path``, or
+    ``None`` when there is no such route."""
+    if path in POST_CHANGES:
+        return POST_CHANGES[path], True
+    if path in POST_READS:
+        return POST_READS[path], False
+    return None
+
+
+MAX_BODY = 256 * 1024 * 1024
+
+
+REFUSED_BODY_WAIT = 2.0
+
+
+def mesh_versions(pkg_dir, paths, resolve):
+    """Say which file each ``/pkg/...`` mesh path is right now.
+
+    The page keys its loaded meshes on ``(package, version)``: the same
+    ``/pkg/meshes/<file>`` path names another file once another package is
+    open or the file was rewritten (a new extract), so the path alone is no
+    identity.  A version is the file's mtime and size; a path that names no
+    file gets None.
+    """
+    versions = {}
+    for path in paths:
+        if not path.startswith("/pkg/"):
+            versions[path] = None
+            continue
+        full = resolve(pkg_dir, path[len("/pkg/"):])
+        try:
+            st = os.stat(full) if full else None
+        except OSError:
+            st = None
+        versions[path] = (f"{st.st_mtime_ns:x}-{st.st_size:x}"
+                          if st is not None and os.path.isfile(full) else None)
+    return {"package": os.path.realpath(pkg_dir), "versions": versions}
+
 
 DEFAULT_HOST = "127.0.0.1"
 
@@ -560,8 +656,15 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         except (ValueError, OSError) as exc:
             saved = {}
             warning = f"Offline switching disabled. Cannot read {snapshots.INDEX}: {exc}"
+        cad = _cad_mode(cls.pkg_dir)
+        # the edits a plain URDF refuses, with the reason: the page greys
+        # their controls out with it instead of failing after the click
+        refused = {} if cad else plain_urdf_refusals(
+            {**ROBOT_EDITS, **LINK_EDITS, **JOINT_EDITS, **COLLISION_EDITS},
+            cls.pkg_dir, cls.urdf_rel)
         return {"name": cls.robot_name, "urdf": "/pkg/" + cls.urdf_rel,
-                "mode": "cad" if _cad_mode(cls.pkg_dir) else "urdf",
+                "mode": "cad" if cad else "urdf",
+                "refused_edits": refused,
                 **self._diagnostics(),
                 # what a re-extract would re-open, and on which configuration.
                 # A null source disables the clear-mesh-cache control -- there
@@ -578,7 +681,93 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 "colcon_ignore_owned": owns_colcon_ignore(cls.pkg_dir),
                 "cad_source": self._cad_source_report()}
 
+    def _take_body(self):
+        """Read the body into ``self._body``; ``False`` when it was refused
+        (the refusal has been sent and the connection will close)."""
+        self._body = b""
+        if self.headers.get("Transfer-Encoding"):
+            return self._refuse_body(411, "chunked bodies are not accepted; "
+                                          "send a Content-Length")
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            return True
+        try:
+            n = int(raw.strip())
+        except ValueError:
+            return self._refuse_body(400, f"bad Content-Length {raw!r}")
+        if n < 0:
+            return self._refuse_body(400, f"bad Content-Length {raw!r}")
+        if n > MAX_BODY:
+            return self._refuse_body(
+                413, f"body of {n} bytes is over the {MAX_BODY} accepted")
+        data = self.rfile.read(n)
+        if len(data) < n:          # the client went away mid-body
+            self.close_connection = True
+            return False
+        self._body = data
+        return True
+
+    def _refuse_body(self, code, message):
+        self.close_connection = True
+        data = json.dumps({"error": message}).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+        self.wfile.flush()
+        # Closing a socket with unread data resets the connection, and the
+        # client can lose the answer.  So say that the answer is complete,
+        # then throw away what still arrives until the client closes too,
+        # for a short time at most.
+        until = time.monotonic() + REFUSED_BODY_WAIT
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            left = REFUSED_BODY_WAIT
+            while left > 0:
+                self.connection.settimeout(left)
+                if not self.connection.recv(65536):
+                    break
+                left = until - time.monotonic()
+        except OSError:
+            pass  # the client has gone, or sends for longer than we wait
+        return False
+
+    def body_bytes(self):
+        """The request's body, as read by ``_take_body``."""
+        return self._body
+
+    def json_body(self):
+        """The request's JSON body (``{}`` when empty).
+
+        Raises
+        ------
+        ValueError
+            The body is not JSON.
+        """
+        return json.loads(self._body or b"{}")
+
+    def _post_mesh_versions(self, parsed):
+        """POST /api/mesh_versions  {"paths": ["/pkg/meshes/a.stl", ...]}"""
+        cls = type(self)
+        body = self.json_body()
+        paths = body.get("paths") if isinstance(body, dict) else None
+        if not isinstance(paths, list) \
+                or not all(isinstance(p, str) for p in paths):
+            return self._send_json({"error": "paths must be a list"}, 400)
+        if not cls.pkg_dir:
+            return self._send_json({"error": "no package open"}, 400)
+        return self._send_json(mesh_versions(cls.pkg_dir, paths,
+                                             self._resolve))
+
+    def _post_variant(self, parsed):
+        """POST one of VARIANT_POSTS"""
+        return self._variant_post(parsed.path)
+
     def do_GET(self):
+        if not self._take_body():
+            return None
         parsed = urllib.parse.urlparse(self.path)
         path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
         if path in ("/api/export/zip", "/api/export/zip/start"):
@@ -657,7 +846,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             if path == "/api/extract/cancel":
                 return self._get_extract_cancel(path, query, cls)
             if path == "/api/open":
-                return self._get_open(path, query, cls)
+                with holding_open_package(lambda: cls.pkg_dir):
+                    return self._get_open(path, query, cls)
             if (path in ("/api/export/zip", "/api/export/zip/start")
                     and ("ros_pkg_dir" in query or "colcon_ignore" in query)):
                 # A normal ZIP link stays a plain GET. Opting into server-side
@@ -708,11 +898,23 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         except BrokenPipeError:
             pass
         except Exception as e:           # surface failures to the client
-            print(f"[sw2robot.web] {self.path}: {e!r}")
-            try:
-                self.send_error(500, str(e))
-            except Exception:
-                pass
+            self._send_failure(e)
+
+    def _send_failure(self, exc):
+        """Answer a request whose route raised ``exc``, for every route.
+
+        The answer is ``{"error": message}`` in a JSON body: the message may
+        span lines (a YAML parser's does), and a status line must hold one.
+        A package file that cannot be read (joints.yaml, graph.json, the
+        URDF, a sidecar) is the user's to repair, and the message names it:
+        400.  Anything else is the server's failure: 500."""
+        logger.error(f"[sw2robot.web] {self.path}: {exc!r}")
+        code = 400 if isinstance(exc, (ConfigError, PackageFileError)) else 500
+        try:
+            self._send_json({"error": str(exc) or type(exc).__name__}, code)
+        except OSError as e:
+            # the client is gone, or the route had begun its answer
+            logger.warning(f"[sw2robot.web] {self.path}: the error was not sent: {e!r}")
 
     def _switch_configuration(self, body):
         """Make saved configuration ``body["configuration"]`` the package's
@@ -746,10 +948,18 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         return self._send_json(self._info())
 
     def do_POST(self):
+        if not self._take_body():
+            return None
+        path = urllib.parse.urlparse(self.path).path
+        if path in POST_READS:
+            return self._dispatch_post()
+        with holding_open_package(lambda: type(self).pkg_dir):
+            return self._dispatch_post()
+
+    def _dispatch_post(self):
         parsed = urllib.parse.urlparse(self.path)
         live = parsed.path in _LIVE_CAD_EDIT_PATHS
         if live and _job["running"] and _cad_mode(type(self).pkg_dir):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
             return self._send_json({"error": "an extraction is running"}, 409)
         keys = _SHARED_CAD_EDITS.get(parsed.path, set())
         if parsed.path in VARIANT_POSTS:
@@ -765,7 +975,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             def read_json():
                 nonlocal raw_body
                 if raw_body is None:
-                    raw_body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                    raw_body = self.body_bytes()
                 return json.loads(raw_body or b"{}")
 
             try:
@@ -781,13 +991,12 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                             try:
                                 shared, layers = configuration_layers(_yaml_config(txt))
                             except ValueError as e:
-                                self.rfile.read(int(self.headers.get("Content-Length", 0)))
                                 return self._send_json({"error": f"invalid joints.yaml: {e}"}, 400)
                             override = layers.get(active, {})
                             masked = shared_keys & override.keys()
                             # A new multi-configuration package inherits the CAD tree.
                             # Without joint rows a live URDF patch would not persist.
-                            if ("joints" in shared_keys and not shared.get("joints")
+                            if (JOINTS in shared_keys and not joints_section(shared)
                                     and Path(cls.pkg_dir, "configurations.yaml").is_file()
                                     and parsed.path in ("/api/set_limits", "/api/set_types",
                                                         "/api/set_physics", "/api/set_axis")):
@@ -802,7 +1011,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                                     keys = {inverse.get(n, n) for n in links if isinstance(n, str)} \
                                         if isinstance(links, list) else set()
                                 if parsed.path == "/api/set_collision" and edit.get("key") in (
-                                    shared.get("collision") or {}
+                                    collision_section(shared) or {}
                                 ):
                                     keys = {edit["key"]}
                                 masked = {name for name in masked if not isinstance(override[name], dict)
@@ -820,12 +1029,22 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                                         not isinstance(override[name], dict) or key in override[name]
                                     ) else set()
                             if masked:
-                                if raw_body is None:
-                                    self.rfile.read(int(self.headers.get("Content-Length", 0)))
                                 return self._send_json({
                                     "error": f"{active} overrides {', '.join(sorted(masked))}. "
                                              "Edit those settings in Joint configuration."
                                 }, 409)
+                route = parsed.path.removeprefix("/api/")
+                edit = (ROBOT_EDITS.get(route) or LINK_EDITS.get(route))
+                if edit and edit.reads_body and _cad_mode(cls.pkg_dir) and route in {
+                        "set_base", "set_root_pose", "add_port", "rename",
+                        "set_exclude", "set_mirror_limb", "set_inertial", "set_link_inertial"}:
+                    body = read_json()
+                    try:
+                        check_request(body, edit.fields)
+                    except BadRequest as e:
+                        return self._send_json({"error": str(e)}, 400)
+                if parsed.path == "/api/mesh_versions":
+                    return self._post_mesh_versions(parsed)
                 if parsed.path == "/api/configuration":
                     return self._post_configuration(parsed, read_json)
                 if parsed.path == "/api/joint_config":
@@ -869,9 +1088,9 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 if parsed.path == "/api/set_sw2urdf_mode":
                     return self._post_set_sw2urdf_mode(parsed)
                 if parsed.path == "/api/set_material":
-                    return self._post_set_material(parsed, read_json)
+                    return self._post_set_material(parsed)
                 if parsed.path == "/api/set_masses":
-                    return self._post_set_masses(parsed, read_json)
+                    return self._post_set_masses(parsed)
                 if parsed.path == "/api/set_mass_reviewed":
                     return self._post_set_mass_reviewed(parsed)
                 if parsed.path == "/api/set_joint_reviewed":
@@ -879,7 +1098,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 if parsed.path == "/api/set_mass_only":
                     return self._post_set_mass_only(parsed)
                 if parsed.path == "/api/set_collision":
-                    return self._post_set_collision(parsed, read_json)
+                    return self._post_set_collision(parsed)
                 if parsed.path == "/api/collision/fit":
                     return self._post_collision_fit(parsed)
                 if parsed.path == "/api/set_frame_only":
@@ -887,13 +1106,13 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 if parsed.path == "/api/set_mirror_limb":
                     return self._post_set_mirror_limb(parsed)
                 if parsed.path == "/api/set_color":
-                    return self._post_set_color(parsed, read_json)
+                    return self._post_set_color(parsed)
                 if parsed.path == "/api/set_link_inertial":
                     return self._post_set_link_inertial(parsed)
                 if parsed.path == "/api/set_inertial":
                     return self._post_set_inertial(parsed)
                 if parsed.path == "/api/rename":
-                    return self._post_rename(parsed, read_json)
+                    return self._post_rename(parsed)
                 if parsed.path == "/api/add_port":
                     return self._post_add_port(parsed)
                 if parsed.path == "/api/remove_port":
@@ -909,6 +1128,14 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 return self.send_error(404)
             except BrokenPipeError:
                 pass
+            except EditRefused as e:
+                logger.error(f"[sw2robot.web] {self.path}: edit not kept: {e.reason}")
+                return self._send_json(
+                    {"error": f"the edit was not saved: {e.reason}",
+                     "applied": e.applied, "missed": e.missed,
+                     "not_saved": [e.reason],
+                     "reasons": {str(k): v for k, v in e.reasons.items()}},
+                    409)
             except JointsYamlRefused as e:
                 print(f"[sw2robot.web] {self.path}: joints.yaml left unchanged, "
                       f"the edit would add: {e}")
@@ -920,10 +1147,12 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 print(f"[sw2robot.web] {self.path}: joints.yaml not edited: {e}")
                 return self._send_json(
                     {"error": f"joints.yaml cannot be edited: {e}"}, 400)
+            except (json.JSONDecodeError, PackageFileError) as e:
+                self._send_failure(e)
             except Exception as e:
                 # HTTP boundary: rollback has unwound. Give the editor a JSON error
                 # even for an unexpected exception instead of dropping the connection.
-                logging.exception("POST %s failed", parsed.path)
+                logger.exception("POST %s failed", parsed.path)
                 try:
                     self._send_json({"error": f"{type(e).__name__}: {e}"}, 500)
                 except OSError:
@@ -1189,8 +1418,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
 
     def _post_client_log(self, parsed):
         """POST /api/client_log"""
-        n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        body = json.loads(self.body_bytes() or b"{}")
         out = os.path.join(_DATA_DIR, "_client_report.json")
         with open_lf(out) as f:
             json.dump(body, f, ensure_ascii=False, indent=1)
@@ -1231,9 +1459,6 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         # relaunch (frozen build only).  Returns immediately; the UI
         # polls /api/update/status for progress.
         from . import update
-        n = int(self.headers.get("Content-Length", 0))
-        if n:
-            self.rfile.read(n)          # drain body so keep-alive survives
         return self._send_json(update.start_update())
 
 
@@ -1248,6 +1473,7 @@ class _EditorServer(socketserver.ThreadingTCPServer):
     """
 
     request_queue_size = 128
+    allow_reuse_address = sys.platform != "win32"
 
     def server_bind(self):
         # Keep another Winsock listener from sharing the editor's address
@@ -1561,6 +1787,7 @@ def _relocate_to_install_dir():
 
 
 def main():
+    configure_cli_logging()
     # self-dispatch: the auto-limit sweep re-invokes this exe as a subprocess
     # (a frozen .exe has no `python -m` to call) with a sentinel first arg.
     if len(sys.argv) > 1 and sys.argv[1] == "__autolimits__":

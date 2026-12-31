@@ -16,7 +16,6 @@ from test_sw2urdf_attribute_by_parameters import (
 )
 from test_sw2urdf_attribute_lookup import _attribute, _Document, _folder
 
-from sw2robot.exporter import model
 from sw2robot.exporter.model import extract_subgraphs, to_graph_state
 from sw2robot.exporter.state import GraphState
 
@@ -57,11 +56,14 @@ class _Comp:
 
 @pytest.fixture(autouse=True)
 def _no_com(monkeypatch):
-    monkeypatch.setattr(model, "as_iface", lambda obj, _name: obj)
+    from sw2robot.exporter.modelparts import com_document, com_parts
+
+    for reader in (com_parts, com_document):
+        monkeypatch.setattr(reader, "as_iface", lambda obj, _name: obj)
     monkeypatch.setattr("sw2robot.exporter.mesh.as_iface", lambda obj, _name: obj)
-    monkeypatch.setattr(model, "extract_components", lambda *a, **k: [])
-    monkeypatch.setattr(model, "build_mate_graph", lambda *a, **k: ([], []))
-    monkeypatch.setattr(model, "resolve_sw2urdf_pids",
+    monkeypatch.setattr(com_document, "extract_components", lambda *a, **k: [])
+    monkeypatch.setattr(com_document, "build_mate_graph", lambda *a, **k: ([], []))
+    monkeypatch.setattr(com_document, "resolve_sw2urdf_pids",
                         lambda _doc, xml: {"platform-1@slider_module": "platform-1"}
                         if xml else {})
 

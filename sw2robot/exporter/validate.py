@@ -10,9 +10,11 @@ Geometry-based so it catches every mechanism, not just config suppression: it
 places each component's own exported mesh at the component's world and checks
 whether the assembled URDF actually has surface there.
 """
+import logging
 import os
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote
+from zipfile import BadZipFile
 
 import numpy as np
 
@@ -22,6 +24,8 @@ from .package_paths import GLB_CACHE_SUFFIX
 from .pbr import provenance
 from .posed_mesh import file_mesh_stem
 from .state import package_path
+
+logger = logging.getLogger(__name__)
 
 # Below this many meshes a pool costs more to start than it saves, and past
 # this many workers the vertex arrays coming back cost more than the extra
@@ -109,10 +113,10 @@ def _read_vertices(path):
     """Return the actual source too, so a fallback GLB never masks a broken mesh."""
     try:
         import trimesh
-    except Exception:
-        return None, None
-    stem, ext = os.path.splitext(path)
-    source = path if ext.lower() == ".3dxml" else stem + ".3dxml"
+    except ImportError:         # trimesh is optional: no check without it
+        return None
+    stem = os.path.splitext(path)[0]
+    source = path if path.lower().endswith(".3dxml") else stem + ".3dxml"
     for cand in (path, source + GLB_CACHE_SUFFIX, stem + ".glb", path + ".glb"):
         if os.path.exists(cand):
             try:
@@ -122,9 +126,50 @@ def _read_vertices(path):
                              * mesh_scale_to_metres(cand))
                     verts.setflags(write=False)
                     return cand, verts
-            except Exception:
+            except (ImportError, ValueError, OSError, RuntimeError, BadZipFile):
+                # trimesh raises many kinds on a bad file: try the next
+                # candidate; with none, the part reads as dropped and the
+                # warning names it
                 pass
     return None, None
+
+
+def _decode(path):
+    """``(decoded, verts)`` for ``path``: ``decoded`` the rest of the build's
+    decode of a ``.3dxml`` (:func:`ros_export.shared_mesh_metres`, so that it
+    is decoded once per build), else None; ``verts`` what
+    :func:`_load_glb_verts` returns, None when ``decoded`` gives the same.
+
+    Only a mesh loaded from the file as it is has :func:`_load_glb_verts`'s
+    vertices: one whose texture images were dropped first is loaded here
+    again."""
+    decoded = None
+    if path.lower().endswith(".3dxml") and os.path.isfile(path):
+        try:
+            from .ros_export import shared_mesh_metres
+            decoded = shared_mesh_metres(path)
+        except (ImportError, ValueError, OSError, RuntimeError, BadZipFile):
+            pass    # the file is loaded directly below; a failure shows there
+    if _same_verts(decoded):
+        return decoded, None
+    return decoded, _load_glb_verts(path)
+
+
+def _same_verts(decoded):
+    return decoded is not None and decoded[1] and len(decoded[0].vertices) > 0
+
+
+def _verts_of(path, decoded, verts):
+    """The read-only vertices of what :func:`_decode` returned for ``path``,
+    the decoded mesh kept for the rest of the build."""
+    if decoded is not None:
+        from .ros_export import share_mesh
+        share_mesh(path, decoded)
+    if verts is None and _same_verts(decoded):
+        verts = np.array(decoded[0].vertices, float)
+    if verts is not None:
+        verts.setflags(write=False)
+    return verts
 
 
 def _origin_mat(el):
@@ -157,7 +202,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     skip_components = {str(s) for s in (skip_components or ())}
     try:
         from scipy.spatial import cKDTree
-    except Exception:
+    except ImportError:
         return []                       # scipy/trimesh optional -- skip silently
     meshes_dir = os.path.join(pkg_dir, "meshes")
     # The URDF names the same mesh from every link instance that shares it, so
@@ -168,7 +213,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
 
     def _verts(path):
         if path not in _seen:
-            _seen[path] = _load_glb_verts(path)
+            _seen[path] = _verts_of(path, *_decode(path))
         return _seen[path]
 
     def _prefetch(paths):
@@ -209,13 +254,13 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                         verts.setflags(write=False)
                         remember_vertices(source, verts)
                     _seen[path] = verts
-        except Exception as e:
-            print(f"      note: mesh decode fell back to one core ({e!r})")
+        except (ImportError, ValueError, OSError, RuntimeError) as e:
+            logger.warning(f"      note: mesh decode fell back to one core ({e!r})")
 
     # --- assembled scene point cloud, in the URDF root frame ---------------
     try:
         from skrobot.models.urdf import RobotModelFromURDF
-    except Exception:
+    except ImportError:         # optional, as scipy above
         return []
     from .urdf_writer import SOURCE_MESH_VISUAL_PREFIX
 
@@ -253,12 +298,15 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
                 link.remove(e)
     rb = RobotModelFromURDF(urdf=ET.tostring(root, encoding="unicode"))
     L = {l.name: l for l in rb.link_list}
+    # each link's world pose once: the alignment votes below need it again
+    # for every visual
+    link_world = {ln: L[ln].worldcoords().T() for ln in link_mesh if ln in L}
     pts_of_file = {}        # mesh file -> [vertices placed in the URDF scene]
     for ln, items in link_mesh.items():
-        if ln not in L:
+        if ln not in link_world:
             continue
-        W = L[ln].worldcoords().T()
-        for verts, vo, fn, _component_path in items:
+        W = link_world[ln]
+        for verts, vo, fn, _component in items:
             T = W @ vo
             pts_of_file.setdefault(fn, []).append(
                 (T[:3, :3] @ verts.T).T + T[:3, 3])
@@ -322,18 +370,23 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         name = path if whole else part
         return len(part) >= 6 and (sln.endswith(name) or name.endswith(sln))
 
+    keys_of_file = {}                   # mesh file -> what _keys_of found
+
     def _keys_of(fn):
         """The instances a visual on mesh file ``fn`` may draw.  A
         sub-assembly redrawn with its parts posed is the one whose own mesh
-        it replaced (see :mod:`~.posed_mesh`); both are in its frame."""
+        it replaced (see :mod:`~.posed_mesh`); both are in its frame.
+        Worked out once per file: a file that is no part's own walks every
+        file."""
         if fn in parts_of_file:
             return parts_of_file[fn]
-        stem = os.path.splitext(fn)[0]
-        source = file_mesh_stem(stem)
-        if source == stem:
-            return []
-        return [key for mf, keys in parts_of_file.items()
+        if fn not in keys_of_file:
+            stem = os.path.splitext(fn)[0]
+            source = file_mesh_stem(stem)
+            keys_of_file[fn] = [] if source == stem else [
+                key for mf, keys in parts_of_file.items()
                 if os.path.splitext(mf)[0] == source for key in keys]
+        return keys_of_file[fn]
 
     def _part_drawn(ln, fn):
         keys = _keys_of(fn)
@@ -359,9 +412,10 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     # name can be off by one: links renamed from 0 over parts numbered from
     # 1), then the most visuals; on a tie, one whose link is also named after
     # its part, then the first.
-    votes = []                  # [alignment, exact matches, visuals, named]
+    votes = []                  # [alignment, by file, visuals, named]
+    inv_world = {}              # instance key -> inverse of its graph world
     for ln, items in link_mesh.items():
-        if ln not in L:
+        if ln not in link_world:
             continue
         for _mesh, vo, fn, component in items:
             # A configured visual names the exact instance, including folded
@@ -372,8 +426,11 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
             if key is None:
                 continue
             # scene pose of this mesh vs its part's graph world
-            W = L[ln].worldcoords().T() @ vo
-            T = W @ np.linalg.inv(np.array(dwld[key], float).reshape(4, 4))
+            W = link_world[ln] @ vo
+            if key not in inv_world:
+                inv_world[key] = np.linalg.inv(
+                    np.array(dwld[key], float).reshape(4, 4))
+            T = W @ inv_world[key]
             exact = int(bound or len(keys) == 1)
             named = _named(_san(ln), key, whole=False)
             for vote in votes:
@@ -442,16 +499,30 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
     open_kd = cKDTree(np.vstack(open_pts)) if open_pts else None
     own_kd = {}             # part's own mesh file -> its placed vertices' tree
 
+    tol = tol_mm / 1000.0
+    # Only ``d < tol`` is used, so the trees need not search past it: twice
+    # the tolerance as the bound leaves every distance below ``tol`` exact
+    # (the nearest vertex within the bound is the nearest one), and any
+    # farther point reads as inf, which compares the same way.
+    bound = 2.0 * tol
+
     def _nearest(fn, wp):
         """Distance from each of ``wp`` to the nearest vertex of a visual
-        that can draw the part whose own mesh file is ``fn``."""
+        that can draw the part whose own mesh file is ``fn``, exact below
+        ``tol``; a point at ``tol`` or farther may read as any value not
+        below it (inf past ``bound``)."""
         d = np.full(len(wp), np.inf)
         if open_kd is not None:
-            d = np.minimum(d, open_kd.query(wp)[0])
+            d = np.minimum(d, open_kd.query(
+                wp, distance_upper_bound=bound)[0])
         if fn in pts_of_file:
             if fn not in own_kd:
                 own_kd[fn] = cKDTree(np.vstack(pts_of_file[fn]))
-            d = np.minimum(d, own_kd[fn].query(wp)[0])
+            # the points the first tree already found near need no second look
+            todo = ~(d < tol)
+            if todo.any():
+                d[todo] = np.minimum(d[todo], own_kd[fn].query(
+                    wp[todo], distance_upper_bound=bound)[0])
         return d
 
     rng = np.random.RandomState(0)
@@ -471,7 +542,7 @@ def warn_dropped_geometry(pkg_dir, urdf_path, graph, tol_mm=0.1, min_frac=0.15,
         sample = verts[rng.choice(len(verts), min(60, len(verts)), replace=False)]
         wp = (W[:3, :3] @ sample.T).T + W[:3, 3]
         d = _nearest(_file_of(mf), wp)
-        frac = float((d < tol_mm / 1000.0).mean())
+        frac = float((d < tol).mean())
         if frac < min_frac:
             dropped.append(nm2)
         else:

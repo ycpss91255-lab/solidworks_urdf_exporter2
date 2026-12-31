@@ -223,7 +223,26 @@ def test_package_keeps_scaled_reflected_and_separate_sources_distinct(tmp_path, 
     assert len(names) == 4 and names <= files.keys()
     for block in blocks[1:3]:
         assert block.find("origin").attrib == {"xyz": "0.1 0 0", "rpy": "0 0 1"}
-    assert [mesh.get("scale") for mesh in meshes] == ["1 1 1", "2 1 1", "-1 1 1", "1 1 1"]
+    if collision == "copy":
+        assert [mesh.get("scale") for mesh in meshes] == ["1 1 1", "2 1 1", "-1 1 1", "1 1 1"]
+    else:
+        # Hull generation now applies each scale to the source vertices.
+        # Check the actual packaged geometry, including the reflection.
+        import io
+
+        import numpy as np
+        import trimesh
+
+        from sw2robot.exporter.ros_export import _load_mesh_metres
+
+        src = _load_mesh_metres(str(source))
+        for mesh, sx in zip(meshes, (1, 2, -1, 1)):
+            assert mesh.get("scale") is None
+            data = files[mesh.get("filename").removeprefix("package://")]
+            hull = trimesh.load_mesh(io.BytesIO(data), file_type="stl")
+            want = src.vertices * [sx, 1, 1]
+            np.testing.assert_allclose(hull.bounds, [want.min(0), want.max(0)],
+                                       rtol=1e-6, atol=1e-9)
 
 
 def test_fork_ros2_package_xacro_expands_with_cp950(tmp_path, monkeypatch):

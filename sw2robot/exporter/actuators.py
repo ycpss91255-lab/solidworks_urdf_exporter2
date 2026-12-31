@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from .joint_types import is_single_dof
+
 
 class _UniqueLoader(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
@@ -33,9 +35,6 @@ class Actuator:
     damping: float | None
     friction: float | None
     extras: dict
-
-
-_MOVABLE = {"revolute", "continuous", "prismatic"}
 
 
 def _number(entry, joint, key, *, positive=False):
@@ -96,7 +95,7 @@ def read_actuators(pkg_dir, robot_name, root):
         raise ValueError(f'{path.name}: expected schema_version "1.0" and an actuators mapping')
     entries = profile["actuators"]
     joints = {j.get("name"): j for j in root.findall("joint")
-              if j.get("type") in _MOVABLE and j.find("mimic") is None}
+              if is_single_dof(j.get("type")) and j.find("mimic") is None}
     for name in entries:
         if not isinstance(name, str):
             raise ValueError(f"actuator {name!r}: quote joint names parsed as YAML scalars")

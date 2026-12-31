@@ -1,9 +1,11 @@
+import { queueEdit } from './edit-queue.js';
 import { axisMarkers } from './axis-markers.js';
 import { viewer } from './dom.js';
 import { rows } from './joint-rows.js';
 import { loadRobot } from './load.js';
 import { refreshHistory, seatRobot } from './root-frame.js';
 import { op } from './session-log.js';
+import { editRefusal } from './refused-edits.js';
 import { packageState } from './state.js';
 import { THREE } from './three-setup.js';
 // ---- camera: bbox helpers, SolidWorks-style view presets, auto-fit ------
@@ -94,43 +96,42 @@ export function setViewDir(dirThree, upThree, box = robotBox()) {
   viewer.redraw();
 }
 // ---- re-root: shared by the tree's ⌂ buttons and the 3D hover R key -----
-export async function reRoot(link) {
+export function reRoot(link) {
+  const why = editRefusal('set_base');
+  if (why !== null) { log(t('refused.title', { e: why }), 'wrn'); return Promise.resolve(); }
   op('reRoot', { link });
-  if (!packageState.currentInfo) {
-    log(t('reroot.needPkg'), 'wrn');
-    return;
-  }
-  log(t('reroot.start', { link }));
-  statusEl.textContent = t('reroot.status');
-  try {
-    const resp = await fetch('/api/set_base', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ link }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('reroot.ok', { base: r.base, flipped: r.flipped }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true, followCamera: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('reroot.fail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    if (!packageState.currentInfo) {
+      log(t('reroot.needPkg'), 'wrn');
+      return;
+    }
+    log(t('reroot.start', { link }));
+    statusEl.textContent = t('reroot.status');
+    try {
+      const r = await post('/api/set_base', { link });
+      log(t('reroot.ok', { base: r.base, flipped: r.flipped }), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true, followCamera: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('reroot.fail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 
-async function redetectMimic() {
-  if (!packageState.currentInfo) { log(t('reroot.needPkg'), 'wrn'); return; }
-  log(t('redetect.start'));
-  try {
-    const resp = await fetch('/api/redetect_couplings', { method: 'POST' });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    if (!r.applied || !r.applied.length) { log(t('redetect.none'), 'wrn'); return; }
-    log(t('redetect.ok', { n: r.applied.length }), 'ok');
-    loadRobot(packageState.currentInfo, { keepPose: true, followCamera: true });
-    refreshHistory();
-  } catch (e) {
-    log(t('redetect.fail', { e: e.message ?? e }), 'err');
-  }
+function redetectMimic() {
+  return queueEdit(async post => {
+    if (!packageState.currentInfo) { log(t('reroot.needPkg'), 'wrn'); return; }
+    log(t('redetect.start'));
+    try {
+      const r = await post('/api/redetect_couplings');
+      if (!r.applied || !r.applied.length) { log(t('redetect.none'), 'wrn'); return; }
+      log(t('redetect.ok', { n: r.applied.length }), 'ok');
+      await loadRobot(packageState.currentInfo, { keepPose: true, followCamera: true });
+      refreshHistory();
+    } catch (e) {
+      log(t('redetect.fail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 document.getElementById('redetectmimic')
   ?.addEventListener('click', redetectMimic);

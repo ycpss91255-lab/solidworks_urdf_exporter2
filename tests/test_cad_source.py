@@ -516,7 +516,9 @@ def test_extract_records_loaded_cad_sources(tmp_path, monkeypatch):
     sw.app = SimpleNamespace(RevisionNumber=lambda: "34.0")
     sw.open_copy = lambda path: docs[Path(path)]
     sw.close_doc = lambda _doc: None
-    for namespace in (export, model):
+    from sw2robot.exporter.modelparts import com_document, com_parts
+
+    for namespace in (export, model, com_document, com_parts):
         monkeypatch.setattr(namespace, "as_iface", lambda obj, _iface: obj)
     for name in ("export_meshes", "export_subgraph_meshes"):
         monkeypatch.setattr(export, name, lambda *args, **kwargs: 0)

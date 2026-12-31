@@ -495,6 +495,38 @@ def test_sw2urdf_payload_scoped_coordsys_resolves_via_subassembly():
                                atol=1e-12)
 
 
+
+def test_sw2urdf_payload_scoped_coordsys_uses_the_instance_configuration():
+    # the scoped instance uses its file in configuration "outboard": the
+    # frame must come from that configuration's internals, not from the
+    # ones stored under the path alone (the file's first configuration)
+    from sw2robot.exporter.instance_tree import subgraph_key
+    from sw2robot.exporter.state import SubGraph
+
+    xml = _payload_xml().replace(
+        "<CoordinateSystemName>frameA</CoordinateSystemName>",
+        "<CoordinateSystemName>frameA &lt;hip_link-1&gt;"
+        "</CoordinateSystemName>")
+    graph = _payload_graph(xml)
+    graph.coordinate_systems = [_coord("Origin_global", [0.0, 0.0, 0.0])]
+    path = r"C:\cad\carrier.SLDASM"
+    for c in graph.components:
+        if c.name == "hip_link-1":
+            c.part_path = path
+            c.configuration = "outboard"
+    graph.subassemblies = {
+        path: SubGraph(configuration="inboard", coordinate_systems=[
+            _coord("frameA", [-0.04, 0.0, 0.0])]),
+        subgraph_key(path, "outboard"): SubGraph(
+            configuration="outboard", coordinate_systems=[
+                _coord("frameA", [0.04, 0.0, 0.0])]),
+    }
+    model = build_model(graph, config={"sw2urdf_config": "auto"})
+    by_name = {j.name: j for j in model.joints}
+    np.testing.assert_allclose(by_name["hip_y"].xyz, [0.04, 0.0, 0.1],
+                               atol=1e-12)
+
+
 def _pid_blob2(*names):
     raw = b"\x10\x00\x00\x00\x02\x00\x00\x00"
     for name in names:
@@ -1148,3 +1180,52 @@ def test_explicit_frame_axis_mapping_rejects_invalid_tree(change, message):
             mapping["joints"]["prox"]["parent"] = "segment-2"
     with pytest.raises(ValueError, match=f"sw2urdf_mapping.*{message}"):
         build_model(graph, config={"sw2urdf_mapping": mapping})
+
+def _compat_hip(config, **hip):
+    """``hip_link``'s inertial as the URDF writes it, in a build of the
+    payload graph with ``config`` and ``hip`` set on its part."""
+    from sw2robot.exporter.mass_model import link_inertial
+
+    graph = _payload_graph(_payload_xml_full())
+    for field, value in hip.items():
+        setattr(graph.components[1], field, value)
+    model = build_model(graph, config=config)
+    (comp,) = [c for c in model.components if c.link_name == "hip_link"]
+    return comp, link_inertial(comp, None, None)
+
+
+def test_sw2urdf_compat_scales_the_payload_inertial_by_a_densities_entry():
+    """A `densities:` entry wins over the add-in's numbers: without a
+    SolidWorks solid, the add-in's inertial is scaled by the new density
+    over the material's, the com kept, and the URDF comment's density is
+    the one used.  Without the entry the add-in's values stay as they are."""
+    compat = {"sw2urdf_config": "sw2urdf_compat"}
+    _, plain = _compat_hip(compat, density=1000.0)
+    assert plain["method"] == "sw2urdf"
+    assert plain["mass"] == _HIP_INERTIAL[0]
+    assert plain["inertia"] == _HIP_INERTIAL[2]
+
+    comp, dense = _compat_hip(dict(compat, densities={"hip_link": 2000.0}),
+                              density=1000.0)
+    assert dense["method"] == "sw2urdf_volume"
+    assert dense["mass"] == pytest.approx(2 * _HIP_INERTIAL[0])
+    np.testing.assert_allclose(dense["com"], _HIP_INERTIAL[1])
+    np.testing.assert_allclose(dense["inertia"],
+                               [2 * v for v in _HIP_INERTIAL[2]])
+    assert comp.density == 2000.0
+
+
+def test_sw2urdf_compat_densities_entry_matches_the_default_mode():
+    """With a SolidWorks solid, a `densities:` entry gives in compat mode
+    what it gives in the default mode: density x the solid's volume."""
+    solid = {"density": 1000.0, "sw_mass": 0.5, "sw_com": [0.0, 0.0, 0.01],
+             "sw_inertia": [1e-3, 0.0, 0.0, 2e-3, 0.0, 3e-3]}
+    dens = {"densities": {"hip_link": 3000.0}}
+    _, auto = _compat_hip(dict(dens, sw2urdf_config="auto"), **solid)
+    _, compat = _compat_hip(dict(dens, sw2urdf_config="sw2urdf_compat"),
+                            **solid)
+    assert compat["method"] == auto["method"] == "solidworks_volume"
+    assert compat["mass"] == pytest.approx(1.5)
+    assert compat["mass"] == pytest.approx(auto["mass"])
+    np.testing.assert_allclose(compat["com"], auto["com"])
+    np.testing.assert_allclose(compat["inertia"], auto["inertia"])

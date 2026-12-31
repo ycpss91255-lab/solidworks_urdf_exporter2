@@ -146,7 +146,14 @@ await sleep(700);
 const sel = await page.evaluate(() => {
   const li = document.getElementById('linkinfo');
   const r = li.getBoundingClientRect();
-  return { bar: document.getElementById('selbar').style.display === 'flex',
+  // Toolbar rows wrap at narrow widths. Anchor the card to the
+  // overlay column in the viewer, with selection controls inside.
+  const col = document.getElementById('ovcol').getBoundingClientRect();
+  const bar = document.getElementById('selbar');
+  return { anchored: Math.abs(r.top - col.top) <= 1 &&
+                     Math.abs(r.left - col.left) <= 1 && li.contains(bar) &&
+                     r.top <= innerHeight / 2 && r.bottom <= innerHeight,
+           bar: bar.style.display === 'flex',
            shown: r.width > 50 && r.height > 30,
            x: Math.round(r.x), y: Math.round(r.y),
            text: li.textContent.length,
@@ -157,7 +164,7 @@ const sel = await page.evaluate(() => {
            overflow: getComputedStyle(li).overflowY };
 });
 check('select: selbar visible', sel.bar);
-check('select: info card rendered top-left', sel.shown && sel.x < 50 && sel.y < 200,
+check('select: info card rendered top-left', sel.shown && sel.x < 50 && sel.anchored,
       `rect=(${sel.x},${sel.y}) chars=${sel.text}`);
 check('select: info card is scrollable (interactive)',
       sel.pe === 'auto' && sel.overflow === 'auto', `pe=${sel.pe} of=${sel.overflow}`);

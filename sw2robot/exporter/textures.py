@@ -31,6 +31,8 @@ from pathlib import Path
 
 import numpy as np
 
+logger = logging.getLogger(__name__)
+
 _URN = "urn:3DXML:"
 
 
@@ -77,7 +79,7 @@ def _images_by_material(archive):
             image = Image.open(io.BytesIO(data))
             image.load()
         except (KeyError, OSError) as e:
-            print(f"      WARN: texture image for material domain "
+            logger.warning(f"      WARN: texture image for material domain "
                   f"{dom.get('id')} unreadable ({e!r}); keeping its colour")
             continue
         image_of_domain[dom.get("id")] = image

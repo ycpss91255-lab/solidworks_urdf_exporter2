@@ -39,8 +39,8 @@ import numpy as np
 from sw2robot._text_io import open_lf
 
 from .actuators import read_actuators
-from .ros_export import write_ros_description_package
-from .state import MULTI_DOF_URDF_JOINT_TYPES
+from .joint_types import is_multi_dof
+from .ros_export import urdf_base_link, write_ros_description_package
 
 # MuJoCo geom groups the converter emits: 2 = visual (no contact), 3 =
 # collision.  The extras below follow the same convention, and put sites on 4 so
@@ -75,6 +75,11 @@ MJCF_INTEGRATOR = "implicitfast"
 # prints 9 significant digits, so a real capsule matches far more tightly.
 CAPSULE_MATCH_TOLERANCE_M = 1e-6
 CAPSULE_MATCH_TOLERANCE_RELATIVE = 1e-4
+
+# A URDF's principal moments may break A + B >= C by this fraction of C and
+# still be read as rounding: the URDF prints 6 significant digits per tensor
+# entry.  Beyond it the inertia itself is wrong.
+_TRIANGLE_TOLERANCE = 1e-5
 
 
 def mjcf_pkg_name(robot_name, pkg_name=None):
@@ -134,8 +139,64 @@ def _axis_rotation(axis, angle):
             + (1.0 - np.cos(angle)) * (skew @ skew))
 
 
-def _world_frames(worldbody, home):
-    """``{body name: (R, p)}`` in world coordinates at the ``home`` pose.
+# qpos width of each MJCF joint type; a hinge or slide is one angle/offset
+_QPOS_WIDTH = {"free": 7, "ball": 4, "hinge": 1, "slide": 1}
+
+
+def _home_key(root):
+    """The ``home`` ``<key>`` the converter wrote, or None."""
+    keyframe = root.find("keyframe")
+    if keyframe is None:
+        return None
+    return next((k for k in keyframe.findall("key")
+                 if k.get("name") == "home"), None)
+
+
+def _home_angles(root):
+    """``{joint name: qpos}`` of every hinge and slide joint at ``home``.
+
+    The ``home`` keyframe is the converter's decision of the start pose (a
+    joint it does not name starts at the value of its range nearest to 0, a
+    mimic joint where its equality puts it), so the pose is read from it
+    rather than decided a second time here.  qpos is laid out in the order the
+    joints appear in the body tree: a free joint takes 7 entries, a ball 4, a
+    hinge or slide 1; a planar or floating URDF joint is several MJCF joints
+    and so several entries.  Without a ``home`` key every joint is at its
+    ``ref``, the pose the body tree is written in.
+    """
+    worldbody = root.find("worldbody")
+    joints = [] if worldbody is None else [
+        el for el in worldbody.iter() if el.tag in ("joint", "freejoint")]
+    key = _home_key(root)
+    if key is None or not key.get("qpos"):
+        return {j.get("name"): float(j.get("ref", 0.0)) for j in joints
+                if j.tag == "joint" and j.get("type", "hinge")
+                in ("hinge", "slide")}
+    qpos = [float(v) for v in key.get("qpos").split()]
+    angles = {}
+    at = 0
+    for joint in joints:
+        kind = "free" if joint.tag == "freejoint" else joint.get("type",
+                                                                 "hinge")
+        width = _QPOS_WIDTH[kind]
+        if kind in ("hinge", "slide"):
+            angles[joint.get("name")] = qpos[at]
+        at += width
+    if at != len(qpos):
+        raise ValueError(f"the home keyframe holds {len(qpos)} qpos values, "
+                         f"the joints of the model take {at}")
+    return angles
+
+
+def _world_frames(worldbody, angles):
+    """``{body name: (R, p)}`` in world coordinates at the pose ``angles``.
+
+    ``angles`` is :func:`_home_angles`: the qpos of every hinge and slide
+    joint.  Every joint of a body is applied in turn, as MuJoCo does -- a
+    planar or floating joint is several of them, and at a non-zero pose taking
+    only the first would leave the body where the others did not move it.  A
+    hinge turns the body about its anchor (the joint's ``pos``), by its qpos
+    less its ``ref``.
 
     The floating base sits at the origin: this is used to work out how high that
     base has to start for the feet to rest on the ground, so it must be measured
@@ -147,14 +208,20 @@ def _world_frames(worldbody, home):
         for body in parent_el.findall("body"):
             rot = parent_R @ _quat_matrix(_floats(body.get("quat"), (1, 0, 0, 0)))
             pos = parent_p + parent_R @ _floats(body.get("pos"), (0, 0, 0))
-            joint = body.find("joint")
-            if joint is not None:
-                angle = float(home.get(joint.get("name"), 0.0))
+            for joint in body.findall("joint"):
+                kind = joint.get("type", "hinge")
+                if kind not in ("hinge", "slide"):
+                    continue
+                angle = (angles[joint.get("name")]
+                         - float(joint.get("ref", 0.0)))
                 axis = _floats(joint.get("axis"), (0, 0, 1))
-                if joint.get("type", "hinge") == "slide":
+                if kind == "slide":
                     pos = pos + rot @ (axis * angle)
                 else:
-                    rot = rot @ _axis_rotation(axis, angle)
+                    anchor = _floats(joint.get("pos"), (0, 0, 0))
+                    turned = rot @ _axis_rotation(axis, angle)
+                    pos = pos + rot @ anchor - turned @ anchor
+                    rot = turned
             frames[body.get("name")] = (rot, pos)
             walk(body, rot, pos)
 
@@ -411,9 +478,33 @@ def _add_imu(root, base_body):
     return True
 
 
-def _base_body(worldbody):
+def _base_body(worldbody, base_link=None):
+    """The body of the model's base link ``base_link``
+    (:func:`~.ros_export.urdf_base_link`), or the first body under
+    ``<worldbody>`` when no name is given; None when it holds no body.
+
+    Under a ``world_link:`` root named after a frame the converter makes
+    that root the first body, with the base link welded below it, so the
+    first body is not the base then.
+
+    Raises
+    ------
+    ValueError
+        When ``base_link`` names no body of the model.
+    """
     bodies = worldbody.findall("body")
-    return bodies[0] if bodies else None
+    if not bodies:
+        # no body at all: nothing to hold an IMU, and whether such a model
+        # may leave is the output gate's call (require_loadable_mjcf)
+        return None
+    if base_link is None:
+        return bodies[0]
+    body = next((b for b in worldbody.iter("body")
+                 if b.get("name") == base_link), None)
+    if body is None:
+        raise ValueError(f"base link {base_link!r} is no body of the MJCF; "
+                         "the IMU has nowhere to go")
+    return body
 
 
 def _measured(root):
@@ -429,18 +520,79 @@ def _measured(root):
             if joint.get("damping"):
                 damping[joint.get("name")] = float(joint.get("damping"))
     base_height = 0.0
-    keyframe = root.find("keyframe")
-    if keyframe is not None and next(root.iter("freejoint"), None) is not None:
-        key = next((k for k in keyframe.findall("key")
-                    if k.get("name") == "home"), None)
+    if next(root.iter("freejoint"), None) is not None:
+        key = _home_key(root)
         if key is not None and key.get("qpos"):
             base_height = float(key.get("qpos").split()[2])
     return damping, base_height
 
 
-def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
-                  imu_sensors=True, foot_links=None):
+def _urdf_dynamics(joint_el):
+    """``(damping, friction)`` of a URDF ``<joint>``'s ``<dynamics>``; 0 when absent."""
+    dyn = joint_el.find("dynamics")
+    if dyn is None:
+        return 0.0, 0.0
+    return (float(dyn.get("damping") or 0.0),
+            float(dyn.get("friction") or 0.0))
+
+
+def _apply_joint_dynamics_file(mjcf_path, urdf_root, *, backemf_damping):
+    """Write each joint's URDF ``<dynamics>`` onto its MJCF ``<joint>``.
+
+    The pinned converter reads no ``<dynamics>``, so this is the one place the
+    MJCF gets them.  ``friction`` becomes ``frictionloss``; ``damping`` is the
+    joint's own viscous damping, on top of the motor's back-EMF damping when
+    that is on.  Both are written as absolute values computed from the URDF --
+    the back-EMF part by the converter's own rule -- never added to what the
+    converter wrote, so a converter that one day reads ``<dynamics>`` itself
+    cannot make them count twice.  A file whose joints carry no dynamics is
+    not rewritten, so it stays byte for byte what the converter wrote.
+
+    Returns ``{joint name: (damping, friction)}`` of the URDF values written.
+    """
+    from types import SimpleNamespace
+
+    from skrobot.utils.mjcf_converter import _backemf_damping
+
+    wanted = {}
+    for joint_el in urdf_root.findall("joint"):
+        damping, friction = _urdf_dynamics(joint_el)
+        if damping or friction:
+            wanted[joint_el.get("name")] = (joint_el, damping, friction)
+    written = {}
+    if not wanted:
+        return written
+    tree = ET.parse(mjcf_path)
+    for body in tree.getroot().iter("body"):
+        for joint in body.findall("joint"):
+            entry = wanted.get(joint.get("name"))
+            if entry is None:
+                continue
+            joint_el, damping, friction = entry
+            written[joint.get("name")] = (damping, friction)
+            total = damping
+            limit_el = joint_el.find("limit")
+            if backemf_damping and limit_el is not None:
+                backemf = _backemf_damping(SimpleNamespace(
+                    effort=float(limit_el.get("effort") or 0.0),
+                    velocity=float(limit_el.get("velocity") or 0.0)))
+                total += backemf or 0.0
+            if total:
+                joint.set("damping", f"{total:.9g}")
+            if friction:
+                joint.set("frictionloss", f"{friction:.9g}")
+    ET.indent(tree, space="  ")
+    with open(mjcf_path, "wb") as stream:
+        tree.write(stream, encoding="utf-8", xml_declaration=False)
+    return written
+
+
+def add_rl_extras(mjcf_path, *, foot_contacts=True,
+                  imu_sensors=True, foot_links=None, base_link=None):
     """Add to a converted MJCF the parts that are specific to THIS robot.
+
+    ``base_link`` names the body the IMU goes on, the URDF's base link
+    (:func:`~.ros_export.urdf_base_link`); without it, the first body.
 
     Everything derivable from the URDF alone -- servo damping, the home
     keyframe and its base height -- is the converter's job and is already done
@@ -454,7 +606,6 @@ def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
     Returns a report dict describing the model, so callers (and the tests) can
     see the derived numbers instead of having to re-measure them.
     """
-    home = dict(home or {})
     tree = ET.parse(mjcf_path)
     root = tree.getroot()
     worldbody = root.find("worldbody")
@@ -464,11 +615,13 @@ def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
     asset_dir = os.path.join(os.path.dirname(os.path.abspath(mjcf_path)),
                              _meshdir(root))
     mesh_files = _mesh_file_map(root)
-    frames = _world_frames(worldbody, home)
+    angles = _home_angles(root)
+    frames = _world_frames(worldbody, angles)
 
     damping, base_height = _measured(root)
     report = {"damping": damping, "feet": {}, "imu": False,
-              "base_height": base_height}
+              "base_height": base_height,
+              "off_zero": _off_zero(root, angles)}
 
     if foot_contacts:
         tags = dict(foot_links) if isinstance(foot_links, dict) else {}
@@ -482,12 +635,163 @@ def add_rl_extras(mjcf_path, *, home=None, foot_contacts=True,
                                             asset_dir, bodies, tags=tags)
 
     if imu_sensors:
-        report["imu"] = _add_imu(root, _base_body(worldbody))
+        report["imu"] = _add_imu(root, _base_body(worldbody, base_link))
 
     ET.indent(tree, space="  ")
     with open(mjcf_path, "wb") as stream:
         tree.write(stream, encoding="utf-8", xml_declaration=False)
     return report
+
+
+def _principal_moments(inertia_el):
+    """Ascending principal moments of a URDF ``<inertia>`` element."""
+    ixx, ixy, ixz, iyy, iyz, izz = (float(inertia_el.get(k, 0.0)) for k in (
+        "ixx", "ixy", "ixz", "iyy", "iyz", "izz"))
+    tensor = np.array([[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]])
+    return np.linalg.eigvalsh(tensor)
+
+
+def balance_inertias(root, urdf_root):
+    """Make every ``<inertial diaginertia>`` satisfy MuJoCo's A + B >= C.
+
+    The converter already brings the URDF's principal moments to A + B >= C,
+    but prints them to 9 significant digits, and that rounding can leave C a
+    hair above A + B -- which MuJoCo refuses.  Such a C is lowered to exactly
+    A + B, the smallest change that satisfies MuJoCo.  A URDF whose own
+    moments break the inequality by more than its printed precision explains
+    has a wrong inertia in the CAD, and is refused here naming the link,
+    rather than silently replaced.
+
+    Returns
+    -------
+    list of str
+        One line per corrected link, with the size of the change.
+
+    Raises
+    ------
+    ValueError
+        Naming the link whose URDF inertia breaks the triangle inequality.
+    """
+    urdf_inertia = {}
+    for link in urdf_root.findall("link"):
+        inertia = link.find("inertial/inertia")
+        if inertia is not None:
+            urdf_inertia[link.get("name")] = inertia
+    notes = []
+    for body in root.iter("body"):
+        name = body.get("name")
+        if name in urdf_inertia:
+            lo, mid, hi = _principal_moments(urdf_inertia[name])
+            if hi - (lo + mid) > _TRIANGLE_TOLERANCE * abs(hi):
+                raise ValueError(
+                    f"link '{name}': its URDF inertia breaks the triangle "
+                    f"inequality A + B >= C (principal moments {lo:.6g}, "
+                    f"{mid:.6g}, {hi:.6g}: C exceeds A + B by "
+                    f"{hi - lo - mid:.3g} kg m^2); MuJoCo cannot hold it -- "
+                    "check the part's mass properties in the CAD")
+        inertial = body.find("inertial")
+        if inertial is None or not inertial.get("diaginertia"):
+            continue
+        moments = [float(v) for v in inertial.get("diaginertia").split()]
+        order = np.argsort(moments)
+        a, b, c = (moments[i] for i in order)
+        if a + b >= c:
+            continue
+        moments[order[2]] = a + b
+        inertial.set("diaginertia",
+                     " ".join(repr(float(v)) for v in moments))
+        notes.append(f"link '{name}': largest principal moment lowered by "
+                     f"{c - (a + b):.3g} kg m^2 ({(c - (a + b)) / c:.2g} of "
+                     "it) to satisfy MuJoCo's A + B >= C")
+    return notes
+
+
+def _balance_inertias_file(mjcf_path, urdf_root):
+    tree = ET.parse(mjcf_path)
+    notes = balance_inertias(tree.getroot(), urdf_root)
+    if notes:
+        tree.write(mjcf_path, encoding="utf-8", xml_declaration=False)
+    return notes
+
+
+_THIN_MESH = re.compile(r"mesh volume is too small: (\S+)")
+_FLAT_MESH = re.compile(r"mesh surface area is too small: (\S+)")
+
+
+def _shell_thin_meshes_file(mjcf_path):
+    """Change only the meshes MuJoCo itself refuses, until the model compiles.
+
+    MuJoCo computes every mesh's volume and surface area at compile time, even
+    when the body takes its inertia from ``<inertial>`` and the geom
+    contributes nothing.  MuJoCo is asked, one compile at a time, and decides
+    which meshes it refuses; nothing here re-derives its thresholds:
+
+    * a mesh too thin for a volume ("mesh volume is too small") gets
+      ``inertia="shell"``;
+    * a mesh with no surface area to speak of ("mesh surface area is too
+      small") is left out, with every geom that shows it.  Shell inertia does
+      not help such a mesh, and a piece without area has nothing to show: a
+      ``.glb`` keeps one piece per body or colour, and a sliver of a detailed
+      part comes out as a few degenerate triangles.
+
+    Every body here carries the URDF's ``<inertial>``, so neither change
+    touches a mass or an inertia, and a body whose geometry was all such
+    pieces stays in the model with its mass.  Without MuJoCo installed nothing
+    is done; the export says so once (:func:`_produce_mjcf_package`).
+
+    Returns
+    -------
+    list of str
+        Notes on what was changed: one line per mesh given shell inertia, one
+        line saying how many meshes were left out.
+    """
+    from .output_gate import mujoco_module
+    mujoco = mujoco_module()
+    if mujoco is None:
+        return []
+    tree = ET.parse(mjcf_path)
+    root = tree.getroot()
+    asset = root.find("asset")
+    meshes = {m.get("name"): m for m in root.iter("mesh")}
+    notes, dropped = [], []
+    while True:
+        try:
+            mujoco.MjModel.from_xml_path(mjcf_path)
+            break
+        except ValueError as exc:
+            thin = _THIN_MESH.search(str(exc))
+            flat = _FLAT_MESH.search(str(exc))
+            match = thin or flat
+            mesh = meshes.get(match.group(1)) if match else None
+            if mesh is None or (thin and mesh.get("inertia") == "shell"):
+                break   # not ours to fix; the output gate reports it
+        if thin:
+            mesh.set("inertia", "shell")
+            notes.append(f"mesh '{mesh.get('name')}' encloses too little "
+                         "volume for MuJoCo; its inertia set to shell (the "
+                         "body's inertia is the URDF's <inertial>)")
+        else:
+            name = meshes.pop(mesh.get("name")).get("name")
+            asset.remove(mesh)
+            # the package ships no file its model does not use
+            stl = os.path.join(os.path.dirname(mjcf_path), _meshdir(root),
+                               mesh.get("file") or "")
+            shared = any(m.get("file") == mesh.get("file")
+                         for m in meshes.values())
+            if not shared and os.path.isfile(stl):
+                os.remove(stl)
+            for parent in list(root.iter()):
+                for geom in parent.findall("geom"):
+                    if geom.get("type") == "mesh" and geom.get("mesh") == name:
+                        parent.remove(geom)
+            dropped.append(name)
+        tree.write(mjcf_path, encoding="utf-8", xml_declaration=False)
+    if dropped:
+        notes.append(f"{len(dropped)} mesh piece(s) with too little surface "
+                     "area for MuJoCo left out of the model, with their geoms "
+                     "(the bodies keep their URDF <inertial>): "
+                     + ", ".join(dropped))
+    return notes
 
 
 def _meshdir(root):
@@ -534,7 +838,8 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
                        armature=0.0, self_collision=False, add_ground=True,
                        backemf_damping=True, foot_contacts=None,
                        foot_links=None, imu_sensors=None, home=None,
-                       progress=None, mass_only=None, urdf_text=None):
+                       progress=None, mass_only=None, urdf_text=None,
+                       warn=None):
     """Write a MuJoCo package under ``dest_dir`` and return its directory.
 
     Parameters
@@ -583,9 +888,15 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
     imu_sensors : bool or None
         Add the IMU site and named sensors.  Defaults to ``floating_base``.
     home : dict or None
-        ``{joint name: angle}`` for the ``home`` keyframe; missing joints are 0.
+        ``{joint name: angle}`` for the ``home`` keyframe, passed to the
+        converter; it puts a joint not named here at the value of its range
+        nearest to 0, and a mimic joint where its equality puts it.  The foot
+        contacts are placed for the pose the keyframe then holds.
         The base height in that keyframe is computed so nothing starts below the
         floor.
+    warn : callable or None
+        Called with the one line saying the package was not checked with
+        MuJoCo, when MuJoCo is not installed; printed by default.
 
     Returns
     -------
@@ -606,7 +917,8 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
         self_collision=self_collision, add_ground=add_ground,
         backemf_damping=backemf_damping, foot_contacts=foot_contacts,
         foot_links=foot_links, imu_sensors=imu_sensors, home=home,
-        progress=progress, mass_only=mass_only, urdf_text=urdf_text)
+        progress=progress, mass_only=mass_only, urdf_text=urdf_text,
+        warn=warn)
     return out_root
 
 
@@ -644,9 +956,16 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
                           add_ground=True, backemf_damping=True,
                           foot_contacts=None, foot_links=None,
                           imu_sensors=None, home=None, progress=None,
-                          mass_only=None, urdf_text=None):
-    """Fill ``out_root`` with the MuJoCo package; return the extras report."""
+                          mass_only=None, urdf_text=None, warn=None):
+    """Fill ``out_root`` with the MuJoCo package; return the extras report.
+
+    ``warn`` gets the line :func:`~.output_gate.mujoco_unchecked_line` once
+    when MuJoCo is not installed (default: printed): the MuJoCo steps are
+    then skipped, and this is the one place that says so.
+    """
     from skrobot.urdf import urdf_to_mjcf
+
+    from .output_gate import mujoco_module, mujoco_unchecked_line
 
     if foot_contacts is None:
         foot_contacts = floating_base
@@ -676,7 +995,8 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
             pkg_dir, robot_name, staging, colors=colors,
             collision=collision, coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, loop_closures=loop_closures,
-            zero_origins=True, mass_only=mass_only, urdf_text=urdf_text)
+            zero_origins=True, mass_only=mass_only, urdf_text=urdf_text,
+            free_root=floating_base)
         urdf_dir = os.path.join(ros_pkg, "urdf")
         urdfs = sorted(f for f in os.listdir(urdf_dir) if f.endswith(".urdf"))
         if not urdfs:
@@ -685,7 +1005,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         urdf_root = ET.parse(urdf_path).getroot()
         unsupported = [f"{j.get('name')} ({j.get('type')})"
                        for j in urdf_root.findall("joint")
-                       if j.get("type") in MULTI_DOF_URDF_JOINT_TYPES]
+                       if is_multi_dof(j.get("type"))]
         if unsupported:
             raise ValueError("MuJoCo conversion cannot preserve these URDF joints: "
                              + ", ".join(unsupported))
@@ -722,18 +1042,37 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     # joint-config capsules reach the converter as cylinder + two spheres
     # (URDF has none); MuJoCo has a native capsule, so give it that
     _merge_capsules_file(mjcf_path)
+    # before anything reads the damping back (the report, the README)
+    dynamics = _apply_joint_dynamics_file(
+        mjcf_path, urdf_root, backemf_damping=profile is None and backemf_damping)
     _set_model_name(mjcf_path, robot_name)
+    for line in _balance_inertias_file(mjcf_path, urdf_root):
+        print(f"      NOTE: {line}")
+    has_mujoco = mujoco_module() is not None
+    if has_mujoco:
+        for line in _shell_thin_meshes_file(mjcf_path):
+            print(f"      NOTE: {line}")
 
     # 3. the parts that need to know what the links MEAN: which are feet, and
     #    where the IMU goes.
     _report("extras", "adding foot contacts and sensors")
     report = add_rl_extras(
-        mjcf_path, home=home, foot_contacts=foot_contacts,
-        foot_links=foot_links, imu_sensors=imu_sensors)
+        mjcf_path, foot_contacts=foot_contacts,
+        foot_links=foot_links, imu_sensors=imu_sensors,
+        base_link=urdf_base_link(urdf_root))
+    if dynamics:
+        report["dynamics"] = dynamics
     # nothing leaves as a MuJoCo package that MuJoCo refuses to load
     from .output_gate import require_loadable_mjcf
-    require_loadable_mjcf(
-        mjcf_path, what=f"{pkg}/mjcf/{os.path.basename(mjcf_path)}")
+    what = f"{pkg}/mjcf/{os.path.basename(mjcf_path)}"
+    if has_mujoco:
+        require_loadable_mjcf(mjcf_path, what=what)
+    else:
+        line = mujoco_unchecked_line(what)
+        if warn is None:
+            print(f"      {line}")
+        else:
+            warn(line)
 
     with open_lf(os.path.join(out_root, "README.md")) as f:
         f.write(_README.format(pkg=pkg, robot=robot_name, stem=stem,
@@ -779,6 +1118,22 @@ def _write_actuators(path, profile):
         tree.write(stream, encoding="utf-8", xml_declaration=True)
 
 
+
+def _off_zero(root, angles):
+    """``{joint name: home qpos}`` of the joints whose range leaves out 0."""
+    out = {}
+    for joint in root.iter("joint"):
+        name = joint.get("name")
+        if name not in angles or joint.get("limited") == "false":
+            continue
+        if not joint.get("range"):
+            continue
+        low, high = _floats(joint.get("range"), (0, 0))
+        if not low <= 0.0 <= high:
+            out[name] = angles[name]
+    return out
+
+
 def _readme_notes(report, *, configured=False):
     lines = []
     damping = report.get("damping") or {}
@@ -791,12 +1146,23 @@ def _readme_notes(report, *, configured=False):
         by_value = {}
         for name, value in damping.items():
             by_value.setdefault(round(value, 9), []).append(name)
+        source = ("as written, the URDF's `<dynamics damping>` included"
+                  if report.get("dynamics")
+                  else "from each joint's own `effort / velocity`")
         lines.append(
-            "* joint damping from each joint's own `effort / velocity` "
+            f"* joint damping {source} "
             "(N*m*s/rad): "
             + ", ".join("{:.4g} on {} joint{}".format(
                 value, len(names), "" if len(names) == 1 else "s")
                 for value, names in sorted(by_value.items())))
+    dynamics = report.get("dynamics") or {}
+    if dynamics:
+        # the damping line above already holds these; this names their source
+        lines.append(
+            "* the URDF's `<dynamics>` (damping in the line above, "
+            "friction as `frictionloss`): " + ", ".join(
+                f"`{name}` damping {d:.4g} friction {f:.4g}"
+                for name, (d, f) in sorted(dynamics.items())))
     feet = report.get("feet") or {}
     if feet:
         lines.append("* contact spheres sized from each foot's own contact "
@@ -809,4 +1175,14 @@ def _readme_notes(report, *, configured=False):
     lines.append("* `home` keyframe with the base at {:.4g} m, the height at "
                  "which nothing is below the floor".format(
                      report.get("base_height", 0.0)))
+    off_zero = report.get("off_zero") or {}
+    if off_zero:
+        lines.append(
+            "* joints whose range leaves out 0, so they start at another "
+            "angle than 0: " + ", ".join(
+                f"`{name}` at {value:.4g}"
+                for name, value in sorted(off_zero.items()))
+            + ".  Start the model from the `home` keyframe: a plain "
+            "`MjData` starts at the zero pose of the CAD, outside those "
+            "ranges")
     return "\n".join(lines)

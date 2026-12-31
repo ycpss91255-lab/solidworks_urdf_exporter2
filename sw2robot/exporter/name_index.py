@@ -49,6 +49,7 @@ Nothing here changes a name; it only reads the components and the graph.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -280,12 +281,56 @@ def cad_part_names(graph):
     component names at every depth and their URDF link-name forms,
     lower-cased.
 
+    A graph read from a package that saved several configurations
+    (:mod:`~.snapshots`) also knows the parts of every one of them: a
+    configuration that suppresses a part has no record of it at all, and a
+    shared joint config's row for it must read as left out by this
+    configuration, not as naming nothing.
+
     A part inside a sub-assembly is also named as an expanded build names
     it, through every instance it sits in: ``<instance>/<part>`` and the
     link name ``<instance link>__<part link>``.  A joint config written by a
     build that expanded the sub-assembly uses those names, and a build that
     keeps it whole must still know them as parts of the assembly.
     """
+    return _graph_part_names(graph) | _saved_part_names(graph)
+
+
+def _saved_part_names(graph):
+    """:func:`_graph_part_names` of every saved configuration of the package
+    ``graph`` was loaded from (empty for a graph not read from a file),
+    read once per graph.
+
+    Raises
+    ------
+    ValueError
+        When the package's configurations.yaml or a snapshot's graph.json
+        cannot be read.
+    """
+    path = getattr(graph, "_path", None)
+    if not path:
+        return frozenset()
+    if graph._saved_part_names is None:
+        from . import snapshots
+        from .state import GraphState
+        names = set()
+        for name, folder in snapshots.saved_graphs(path):
+            other = os.path.abspath(folder / snapshots.GRAPH_FILE)
+            if other == path:
+                names |= _graph_part_names(graph)
+                continue
+            snapshots.load_graph(folder, name)
+            try:
+                saved = GraphState.load(other)
+            except (OSError, ValueError) as e:
+                raise ValueError(f"Cannot read graph.json for {name!r}: {e}") from e
+            names |= _graph_part_names(saved)
+        graph._saved_part_names = frozenset(names)
+    return graph._saved_part_names
+
+
+def _graph_part_names(graph):
+    """The names of :func:`cad_part_names` that ``graph`` itself records."""
     names = set()
     subs = getattr(graph, "subassemblies", None) or {}
     for c in graph.components or []:
@@ -466,6 +511,214 @@ def names_expanded(ref, keys):
     return any(key.startswith(p) for key in keys for p in prefixes)
 
 
+def _split_here(keys, comps, cad_names):
+    """``(expanded_here, unbuilt)``: whether a name is a sub-assembly this
+    build expands, and whether it is that or a part of the CAD graph."""
+    keys = list(keys)
+    comps = list(comps)
+
+    def expanded_here(name):
+        return names_expanded(name, keys) or any(
+            instance_link(c, name) is not None for c in comps
+            if getattr(c, "mirrored_from", None) is None)
+
+    def unbuilt(name):
+        return expanded_here(name) or (cad_names is not None
+                                       and names_cad_part(name, cad_names))
+
+    return expanded_here, unbuilt
+
+
+def split_copy_sources(ref, keys, comps=(), mirror_specs=None,
+                       cad_names=None, joint=False):
+    """The names of the normal build whose ``mirror_limbs:`` copy ``ref``
+    names, where this build may lack that copy because it splits a link.
+
+    An entry that made its copies here lacks the copy of a link this build
+    splits; an entry whose ``root`` names a part of the CAD graph but no
+    link here (a sub-assembly this build expands) made no copy at all
+    (:func:`~.limb_mirror.mirror_limbs` finds no such link), so every link
+    and joint of its limb is missing.
+
+    Parameters
+    ----------
+    ref : str
+    keys, comps, mirror_specs, cad_names
+        As :func:`names_split_link`.
+    joint : bool, optional
+        ``ref`` names a joint (:func:`~.limb_mirror.mirror_joint_source_names`)
+        rather than a link.
+
+    Returns
+    -------
+    list of tuple
+        ``(source, made)``: a name ``ref`` is the copy of, and whether its
+        entry made copies in this build.
+    """
+    from .limb_mirror import mirror_joint_source_names, mirror_source_names
+
+    # a root that names no link here but a part of the CAD graph (an
+    # SW2URDF link name of a sub-assembly this build expands, or a part it
+    # leaves out, whose own settings are left alone as well); a misspelt
+    # root names none, and an entry whose root is here was not made for
+    # another reason (a bad plane), which the normal build meets too
+    keys = list(keys)
+    comps = list(comps)
+    _expanded, unbuilt = _split_here(keys, comps, cad_names)
+    sources = mirror_joint_source_names if joint else mirror_source_names
+    specs = mirror_specs if isinstance(mirror_specs, (list, tuple)) else []
+    made = {getattr(c, "mirror_spec", None) for c in comps
+            if getattr(c, "mirrored_from", None) is not None}
+    out = []
+    for i, spec in enumerate(specs):
+        if not isinstance(spec, dict):
+            continue
+        root = spec.get("root")
+        if i not in made and not (root is not None and str(root) not in keys
+                                  and unbuilt(str(root))):
+            continue
+        out += [(n, i in made) for n in sources(spec, ref)]
+    return out
+
+
+def mirror_copy_source(ref, keys, mirror_specs=None):
+    """The link ``ref`` names the ``mirror_limbs:`` copy of, before the
+    copies exist, or None.
+
+    The names of the generated links follow from the config alone
+    (:func:`~.limb_mirror.mirror_source_names`): a reference that is the
+    copy's name of a built link, by an entry whose ``root`` is a built link
+    too, names a link ``mirror_limbs:`` will make.  Whether the source is in
+    the limb is known only once the tree is: the build's check
+    (:func:`~.modelparts.config_tree.check_link_refs`), which runs on the
+    built model, still stops on a copy that was not made.
+
+    Parameters
+    ----------
+    ref : str
+    keys : iterable of str
+        The built links' keys.
+    mirror_specs : list of dict, optional
+        The config's ``mirror_limbs:`` entries.
+
+    Returns
+    -------
+    str or None
+    """
+    from .limb_mirror import mirror_source_names
+
+    keys = set(keys)
+    specs = mirror_specs if isinstance(mirror_specs, (list, tuple)) else []
+    for spec in specs:
+        if not isinstance(spec, dict) or str(spec.get("root")) not in keys:
+            continue
+        for source in mirror_source_names(spec, ref):
+            if source in keys:
+                return source
+    return None
+
+
+def names_split_link(ref, keys, comps=(), mirror_specs=None, cad_names=None):
+    """Whether ``ref`` names a link this build does not make whole: a
+    sub-assembly it expands, or a ``mirror_limbs:`` copy of such a link or
+    of a link of a limb whose root is such a link
+    (:func:`split_copy_sources`).
+
+    The one place that decides it for every setting that names a link (a
+    port's parent, the per-link sections): such a setting is for a link of
+    the build that keeps the sub-assembly whole, and a variant checks it
+    against that build.  :func:`names_split_joint` asks the same of a
+    joint.
+
+    Parameters
+    ----------
+    ref : str
+    keys : iterable of str
+        The built links' keys (:func:`names_expanded`).
+    comps : iterable of Component, optional
+        The built components; an expanded part records its sub-assembly
+        (``Component.instance_links``), a mirrored copy the
+        ``mirror_limbs:`` entry that made it (``mirror_spec``).
+    mirror_specs : list of dict, optional
+        The config's ``mirror_limbs:`` entries.
+    cad_names : set of str, optional
+        :func:`cad_part_names` of the graph: a copy's source named there is
+        a part this build does not make whole either.
+
+    Returns
+    -------
+    bool
+    """
+    keys = list(keys)
+    comps = list(comps)
+    expanded_here, unbuilt = _split_here(keys, comps, cad_names)
+    if expanded_here(ref):
+        return True
+    return any(unbuilt(source) or (not made and source in keys)
+               for source, made in split_copy_sources(
+                   ref, keys, comps, mirror_specs, cad_names))
+
+
+def names_unbuilt_link(ref, keys, comps=(), mirror_specs=None,
+                       cad_names=None):
+    """Whether a setting naming no built link names one this build does
+    not make: a part of the CAD graph (excluded, dropped by a variant, or
+    suppressed in the saved configuration being built) or a link this build
+    splits (:func:`names_split_link`).
+
+    The one place that decides, for every setting that names a link (a
+    port's parent, the per-link sections, a ``gazebo_sensors:`` link),
+    whether it is skipped rather than refused as naming nothing.
+
+    Parameters
+    ----------
+    ref : str
+    keys : iterable of str
+        The built links' keys.
+    comps : iterable of Component, optional
+    mirror_specs : list of dict, optional
+    cad_names : set of str, optional
+        :func:`cad_part_names` of the graph; ``None`` knows no part.
+
+    Returns
+    -------
+    bool
+    """
+    if cad_names is not None and names_cad_part(ref, cad_names):
+        return True
+    return names_split_link(ref, keys, comps, mirror_specs, cad_names)
+
+
+def names_split_joint(ref, names_joint, keys, comps=(), mirror_specs=None,
+                      cad_names=None):
+    """Whether ``ref`` names a joint of the normal build that this build
+    does not make because it splits a link: the ``mirror_limbs:`` copy of a
+    joint (``names_joint``) in a limb whose root this build splits
+    (:func:`split_copy_sources`).
+
+    The one place that decides it for every setting that names a joint, as
+    :func:`names_split_link` does for a link: such a setting is left to the
+    variant, which builds from this model.
+
+    Parameters
+    ----------
+    ref : str
+    names_joint : callable
+        ``names_joint(name)``: whether ``name`` names a joint of this build
+        or of the build that keeps its parts (a ``joints:`` row, a pair of
+        CAD parts).  A misspelt copy names none and stays refused.
+    keys, comps, mirror_specs, cad_names
+        As :func:`names_split_link`.
+
+    Returns
+    -------
+    bool
+    """
+    return any(not made and names_joint(source)
+               for source, made in split_copy_sources(
+                   ref, keys, comps, mirror_specs, cad_names, joint=True))
+
+
 def instance_link(comp, ref):
     """The link name of the expanded sub-assembly ``ref`` names, kept whole.
 
@@ -487,7 +740,9 @@ def instance_link(comp, ref):
         return None
     raw = str(ref)
     safe = _safe_name(raw)
-    for path, link in comp.instance_links.items():
+    # a component read back from graph.json (the ROS export) records none
+    links = getattr(comp, "instance_links", None) or {}
+    for path, link in links.items():
         if raw in (path, link) or safe == link:
             return link
     return None
@@ -504,12 +759,32 @@ class NameIndex:
     aliases : dict, optional
         ``{old key: Component}`` (:func:`~.model.legacy_link_aliases`),
         when the caller already has it; read on first use otherwise.
+
+    The lookups answer from tables of the components' names, link names,
+    instance paths and instance links, made once on first use, so one
+    lookup costs the same however many parts the build has.  The components
+    are a tuple: none can be added or taken away under an index, and an
+    index is made for one pass over a build, before which its components
+    are named (a caller that renames one makes a new index).
     """
 
     def __init__(self, comps, aliases=None):
-        self.components = list(comps)
+        self.components = tuple(comps)
         self._aliases = aliases
         self._pair_ends = None
+        self._tables = None
+        self._legacy = None
+        self._frame_anchors = None
+
+    def _table(self, name):
+        """One of the lookup tables, all made on the first call."""
+        if self._tables is None:
+            self._tables = _Tables(self.components)
+        return getattr(self._tables, name)
+
+    def _in_order(self, positions):
+        """The components at ``positions``, in build order."""
+        return [self.components[i] for i in sorted(positions)]
 
     @property
     def aliases(self):
@@ -523,6 +798,9 @@ class NameIndex:
     @property
     def names(self):
         """set of str : The component names."""
+        # made as before, in build order: a caller walks this set
+        # (limits._attach_limit_joints), and a set made another way may
+        # iterate in another order and change what a build writes
         return {c.name for c in self.components}
 
     def exact(self, ref):
@@ -532,10 +810,9 @@ class NameIndex:
         -------
         Component or None
         """
-        for c in self.components:
-            if c.link_name == ref or c.name == ref:
-                return c
-        return None
+        if not isinstance(ref, str):
+            return None
+        return self._table("exact").get(ref)
 
     def pair_end(self, ref, holder=True):
         """The component name an end of a ``force_fixed:`` pair or an
@@ -623,17 +900,23 @@ class NameIndex:
 
         raw = str(ref)
         safe = _safe_name(raw)
-        out = []
-        for c in self.components:
-            prefs = (
-                c.name + "/",
-                _safe_name(c.name) + "/",
-                c.link_name + "__",
-            )
-            if raw.startswith(prefs) or safe.startswith(c.link_name + "__"):
-                out.append(c.name)
+        by_name = self._table("by_name")
+        by_safe_name = self._table("by_safe_name")
+        by_link = self._table("by_link")
+        hits = set()
+        for head in _heads(raw, "/"):
+            hits.update(by_name.get(head, ()))
+            hits.update(by_safe_name.get(head, ()))
+        for text in (raw, safe):
+            for head in _heads(text, "__"):
+                hits.update(by_link.get(head, ()))
+        out = [c.name for c in self._in_order(hits)]
         if not out:
-            for old, comp in legacy_link_aliases(self.components).items():
+            if self._legacy is None:
+                # every component's old key, whatever aliases the caller
+                # passed (it may pass none where no row needs them)
+                self._legacy = legacy_link_aliases(self.components)
+            for old, comp in self._legacy.items():
                 if raw.startswith(old + "__"):
                     _note_legacy_link(comp, old)
                     out.append(comp.name)
@@ -668,12 +951,15 @@ class NameIndex:
             it.
         """
         raw = str(ref)
-        if any(c.link_name == raw or c.name == raw for c in self.components):
+        if raw in self._table("exact"):
             return []
-        link_prefix = _safe_name(raw) + "__"
-        return [c.name for c in self.components
-                if below(c.name, raw) or instance_link(c, raw) is not None
-                or ("/" in c.name and c.link_name.startswith(link_prefix))]
+        safe = _safe_name(raw)
+        hits = set(self._table("below").get(raw, ()))
+        hits.update(self._table("instance_path").get(raw, ()))
+        hits.update(self._table("instance_link").get(raw, ()))
+        hits.update(self._table("instance_link").get(safe, ()))
+        hits.update(self._table("nested_link_head").get(safe, ()))
+        return [c.name for c in self._in_order(hits)]
 
     def frame_anchors(self):
         """The components holding each expanded sub-assembly, per instance
@@ -685,11 +971,13 @@ class NameIndex:
             Instance path -> list of the Components fixed to its frame, in
             build order.
         """
-        out = {}
-        for c in self.components:
-            for inst in c.frame_anchor_of:
-                out.setdefault(inst, []).append(c)
-        return out
+        if self._frame_anchors is None:
+            self._frame_anchors = {}
+            for c in self.components:
+                for inst in c.frame_anchor_of:
+                    self._frame_anchors.setdefault(inst, []).append(c)
+        return {inst: list(held)
+                for inst, held in self._frame_anchors.items()}
 
     def expanded_instance(self, ref):
         """The instance path of the expanded sub-assembly ``ref`` names.
@@ -758,11 +1046,14 @@ class NameIndex:
         from .model import _note_legacy_link, legacy_link_aliases
 
         h = hint.lower()
-        for c in self.components:   # exact match wins (UI sends full link names)
-            if h == c.name.lower() or h == c.link_name.lower():
-                return c
+        # exact match wins (UI sends full link names)
+        found = self._table("exact_nocase").get(h)
+        if found is not None:
+            return found
         # an old ASCII-only key of a non-ASCII part, before any substring match
-        aliases = legacy_link_aliases(self.components)
+        if self._legacy is None:
+            self._legacy = legacy_link_aliases(self.components)
+        aliases = self._legacy
         if hint in aliases:
             _note_legacy_link(aliases[hint], hint)
             return aliases[hint]
@@ -777,9 +1068,7 @@ class NameIndex:
                 return c
         collapsed = self.collapsed_anchor(hint)
         if collapsed:
-            for c in self.components:
-                if c.name == collapsed:
-                    return c
+            return self.components[self._table("by_name")[collapsed][0]]
         return None
 
     def base_frame(self, hint):
@@ -829,10 +1118,84 @@ class NameIndex:
             ``top`` while it is a component; else ``path`` itself or the
             deepest component it lies below; None when there is none.
         """
-        names = self.names
+        names = self._table("by_name")
         if top is not None and top in names:
             return top
         if not path:
             return None
-        hits = [n for n in names if within(path, n)]
-        return max(hits, key=len) if hits else None
+        # ``path`` itself, else the longest of its heads that is a component
+        for n in [path, *reversed(list(_heads(path, "/")))]:
+            if n in names:
+                return n
+        return None
+
+
+def _heads(text, sep):
+    """Every ``text[:i]`` where ``sep`` begins at ``i``, shortest first.
+
+    Parameters
+    ----------
+    text, sep : str
+
+    Returns
+    -------
+    iterator of str
+        A name lies below a head by :func:`below` (``sep`` ``"/"``), or a
+        link name begins with a head and ``"__"`` (``sep`` ``"__"``).
+    """
+    i = text.find(sep)
+    while i >= 0:
+        yield text[:i]
+        i = text.find(sep, i + 1)
+
+
+class _Tables:
+    """The lookup tables of :class:`NameIndex`, made once from its
+    components.
+
+    Each maps a name to the positions of the components (in build order)
+    that the plain search over all components would find for it.
+
+    Attributes
+    ----------
+    exact : dict
+        Name or link name -> the first component with it.
+    exact_nocase : dict
+        The same, lower-cased.
+    by_name, by_safe_name, by_link : dict
+        Component name, its :func:`~.model.safe_name` form, link name ->
+        positions.
+    below : dict
+        Instance path -> positions of the components whose name lies below
+        it (:func:`below`).
+    instance_path, instance_link : dict
+        A path or a link name of ``Component.instance_links`` -> positions.
+    nested_link_head : dict
+        ``head`` -> positions of the components below the top level whose
+        link name begins with ``head + "__"``.
+    """
+
+    def __init__(self, comps):
+        self.exact, self.exact_nocase = {}, {}
+        self.by_name, self.by_safe_name, self.by_link = {}, {}, {}
+        self.below, self.nested_link_head = {}, {}
+        self.instance_path, self.instance_link = {}, {}
+        for i, c in enumerate(comps):
+            self.exact.setdefault(c.link_name, c)
+            self.exact.setdefault(c.name, c)
+            self.exact_nocase.setdefault(c.name.lower(), c)
+            self.exact_nocase.setdefault(c.link_name.lower(), c)
+            self.by_name.setdefault(c.name, []).append(i)
+            self.by_safe_name.setdefault(_safe_name(c.name), []).append(i)
+            self.by_link.setdefault(c.link_name, []).append(i)
+            for head in set(_heads(c.name, "/")):
+                self.below.setdefault(head, []).append(i)
+            if "/" in c.name:
+                for head in set(_heads(c.link_name, "__")):
+                    self.nested_link_head.setdefault(head, []).append(i)
+            # a graph's ComponentState (a base looked up before any build)
+            # sits in no expanded instance
+            links = getattr(c, "instance_links", None) or {}
+            for path, link in links.items():
+                self.instance_path.setdefault(path, []).append(i)
+                self.instance_link.setdefault(link, []).append(i)

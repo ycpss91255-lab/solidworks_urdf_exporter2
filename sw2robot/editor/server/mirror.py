@@ -2,7 +2,11 @@
 import contextlib
 import os
 
+from sw2robot.exporter.jointcfg import CAD_SETTING_KEYS, LEGACY_VARIANT_KEYS
 from sw2robot.exporter.jointcfg_text import yaml_config as _yaml_config
+from sw2robot.exporter.modelparts.config_tree import LINK_SECTIONS
+from sw2robot.exporter.namecfg import name_map, names_section, shown_name
+from sw2robot.exporter.sectioncfg import joint_rows_as_written
 
 
 class _MirrorPlaneMoved(ValueError):
@@ -10,9 +14,8 @@ class _MirrorPlaneMoved(ValueError):
     (:func:`_keep_mirror_planes`)."""
 
 
-# /api/set_root_pose writes root_rpy / root_xyz with 6 significant digits, so
-# a quarter turn comes back as 1.5708, 3.7e-6 rad off: the same plane after a
-# root frame change is the same to this much
+# Older root poses use six significant digits (a quarter turn was
+# 1.5708). Continue accepting the resulting rounding error.
 _ROOT_POSE_PLANE_ATOL = 1e-4
 
 
@@ -151,7 +154,7 @@ def _mirrored_limb_holding(pkg_dir, txt, link):
                 if link in (c.name, c.link_name)), None)
     if key is None:
         return None
-    index = model_index(model, cfg.get("link_names"))
+    index = model_index(model, names_section(cfg, "link_names"))
     for spec in specs:
         root = index.match(str(spec.get("root"))).key
         if root and key in subtree_links(model.joints, root):
@@ -203,9 +206,8 @@ def _reroot_rows(graph_path, doc, path):
     from sw2robot.exporter.jointref import JointIndex, pair_key
 
     link_of, joints, frames = {}, [], {}
-    names = (doc.data or {}).get("joint_names")
-    names = names if isinstance(names, dict) else {}
-    display = JointIndex.from_rows((doc.data or {}).get("joints") or [],
+    names = name_map(doc.data, "joint_names")
+    display = JointIndex.from_rows(joint_rows_as_written(doc.data),
                                    names).resolve_map(names, "joint_names",
                                                       report=None)
     if graph_path:
@@ -279,3 +281,139 @@ def _reroot_rows(graph_path, doc, path):
             converted.append(display.get(jid) or jid)
         count += 1
     return count, converted
+
+
+#: How each joints.yaml section that can name a ``mirror_limbs:`` copy names
+#: it: ``"link"`` / ``"joint"`` (a mapping keyed by, or a list of, link or
+#: joint references), or the field of each list entry that holds the link
+#: (``ports:``' ``parent``).  The per-link sections are the build's own
+#: table (:data:`~sw2robot.exporter.modelparts.config_tree.LINK_SECTIONS`);
+#: :func:`limb_copy_settings` reads only this.
+LIMB_SETTING_SECTIONS = {
+    **dict.fromkeys(LINK_SECTIONS, "link"),
+    "link_names": "link",
+    "mass_reviewed": "link",
+    "joint_names": "joint",
+    "joint_reviewed": "joint",
+    "actuators": "joint",
+    "not_actuator": "joint",
+    "ports": "parent",
+    "gazebo_sensors": "link",
+}
+
+#: The top-level keys of joints.yaml (``TOP_LEVEL_KEYS``) that never name a
+#: generated link or joint: they name CAD parts, ``joints:`` rows, the root,
+#: or hold one value for the whole robot.  Every key is in exactly one of
+#: this and :data:`LIMB_SETTING_SECTIONS` (tests/test_mirror_limb_editor.py).
+NO_LIMB_SETTING_SECTIONS = (
+    "base", "joints", "mirror_limbs", "variants", *LEGACY_VARIANT_KEYS,
+    "world_link", "root_link_name", "root_rpy", "root_xyz", "root_z_offset",
+    "up_axis", "coordinate_system_links", "density", "expand", "no_expand",
+    "strict_min_radius", "use_limit_joints", "weld_fasteners", "hidden_mass",
+    *CAD_SETTING_KEYS, "fastener", "not_fastener", "use_declared_joints",
+    "force_fixed", "exclude", "reference_axes", "axis_joints",
+    "actuated_joints_only", "sw2urdf_config",
+    # CAD references and package options cannot identify generated copies.
+    # Configuration overlays are applied before inspecting their sections.
+    "world_link_name", "frames", "packages", "solving", "lock_rotation",
+    "keep_hidden", "keep_cad_case", "configurations", "package_revision",
+    "sw2urdf_mapping",
+)
+
+
+def limb_copy_settings(cfg, robot, ref):
+    """The joints.yaml entries that belong to what the ``mirror_limbs:``
+    entry rooted at ``ref`` generates in ``robot`` (the served robot,
+    :func:`~.commit.limb_copies`): ``[(section, key)]``, ``key`` the
+    mapping key or the list position.  Nothing of the source limb or of
+    another link is in it.
+
+    Parameters
+    ----------
+    cfg : dict
+        The joint config.
+    robot : Robot
+    ref : str
+        The entry's ``root``.
+
+    Returns
+    -------
+    list of tuple
+    """
+    from .commit import limb_copies
+
+    owned = limb_copies(robot, ref)
+    return settings_naming(
+        cfg, {n for kind, n in owned if kind == "link"},
+        {n for kind, n in owned if kind == "joint"}, robot)
+
+
+def settings_naming(cfg, links, joints=(), robot=None):
+    """The joints.yaml entries of :data:`LIMB_SETTING_SECTIONS` that name
+    one of the URDF links ``links`` or joints ``joints``: ``[(section,
+    key)]``, ``key`` the mapping key or the list position.
+
+    Parameters
+    ----------
+    cfg : dict
+        The joint config.
+    links, joints : set of str
+        URDF names.
+    robot : Robot, optional
+        The served robot, to resolve a link reference written as a key or
+        SolidWorks name; without it only the URDF name itself matches.
+
+    Returns
+    -------
+    list of tuple
+    """
+    links, joints = set(links), set(joints)
+
+    def names(how, entry):
+        if how == "joint":
+            # a joint entry is keyed by the default name; after a rename
+            # the served URDF has the joint_names: one
+            return isinstance(entry, str) and (
+                entry in joints
+                or shown_name(cfg, "joint_names", entry) in joints)
+        if isinstance(entry, dict):
+            entry = entry.get(how)
+        if not isinstance(entry, str):
+            return False
+        return entry in links or (
+            robot is not None and robot.link_of(entry) in links)
+
+    out = []
+    for section, how in LIMB_SETTING_SECTIONS.items():
+        raw = cfg.get(section) if isinstance(cfg, dict) else None
+        if isinstance(raw, dict):
+            out += [(section, k) for k in raw if names(how, k)]
+        elif isinstance(raw, list):
+            out += [(section, i) for i, e in enumerate(raw)
+                    if names(how, e)]
+    return out
+
+
+def drop_limb_copy_settings(doc, robot, ref):
+    """Remove :func:`limb_copy_settings` from ``doc``; returns them."""
+    found = limb_copy_settings(doc.data, robot, ref)
+    for section, key in reversed(found):
+        if isinstance(key, int):
+            doc.remove_list_item(section, key)
+        else:
+            doc.remove_map_entry(section, key)
+    return found
+
+
+def mirror_limbs_for_page(specs, robot):
+    """The ``mirror_limbs:`` entries ``specs`` as the page compares them
+    with what it shows: each with ``link``, the URDF name its ``root``
+    reaches in the served ``robot`` (None when it reaches none), and
+    ``links``, the names of the links it generates there
+    (:func:`~.commit.limb_copies`)."""
+    from .commit import limb_copies
+
+    return [{**s, "link": robot.link_of(s["root"]),
+             "links": sorted(n for kind, n in limb_copies(robot, s["root"])
+                             if kind == "link" and n in robot.mirror_of)}
+            for s in specs]

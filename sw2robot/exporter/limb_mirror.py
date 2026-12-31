@@ -54,17 +54,24 @@ CAD when it did not.
 
 from __future__ import annotations
 
+import logging
 import os
 import posixpath
 
 import numpy as np
 from skrobot.coordinates.math import rpy2homogeneous
 
+from sw2robot._cached_file import Source, input_key
+
 from . import report
 from .geometry import matrix_to_xyz_rpy
+from .joint_types import is_rotary
 from .jointref import JointIdentity, JointIndex
 from .mirror import reflect_inertial
+from .posed_mesh import derived_mesh_path
 from .state import package_path
+
+logger = logging.getLogger(__name__)
 
 # Which base_link plane the limbs are reflected through.  A humanoid's sagittal
 # plane is the XZ one (y -> -y) for the usual x-forward / z-up convention, so
@@ -76,9 +83,6 @@ PLANES = {
     "xy": (1.0, 1.0, -1.0),
 }
 DEFAULT_PLANE = "xz"
-
-# Joint types whose axis is an AXIAL vector (see the module docstring).
-_AXIAL_JOINTS = ("revolute", "continuous")
 
 
 def _reflection(signs):
@@ -240,7 +244,7 @@ def mirror_axis(axis, signs, jtype):
     if axis is None:
         return None
     reflected = np.asarray(signs, float) * np.asarray(axis, float)
-    if jtype in _AXIAL_JOINTS:
+    if is_rotary(jtype):        # its axis is an AXIAL vector (module docstring)
         reflected = -reflected
     return [round(float(v), 8) for v in reflected]
 
@@ -268,19 +272,20 @@ def mirror_mesh_file(src_path, dst_path, signs):
     kind of half-working that is worse than an extra file.
 
     An existing output at least as new as its source is REUSED.  Without that
-    the reflection re-runs on every build, and every build is every edit in the
-    editor: six limb meshes cost 13.6 s of a 13.8 s rebuild, so changing one
-    link's mass paid for re-mirroring geometry that had not moved.  The mtime
-    gate is the same one the per-part mesh cache uses (mesh._cache_is_fresh), so
-    editing the CAD and re-extracting still forces a fresh reflection.  The gate
-    cannot tell which plane wrote the file, so each plane needs its own
-    ``dst_path``.
+    the reflection re-runs on every build, and every build is every edit in
+    the editor: six limb meshes cost 13.6 s of a 13.8 s rebuild.  The gate
+    cannot tell which source or plane wrote the file, so each needs its own
+    ``dst_path``: :func:`mirror_limbs` names it with
+    :func:`~.posed_mesh.derived_mesh_path` from
+    :func:`~sw2robot._cached_file.input_key` of the source's content and the
+    plane, so a file under that name holds exactly those inputs.
 
     Returns the path written or reused, or None when the source could not be
     loaded.
     """
+    from sw2robot._cached_file import make_once, write_bytes
+
     from .mesh import _cache_is_fresh
-    from .pbr import mesh_to_glb
     from .ros_export import _load_mesh_metres
 
     if _cache_is_fresh(dst_path, src_path):
@@ -288,7 +293,7 @@ def mirror_mesh_file(src_path, dst_path, signs):
     try:
         mesh = _load_mesh_metres(src_path)
     except Exception as e:
-        print(f"      WARN: cannot mirror mesh {os.path.basename(src_path)}: "
+        logger.warning(f"      WARN: cannot mirror mesh {os.path.basename(src_path)}: "
               f"{e!r}")
         return None
     mesh.apply_transform(_reflection(signs))
@@ -298,11 +303,11 @@ def mirror_mesh_file(src_path, dst_path, signs):
     except Exception:                  # open / non-watertight: nothing to judge
         pass
     mesh.units = "meter"
-    os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
-    data = mesh_to_glb(mesh)
-    with open(dst_path, "wb") as stream:
-        stream.write(data)
-    return dst_path
+    # put in place whole: another build (the editor's, a variant's) may read
+    # the file while this one writes it
+    return make_once(
+        dst_path, lambda tmp: write_bytes(tmp, mesh.export(file_type="glb")),
+        fresh=lambda p: _cache_is_fresh(p, src_path))
 
 
 # Reflecting a limb's meshes is the only expensive part of this module, and the
@@ -351,7 +356,7 @@ def _mirror_meshes(jobs):
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 return dict(pool.map(_mirror_one, ordered))
         except Exception as e:
-            print(f"      note: mirroring meshes fell back to one core ({e!r})")
+            logger.warning(f"      note: mirroring meshes fell back to one core ({e!r})")
     return dict(_mirror_one(j) for j in jobs)
 
 
@@ -373,6 +378,99 @@ def _rename(name, rules, prefix=None):
     return name
 
 
+def mirrored_link_name(spec, name, shown=None):
+    """The name ``mirror_limbs:`` entry ``spec`` gives the copy of link
+    ``name``.
+
+    A ``rename`` is applied to the link's key ``name`` when one of its
+    patterns appears there (a config written for the part names keeps its
+    names), else to ``shown``, the name the link is shown by (its
+    ``link_names:`` entry): a link renamed ``front_left_thigh`` mirrors to
+    ``front_right_thigh`` with ``{left: right}``.  A ``prefix`` is put
+    before the key.  ``name`` comes back when nothing applies.
+
+    Parameters
+    ----------
+    spec : dict
+        One ``mirror_limbs:`` entry.
+    name : str
+    shown : str, optional
+
+    Returns
+    -------
+    str
+    """
+    rules = spec.get("rename") or {}
+    prefix = str(spec.get("prefix") or "")
+    if prefix or any(src and src in name for src in rules) or not shown:
+        return _rename(name, rules, prefix)
+    new = _rename(shown, rules)
+    return name if new == shown else new
+
+
+def mirror_source_names(spec, name):
+    """The link names whose copy ``mirror_limbs:`` entry ``spec`` names
+    ``name`` (:func:`mirrored_link_name` of each is ``name``).
+
+    Parameters
+    ----------
+    spec : dict
+    name : str
+
+    Returns
+    -------
+    list of str
+    """
+    name = str(name)
+    prefix = str(spec.get("prefix") or "")
+    if prefix:
+        cands = [name[len(prefix):]] if name.startswith(prefix) else []
+    else:
+        cands = [name.replace(dst, src, 1)
+                 for src, dst in (spec.get("rename") or {}).items()
+                 if dst in name]
+    return [c for c in cands if c and mirrored_link_name(spec, c) == name]
+
+
+def mirrored_joint_name(spec, name):
+    """The name ``mirror_limbs:`` entry ``spec`` gives the copy of joint
+    ``name``: the link rule (:func:`mirrored_link_name`), or ``name`` with
+    ``__mirrored`` when that rule leaves it as it is.
+
+    Parameters
+    ----------
+    spec : dict
+    name : str
+
+    Returns
+    -------
+    str
+    """
+    new = mirrored_link_name(spec, name) or name
+    return new if new != name else f"{name}__mirrored"
+
+
+def mirror_joint_source_names(spec, name):
+    """The joint names whose copy ``mirror_limbs:`` entry ``spec`` names
+    ``name`` (:func:`mirrored_joint_name` of each is ``name``).
+
+    Parameters
+    ----------
+    spec : dict
+    name : str
+
+    Returns
+    -------
+    list of str
+    """
+    name = str(name)
+    cands = mirror_source_names(spec, name)
+    if name.endswith("__mirrored"):
+        cands.append(name[:-len("__mirrored")])
+    return [c for c in dict.fromkeys(cands)
+            if c and mirrored_joint_name(spec, c) == name]
+
+
 def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     """A copy of ``comp`` with everything in its own frame reflected."""
     import copy as _copy
@@ -386,11 +484,12 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     out.link_name = new_name
     out.mesh_file = mesh_file
     out.mirrored_from = source_link
+    out.component_key = None
     S = _reflection(signs)
     visual = S @ origin_matrix(comp.visual_xyz, comp.visual_rpy) @ S
     out.visual_xyz, out.visual_rpy = matrix_to_xyz_rpy(visual)
     if getattr(comp, "collision", None) is not None:
-        out.collision = comp.collision.mirrored(S, source_link)
+        out.collision = reflect_collision(comp.collision, signs, source_link)
     if comp.sw_com is not None and comp.sw_inertia is not None:
         _mass, com, inertia = reflect_inertial(
             comp.sw_mass or 0.0, comp.sw_com, comp.sw_inertia, signs)
@@ -404,6 +503,13 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     # the pieces only steer an expansion, which a mirrored copy is past;
     # left in place they would sit on the unmirrored side
     out.carried_pieces = None
+    # the plane the copy's own frame is reflected through: an `inertial:`
+    # entry of the source reaches the copy reflected by it
+    # (link_settings.effective_link_settings, reflect_inertial_entry)
+    out.mirror_signs = tuple(int(v) for v in signs)
+    # the source's `inertial:` entry, in the source's frame: the second
+    # pass of apply_link_overrides puts on what holds for the copy
+    out.inertial_entry = None
     if isinstance(getattr(comp, "inertial_override", None), dict):
         ov = comp.inertial_override
         _mass, com, inertia = reflect_inertial(
@@ -411,6 +517,60 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
         out.inertial_override = {"mass": ov["mass"], "com": com,
                                  "inertia": inertia}
     return out
+
+
+def reflect_collision(spec, signs, source_link):
+    """The ``collision:`` of a source link, as it holds for its
+    ``mirror_limbs:`` copy reflected through ``signs``
+    (:meth:`~.collision.LinkCollision.mirrored`).
+
+    Parameters
+    ----------
+    spec : LinkCollision
+    signs : sequence of 3 ints
+        The copy's per-axis reflection.
+    source_link : str
+
+    Returns
+    -------
+    LinkCollision
+    """
+    return spec.mirrored(_reflection(signs), source_link)
+
+
+def reflect_inertial_entry(entry, signs):
+    """An ``inertial:`` entry of a source link, as it holds for its
+    ``mirror_limbs:`` copy reflected through ``signs``.
+
+    The entry is written in the source's link frame and the copy's link
+    frame is that frame reflected by ``S = diag(signs)``
+    (:func:`_mirrored_component`), so each field maps by itself: the mass
+    is kept, the centre of mass is ``S @ com`` and the tensor ``S I S``
+    (:func:`~.mirror.reflect_inertial`).  A field the entry omits stays
+    omitted: on the copy it keeps the value the build computes, which is
+    the source's computed value reflected.
+
+    Parameters
+    ----------
+    entry : dict
+        The entry, checked (:func:`~.mass_model.parse_inertial_entry`).
+    signs : sequence of 3 ints
+        The copy's per-axis reflection.
+
+    Returns
+    -------
+    dict
+        The fields of ``entry``, reflected.
+    """
+    from .mass_model import INERTIA_FIELDS
+
+    # every field is reflected on its own (S is diagonal), so the absent
+    # ones may stand at zero and be dropped again
+    mass, com, inertia = reflect_inertial(
+        entry.get("mass", 0.0), entry.get("com", (0.0, 0.0, 0.0)),
+        [entry.get(k, 0.0) for k in INERTIA_FIELDS], signs)
+    reflected = {"mass": mass, "com": com, **dict(zip(INERTIA_FIELDS, inertia))}
+    return {k: reflected[k] for k in entry}
 
 
 def _in_frame(poses, frame):
@@ -585,7 +745,8 @@ def _mirror_frames(ports, names, anchors, mirrored_anchors, M, rules, prefix):
 
 
 def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
-                 frame=None, joint_names=None, config_ports=0):
+                 frame=None, joint_names=None, config_ports=0,
+                 cad_names=None):
     """Add a mirrored copy of each limb named in ``specs`` to ``model``.
 
     ``specs`` is the ``mirror_limbs:`` block of joints.yaml::
@@ -635,6 +796,11 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
     ``ports:`` entries and are not: the config names every one it wants,
     on a generated link too.
 
+    A ``root`` or ``attach_to`` naming a part the CAD has but this build
+    leaves out (``cad_names`` is :func:`~.name_index.cad_part_names` of the
+    graph) skips the entry as every section skips such a reference
+    (:meth:`~.linkref.LinkIndex.presence`): its report has ``left_out``.
+
     ``model`` is mutated; the return value is a list of report records for
     :func:`print_limb_report`.
     """
@@ -663,8 +829,15 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
                                     + ", ".join(sorted(PLANES))})
             continue
         # root / attach_to name a link as the other per-link keys do
-        index = model_index(model, link_overrides)
+        index = model_index(model, link_overrides, cad_names=cad_names,
+                            mirror_specs=specs)
         found = index.match(limb_root) if limb_root is not None else None
+        gone = (index.presence(limb_root)
+                if found is not None and found.how == "none" else None)
+        if gone is not None and gone.state == "left_out":
+            reports.append({"root": limb_root, "skip": gone.why,
+                            "left_out": f"root '{limb_root}'"})
+            continue
         if found is None or found.key not in by_link:
             why = ("no such link in the model"
                    if found is None or found.how == "none" else found.note)
@@ -680,6 +853,12 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
             continue
         if attach_to is not None:
             found = index.match(attach_to)
+            gone = (index.presence(attach_to) if found.how == "none"
+                    else None)
+            if gone is not None and gone.state == "left_out":
+                reports.append({"root": limb_root, "skip": gone.why,
+                                "left_out": f"attach_to '{attach_to}'"})
+                continue
             if found.key not in by_link:
                 why = (f"attach_to: {attach_to!r} is not a link in the model"
                        if found.how == "none"
@@ -697,6 +876,8 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
 
         links = [ln for ln in subtree_links(model.joints, limb_root)
                  if ln in anchors]
+        # before the copy's joints join model.joints
+        alone = _part_alone(model.joints, limb_root, links)
         if attach_to in links:
             # it would hang off a link inside its own copy -- a cycle, or a
             # parent that does not exist until the copy is made
@@ -704,9 +885,14 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
                             "skip": f"attach_to: {attach_to!r} is inside the "
                                     f"limb being mirrored"})
             continue
-        names = {ln: _rename(ln, rules, prefix) for ln in links}
+        # the names the links are shown by: a rename applies to them when
+        # it does not to the key
+        shown = {k: n for n, k in index.outputs().items()}
+        names = {ln: mirrored_link_name(spec, ln, shown.get(ln))
+                 for ln in links}
+        taken = set(by_link) | set(shown.values())
         clashes = [ln for ln, new in names.items()
-                   if new == ln or new in by_link]
+                   if new == ln or new in taken]
         if clashes:
             reports.append({
                 "root": limb_root,
@@ -737,17 +923,29 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
                 if not mesh_file or mesh_file in dst_of:
                     continue
                 src = package_path(os.path.dirname(meshes_dir), mesh_file)
-                stem = os.path.splitext(os.path.basename(src))[0]
-                # the plane is part of the name: the reuse check looks only at
-                # size and mtime, so a file shared by two planes would hand one
-                # plane's reflection to the other
-                dst = os.path.join(meshes_dir, f"{stem}__mirrored_{plane}.glb")
+                # named by the source's CONTENT and the plane: every saved
+                # configuration builds into the one meshes/ folder, and the
+                # reuse check looks only at size and mtime, so a name from
+                # the file name alone handed one configuration's (or one
+                # plane's) reflection to the other
+                try:
+                    key = input_key(Source(src), plane)
+                except OSError as e:
+                    # going on is right: the link is still built without
+                    # geometry and the report below names it, as for a
+                    # mesh that cannot be reflected
+                    logger.warning(f"      WARN: cannot mirror mesh {src}: "
+                                   f"{e!r}")
+                    dst_of[mesh_file] = None
+                    continue
+                dst = derived_mesh_path(meshes_dir, src,
+                                        f"__mirrored_{plane}_", key)
                 dst_of[mesh_file] = dst
                 jobs[dst] = (src, dst, signs)
         written = _mirror_meshes(jobs.values())
         mesh_cache = {
             mf: (posixpath.join("meshes", os.path.basename(dst))
-                 if written.get(dst) else None)
+                 if dst and written.get(dst) else None)
             for mf, dst in dst_of.items()}
 
         added_mass = 0.0
@@ -789,9 +987,7 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
             xyz, rpy = matrix_to_xyz_rpy(rel)
             import copy as _copy
             new_joint = _copy.copy(joint)
-            new_joint.name = _rename(joint.name, rules, prefix) or joint.name
-            if new_joint.name == joint.name:
-                new_joint.name = f"{joint.name}__mirrored"
+            new_joint.name = mirrored_joint_name(spec, joint.name)
             new_joint.parent = new_parent
             new_joint.child = names[link]
             # a generated joint is who its generated name says
@@ -830,6 +1026,7 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
 
         reports.append({"root": limb_root, "plane": plane, "links": len(links),
                         "mass": added_mass,
+                        "part_alone": alone,
                         "names": [names[ln] for ln in links],
                         "attach_to": attach_to,
                         "shared": _sharing_to_report(
@@ -838,9 +1035,31 @@ def mirror_limbs(model, specs, meshes_dir=None, link_overrides=None,
     return reports
 
 
+def _part_alone(joints, limb_root, links):
+    """Whether the limb from ``limb_root`` is that one part although its
+    rigid body has more: the root hangs on a fixed joint, has nothing below
+    it, and the body's other parts are fixed children of the same link (a
+    rigid body writes its parts as fixed children of its root link)."""
+    if len(links) != 1:
+        return False
+    up = next((j for j in joints if j.child == limb_root), None)
+    if up is None or up.jtype != "fixed":
+        return False
+    return any(j.parent == up.parent and j.child != limb_root
+               and j.jtype == "fixed" for j in joints)
+
+
 def print_limb_report(reports):
     """Print what :func:`mirror_limbs` generated, or say nothing."""
+    from .linkref import report_left_out
+
     for r in reports:
+        if r.get("left_out"):
+            # a part this build leaves out: skipped in the form of every
+            # section, once per build
+            report_left_out("mirror_limbs", r["left_out"], "copy",
+                            r["skip"])
+            continue
         if r.get("skip"):
             print(f"      mirror_limbs '{r['root']}': NOT generated -- "
                   f"{r['skip']}")
@@ -848,6 +1067,11 @@ def print_limb_report(reports):
         print(f"      mirror_limbs: generated {r['links']} link(s) from "
               f"'{r['root']}' through the {r['plane']} plane "
               f"(+{r['mass']:.3f} kg): {', '.join(r['names'])}")
+        if r.get("part_alone"):
+            print(f"        mirror_limbs '{r['root']}': the limb is this "
+                  f"part alone -- it is a fixed part of a rigid body whose "
+                  f"other parts hang beside it, not below it; naming the "
+                  f"moving link of the limb copies all of it")
         sh = r.get("shared")
         if sh:
             report.note(

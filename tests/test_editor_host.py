@@ -2,6 +2,7 @@
 import atexit
 import errno
 import http.client
+import logging
 import os
 import signal
 import sys
@@ -12,6 +13,19 @@ from unittest.mock import Mock
 import pytest
 
 from sw2robot.editor import update, webserver
+
+
+def test_webserver_main_configures_package_logging_once(monkeypatch, capsys):
+    log = logging.getLogger("sw2robot")
+    monkeypatch.setattr(log, "handlers", [])
+    monkeypatch.setattr(log, "level", logging.WARNING)
+    monkeypatch.setattr(webserver, "_relocate_to_install_dir", lambda: True)
+    monkeypatch.setattr(sys, "argv", ["sw2robot-web"])
+    webserver.main()
+    webserver.main()
+    assert len(log.handlers) == 1
+    logging.getLogger("sw2robot.editor.server.collision").info("preview probe")
+    assert capsys.readouterr().out.count("preview probe") == 1
 
 
 @pytest.mark.parametrize("args, address, browser", [

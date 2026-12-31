@@ -1,6 +1,8 @@
 import os
 import re
 
+from sw2robot.exporter import namecfg, sectioncfg
+
 from .package_paths import graph_origin
 
 
@@ -38,10 +40,10 @@ def link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
         cfg = effective_joint_config(yml_txt, pkg_dir)
     except ValueError:
         return {}
-    explicit = cfg.get("link_names") or {}
+    explicit = namecfg.names_section(cfg, "link_names") or {}
     inv = {display: key for key, display in explicit.items() if display}
-    base = cfg.get("base")
-    root_name = cfg.get("root_link_name", "base_link")
+    base = sectioncfg.base_part(cfg)
+    root_name = (namecfg.root_link_name(cfg) if namecfg.has_root_link_name(cfg) else "base_link")
     if base and root_name:
         inv[root_name] = base
     if not pkg_dir:
@@ -68,7 +70,7 @@ def link_names_inverse(yml_txt, pkg_dir=None, *, joint_entries=False):
     if joint_entries:
         # Line-based joint edits need the spelling already used by the entry.
         stored = {}
-        for entry in cfg.get("joints") or []:
+        for entry in sectioncfg.joint_rows_as_written(cfg):
             between = entry.get("between") or []
             child = entry.get("child") or (between[1] if len(between) == 2 else None)
             if child in current:

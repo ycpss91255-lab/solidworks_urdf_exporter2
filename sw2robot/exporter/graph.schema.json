@@ -108,6 +108,122 @@
       "title": "AssemblyMate",
       "type": "object"
     },
+    "ComponentPatternRecord": {
+      "additionalProperties": false,
+      "description": "A component pattern or mirror component feature of an assembly, as\nSolidWorks holds it: its definition read like a mate's\n(:class:`MateRecord`; a feature it holds as ``{\"feature\", \"type\",\n\"component\"}``, another object as ``{\"kind\": <interface>}``), the\ncomponents it copies (``seeds``) and those it made (``instances``) by\nfull Name2.  None where it does not tell, or the read failed: ``error``\nthen.",
+      "properties": {
+        "definition": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Definition"
+        },
+        "definition_interface": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Definition Interface"
+        },
+        "definition_left_out": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Definition Left Out"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "instances": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Instances"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "seeds": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seeds"
+        },
+        "type_name": {
+          "title": "Type Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type_name"
+      ],
+      "title": "ComponentPatternRecord",
+      "type": "object"
+    },
     "ComponentState": {
       "properties": {
         "appearance": {
@@ -187,6 +303,30 @@
           "title": "Is Fastener",
           "type": "boolean"
         },
+        "is_mirrored": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Is Mirrored"
+        },
+        "is_pattern_instance": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Is Pattern Instance"
+        },
         "is_subassembly": {
           "default": false,
           "title": "Is Subassembly",
@@ -264,6 +404,19 @@
           ],
           "default": null,
           "title": "Part Path"
+        },
+        "remaining_dofs": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Remaining Dofs"
         },
         "solving": {
           "anyOf": [
@@ -771,6 +924,99 @@
       "title": "MateEdge",
       "type": "object"
     },
+    "MateEntityRecord": {
+      "additionalProperties": false,
+      "description": "One entity of a mate, as SolidWorks holds it (:class:`MateRecord`).",
+      "properties": {
+        "entity_type": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entity Type"
+        },
+        "errors": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Errors"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Params"
+        },
+        "reference_type": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference Type"
+        },
+        "reference_type2": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference Type2"
+        }
+      },
+      "title": "MateEntityRecord",
+      "type": "object"
+    },
     "MateGeo": {
       "description": "One mate occurrence with its full entity geometry (world coords).\n\nParallel arrays, one slot per mate entity: ``etypes`` is the entity kind\n(0 point, 1 line, 2 circle, 3 plane, 4 cylinder, 5 sphere, 7 cone -- the\nnumbering SolidWorks' ``swMateEntityType_e`` uses, which other extractors\nmap onto); ``dirs`` is the axis (line/cylinder) or normal (plane),\nzero when meaningless.  GetMates returns each mate once per component, so\nthe same physical mate appears ~twice -- consumers dedup geometrically.",
       "properties": {
@@ -857,6 +1103,303 @@
       "title": "MateGeo",
       "type": "object"
     },
+    "MateRecord": {
+      "additionalProperties": false,
+      "description": "One mate FEATURE of an assembly, as SolidWorks holds it in the\nconfiguration read, uninterpreted.  No build reads it (``edges`` and\n``limit_joints`` are what the build uses); it is kept so a later build\ncan learn from it without the CAD files being read again.\n\nA value is None when it was not read, and the record's ``error`` (or an\nentity's ``errors``) says why.  ``definition`` holds every readable\nproperty the type library gives the definition's interface (and its\n``Get...Count`` methods), so which members there are depends on the\nSolidWorks version, not on a list in sw2robot.",
+      "properties": {
+        "alignment": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Alignment"
+        },
+        "can_be_flipped": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Can Be Flipped"
+        },
+        "component": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Component"
+        },
+        "definition": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Definition"
+        },
+        "definition_interface": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Definition Interface"
+        },
+        "definition_left_out": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Definition Left Out"
+        },
+        "entities": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/MateEntityRecord"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entities"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "error_is_warning": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Is Warning"
+        },
+        "flipped": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flipped"
+        },
+        "folders": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Folders",
+          "type": "array"
+        },
+        "mate_type": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mate Type"
+        },
+        "mate_type_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mate Type Name"
+        },
+        "maximum_variation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maximum Variation"
+        },
+        "minimum_variation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum Variation"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "suppressed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suppressed"
+        },
+        "type_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Type Name"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "MateRecord",
+      "type": "object"
+    },
+    "OriginMates": {
+      "description": "The mates of one assembly level to that assembly's own origin, planes\nand axes, as SolidWorks reads them.\n\n``edges`` has one :class:`MateEdge` per component with such mates:\n``a`` is the component, ``b`` is :data:`ORIGIN`, the mates are recorded\nas those between two components are (the origin's entities have no\nowner component).  ``limit_joints`` are the limit mates to the origin,\none side :data:`ORIGIN`.  A component FIXED in SolidWorks is told by its\n``fixed`` flag, not by an edge here.  ``unresolved`` names the\ncomponents with a mate to a component the level does not list (the\nsource of a mirrored sub-assembly, a part inside a sub-assembly): that\nmate is in no edge here, so the build treats them as it treated\n``ground``: they can hold the level, but are locked to nothing (see\n:func:`~sw2robot.exporter.instance_tree.origin_unread`).\n\nOptional: older extracts have none and the build then uses ``ground``\nalone, as before.  ``ground`` is still written alongside, so an older\nsw2robot reads a graph that has it.",
+      "properties": {
+        "edges": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MateEdge"
+          },
+          "title": "Edges",
+          "type": "array"
+        },
+        "limit_joints": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LimitJoint"
+          },
+          "title": "Limit Joints",
+          "type": "array"
+        },
+        "unresolved": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Unresolved",
+          "type": "array"
+        }
+      },
+      "title": "OriginMates",
+      "type": "object"
+    },
+    "ReadFailure": {
+      "additionalProperties": false,
+      "description": "A read from SolidWorks that failed while the extraction went on (see\n:mod:`sw2robot.exporter.read_failures`).",
+      "properties": {
+        "error": {
+          "title": "Error",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "part": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Part"
+        }
+      },
+      "required": [
+        "kind",
+        "error"
+      ],
+      "title": "ReadFailure",
+      "type": "object"
+    },
     "ReferenceAxisState": {
       "description": "A named SolidWorks reference axis in its document frame.\n\nSolidWorks exposes a reference axis as two points.  ``document_point`` is\none point on that line and ``document_direction`` follows the direction\nconvention used by the official SolidWorks URDF Exporter.  A build\nvariant's ``axis_reference`` takes its direction, and checks that a\nrotary joint's link origin lies on the line through the point.",
       "properties": {
@@ -940,6 +1483,21 @@
           "title": "Assembly Mates",
           "type": "object"
         },
+        "component_patterns": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ComponentPatternRecord"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Component Patterns"
+        },
         "components": {
           "default": [],
           "items": {
@@ -992,6 +1550,32 @@
           "title": "Limit Joints",
           "type": "array"
         },
+        "mates": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/MateRecord"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mates"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginMates"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "reference_axes": {
           "default": [],
           "items": {
@@ -1019,6 +1603,21 @@
           "default": {},
           "title": "Sw2Urdf Pid Names",
           "type": "object"
+        },
+        "unrecorded_features": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unrecorded Features"
         }
       },
       "title": "SubGraph",
@@ -1063,6 +1662,21 @@
       ],
       "default": null,
       "title": "Base"
+    },
+    "component_patterns": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/ComponentPatternRecord"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Component Patterns"
     },
     "components": {
       "default": [],
@@ -1181,6 +1795,32 @@
       "title": "Limit Joints",
       "type": "array"
     },
+    "mates": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/MateRecord"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mates"
+    },
+    "origin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OriginMates"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "part_coordinate_systems": {
       "additionalProperties": {
         "items": {
@@ -1210,6 +1850,14 @@
       "default": {},
       "title": "Part Sw2Urdf Config Xml",
       "type": "object"
+    },
+    "read_failures": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ReadFailure"
+      },
+      "title": "Read Failures",
+      "type": "array"
     },
     "reference_axes": {
       "default": [],
@@ -1283,6 +1931,21 @@
       "default": {},
       "title": "Sw2Urdf Pid Names",
       "type": "object"
+    },
+    "unrecorded_features": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Unrecorded Features"
     }
   },
   "required": [

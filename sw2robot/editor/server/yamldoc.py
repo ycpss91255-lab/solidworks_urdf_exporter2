@@ -4,6 +4,7 @@ import os
 import re
 from pathlib import Path
 
+from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg_text import (
     effective_joint_config as _effective_joint_config,
 )
@@ -24,6 +25,13 @@ def _cad_inertial_aliases(graph):
     aliases.update({name: c.link_name for name, c in legacy_link_aliases(graph.components).items()})
     return aliases
 
+
+# --- joints.yaml edits ---------------------------------------------------------
+# Every write goes through sw2robot.exporter.jointsdoc.JointsDoc: an edit
+# splices the text inside the spans the YAML parser reports, so comments,
+# alignment and every line the edit does not touch stay as they were.  The
+# helpers below hold the editor's own rules on top of it; a handler parses
+# the file once, applies its edits and hands ``doc.text`` to commit.edit_package.
 
 def _parse_doc(txt):
     """The joints.yaml text ``txt`` as a
@@ -68,7 +76,7 @@ def _replace_cad_inertial_block(txt, config, overrides):
 def _release_cad_inertial_mass(txt, pkg_dir, link):
     """Selecting a different mass source releases the explicit inertial mass."""
     config = _yaml_config(txt)
-    overrides = config.get("inertial")
+    overrides = sectioncfg.link_map(config, "inertial")
     if not overrides:
         return txt
 
@@ -205,7 +213,7 @@ def _update_root_cad_frame(graph, txt, body):
         raise ValueError("expected world_link and/or world_link_name")
     cfg = _yaml_config(txt)
     cfg.update(body)
-    ref = cfg.get("world_link")
+    ref = sectioncfg.world_link(cfg)
     name = cfg.get("world_link_name")
     if ref is not None and not isinstance(ref, (str, bool)):
         raise ValueError("world_link must be a coordinate system reference, boolean or null")

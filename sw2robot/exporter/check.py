@@ -36,15 +36,19 @@ from typing import Literal
 import numpy as np
 from skrobot.utils.inertia import validate_inertia
 
+from sw2robot.exporter.namecfg import names_section
+
 from . import jointcfg, screws
 from .instance_tree import find_subgraph
-from .model import build_model, mate_motion_basis
-from .state import (
-    MULTI_DOF_URDF_JOINT_TYPES,
-    SINGLE_DOF_JOINT_TYPES,
-    GraphState,
-    package_path,
+from .joint_types import (
+    PLACEHOLDER_RANGES,
+    at_most_one_dof,
+    is_movable,
+    is_placeholder_end,
+    is_single_dof,
 )
+from .model import build_model, mate_motion_basis
+from .state import MULTI_DOF_URDF_JOINT_TYPES, GraphState, package_path
 from .urdf_writer import (
     default_actuator_limits,
     emitted_joint_names,
@@ -60,9 +64,9 @@ GRAPH_FILE = "graph.json"
 MOTION_TOL = 1e-6
 
 # The ranges the build falls back to for a movable joint nobody bounded
-# (model._auto_parent_map); a joint still carrying one was never given a range.
-DEFAULT_RANGES = {"revolute": (-3.141592, 3.141592),
-                  "prismatic": (-0.05, 0.05)}
+# (joint_types.placeholder_range); whether a joint has only that is said by
+# its range_origin, not by its numbers.
+DEFAULT_RANGES = PLACEHOLDER_RANGES
 
 # Standard gravity (m/s^2) for the static load estimates.
 GRAVITY = 9.80665
@@ -137,7 +141,7 @@ def _check_declared_joints(graph, by_name, edges):
                 f"declared joints {seen[pair]!r} and {label!r} join the same "
                 "two components; the later one wins", subjects))
         seen[pair] = label
-        if dj.type not in SINGLE_DOF_JOINT_TYPES and dj.type != "fixed":
+        if not at_most_one_dof(dj.type):
             out.append(Finding(
                 "joint-multi-dof", "warning",
                 f"declared joint {label!r} is {dj.type}; URDF has no such "
@@ -286,7 +290,8 @@ def check_model(model, joint_overrides=None):
                 "from scalar joint control and limit sweeps", [j.name],
                 {"type": j.jtype}))
         default = DEFAULT_RANGES.get(j.jtype)
-        if default and (j.lower, j.upper) == default:
+        if default and all(is_placeholder_end(j.range_origin, end)
+                           for end in ("lower", "upper")):
             out.append(Finding(
                 "joint-default-range", "info",
                 f"{j.name}: {j.jtype} joint has no range from the CAD or the "
@@ -447,7 +452,7 @@ def _urdf_tree(urdf):
         child = j.find("child").get("link")
         children.setdefault(parent, []).append(child)
         jtype = j.get("type")
-        if jtype not in ("revolute", "continuous", "prismatic"):
+        if not is_single_dof(jtype):
             continue
         frame = (poses.get(parent, np.eye(4))
                  @ urdf_origin_matrix(j.find("origin"), strict=False))
@@ -818,7 +823,7 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
         findings.append(Finding("build-failed", "error",
                                 f"{type(e).__name__}: {e}", [graph_path]))
     if model is not None:
-        findings += check_model(model, (config or {}).get("joint_names"))
+        findings += check_model(model, names_section(config, "joint_names"))
         density = (config or {}).get("density")
         findings += material_findings(
             model, graph, None if density is None else float(density))
@@ -838,7 +843,7 @@ def _report(graph_path, graph, findings, model, extra_counts=None):
         counts["links"] = len(model.components)
         counts["joints"] = len(model.joints)
         counts["movable_joints"] = sum(
-            j.jtype in (*SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
+            is_movable(j.jtype)
             for j in model.joints)
     counts.update(extra_counts or {})
     return {
@@ -863,6 +868,10 @@ def format_report(report):
 
 
 def main(argv=None):
+    from sw2robot._log import configure_cli_logging
+
+    configure_cli_logging()
+
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("package", help="package dir holding graph.json, or the file")

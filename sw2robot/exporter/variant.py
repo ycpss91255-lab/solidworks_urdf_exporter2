@@ -74,15 +74,26 @@ from skrobot.coordinates.math import (
 from . import representation
 from .geometry import matrix_to_xyz_rpy
 from .instance_tree import find_subgraph, instanced_file, level_anchors
+from .joint_types import (
+    RANGE_CONFIG,
+    has_range,
+    is_movable,
+    is_rotary,
+    is_single_dof,
+    range_end,
+    takes_axis,
+)
 from .jointcfg import (
     CALIBRATION_RANGE,
     LEGACY_VARIANT_KEYS,
     SAFETY_RANGE,
+    limit_problem,
     turned_range,
 )
 from .mass_model import in_frame
 from .model import UNDRIVEN, _negated_mimic
 from .name_index import below, rule_matches, within
+from .namecfg import name_map, names_section
 from .representation import RepresentationPolicy
 from .rigid_groups import lumped_links, variant_group
 from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES, URDF_JOINT_TYPES
@@ -100,8 +111,6 @@ MOVABLE = (*SINGLE_DOF_JOINT_TYPES, *MULTI_DOF_URDF_JOINT_TYPES)
 # two joints move about (or along) one line within these (metres, |cos|)
 _COAXIAL_TOL = 2e-3
 _COAXIAL_PARALLEL = 0.999
-_ROTARY = ("revolute", "continuous")
-_LIMITED = ("revolute", "prismatic")
 
 # the joint config's per-link settings, each key resolved to one link by
 # linkref.LinkIndex (model.apply_link_overrides, collision, ros_export)
@@ -293,10 +302,10 @@ def _parse_joint(raw, where):
         axis=axis,
         axis_reference=(str(raw["axis_reference"])
                         if raw.get("axis_reference") else None))
-    if (spec.lower is not None and spec.upper is not None
-            and spec.lower > spec.upper):
-        raise VariantError(f"{where}: lower {spec.lower:g} is above "
-                           f"upper {spec.upper:g}")
+    problem = limit_problem(spec.lower, spec.upper, spec.effort,
+                            spec.velocity)
+    if problem is not None:
+        raise VariantError(f"{where}: {problem}")
     return spec
 
 
@@ -597,7 +606,7 @@ def migrate_legacy(config, graph, known_links=()):
         if kind and frame and name in subs:
             entry(subs[name])["origin"] = {kind: str(frame)}
     renamed = {str(v): str(k) for k, v in
-               (config.get("joint_names") or {}).items()}
+               name_map(config, "joint_names").items()}
 
     def internal(joint):
         return renamed.get(str(joint), str(joint))
@@ -763,7 +772,7 @@ def expanded_config(config):
 
 
 def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
-                   exclude=None, spec=None, plane_config=None):
+                   exclude=None, spec=None, plane_config=None, problems=None):
     """The model with every CAD sub-assembly expanded.
 
     ``base_hint`` / ``exclude`` / ``meshes_dir`` are passed to
@@ -775,7 +784,9 @@ def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
     for_variant_source`).  ``plane_config`` is the joint config without
     the variant's ``settings:`` (what :func:`variant_inputs` was given): the
     ``mirror_limbs:`` planes are planes of its root frame, whatever root the
-    variant's settings give it.
+    variant's settings give it.  ``problems`` (a list) takes the
+    ``ConfigError`` of each ``joints:`` row the expanded model cannot place,
+    the row left out; without it the first one is raised.
     """
     from .model import build_model
 
@@ -783,7 +794,8 @@ def expanded_model(graph, config=None, meshes_dir=None, base_hint=None,
     return build_model(graph, base_hint=base_hint,
                        config=expanded_config(config), exclude=exclude,
                        meshes_dir=meshes_dir, variant_modes=modes,
-                       plane_config=plane_config, variant_source=True)
+                       plane_config=plane_config, variant_source=True,
+                       problems=problems)
 
 
 def source_spec(config, name, graph=None):
@@ -993,7 +1005,8 @@ class VariantPlan:
     joint's expanded name, ``promoted`` lists the variant links whose
     boundary joint was taken from inside the parent group, ``cut`` lists
     joints left out because another joint enters the same link, and
-    ``frames`` holds each variant link's world frame.  ``issues`` are dicts
+    ``frames`` holds each variant link's world frame.  ``excluded_links`` is
+    :func:`excluded_link_names`.  ``issues`` are dicts
     with ``severity`` (``error`` | ``warning`` | ``info``), ``code`` and
     ``message``; any error makes the plan unbuildable.
     """
@@ -1012,6 +1025,13 @@ class VariantPlan:
     joints: dict = field(default_factory=dict)
     issues: list = field(default_factory=list)
     rows: list = field(default_factory=list)
+    excluded_links: dict = field(default_factory=dict)
+
+    @property
+    def links_without_exclude(self):
+        """The variant links there would be were nothing excluded in the
+        normal robot (:func:`excluded_link_names`)."""
+        return _links_without_exclude(self.groups, self.excluded_links)
 
     @property
     def ok(self):
@@ -1087,7 +1107,7 @@ def _opened_riders(model, name):
         link = m
         while True:
             j = parent_joint.get(link)
-            if j is None or j.jtype in MOVABLE or j.parent not in members:
+            if j is None or is_movable(j.jtype) or j.parent not in members:
                 break
             if held(j.parent):
                 out[m] = j.parent
@@ -1134,6 +1154,46 @@ def normal_link_parts(expanded, normal, link):
 
     comp = n_comps[link]
     return [c for c in expanded.components if made_of(c, comp)]
+
+
+def normal_link_group(expanded, normal, plan, link, what):
+    """The parts of the normal build's ``link`` and the one variant link
+    they all fold into.
+
+    Parameters
+    ----------
+    expanded, normal : RobotModel
+    plan : VariantPlan
+    link : str
+        A component link name of ``normal`` (:func:`normal_link_parts`).
+    what : str
+        The setting placed on ``link``, for the error.
+
+    Returns
+    -------
+    tuple
+        ``(parts, group)``: the Components of ``expanded`` and their
+        variant link.
+
+    Raises
+    ------
+    VariantError
+        When the variant splits ``link`` over several links (or none).
+    """
+    parts = normal_link_parts(expanded, normal, link)
+    groups = sorted({plan.group_of[c.link_name] for c in parts})
+    if not groups:
+        raise VariantError(
+            f"{what} is on {link!r}, a link of the normal build none of "
+            "whose parts this variant makes (such as a mirror_limbs: copy "
+            "in a limb whose root the variant splits); put it on a link "
+            "of the variant, or keep that sub-assembly whole in this "
+            "variant")
+    if len(groups) != 1:
+        raise VariantError(
+            f"{what} is on {link!r}, which this variant splits over "
+            f"{groups}; put it on one of their parts")
+    return parts, groups[0]
 
 
 def _setting_names(config, key):
@@ -1210,7 +1270,7 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
     """
     from .linkref import model_index
 
-    link_names = config.get("link_names") if isinstance(config, dict) else None
+    link_names = names_section(config, "link_names")
     index = model_index(model, link_names)
     pending = []
     for key in LINK_SETTING_KEYS:
@@ -1259,6 +1319,122 @@ def _check_link_settings(plan, model, graph, config, normal_model=None):
                link=k, parts=[c.link_name for c in parts], missing=missing)
 
 
+def excluded_link_names(model, graph, rows):
+    """The links of a variant that only the normal robot's ``exclude:``
+    removes.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The expanded model, built with the normal robot's ``exclude:``
+        (``model.excluded`` holds the instance paths it removed).
+    graph : GraphState
+        The CAD graph.
+    rows : list of dict
+        :func:`subassembly_rows` of the variant.
+
+    Returns
+    -------
+    dict
+        Name -> the variant link it would be part of, for every name that
+        would be a link of the expanded model or of the variant if nothing
+        were excluded, and one of whose parts is excluded: an excluded
+        part's link (itself, or the link of the sub-assembly the variant
+        collapses it into) and each collapsed sub-assembly's link (itself).
+        A name absent from the plan's groups but mapped to itself is a
+        variant link whose parts are all excluded.  A sub-assembly the
+        variant expands is no link of it, excluded or not.
+    """
+    excluded = set(getattr(model, "excluded", ()))
+    if not excluded:
+        return {}
+    key_of = dict(zip(getattr(model, "excluded", ()),
+                      getattr(model, "excluded_keys", ())))
+    collapsed = [r for r in rows if r["collapsed"]]
+    from .instance_tree import InstanceTree
+
+    out = {}
+    for node in InstanceTree(graph):
+        if node.link_name is None or any(c.link_name for c in node.children):
+            continue                    # dropped, or no part of its own
+        up = node
+        while up is not None and up.path not in excluded:
+            up = up.parent
+        if up is None:
+            continue
+        link = key_of.get(node.path, node.link_name)
+        row = next((r for r in collapsed if within(node.path, r["name"])),
+                   None)
+        group = link if row is None else row["link_name"]
+        out.setdefault(link, group)
+        out.setdefault(group, group)
+    return out
+
+
+def _links_without_exclude(groups, gone):
+    """``groups``' links and those only ``exclude:`` removes (``gone``,
+    :func:`excluded_link_names`)."""
+    return set(groups) | {name for name, g in gone.items() if name == g}
+
+
+def _set_aside_excluded(spec, gone, groups):
+    """``spec`` without the settings that name what only ``exclude:``
+    removes (:func:`excluded_link_names`), and what was set aside.
+
+    The settings of a variant link whose parts are all excluded, a
+    ``parent:`` naming such a link, and an ``origin: {link: ...}`` naming an
+    excluded part of a link that stays are left out of the build; they
+    stay in the file.  Returns the spec and ``(message, issue fields)``
+    pairs, one per setting left out.
+    """
+    whole = _links_without_exclude(groups, gone)
+
+    def removed(name):
+        return name in whole and name not in groups
+
+    links, notes = {}, []
+    for link, ls in spec.links.items():
+        if removed(link):
+            notes.append((f"settings for {link!r} not applied",
+                          {"link": link}))
+            continue
+        if ls.parent and removed(ls.parent):
+            notes.append((f"{link}: parent {ls.parent!r} not applied",
+                          {"link": link, "parent": ls.parent}))
+            ls = replace(ls, parent=None)
+        if (ls.origin is not None and ls.origin[0] == "link"
+                and gone.get(ls.origin[1]) == link
+                and ls.origin[1] != link):
+            notes.append((f"{link}: origin link {ls.origin[1]!r} not "
+                          "applied", {"link": link,
+                                      "origin_link": ls.origin[1]}))
+            ls = replace(ls, origin=None)
+        links[link] = ls
+    if not notes:
+        return spec, notes
+    return replace(spec, links=links), notes
+
+
+def _alias_links(spec, alias):
+    """``spec`` with its per-link settings keyed by ``alias``'s targets.
+
+    A sub-assembly an SW2URDF link names is kept whole under that link's
+    name; settings saved under the sub-assembly's own link name (as the
+    variant once named it) apply to it.  Returns the spec and the
+    ``(old key, link)`` pairs dropped because both keys are set.
+    """
+    links, both = {}, []
+    for key in sorted(spec.links, key=lambda k: k in alias):
+        name = alias.get(key, key)
+        if name in links:
+            both.append((key, name))
+            continue
+        links[name] = spec.links[key]
+    if not any(k in alias for k in spec.links):
+        return spec, both
+    return replace(spec, links=links), both
+
+
 def plan_variant(model, graph, spec, config=None, normal_model=None):
     """Plan variant ``spec`` on the expanded ``model``.
 
@@ -1297,11 +1473,18 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     comp_by_link = {c.link_name: c for c in model.components}
     group_of = {link: link for link in links}
     groups = {}
+    whole = {}
     for row in rows:
         if not row["collapsed"]:
             continue
         members = subassembly_member_links(model, row["name"])
         if not members:
+            # kept whole by the expanded model (an SW2URDF link is the
+            # instance itself): one link, under the SW2URDF link's name
+            link = next((c.link_name for c in model.components
+                         if c.name == row["name"]), None)
+            if link is not None:
+                whole[link] = row
             continue
         name = row["link_name"]
         if name in group_of and group_of[name] == name and name not in members:
@@ -1314,6 +1497,12 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     for link in links:
         if group_of[link] == link:
             groups[link] = {"subassembly": None, "members": [link]}
+    alias = {}
+    for link, row in whole.items():
+        groups[link]["subassembly"] = row["name"]
+        if row["link_name"] != link:
+            alias[row["link_name"]] = link
+    spec, both = _alias_links(spec, alias)
     for row in rows:
         if not _folds_opened(row):
             continue
@@ -1324,8 +1513,22 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
             del groups[m]
             group_of[m] = carrier
             groups[carrier]["members"].append(m)
+    # settings that name a link whose parts the normal robot excludes are
+    # kept in the file (bringing the parts back brings them back) but not
+    # applied; a name that is no link at all stays an error below
+    gone = excluded_link_names(model, graph, rows)
+    spec, set_aside = _set_aside_excluded(spec, gone, groups)
     plan = VariantPlan(spec=spec, base_link=group_of[model.base_link],
-                       group_of=group_of, groups=groups, rows=rows)
+                       group_of=group_of, groups=groups, rows=rows,
+                       excluded_links=gone)
+    for message, extra in set_aside:
+        _issue(plan, "info", "excluded_link_settings",
+               f"{_where(spec.name, 'links')}: {message}, its parts are "
+               "excluded", **extra)
+    for key, link in both:
+        _issue(plan, "error", "duplicate_link_setting",
+               f"{_where(spec.name, 'links')} has settings for both {key!r} "
+               f"and {link!r}, which name one link", link=link, key=key)
     for name in unknown_subassemblies(graph, spec):
         _issue(plan, "error", "unknown_subassembly",
                f"{_where(spec.name, 'subassemblies')} names {name!r}, which "
@@ -1342,6 +1545,13 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                    "it is expanded so that link keeps its part",
                    subassembly=row["name"])
     _check_link_settings(plan, model, graph, config, normal_model)
+    for where, ref in getattr(model, "split_joint_refs", ()):
+        _issue(plan, "error", "unmade_joint_setting",
+               f"{where}: {ref!r} names a joint of the normal build that "
+               "this variant does not make (a mirror_limbs: copy in a limb "
+               "whose root the variant splits), so the setting would be "
+               "lost; remove it, or keep that sub-assembly whole in this "
+               "variant", key=where, joint=ref)
 
     joints = {j.name: j for j in model.joints}
     children = {}
@@ -1374,9 +1584,23 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                    f"settings for {link!r}, which is no link of this "
                    "variant", link=link)
 
+    # ``{group: joints entering it}`` in ``order``, made from ``group_of``
+    # when first asked; every later write of ``group_of`` goes through
+    # regroup(), which drops it (``dropped`` and ``order`` stay as they are)
+    entering = {}
+
     def crossing_into(g):
-        return [j for j in order if j.name not in dropped
-                and group_of[j.child] == g and group_of[j.parent] != g]
+        if not entering:
+            entering[None] = []
+            for j in order:
+                c = group_of[j.child]
+                if j.name not in dropped and group_of[j.parent] != c:
+                    entering.setdefault(c, []).append(j)
+        return list(entering.get(g, ()))
+
+    def regroup(link, g):
+        group_of[link] = g
+        entering.clear()
 
     def drivers_above(j):
         """Movable joints above ``j`` inside its parent group, nearest first."""
@@ -1386,7 +1610,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
             up = parent_joint[link]
             if up.name in dropped or group_of[up.parent] != group:
                 break
-            if up.jtype in MOVABLE:
+            if is_movable(up.jtype):
                 out.append(up)
             link = up.parent
         return out
@@ -1416,7 +1640,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     def rigidly_joined(a, b):
         """No movable joint on the expanded tree's path between links."""
         path = path_between(a, b)
-        return path is not None and all(j.jtype not in MOVABLE
+        return path is not None and all(not is_movable(j.jtype)
                                         for j in path)
 
     frames = {}
@@ -1430,16 +1654,15 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
 
     def same_motion(j, k):
         """``j`` and ``k`` turn about (or slide along) one line."""
-        rot = ("revolute", "continuous")
-        if (j.axis is None or k.axis is None or j.jtype not in SINGLE_DOF_JOINT_TYPES
-                or k.jtype not in SINGLE_DOF_JOINT_TYPES
-                or (j.jtype in rot) != (k.jtype in rot)):
+        if (j.axis is None or k.axis is None or not is_single_dof(j.jtype)
+                or not is_single_dof(k.jtype)
+                or is_rotary(j.jtype) != is_rotary(k.jtype)):
             return False
         pj, dj = world_axis(j)
         pk, dk = world_axis(k)
         if abs(float(dj @ dk)) < _COAXIAL_PARALLEL:
             return False
-        return (j.jtype not in rot
+        return (not is_rotary(j.jtype)
                 or _distance_to_line(pk, pj, dj) <= _COAXIAL_TOL)
 
     def held_by_one_mount(cands):
@@ -1453,7 +1676,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         repeating, locked)``, or None when an entry would move ``g`` some
         other way or hold still a joint a motor may turn.
         """
-        fixed = [k for k in cands if k.jtype not in MOVABLE]
+        fixed = [k for k in cands if not is_movable(k.jtype)]
         if not fixed:
             return None
         chosen = min(fixed, key=lambda k: len(chain_up(k.parent)))
@@ -1464,8 +1687,8 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
             path = path_between(chosen.parent, k.parent)
             if path is None:
                 return None
-            moving = [j for j in path if j.jtype in MOVABLE]
-            if k.jtype in MOVABLE:
+            moving = [j for j in path if is_movable(j.jtype)]
+            if is_movable(k.jtype):
                 if not moving:
                     locked[k.name] = k
                     continue
@@ -1489,7 +1712,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         group = group_of[driver.child]
         for x in _subtree(driver.child, children):
             if group_of[x] == group:
-                group_of[x] = g
+                regroup(x, g)
                 groups[group]["members"].remove(x)
                 groups[g]["members"].append(x)
         plan.promoted[g] = driver.name
@@ -1500,7 +1723,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         cands, drivers = [], []
         for j in crossing_into(g):
             cands.append(j.name)
-            if j.jtype not in MOVABLE:
+            if not is_movable(j.jtype):
                 drivers.extend(d.name for d in drivers_above(j))
         groups[g]["candidates"] = list(dict.fromkeys(cands + drivers))
         groups[g]["drivers"] = list(dict.fromkeys(drivers))
@@ -1524,7 +1747,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         elif ls is not None and ls.parent and ls.parent != parent:
             continue
         for x in mounted:
-            group_of[x] = parent
+            regroup(x, parent)
             groups[g]["members"].remove(x)
             groups[parent]["members"].append(x)
         groups[g]["candidates"] = list(dict.fromkeys(
@@ -1568,13 +1791,13 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
     for j in order:
         a, b = group_of[j.parent], group_of[j.child]
         if (a == b or j.name in dropped or b in explicit
-                or b == plan.base_link or j.jtype in MOVABLE):
+                or b == plan.base_link or is_movable(j.jtype)):
             continue
         ls = spec.links.get(b)
         if ls is not None and ls.parent and ls.parent != a:
             continue
         crossing = [k for k in crossing_into(b) if group_of[k.parent] == a]
-        if any(k.jtype in MOVABLE for k in crossing):
+        if any(is_movable(k.jtype) for k in crossing):
             continue
         above = drivers_above(j)
         if above:
@@ -1586,7 +1809,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         if g == plan.base_link:
             for k in incoming:
                 plan.cut.append(k.name)
-                if k.jtype in MOVABLE:
+                if is_movable(k.jtype):
                     _issue(plan, "error", "cycle",
                            f"{k.name!r} ({k.jtype}) enters the root link "
                            f"{g}; list it in drop_joints",
@@ -1630,7 +1853,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                        link=g, links=[g])
                 continue
             parents = sorted({group_of[k.parent] for k in cands})
-            all_fixed = all(k.jtype not in MOVABLE for k in cands)
+            all_fixed = all(not is_movable(k.jtype) for k in cands)
             if len(cands) == 1 or (len(parents) == 1 and all_fixed):
                 chosen = cands[0]
             elif all_fixed and all(rigidly_joined(cands[0].parent, k.parent)
@@ -1645,15 +1868,15 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
                        link=g, parents=parents,
                        candidates=[k.name for k in cands])
             elif (not all_fixed
-                  and any(k.jtype not in MOVABLE for k in cands)
+                  and any(not is_movable(k.jtype) for k in cands)
                   and all(rigidly_joined(cands[0].parent, k.parent)
                           for k in cands[1:])):
                 # g is fixed to a body that also holds the other side of each
                 # movable joint into g, so none of them can move: take the
                 # fixed joint nearest the root, as for rigid parents
-                chosen = min((k for k in cands if k.jtype not in MOVABLE),
+                chosen = min((k for k in cands if not is_movable(k.jtype)),
                              key=lambda k: len(chain_up(k.parent)))
-                locked = [k.name for k in cands if k.jtype in MOVABLE]
+                locked = [k.name for k in cands if is_movable(k.jtype)]
                 _issue(plan, "warning", "locked_joint",
                        f"{g} is fixed to {group_of[chosen.parent]}, which "
                        f"moves as one body with the other side of "
@@ -1697,7 +1920,7 @@ def plan_variant(model, graph, spec, config=None, normal_model=None):
         for k in incoming:
             if k is not chosen:
                 plan.cut.append(k.name)
-                _issue(plan, "warning" if k.jtype in MOVABLE else "info",
+                _issue(plan, "warning" if is_movable(k.jtype) else "info",
                        "cut", f"{k.name!r} ({k.jtype}) into {g} is left out; "
                        f"{chosen.name!r} is its boundary joint",
                        link=g, joint=k.name)
@@ -1810,7 +2033,7 @@ def _own_joint_mount(group, incoming, group_of, children, parent_joint,
     """
     name = group["subassembly"]
     if (name is None or not incoming
-            or any(j.jtype in MOVABLE for j in incoming)):
+            or any(is_movable(j.jtype) for j in incoming)):
         return None
     parents = {group_of[j.parent] for j in incoming}
     if len(parents) != 1:
@@ -1825,7 +2048,7 @@ def _own_joint_mount(group, incoming, group_of, children, parent_joint,
             up = parent_joint[link]
             if group_of[up.parent] != g:
                 break
-            if up.jtype in MOVABLE:
+            if is_movable(up.jtype):
                 movers[up.name] = up
             link = up.parent
     if len(movers) != 1:
@@ -1839,7 +2062,7 @@ def _own_joint_mount(group, incoming, group_of, children, parent_joint,
         return None
     for x in mounted:
         up = parent_joint.get(x)
-        if up is not None and up.parent in mounted and up.jtype in MOVABLE:
+        if up is not None and up.parent in mounted and is_movable(up.jtype):
             return None
     return driver, mounted, parents.pop()
 
@@ -1929,7 +2152,7 @@ def _plan_joints(plan, model, graph, joints):
                "lower": None, "upper": None, "effort": None,
                "velocity": None, "axis_source": None, "reversed": False}
         plan.joints[g] = out
-        if jtype not in (*SINGLE_DOF_JOINT_TYPES, "planar"):
+        if not takes_axis(jtype):
             continue
         line = None
         if js.axis_reference:
@@ -1952,7 +2175,7 @@ def _plan_joints(plan, model, graph, joints):
         elif js.axis is not None:
             direction = F[:3, :3] @ np.asarray(js.axis, float)
             out["axis_source"] = ("axis", None)
-        elif src.jtype in (*SINGLE_DOF_JOINT_TYPES, "planar") and src.axis is not None:
+        elif takes_axis(src.jtype) and src.axis is not None:
             direction = W[src.child][:3, :3] @ np.asarray(src.axis, float)
             line = W[src.child][:3, 3]
             out["axis_source"] = ("joint", name)
@@ -1968,7 +2191,7 @@ def _plan_joints(plan, model, graph, joints):
                    f"{g}: the joint axis has no direction", link=g)
             continue
         direction = direction / norm
-        if jtype in _ROTARY and line is not None:
+        if is_rotary(jtype) and line is not None:
             off = _distance_to_line(F[:3, 3], line, direction)
             if off > ON_AXIS_TOLERANCE:
                 _issue(plan, "error", "origin_off_axis",
@@ -1987,27 +2210,35 @@ def _plan_joints(plan, model, graph, joints):
                                           @ np.asarray(src.axis, float)))
                    < 0.0)
         out["reversed"] = flipped
+        src_origin = src.range_origin or {}
+        out["range_origin"] = {}
         for key in ("lower", "upper", "effort", "velocity"):
             value = getattr(js, key)
+            end = range_end(RANGE_CONFIG) if value is not None else None
             if value is None and (same or key in ("effort", "velocity")) \
-                    and src.jtype in SINGLE_DOF_JOINT_TYPES:
+                    and is_single_dof(src.jtype):
                 if flipped and key in ("lower", "upper"):
-                    other = getattr(src, "upper" if key == "lower"
-                                    else "lower")
+                    other_key = "upper" if key == "lower" else "lower"
+                    other = getattr(src, other_key)
                     value = None if other is None else -other
+                    end = src_origin.get(other_key)
                 else:
                     value = getattr(src, key)
+                    end = src_origin.get(key)
             out[key] = value
-        if jtype in _LIMITED and (out["lower"] is None
+            if key in ("lower", "upper") and end is not None:
+                out["range_origin"][key] = dict(end)
+        if has_range(jtype) and (out["lower"] is None
                                   or out["upper"] is None):
             _issue(plan, "error", "missing_limits",
                    f"{g}: a {jtype} joint needs lower and upper limits",
                    link=g, joint=name)
-        elif (jtype in _LIMITED and out["lower"] > out["upper"]):
+        elif (has_range(jtype)
+              and limit_problem(out["lower"], out["upper"]) is not None):
             # one limit configured, the other taken from the source joint
             _issue(plan, "error", "inverted_limits",
-                   f"{g}: lower {out['lower']:g} is above upper "
-                   f"{out['upper']:g}", link=g, joint=name)
+                   f"{g}: {limit_problem(out['lower'], out['upper'])}",
+                   link=g, joint=name)
         if jtype == "continuous":
             out["lower"] = out["upper"] = None
 
@@ -2139,7 +2370,7 @@ def variant_model(model, plan, name=None, joint_names=None):
             joints.append(_fixed_joint(f"{g}__lump__{m}", g, m, xyz, rpy))
     lumped = lumped_links(groups, {m: m for m in comp_by_link})
     movable = {plan.boundary[g] for g, j in plan.joints.items()
-               if j["type"] in SINGLE_DOF_JOINT_TYPES}
+               if is_single_dof(j["type"])}
     # the source joints whose coordinate the variant turns to -q
     turned = {plan.boundary[g] for g, j in plan.joints.items()
               if j["reversed"]}
@@ -2152,7 +2383,7 @@ def variant_model(model, plan, name=None, joint_names=None):
         spec = plan.joints[g]
         xyz, rpy = matrix_to_xyz_rpy(
             np.linalg.inv(plan.frames[p]) @ plan.frames[g])
-        mimic = src.mimic if spec["type"] in SINGLE_DOF_JOINT_TYPES else None
+        mimic = src.mimic if is_single_dof(spec["type"]) else None
         master = str(mimic.get("joint")) if mimic else None
         if mimic and internal.get(master, master) not in movable:
             print(f"      variant: {src.name} no longer mimics "
@@ -2161,7 +2392,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         if mimic:
             mimic = _turned_mimic(mimic, spec["reversed"],
                                   internal.get(master, master) in turned)
-        movable_src = src.jtype in SINGLE_DOF_JOINT_TYPES and spec["type"] in SINGLE_DOF_JOINT_TYPES
+        movable_src = (is_single_dof(src.jtype)
+                       and is_single_dof(spec["type"]))
         safety = src.safety if movable_src else None
         calibration = src.calibration if movable_src else None
         if spec["reversed"]:
@@ -2172,6 +2404,8 @@ def variant_model(model, plan, name=None, joint_names=None):
             src, parent=p, child=g, jtype=spec["type"],
             xyz=list(xyz), rpy=list(rpy), axis=spec["axis"],
             lower=spec["lower"], upper=spec["upper"],
+            range_origin=(spec.get("range_origin") or None
+                          if has_range(spec["type"]) else None),
             effort=spec["effort"], velocity=spec["velocity"],
             dynamics=src.dynamics if movable_src else None,
             safety=safety, calibration=calibration,
@@ -2210,7 +2444,8 @@ def variant_model(model, plan, name=None, joint_names=None):
         configured_components=model.configured_components,
         reference_axes=reference_axes, dropped_hidden=model.dropped_hidden,
         joint_names=dict(joint_names or {}),
-        excluded=list(model.excluded))
+        excluded=list(model.excluded),
+        excluded_keys=list(model.excluded_keys))
 
 
 def _variant_loop_closures(model, plan, movable):
@@ -2256,10 +2491,11 @@ def _variant_loop_closures(model, plan, movable):
             continue
         point = to_base @ np.append(np.asarray(closure["point"], float), 1.0)
         axis = to_base[:3, :3] @ np.asarray(closure["axis"], float)
-        closures.append({"link_a": variant_name(ga),
-                         "link_b": variant_name(gb),
-                         "point": [round(float(x), 8) for x in point[:3]],
-                         "axis": [round(float(x), 8) for x in axis]})
+        # the rest (the cut joint's ``type``) is carried as it is
+        closures.append(dict(closure, link_a=variant_name(ga),
+                             link_b=variant_name(gb),
+                             point=[round(float(x), 8) for x in point[:3]],
+                             axis=[round(float(x), 8) for x in axis]))
     if not closures:
         return None
     dependent = sorted(j for j in lc.get("dependent") or [] if j in movable)
@@ -2338,14 +2574,9 @@ def variant_gz_sensors(entries, normal, expanded, plan, model,
         if link not in normal_comps:
             out.append(entry)           # a frame link, or not the model's
             continue
-        parts = normal_link_parts(expanded, normal, link)
-        groups = sorted({plan.group_of[c.link_name] for c in parts})
-        if len(groups) != 1:
-            raise VariantError(
-                f"gazebo_sensors: {entry.get('name')!r} is on {link!r}, which "
-                f"this variant splits over {groups or 'no link'}; put it on "
-                "one of their parts")
-        group = groups[0]
+        parts, group = normal_link_group(
+            expanded, normal, plan, link,
+            f"gazebo_sensors: {entry.get('name')!r}")
         T = np.linalg.inv(plan.frames[group]) @ normal_frames[link]
         # a contact sensor on a link other parts are folded into (even one
         # that keeps its name and frame, as the root does) still has to
@@ -2470,6 +2701,7 @@ def _refolded_ports(expanded, plan, config, normal_model):
     (see :func:`variant_ports`)."""
     from .linkref import model_index
     from .model import Port
+    from .sectioncfg import port_name
 
     cfg = config if isinstance(config, dict) else {}
     entries = cfg.get("ports")
@@ -2478,14 +2710,13 @@ def _refolded_ports(expanded, plan, config, normal_model):
     # a parent the expanded model resolves to one of its links (as
     # resolve_ports does) is that link's; anything else, a substring
     # included, is resolved in the normal build
-    index = model_index(expanded, cfg.get("link_names"))
+    index = model_index(expanded, names_section(cfg, "link_names"))
     folded = []
     for i, p in enumerate(entries):
         ref = p.get("parent") or p.get("link")
         if ref and index.match(ref).key is None:
             # the port's name as resolve_ports gives it
-            folded.append(p.get("name") or ("dummy_link" if i == 0
-                                            else f"dummy_link{i + 1}"))
+            folded.append(port_name(p, i))
     if not folded:
         return list(expanded.ports)
     normal = normal_model()
@@ -2499,16 +2730,9 @@ def _refolded_ports(expanded, plan, config, normal_model):
         if port is None or port.parent_link not in normal_comps:
             continue                    # the normal build warned already
         link = port.parent_link
-        sub = normal_comps[link].name
-        parts = [c.link_name for c in expanded.components
-                 if c.name == sub] \
-            + subassembly_member_links(expanded, sub)
-        groups = sorted({plan.group_of[m] for m in parts})
-        if len(groups) != 1:
-            raise VariantError(
-                f"ports: {name!r} is on {link!r}, which this variant splits "
-                f"over {groups or 'no link'}; put it on one of their parts")
-        m = parts[0]
+        parts, _group = normal_link_group(expanded, normal, plan, link,
+                                          f"ports: {name!r}")
+        m = parts[0].link_name
         xyz, rpy = matrix_to_xyz_rpy(
             np.linalg.inv(W[m]) @ normal_frames[link]
             @ _pose_matrix(port.xyz, port.rpy))

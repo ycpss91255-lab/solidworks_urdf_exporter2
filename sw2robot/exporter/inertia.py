@@ -113,16 +113,37 @@ def mesh_scale_to_metres(mesh_path):
     return 1.0
 
 
+def mesh_to_metres(mesh, mesh_path):
+    """Put a loaded mesh of ``mesh_path`` in metres, in place, and return it.
+
+    The one rule for a mesh file's size: a unit the file declares (a
+    COLLADA ``<unit meter="0.001"/>``, trimesh's ``mm`` tag on ``.3dxml``) is
+    converted, and only a mesh that declares none gets its format's
+    :func:`mesh_scale_to_metres`.  The result is tagged ``"meter"`` so a
+    unit-aware reader does not scale it again.
+    """
+    if mesh.units is not None and mesh.units != "meter":
+        mesh.convert_units("meter")
+    elif mesh.units is None:
+        scale = mesh_scale_to_metres(mesh_path)
+        if scale != 1.0:
+            mesh.apply_scale(scale)
+    mesh.units = "meter"
+    return mesh
+
+
 @functools.cache
 def _declared_units(mesh_path, mtime):
     """Unit the file declares to trimesh (e.g. ``"mm"``), or None.
 
     ``mtime`` only keys the cache, so a rewritten mesh is read again."""
-    import trimesh
+    from .ros_export import shared_trimesh_load
 
     try:
-        return trimesh.load(mesh_path, force="mesh").units
+        return shared_trimesh_load(mesh_path).units
     except Exception:
+        # an unreadable mesh declares nothing; the inertial computed from it
+        # below loads it again, and that load reports the failure
         return None
 
 
@@ -218,11 +239,13 @@ def _merged_solid_props(mesh_path, mtime, density, scale):
     ``mtime`` only keys the cache.  The unit handling matches scikit-robot's
     ``mesh_mass_properties``: a declared unit is converted to metres first,
     then ``scale`` is applied."""
-    import trimesh
+    from .ros_export import shared_trimesh_load
 
     try:
-        mesh = trimesh.load(mesh_path, force="mesh")
+        mesh = shared_trimesh_load(mesh_path)
     except Exception:
+        # trimesh raises many kinds: fall back to link_inertial_from_mesh,
+        # which loads the file itself and reports what is wrong with it
         return None
     if mesh is None or not len(getattr(mesh, "vertices", ())):
         return None

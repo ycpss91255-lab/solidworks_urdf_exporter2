@@ -17,7 +17,7 @@ from .export import (
     _export_lock,
     _export_log,
     _export_out,
-    _export_params,
+    _export_snapshot,
     _export_stages,
     _export_target,
     _parse_export_query,
@@ -32,8 +32,7 @@ from .jobs import (
     _ros2_package_lock,
 )
 from .meshes import _convert_3dxml_to_glb
-from .package import _read_colors
-from .urdf_mode import _um, _um_colors, _um_materialized
+from .package_lock import holding_open_package
 
 
 class ExportRoutes:
@@ -52,7 +51,6 @@ class ExportRoutes:
 
         cls = type(self)
         # Consume the request body, including on error, for HTTP keep-alive.
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
         with _cad_config_lock, _ros2_package_lock:
             pkg_dir, urdf_rel = cls.pkg_dir, cls.urdf_rel
             if not (pkg_dir and urdf_rel and _cad_mode(pkg_dir)):
@@ -108,26 +106,22 @@ class ExportRoutes:
         if err:
             return self._send_json({"error": err[0]}, err[1])
         try:
-            robot_name, params = _export_params(
-                cls.pkg_dir, cls.urdf_rel, cls.robot_name, params)
+            with holding_open_package(lambda: cls.pkg_dir) as pkg_dir:
+                robot_name, params, colors = _export_snapshot(
+                    pkg_dir, cls.urdf_rel, cls.robot_name, params)
+                if layout_error := _export_layout_error(pkg_dir, robot_name, params):
+                    return self._send_json(layout_error, 400)
+                gate = _export_gate(cls, query)
+                if gate:
+                    return self._send_json(gate[0], gate[1])
         except _VariantExportError as e:
             return self._send_json(
                 {"error": str(e), "validation": e.validation}, 400)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
-        if layout_error := _export_layout_error(cls.pkg_dir, robot_name, params):
-            return self._send_json(layout_error, 400)
-        gate = _export_gate(cls, query)
-        if gate:
-            return self._send_json(gate[0], gate[1])
         from sw2robot.exporter.ros_export import MeshPreflightError
         try:
-            colors = (_read_colors(cls.pkg_dir, cls.urdf_rel)
-                      if _cad_mode(cls.pkg_dir)
-                      else _um_colors(_um["state"]))
-            with _um_materialized(cls.pkg_dir, cls.urdf_rel):
-                pkg, data = _export_target(cls.pkg_dir, robot_name,
-                                           colors, params)
+            pkg, data = _export_target(pkg_dir, robot_name, colors, params)
         except MeshPreflightError as e:
             return self._send_json({"error": str(e), "mesh_issues": e.issues,
                                     "can_continue": e.can_continue}, 409)
@@ -152,18 +146,19 @@ class ExportRoutes:
         if err:
             return self._send_json({"error": err[0]}, err[1])
         try:
-            robot_name, params = _export_params(
-                cls.pkg_dir, cls.urdf_rel, cls.robot_name, params)
+            with holding_open_package(lambda: cls.pkg_dir) as pkg_dir:
+                robot_name, params, colors = _export_snapshot(
+                    pkg_dir, cls.urdf_rel, cls.robot_name, params)
+                if layout_error := _export_layout_error(pkg_dir, robot_name, params):
+                    return self._send_json(layout_error, 400)
+                gate = _export_gate(cls, query)
+                if gate:
+                    return self._send_json(gate[0], gate[1])
         except _VariantExportError as e:
             return self._send_json(
                 {"error": str(e), "validation": e.validation}, 400)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
-        if layout_error := _export_layout_error(cls.pkg_dir, robot_name, params):
-            return self._send_json(layout_error, 400)
-        gate = _export_gate(cls, query)
-        if gate:
-            return self._send_json(gate[0], gate[1])
         gen = _prog_start("export", _export_stages(params))
         if gen is None:
             return self._send_json(
@@ -175,7 +170,7 @@ class ExportRoutes:
         try:
             threading.Thread(
                 target=_run_export,
-                args=(cls.pkg_dir, robot_name, cls.urdf_rel,
+                args=(pkg_dir, robot_name, colors,
                       params, gen, query.get("log") == ["1"]),
                 daemon=True).start()
         except (RuntimeError, OSError) as e:

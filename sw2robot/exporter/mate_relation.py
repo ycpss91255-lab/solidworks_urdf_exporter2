@@ -24,6 +24,9 @@ from functools import cached_property
 import numpy as np
 
 from . import report as _report
+from .joint_types import is_single_dof
+from .linalg import svd as _svd
+from .state import edge_ends
 
 
 def classify_edge(types, axis):
@@ -67,7 +70,8 @@ def classify_edge(types, axis):
 _COUPLING_MATES = {"GEAR", "RACKPINION", "SCREW", "CAMFOLLOWER",
                    "LINEARCOUPLER", "PATH", "UNIVERSALJOINT"}
 # swMateEntityType_e values
-_ET_POINT, _ET_LINE, _ET_CIRCLE, _ET_PLANE, _ET_CYL = 0, 1, 2, 3, 4
+_ET_POINT, _ET_LINE, _ET_CIRCLE, _ET_PLANE, _ET_CYL, _ET_SPHERE = \
+    0, 1, 2, 3, 4, 5
 
 
 def _perp_basis(d):
@@ -125,14 +129,59 @@ def mate_records(mates, lock_rotation=False):
     return out
 
 
+def _mate_content(m, digits=None):
+    """What a mate record says, as a hashable value: everything
+    :func:`_mate_constraints` reads of it (see :data:`_GEOMETRY_FIELDS`).
+
+    Parameters
+    ----------
+    m : dict
+        A mate record.
+    digits : int or None
+        None keeps the values exactly and the entities in their order (the
+        analysis reads which entity comes first).  An int rounds the values
+        to that many digits and sorts the entities, so the same mate read
+        through either part's ``GetMates`` gives the same value.
+
+    Returns
+    -------
+    tuple
+        ``(type, rotation_locked, entities)``; one entity is its kind,
+        point, direction and radius together, so two different mates whose
+        entities only share points and directions stay apart.
+    """
+    etypes = list(m.get("etypes") or ())
+    radii = list(m.get("radii") or ())
+    dirs = list(m["dirs"])
+
+    def num(v):
+        v = float(v)
+        return v if digits is None else round(v, digits) + 0.0
+
+    def radius(i):
+        r = radii[i] if i < len(radii) else None
+        return None if r is None else num(r)
+
+    ents = tuple(
+        (etypes[i] if i < len(etypes) else None,
+         tuple(num(v) for v in p),
+         tuple(num(v) for v in dirs[i]) if i < len(dirs) else None,
+         radius(i))
+        for i, p in enumerate(m["points"]))
+    if digits is not None:
+        ents = tuple(sorted(ents, key=repr))
+    return (m["type"], bool(m.get(ROTATION_LOCKED)), ents)
+
+
 def _dedup_geo(mates):
-    """Drop the duplicate mate records from per-component GetMates iteration."""
+    """Drop the duplicate mate records from per-component GetMates iteration.
+
+    Only the same mate read twice is a duplicate: the key is all the mate
+    says (:func:`_mate_content`), rounded, with its entities in any order.
+    """
     seen = {}
     for m in mates:
-        key = (m["type"], bool(m.get(ROTATION_LOCKED)), tuple(sorted(
-            tuple(round(float(v), 9) for v in (list(p) + list(d)))
-            for p, d in zip(m["points"], m["dirs"]))))
-        seen.setdefault(key, m)
+        seen.setdefault(_mate_content(m, digits=9), m)
     return list(seen.values())
 
 
@@ -149,10 +198,11 @@ def _mate_entities(m):
 
 
 def _axis_entity(ents):
-    """First entity with a usable direction (axis or normal)."""
-    for et, p, d in ents:
+    """First entity with a usable direction (axis or normal), with its index:
+    ``(i, etype, point, dir)``."""
+    for i, (et, p, d) in enumerate(ents):
         if d is not None:
-            return et, p, d
+            return i, et, p, d
     return None
 
 
@@ -173,14 +223,59 @@ def _con_dirs(row_u, e, f):
     return _row_rot(row_u), ("r", np.asarray(e, float), np.asarray(f, float))
 
 
+def _owning_end(owner, ends):
+    """The end of an edge that owns the mate entity of ``owner`` (a component
+    name or a path below one), or None when neither does."""
+    hits = [e for e in ends
+            if owner and (owner == e or owner.startswith(e + "/"))]
+    return max(hits, key=len) if hits else None
+
+
+def mate_form_ends(key, m, holder):
+    """The parts a mate's finite forms read as first and second.
+
+    Parameters
+    ----------
+    key : frozenset
+        The edge.
+    m : dict
+        The mate record; ``m["owners"][i]`` names the part that owns entity
+        ``i``.
+    holder : int or None
+        The entity the first part owns (:func:`_mate_constraints`).
+
+    Returns
+    -------
+    tuple
+        ``(first, second)``.  The owner of ``holder`` is first; when only
+        another entity's owner is known, its part is second.  When no owner
+        names an end (a lock the build added, a record without owners) the
+        forms are read in :func:`edge_ends` order: nothing tells the parts'
+        entities apart then, and the one order keeps the reading the same in
+        every process.
+    """
+    ends = edge_ends(key)
+    owners = list(m.get("owners") or [])
+    if holder is not None:
+        mine = _owning_end(owners[holder], ends) \
+            if holder < len(owners) else None
+        if mine is not None:
+            return mine, next(e for e in ends if e != mine)
+        for i, o in enumerate(owners):
+            other = _owning_end(o, ends) if i != holder else None
+            if other is not None:
+                return next(e for e in ends if e != other), other
+    return ends
+
+
 def _mate_rows(m, axes_out, flags):
     """Constraint rows (list of 6-vectors) for one deduped mate record."""
-    return [row for row, _ in _mate_constraints(m, axes_out, flags)]
+    return [row for row, _ in _mate_constraints(m, axes_out, flags)[0]]
 
 
 def _mate_constraints(m, axes_out, flags):
     """Constraint rows of one deduped mate record, each with the finite form
-    it linearises.
+    it linearises, and the entity whose part is the forms' first part.
 
     A row is a 6-vector on the relative twist (see :func:`_row_trans`).  Its
     finite form says what the mate keeps at any pose, not only at the saved
@@ -189,22 +284,36 @@ def _mate_constraints(m, axes_out, flags):
     direction ``e`` of the first part keeps its angle to direction ``f`` of
     the second.  :func:`_lock_moves_beyond_first_order` uses it to move the
     assembly a finite step.
+
+    Which part is the first one is a property of the mate, not of the order
+    the two parts are listed in: the plane of a line held in a plane belongs
+    to one part and the line to the other, and the two readings differ past
+    first order.  The first part is the one that owns the entity returned
+    here (``m["owners"][i]``).
+
+    Returns
+    -------
+    tuple
+        ``(constraints, i)``: the ``(row, form)`` list, and the index of the
+        entity the first part owns -- the plane, the axis or the first
+        direction the forms are read off; None when no entity is (a LOCK,
+        whose forms hold either way round).
     """
     t = m["type"]
     ents = _mate_entities(m)
     if t in _COUPLING_MATES:
         flags.add("coupling")
-        return []
+        return [], None
     if t == "LOCK":
         eye = np.eye(3)
         return [_con_rot(eye[i], eye[(i + 1) % 3]) for i in range(3)] + \
-               [_con_trans(e, np.zeros(3)) for e in eye]
+               [_con_trans(e, np.zeros(3)) for e in eye], None
 
     ax = _axis_entity(ents)
     if ax is None:
         flags.add("partial")
-        return []
-    _, p, d = ax
+        return [], None
+    i_ax, _, p, d = ax
 
     if t in ("CONCENTRIC", "HINGE"):
         axes_out.append((p, d))
@@ -218,11 +327,11 @@ def _mate_constraints(m, axes_out, flags):
             # axial travel in both the twist and finite-motion solvers.
             rows.append(_con_trans(d, p))
             rows.append(_con_dirs(d, u2, u1))
-        return rows
+        return rows, i_ax
 
     if t == "PARALLEL":
         u1, u2 = _perp_basis(d)
-        return [_con_rot(u1, d), _con_rot(u2, d)]
+        return [_con_rot(u1, d), _con_rot(u2, d)], i_ax
 
     if t in ("PERPENDICULAR", "ANGLE"):
         dirs = [dd for _, _, dd in ents if dd is not None]
@@ -230,50 +339,70 @@ def _mate_constraints(m, axes_out, flags):
             w = np.cross(dirs[0], dirs[1])
             n = np.linalg.norm(w)
             if n > 1e-9:
-                return [_con_dirs(w / n, dirs[0], dirs[1])]
+                return [_con_dirs(w / n, dirs[0], dirs[1])], i_ax
         flags.add("partial")
-        return []
+        return [], None
 
     if t in ("COINCIDENT", "DISTANCE", "WIDTH", "SYMMETRIC", "TANGENT"):
         etypes = [et for et, _, _ in ents]
-        planes = [(pp, dd) for et, pp, dd in ents
+        planes = [(i, pp, dd) for i, (et, pp, dd) in enumerate(ents)
                   if et == _ET_PLANE and dd is not None]
-        lines = [(pp, dd) for et, pp, dd in ents
+        lines = [(i, pp, dd) for i, (et, pp, dd) in enumerate(ents)
                  if et in (_ET_LINE, _ET_CYL, _ET_CIRCLE) and dd is not None]
-        points = [pp for et, pp, _ in ents if et in (_ET_POINT, None)]
+        points = [(i, pp) for i, (et, pp, _) in enumerate(ents)
+                  if et in (_ET_POINT, None)]
         if len(planes) >= 1 and not lines and (_ET_POINT not in etypes):
-            n, pp = planes[0][1], planes[0][0]
+            i_pl, pp, n = planes[0]
             if t == "TANGENT":
-                return [_con_trans(n, pp)]
+                # a curved face on a plane: it only cannot leave the plane;
+                # a ball on a plate still rolls about any axis, so no
+                # rotation row.  Alone, the one row depends on where it
+                # acts: on the line through the contact along n.  A
+                # sphere's recorded point is its centre, on that line.  Any
+                # other face's recorded point (a cone's, a general
+                # surface's) need not be, and the record does not give the
+                # contact, so the row stays at the plane's reference point.
+                at = next((q for et, q, _ in ents if et == _ET_SPHERE), pp)
+                return [_con_trans(n, at)], i_pl
+            # a plane on a plane: the two rotation rows keep the normal, so
+            # the translation row may act at any point of the plane -- the
+            # reference point will do
             u1, u2 = _perp_basis(n)
-            return [_con_trans(n, pp), _con_rot(u1, n), _con_rot(u2, n)]
+            return [_con_trans(n, pp), _con_rot(u1, n), _con_rot(u2, n)], i_pl
         if planes and lines:                  # line constrained into a plane
-            n = planes[0][1]
-            lp, ld = lines[0]
+            i_pl, _, n = planes[0]
+            _, lp, ld = lines[0]
             w = np.cross(ld, n)
             rows = [_con_trans(n, lp)]
             if np.linalg.norm(w) > 1e-9:
                 rows.append(_con_dirs(w / np.linalg.norm(w), n, ld))
-            return rows
+            return rows, i_pl
         if planes and _ET_POINT in etypes:    # point held on a plane
-            return [_con_trans(planes[0][1], planes[0][0])]
+            # the one row acts at the point (two points kept symmetric:
+            # their midpoint): no rotation row goes with it, so it depends
+            # on where it acts, and the plane's reference point is anywhere
+            # on the plane
+            i_pl, _, n = planes[0]
+            pt = np.mean([q for et, q, _ in ents if et == _ET_POINT], axis=0)
+            return [_con_trans(n, pt)], i_pl
         if len(lines) >= 2 and t == "COINCIDENT":   # edge-on-edge = axis
-            lp, ld = lines[0]
+            i_ln, lp, ld = lines[0]
             axes_out.append((lp, ld))
             u1, u2 = _perp_basis(ld)
             return [_con_trans(u1, lp), _con_trans(u2, lp),
-                    _con_rot(u1, ld), _con_rot(u2, ld)]
+                    _con_rot(u1, ld), _con_rot(u2, ld)], i_ln
         if len(points) >= 2 and t == "COINCIDENT":  # point-on-point
-            return [_con_trans(e, points[0]) for e in np.eye(3)]
+            i_pt, pp = points[0]
+            return [_con_trans(e, pp) for e in np.eye(3)], i_pt
         # unknown entity combination: fall back to plane-like if any dir
         if t != "TANGENT":
             u1, u2 = _perp_basis(d)
-            return [_con_trans(d, p), _con_rot(u1, d), _con_rot(u2, d)]
+            return [_con_trans(d, p), _con_rot(u1, d), _con_rot(u2, d)], i_ax
         flags.add("partial")
-        return []
+        return [], None
 
     flags.add("partial")                      # unmodelled mate type
-    return []
+    return [], None
 
 
 def _cluster_axes(axes):
@@ -386,6 +515,55 @@ def canonical_basis(basis, tol=_CANONICAL_TIE_TOL):
     return np.column_stack(cols)
 
 
+# A pair's one first-order motion that takes a mate's finite form further
+# than this off its mate at second order, beyond what the other mates can
+# take up, is no motion (metres, or the cosine of an angle, per unit twist).
+_SECOND_ORDER_TOL = 1e-6
+
+
+def _leaves_at_second_order(recs, xi):
+    """Whether the mates ``recs`` hold the pair still although ``xi`` is
+    the one relative twist they leave free to first order.
+
+    A point held on a plane at the turning point of its circle about a
+    hinge moves along the plane at first order, yet leaves it at the second:
+    the hinge cannot turn.  Along a motion of constant twist ``xi`` a form
+    ``("t", u, p)`` drifts by ``u . (w x (v + w x p))`` and a form
+    ``("r", e, f)`` by ``e . (w x (w x f))`` at second order; a path that
+    starts along ``xi`` can take up the drift only where it lies in the span
+    of the forms' first-order rows.  A twist and its reverse drift alike, so
+    which part a form reads as first does not matter.
+
+    Parameters
+    ----------
+    recs : list of dict
+        The deduped mate records.
+    xi : numpy.ndarray
+        The one relative twist ``(w, v)`` the records' rows leave free.
+
+    Returns
+    -------
+    bool
+    """
+    w, v = xi[:3], xi[3:]
+    jac, drift = [], []
+    for m in recs:
+        for _, form in _mate_constraints(m, [], set())[0]:
+            if form[0] == "t":
+                _, u, p = form
+                jac.append(np.concatenate([np.cross(p, u), u]))
+                drift.append(float(u @ np.cross(w, v + np.cross(w, p))))
+            else:
+                _, e, f = form
+                jac.append(np.concatenate([np.cross(f, e), np.zeros(3)]))
+                drift.append(float(e @ np.cross(w, np.cross(w, f))))
+    if not jac:
+        return False
+    jac, drift = np.asarray(jac), np.asarray(drift)
+    taken = jac @ np.linalg.lstsq(jac, -drift, rcond=None)[0]
+    return float(np.max(np.abs(drift + taken))) > _SECOND_ORDER_TOL
+
+
 def _twist_nullspace(rows):
     """Orthonormal 6 x k basis of the relative twists constraint ``rows`` allow.
 
@@ -393,7 +571,7 @@ def _twist_nullspace(rows):
     must not depend on the machine's SVD.
     """
     A = np.asarray(rows, float)
-    _, s, vt = np.linalg.svd(A)
+    _, s, vt = _svd(A)
     tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
     rank = int((s > tol).sum())
     return canonical_basis(vt[rank:].T)
@@ -439,15 +617,41 @@ def _as_dict(m):
 
 def _geometry_key(mates):
     """A hashable copy of the parts of ``mates`` the analysis reads."""
-    key = []
-    for m in mates:
-        key.append((m["type"],
-                    tuple(m.get("etypes") or ()),
-                    tuple(tuple(float(v) for v in p) for p in m["points"]),
-                    tuple(tuple(float(v) for v in d) for d in m["dirs"]),
-                    tuple(m.get("radii") or ()),
-                    bool(m.get(ROTATION_LOCKED))))
-    return tuple(key)
+    return tuple(_mate_content(m) for m in mates)
+
+
+def _geometry_rows(recs):
+    """(rows, axes, flags) of the deduped mate records ``recs``."""
+    rows, axes, flags = [], [], set()
+    for m in recs:
+        rows.extend(_mate_rows(m, axes, flags))
+    return rows, axes, flags
+
+
+def motion_margin(mates):
+    """How clearly ``mates`` fix the number of motions they leave.
+
+    Parameters
+    ----------
+    mates : list of dict
+        One mate set's geometry (world frame).
+
+    Returns
+    -------
+    float
+        The smallest singular value of the mates' constraint rows that
+        counts as a constraint, over the largest: near 0 when a direction
+        is held only nearly (a near-singular set), 0.0 when no row
+        constrains.
+    """
+    rows, _axes, _flags = _geometry_rows(_dedup_geo([_as_dict(m)
+                                                      for m in mates]))
+    if not rows:
+        return 0.0
+    s = _svd(np.asarray(rows, float), compute_uv=False)
+    tol = max(s[0] * 1e-8, 1e-12)
+    kept = s[s > tol]
+    return float(kept[-1] / s[0]) if len(kept) else 0.0
 
 
 def _geometry(mates):
@@ -469,12 +673,13 @@ def _geometry(mates):
         _GEOMETRY_CACHE.move_to_end(key)
         return _GEOMETRY_CACHE[key]
     recs = _dedup_geo(mates)
-    rows, axes, flags = [], [], set()
-    for m in recs:
-        rows.extend(_mate_rows(m, axes, flags))
+    rows, axes, flags = _geometry_rows(recs)
     geo = None
     if rows:
-        geo = _Geometry(recs, _twist_nullspace(rows), axes, frozenset(flags))
+        basis = _twist_nullspace(rows)
+        if basis.shape[1] == 1 and _leaves_at_second_order(recs, basis[:, 0]):
+            basis = basis[:, :0]
+        geo = _Geometry(recs, basis, axes, frozenset(flags))
     _GEOMETRY_CACHE[key] = geo
     if len(_GEOMETRY_CACHE) > _GEOMETRY_CACHE_SIZE:
         _GEOMETRY_CACHE.popitem(last=False)
@@ -588,6 +793,41 @@ MERGED_INTO = "merged_into"
 
 def _auto_joint(rec):
     """(jtype, axis, note) the build infers for one edge record."""
+    stated = _stated_joint(rec)
+    if stated is not None:
+        return stated
+    mates = rec.get("mates")
+    if mates:
+        try:
+            geo = _geometry(mates)
+            out = None if geo is None else _classify_geometry(
+                geo, strict=rec.get("strict", False),
+                min_radius=rec.get("strict_min_radius"))
+            if out is not None and out[0] == "fixed" \
+                    and "fastener, not bearing" in (out[2] or ""):
+                why = _small_boss_bearing(rec, geo)
+                if why:
+                    jt, ax, note = _classify_geometry(geo, strict=False)
+                    if jt != "fixed":
+                        return jt, ax, f"{note}; small boss, but {why}"
+            if out is not None:
+                return out
+        except (ArithmeticError, ValueError, TypeError, LookupError, np.linalg.LinAlgError) as e:
+            # the mate-type heuristic below still gives the pair a joint, and
+            # the build report names the failure next to it
+            _report.note("inferred", f"geometric classify failed ({e!r}); "
+                  f"using mate-type heuristic")
+    jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
+    return jt, ax, None
+
+
+def _stated_joint(rec):
+    """(jtype, axis, note) a record's own statement gives, or None.
+
+    A ``force_fixed`` or declared row, a merge the tree builder wrote, a
+    limit mate, a CAD reference axis or a welded fastener: each decides the
+    pair whatever its mates leave.  None when the mates alone decide.
+    """
     if rec.get("force_fixed"):
         return "fixed", None, rec.get("declared_note") or "config: force_fixed"
     into = rec.get(MERGED_INTO)
@@ -608,30 +848,10 @@ def _auto_joint(rec):
         # over the fastener heuristic -- an axis drawn through a shoulder bolt
         # means it turns.
         return "revolute", ra["axis"], \
-            f"reference axis {ra['name']!r} drawn in CAD"
+            f"reference axis {ra.get('name', '')!r} drawn in CAD"
     if rec.get("fastener"):
         return "fixed", None, _FASTENER_WELDED
-    mates = rec.get("mates")
-    if mates:
-        try:
-            geo = _geometry(mates)
-            out = None if geo is None else _classify_geometry(
-                geo, strict=rec.get("strict", False),
-                min_radius=rec.get("strict_min_radius"))
-            if out is not None and out[0] == "fixed" \
-                    and "fastener, not bearing" in (out[2] or ""):
-                why = _small_boss_bearing(rec, geo)
-                if why:
-                    jt, ax, note = _classify_geometry(geo, strict=False)
-                    if jt != "fixed":
-                        return jt, ax, f"{note}; small boss, but {why}"
-            if out is not None:
-                return out
-        except _GEOMETRY_ERRORS as e:
-            _report.note("inferred", f"geometric classify failed ({e!r}); "
-                  f"using mate-type heuristic")
-    jt, ax = classify_edge(rec.get("types", []), rec.get("axis"))
-    return jt, ax, None
+    return None
 
 
 def _small_boss_bearing(rec, geo):
@@ -719,9 +939,6 @@ _ORIENTATION_ONLY_MATES = {"PARALLEL", "PERPENDICULAR", "ANGLE"}
 # How far (metres) a concentric mate may sit off a joint axis and still be that
 # joint's bearing rather than a bolt circle around it.
 _BEARING_RADIAL_TOL = 0.003
-
-# The joint types that move.
-_MOVING = ("revolute", "continuous", "prismatic")
 
 # What the mates alone leave free between the two parts (MateRelation.dof).
 RIGID = "rigid"          # nothing: the mates fix the pair
@@ -818,7 +1035,7 @@ class MateRelation:
     @property
     def movable(self):
         """Whether the inferred joint moves."""
-        return self.joint[0] in _MOVING
+        return is_single_dof(self.joint[0])
 
     @property
     def welded_fastener(self):
@@ -828,6 +1045,24 @@ class MateRelation:
         ``force_fixed`` decides the pair, even across a fastener.
         """
         return self.joint[2] == _FASTENER_WELDED
+
+    @cached_property
+    def fixed_for_want_of_mates(self):
+        """Whether the pair is fixed only because its mates do not say more.
+
+        True when no statement of the record decides the pair (see
+        :func:`_stated_joint`) and its mates leave more than one motion with
+        no free turn about a mate axis, so the classifier welds it for want
+        of a single motion.  Any other fixed reading (no motion left, a
+        fastener or a screw, a lock mate -- also one whose geometry the
+        record lacks, as a rigid sub-assembly's tie --, a declared row) is a
+        decision.
+        """
+        if _stated_joint(self.rec) is not None or self.geometry is None \
+                or "LOCK" in (self.rec.get("types") or []) \
+                or self.geometry.basis.shape[1] < 2:
+            return False
+        return _classify_geometry(self.geometry)[0] == "fixed"
 
     @cached_property
     def basis(self):
@@ -955,8 +1190,10 @@ class MateRelation:
 
         Parameters
         ----------
-        axes : list of tuple
-            ``(point, direction)`` of every configured revolute joint.
+        axes : JointAxes or list of tuple
+            ``(point, direction)`` of every configured revolute joint; a
+            caller asking for many pairs passes them once as
+            :class:`JointAxes`.
         radial_tol : float
             Maximum distance (metres) of a bearing's concentric from the
             axis.
@@ -971,19 +1208,55 @@ class MateRelation:
         conc = _bearing_lines(self.rec.get("mates") or [])
         if not conc:
             return False
-        for pt, d in axes:
-            d = np.asarray(d, float) / np.linalg.norm(d)
-            pt = np.asarray(pt, float)
-            on_axis = True
-            for q, e in conc:
-                off = q - pt
-                if abs(float(d @ e)) < 0.999 or \
-                        np.linalg.norm(off - (off @ d) * d) > radial_tol:
-                    on_axis = False
-                    break
-            if on_axis:
-                return True
-        return False
+        if not isinstance(axes, JointAxes):
+            axes = JointAxes(axes)
+        return axes.hold_all(conc, radial_tol)
+
+
+class JointAxes:
+    """The configured joints' axes, as arrays, for the bearing test of
+    :meth:`MateRelation.is_bearing_of` on many pairs.
+
+    Parameters
+    ----------
+    axes : iterable of tuple
+        ``(point, direction)`` of every configured revolute joint.
+    """
+
+    def __init__(self, axes):
+        axes = list(axes)
+        self.points = np.array([np.asarray(pt, float) for pt, _d in axes],
+                               float).reshape(-1, 3)
+        self.dirs = np.array([np.asarray(d, float) / np.linalg.norm(d)
+                              for _pt, d in axes], float).reshape(-1, 3)
+
+    def hold_all(self, lines, radial_tol):
+        """Whether one axis has every line of ``lines`` on it.
+
+        Parameters
+        ----------
+        lines : sequence of tuple
+            ``(point, unit direction)`` of a pair's concentric mates.
+        radial_tol : float
+            Maximum distance (metres) of a line's point from the axis.
+
+        Returns
+        -------
+        bool
+            A line is off an axis when its direction is not within 0.999
+            of the axis' (either sense) or its point lies farther than
+            ``radial_tol`` from it.
+        """
+        on_axis = np.ones(len(self.dirs), bool)
+        for q, e in lines:
+            off = q - self.points
+            along = (off * self.dirs).sum(axis=1)
+            radial = np.sqrt(((off - along[:, None] * self.dirs) ** 2)
+                             .sum(axis=1))
+            off_axis = ((np.abs((self.dirs * e).sum(axis=1)) < 0.999)
+                        | (radial > radial_tol))
+            on_axis &= ~off_axis
+        return bool(on_axis.any())
 
 
 def mate_relation(rec):

@@ -1,3 +1,4 @@
+import { queueEdit } from './edit-queue.js';
 import { viewer } from './dom.js';
 import { selectLink } from './link-info.js';
 import { loadRobot } from './load.js';
@@ -6,7 +7,42 @@ import { packageState, selectionState } from './state.js';
 // ---- joint rows: slider (movable) + type select + bulk checkbox ---------
 export function fmt(v) { return (Math.abs(v) < 1e-10 ? 0 : v).toFixed(2); }
 export const rows = new Map();        // joint name -> row record
-export const isMultiDof = type => type === 'planar' || type === 'floating';
+// Ticked joints whose rows a fold has taken out of the list.  They stay ticked:
+// Set and Delete act on them too, and #pickcount counts them.
+const foldedPicks = new Set();
+
+// every ticked joint: { joint, parent, child, type }, `type` as its row shows it
+export function pickedJoints() {
+  const names = [...foldedPicks,
+                 ...[...rows.values()].filter(r => r.pick.checked).map(r => r.joint.name)];
+  return names.map(name => viewer.robot?.joints[name]).filter(Boolean).map(joint => {
+    const child = jointLinkOf(joint, 'child');
+    return { joint, parent: jointLinkOf(joint, 'parent'), child,
+             type: packageState.massOnlyLinks.has(child) ? 'mass_only' : joint.jointType };
+  });
+}
+
+// tick the named joints in the list just built, and no others
+export function restorePicks(names) {
+  foldedPicks.clear();
+  for (const name of names) {
+    const row = rows.get(name);
+    if (row) { row.pick.checked = true; } else { foldedPicks.add(name); }
+  }
+  updatePickCount();
+}
+
+export function pickAllRows(on) {
+  if (!on) { foldedPicks.clear(); }
+  rows.forEach(r => { r.pick.checked = on; });
+  updatePickCount();
+}
+
+export function updatePickCount() {
+  const n = pickedJoints().length;
+  document.getElementById('pickcount').textContent = n ? `(${n})` : '';
+}
+export { isMultiDof } from './joint-types.js';
 
 export function multiDofFields(joint) {
   const labels = joint.jointType === 'planar'
@@ -101,47 +137,45 @@ export const collapsed = new Set();    // link names folded in the tree (persist
                                 // across rebuilds within the session)
 
 // ---- rename a joint / link (dbl-click in tree/panel, or the ≣ 改名 list) ----
-export async function doRename(kind, oldName, newName) {
+export function doRename(kind, oldName, newName) {
   newName = (newName || '').trim();
   if (newName === oldName) { return false; }   // unchanged
   const reset = newName === '';                // empty -> back to default name
-  try {
-    const resp = await fetch('/api/rename', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, old: oldName, new: newName }) });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(reset ? t('rename.resetOk', { kind, name: oldName })
-              : t('rename.ok', { kind, old: oldName, new: newName }), 'ok');
-    refreshHistory();
-    // a link rename invalidates the current selection (its name changed); clear
-    // it so the reload doesn't reference a link that no longer exists
-    selectLink(null);
-    // rebuild with the new name; a renamed joint keeps its angle via its child link
-    loadRobot(packageState.currentInfo, { keepPose: true, renamed: true });
-    return true;
-  } catch (e) {
-    log(t('rename.fail', { reset, e: e.message ?? e }), 'err');
-    return false;
-  }
+  return queueEdit(async post => {
+    try {
+      await post('/api/rename', { kind, old: oldName, new: newName });
+      log(reset ? t('rename.resetOk', { kind, name: oldName })
+                : t('rename.ok', { kind, old: oldName, new: newName }), 'ok');
+      refreshHistory();
+      // a link rename invalidates the current selection (its name changed); clear
+      // it so the reload doesn't reference a link that no longer exists
+      selectLink(null);
+      // rebuild with the new name; the reload finds each joint again by its place
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+      return true;
+    } catch (e) {
+      log(t('rename.fail', { reset, e: e.message ?? e }), 'err');
+      return false;
+    }
+  });
 }
 
 // revert ALL joint/link names to their defaults (one rebuild)
-export async function resetAllNames() {
+export function resetAllNames() {
   if (!packageState.currentInfo) { return; }
   if (!confirm(t('rename.confirmResetAll'))) { return; }
-  try {
-    const resp = await fetch('/api/reset_names', { method: 'POST' });
-    const r = await resp.json();
-    if (!resp.ok || r.error) { throw new Error(r.error ?? resp.status); }
-    log(t('rename.resetAllOk'), 'ok');
-    refreshHistory();
-    selectLink(null);
-    document.getElementById('renamelist')?.remove();
-    loadRobot(packageState.currentInfo, { keepPose: true });
-  } catch (e) {
-    log(t('rename.resetAllFail', { e: e.message ?? e }), 'err');
-  }
+  return queueEdit(async post => {
+    try {
+      await post('/api/reset_names');
+      log(t('rename.resetAllOk'), 'ok');
+      refreshHistory();
+      selectLink(null);
+      document.getElementById('renamelist')?.remove();
+      await loadRobot(packageState.currentInfo, { keepPose: true });
+    } catch (e) {
+      log(t('rename.resetAllFail', { e: e.message ?? e }), 'err');
+    }
+  });
 }
 
 // double-click a name span -> edit it in place -> Enter commits, Esc cancels
@@ -150,11 +184,11 @@ export function attachInlineRename(el, kind, getOld) {
   if (!el.title) {
     el.title = t('rename.inlineTitle');
   }
-  let editing = false, commit = true, oldVal = '';
+  let editing = false, commit = true, oldVal = '', shown = '';
   el.addEventListener('dblclick', ev => {
     ev.preventDefault(); ev.stopPropagation();
     if (editing) { return; }
-    editing = true; commit = true; oldVal = getOld();
+    editing = true; commit = true; oldVal = getOld(); shown = el.textContent;
     el.contentEditable = 'true'; el.spellcheck = false; el.textContent = oldVal;
     el.focus();
     const sel = window.getSelection(), rng = document.createRange();
@@ -171,7 +205,7 @@ export function attachInlineRename(el, kind, getOld) {
     editing = false;
     el.contentEditable = 'false';
     const v = el.textContent.trim();
-    el.textContent = oldVal;          // revert; a successful (re)name reloads
+    el.textContent = shown;           // revert; a successful (re)name reloads
     // empty -> reset to default; same value -> no-op
     if (commit && v !== oldVal) { doRename(kind, oldVal, v); }
   });
