@@ -227,6 +227,8 @@ export async function rootPoseApplied(r, made) {
     await reload();
     return;
   }
+  // The new pose must already be undoable when its views redraw.
+  await refreshHistory();
   const rootName = viewer.robot?.name;
   const builtRoot = [...doc.documentElement.children].find(e =>
     e.tagName === 'link' && e.getAttribute('name') === rootName);
@@ -252,7 +254,6 @@ function postRootPose(body, what) {
       const made = loadGeneration();
       const r = await post('/api/set_root_pose', body);
       await rootPoseApplied(r, made);
-      refreshHistory();             // an in-place pose loads no robot
       log(t('root.ok'), 'ok');
       statusEl.textContent = t('root.okStatus');
     } catch (e) {

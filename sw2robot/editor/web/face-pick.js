@@ -3,7 +3,7 @@ import { alignBtn, portBtn, viewer } from './dom.js';
 import { cancelEndcoords } from './endcoords-gizmo.js';
 import { queueEdit } from './edit-queue.js';
 import { loadGeneration, loadRobot } from './load.js';
-import { refreshHistory, rootPoseApplied, urdfFrameOf } from './root-frame.js';
+import { rootPoseApplied, urdfFrameOf } from './root-frame.js';
 import { op } from './session-log.js';
 import { packageState } from './state.js';
 import { THREE } from './three-setup.js';
@@ -513,7 +513,6 @@ async function postAlignedRoot(post, linkName, pLink, nLink) {
                          { xyz: pLocal.toArray(), zdir: nLocal.toArray() });
     log(t('align.ok'), 'ok');
     await rootPoseApplied(r, made);
-    refreshHistory();
   } catch (e) {
     log(t('align.fail', { e: e.message ?? e }), 'err');
   }
