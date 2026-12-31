@@ -67,6 +67,27 @@ def test_a_grounded_post_keeps_the_turntable_joint(held):
     assert _rods_rigid(model)
 
 
+def test_isolated_body_does_not_change_spinner_welds(monkeypatch):
+    from sw2robot.exporter.modelparts import solver
+
+    baseline = _turntable(fixed="post-1")
+    solve = solver._solve_globally
+    systems = []
+
+    def with_isolated_body(idx, *args, **kwargs):
+        # Add the body before matrix construction, without adding any mates.
+        systems.append(set(idx))
+        return solve({**idx, "isolated": len(set(idx.values()))}, *args, **kwargs)
+
+    monkeypatch.setattr(solver, "_solve_globally", with_isolated_body)
+    model = _turntable(fixed="post-1")
+    assert any("rod-1" in parts for parts in systems)
+    assert _rods_rigid(model)
+    assert len(_movable(model)) == 1
+    assert [(j.parent, j.child, j.jtype) for j in model.joints] == [
+        (j.parent, j.child, j.jtype) for j in baseline.joints]
+
+
 def test_a_post_bolted_to_a_fixed_base_keeps_the_turntable_joint():
     model = _turntable(fixed="base-1", base=True)
     assert len(_movable(model)) == 1
