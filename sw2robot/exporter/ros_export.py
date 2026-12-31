@@ -68,6 +68,7 @@ from .linkref import LinkIndex, graph_components, link_key
 from .package_file import PackageFileError
 from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 from .urdf_writer import (
+    CMAKE_PROGRAM_DIRS,
     CMAKELISTS,
     CMAKELISTS_ROS2,
     CMAKELISTS_ROS2_COUPLED,
@@ -1241,9 +1242,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`) and ``gz_sensors``
     (``[GzSensor]``, placed by ``gz_placements``) are added to it and
     bridged to ROS.  A fixed joint does not move, so it gets no
-    interface; a mimic joint follows its leader, so it gets state
+    interface. Without an actuator profile, a mimic joint gets state
     interfaces and the mimic parameters but no command interface
-    (:func:`_ros2_control_mimic_joints`).  A joint a loop closure decides
+    (:func:`_ros2_control_mimic_joints`). Explicit profiles contain only
+    non-mimic joints. A joint a loop closure decides
     (``dependent`` of ``loop_closures.yaml``) is set by the relay, not by a
     controller: it gets no interface either, as it gets no MJCF actuator."""
     from lxml import etree
@@ -1316,13 +1318,11 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     moving = [j for j in parse_urdf_content(urdf_text)["joints"]
               if j["type"] in SINGLE_DOF_JOINT_TYPES]
     dependent = set(dependent)
-    driven = [j for j in parse_urdf_content(urdf_text)["joints"]
-              if j["type"] in SINGLE_DOF_JOINT_TYPES
-              and not j["is_mimic"] and j["name"] not in dependent
-              and (actuator_profile is None or j["name"] in actuator_profile)]
     if package_mounts:
         imported_joints = set().union(*(mount.joints for mount in package_mounts))
-        driven = [joint for joint in driven if joint["name"] not in imported_joints]
+        moving = [joint for joint in moving if joint["name"] not in imported_joints]
+    driven = [j for j in moving if not j["is_mimic"] and j["name"] not in dependent
+              and (actuator_profile is None or j["name"] in actuator_profile)]
     joints = [j["name"] for j in driven]
     has_movable_joints = any(j.get("type") != "fixed" for j in root.findall("joint"))
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
@@ -1335,8 +1335,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                                                 j["upper_limit"])
                       for j in driven if j["type"] != "continuous"
                       and j["lower_limit"] < j["upper_limit"]})
-    ros2_control.extend(_ros2_control_mimic_joints(
-        urdf_text, [j["name"] for j in moving if j["is_mimic"]], pkg))
+    if actuator_profile is None:
+        ros2_control.extend(_ros2_control_mimic_joints(
+            urdf_text, [j["name"] for j in moving if j["is_mimic"]], pkg))
     ET.indent(ros2_control, space="  ", level=2)
     gazebo = gz_ros2_control_xacro_conditional(gazebo)
     if not has_movable_joints:
@@ -3629,7 +3630,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root, graph_components(os.path.join(pkg_dir, "graph.json")))
     colors = index.resolve_map(colors, "colors")
     materials = index.resolve_map(materials, "materials")
-    from skrobot.urdf import merge_fixed_links
 
     def _fold():
         if merge_fixed:
@@ -3641,8 +3641,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         elif mass_only:
             # fold ONLY the mass-only links, leaving the rest of the fixed
             # tree intact
-            merge_fixed_links(root, only=mass_only)
-    if loop_closures and ros_version == 2:
+            fold_fixed_links(root, only=mass_only)
+    keep_closures = bool(loop_closures and loop_closures.get("closures")) and (
+        ros_version == 2 or closures_out is not None)
+    if keep_closures:
         # the relay reads each closure from the root, which neither the fold
         # nor the re-centring below moves
         loop_closures = root_loop_closures(loop_closures, root)
@@ -3660,7 +3662,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
               f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
               f"{', '.join(weighed)}")
-    if loop_closures and ros_version == 2:
+    if keep_closures:
         # a closure end on a folded link moves onto the link it becomes part
         # of, which the shipped relay finds in the URDF
         loop_closures = fold_loop_closures(
@@ -3708,6 +3710,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                        part_frames=_part_frame_blocks(root, _resolve_source))
         gz_placements = _shift_gz_placements(gz_placements, gazebo_sensors,
                                              shifts)
+        links = {el.get("name") for el in root.findall("link")}
+        move_gazebo_references(root, links, (), lambda name: (
+            name, _translation(-np.asarray(shifts.get(name, np.zeros(3)), float))))
     else:
         bake, tf_scale = {}, _tf_marker_scale(root, pkg_dir, own_pkgs, cache)
 
@@ -4232,6 +4237,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         files.append((f"{pkg}/{mesh_rel}/{job['name']}", data))
     _report("meshes", _n_jobs, _n_jobs)
 
+    _ship_textures(root, pkg_dir, own_pkgs, layout, files, errors)
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
 
@@ -4253,7 +4259,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             (path, prefix.lower(), {links.get(link, link.lower()) for link in members})
             for path, prefix, members in subassembly_instances
         ]
-    if closures_out is not None:
+    if closures_out is not None and keep_closures:
         closures_out.append(loop_closures)
     new_urdf = '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")
     if not new_urdf.endswith("\n"):
@@ -4270,13 +4276,23 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # will be restored after the export.
     mesh_root = mesh_rel.split("/", 1)[0]
     installed_roots = {"urdf", "launch", "rviz", "config"} if ros_version == 2 else {"urdf"}
+    # Textures may live outside the configured mesh directory. Keep each
+    # asset root once and retain the mesh root for description-only updates.
+    asset_roots = dict.fromkeys(arc.split("/", 2)[1] for arc, _ in files
+                                if arc.count("/") >= 2)
+    if reused_meshes or (existing_package is not None and (existing_package / mesh_rel).is_dir()):
+        asset_roots[mesh_root] = None
     mesh_install = ""
-    if mesh_root not in installed_roots and (
-        any(arc.startswith(f"{pkg}/{mesh_rel}/") for arc, _ in files)
-        or reused_meshes
-        or (existing_package is not None and (existing_package / mesh_rel).is_dir())
-    ):
-        mesh_install = f" {mesh_root}"
+    for directory in asset_roots:
+        if directory in installed_roots or directory in CMAKE_PROGRAM_DIRS:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", directory):
+            # A URDF texture path is data, including spaces and CMake syntax.
+            delimiter = "="
+            while f"]{delimiter}]" in directory:
+                delimiter += "="
+            directory = f"[{delimiter}[{directory}]{delimiter}]"
+        mesh_install += f" {directory}"
 
     if ros_version == 2:
         # RViz draws the robot relative to its fixed frame, so that is the

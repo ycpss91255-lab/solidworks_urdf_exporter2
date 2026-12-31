@@ -13,6 +13,7 @@ on a light link held against gravity, and MuJoCo then stops integrating it
 implicitly.  These step MuJoCo rather than read the text.
 """
 
+import sys
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -166,9 +167,8 @@ def test_cli_passes_mujoco_kv(monkeypatch):
     seen = {}
     monkeypatch.setattr(build_cli, "build",
                         lambda *a, **kw: seen.update(kw))
-    args = build_cli.parser().parse_args(
-        ["pkg", "--mujoco", "--mujoco-kv", "12"])
-    build_cli._build_from_args(args, "dae", "stl", None)
+    monkeypatch.setattr(sys, "argv", ["build", "pkg", "--mujoco", "--mujoco-kv", "12"])
+    build_cli.main()
     assert seen["mujoco_kv"] == 12.0
 
 

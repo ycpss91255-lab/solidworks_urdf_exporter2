@@ -129,6 +129,18 @@ def test_a_material_texture_is_shipped_with_the_package(tmp_path, ros_version):
     assert "textures" in cmake
 
 
+def test_texture_directory_is_one_literal_cmake_argument(tmp_path):
+    from sw2robot.exporter.ros_export import build_ros_description
+
+    directory = "paint ]=] ${PROJECT_NAME}"
+    pkg = _package(tmp_path, _TEXTURE_URDF.replace("textures", directory), name="texbox")
+    (pkg / directory).mkdir()
+    (pkg / directory / "red.png").write_bytes(b"red")
+    files = dict(build_ros_description(str(pkg), "texbox", ros_version=2))
+    cmake = files["texbox_description/CMakeLists.txt"].decode()
+    assert cmake.count(f"[==[{directory}]==]") == 1
+
+
 def test_a_missing_texture_fails_the_export(tmp_path):
     from sw2robot.exporter.ros_export import build_ros_description
 
