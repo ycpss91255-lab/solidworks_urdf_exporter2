@@ -1,6 +1,6 @@
 import { refreshCompMeta } from './capture-progress.js';
 import { queueEdit } from './edit-queue.js';
-import { originBtn, viewer } from './dom.js';
+import { hasVisibleOverlay, originBtn, viewer } from './dom.js';
 import { cancelEndcoords } from './endcoords-gizmo.js';
 import { originTriad } from './frames.js';
 import {
@@ -340,7 +340,7 @@ export function doHistory(which) {
 undoBtn.addEventListener('click', () => doHistory('undo'));
 redoBtn.addEventListener('click', () => doHistory('redo'));
 window.addEventListener('keydown', ev => {
-  if (document.querySelector('dialog:modal')
+  if (hasVisibleOverlay()
       || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName)
       || document.activeElement?.isContentEditable) {
     return;
