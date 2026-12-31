@@ -1488,7 +1488,10 @@ weld_fasteners
             groups.setdefault(tgt, []).extend(leftovers)
         return groups
 
-    def add_mates(rec2, gs):
+    def add_mates(rec2, gs, source):
+        # An explicit weld on this pair survives regrouping its mates by child.
+        if source.get("force_fixed"):
+            rec2["force_fixed"] = True
         for g in gs:
             rec2["types"].append(g["type"])
             rec2["mates"].append(g)
@@ -1505,7 +1508,7 @@ weld_fasteners
         for tgt, gs in regroup(rec).items():
             add_mates(adjacency.setdefault(
                 frozenset((tgt, other)),
-                {"types": [], "axis": None, "mates": []}), gs)
+                {"types": [], "axis": None, "mates": []}), gs, rec)
     # the welded pairs of a rigid unit the instance sat in, alike
     for c in comps:
         rec = c.welded_over.pop(inst.name, None)
@@ -1515,7 +1518,7 @@ weld_fasteners
             rec2 = c.welded_over.setdefault(
                 tgt, {"types": [], "axis": None, "mates": []})
             child_of_name[tgt].welded_over[c.name] = rec2
-            add_mates(rec2, gs)
+            add_mates(rec2, gs, rec)
 
     # The parts FIXED in the sub-assembly document (`ground` lists only those
     # mated to its origin) are locked together (see _lock_fixed_together).

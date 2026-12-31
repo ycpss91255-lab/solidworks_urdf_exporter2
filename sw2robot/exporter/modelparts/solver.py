@@ -1025,7 +1025,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
 
     spinners = {}                     # part -> the parts it joins
     pairs = {}                        # (part, i, j) -> pair of part indices
-    for x in sorted(idx):
+    for x in sorted(idx.keys() & near.keys()):
         if idx[x] in welded or x in fasteners or find(x) in grounded:
             continue
         held, line = [], None

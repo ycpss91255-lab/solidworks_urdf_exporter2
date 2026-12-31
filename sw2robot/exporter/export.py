@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from sw2robot._cached_file import replace_bytes, replace_file
@@ -1502,12 +1503,23 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if config_path and not given:
         print(f"[build] joint config: {config_path} (the package's own; "
               "--fresh-config writes a new template over it)")
-    config_bytes = Path(config_path).read_bytes() if config_path else None
-    config = jointcfg.loads(config_bytes.decode("utf-8")) if config_bytes is not None else None
     index = snapshots.read(pkg_dir)
     graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
     # before anything is written: is the folder short enough for it all?
     from .variant import variant_robot_name
+    config_bytes = config = None
+    if config_path:
+        errors = nullcontext()
+        if ros_pkg and ros_version == 2:
+            from .package_mounts import package_joint_config_errors
+            from .ros_export import ros_pkg_name as description_package_name
+
+            stem = variant_robot_name(graph.robot_name, variant) if variant else graph.robot_name
+            errors = package_joint_config_errors(description_package_name(stem, ros_pkg_name),
+                                                 config_path)
+        with errors:
+            config_bytes = Path(config_path).read_bytes()
+            config = jointcfg.loads(config_bytes.decode("utf-8"))
     check_run_fits(
         pkg_dir, graph.robot_name, "build",
         urdf_stem=None if variant is None
@@ -1530,26 +1542,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
 
     # a variant reads its own `density:` (its settings may replace the shared one)
     density_arg = density
-    config_bytes = Path(config_path).read_bytes() if config_path else None
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
-    config = None
-    settings_path = config_path
-    if settings_path is None and os.path.isfile(tmpl):
-        settings_path = tmpl
-    if settings_path:
-        if ros_pkg and ros_version == 2:
-            from .package_mounts import package_joint_config_errors
-            from .ros_export import ros_pkg_name as description_package_name
-            from .variant import variant_robot_name
-
-            stem = variant_robot_name(robot_name, variant) if variant else robot_name
-            with package_joint_config_errors(description_package_name(stem, ros_pkg_name),
-                                             settings_path):
-                config = jointcfg.load(settings_path)
-        else:
-            config = jointcfg.load(settings_path)
-        if config_path is None and (index or (isinstance(config, dict) and "configurations" in config)):
-            config_path = settings_path
     if config_path:
         shared, sections = jointcfg.configuration_layers(config)
         for name in jointcfg.configuration_orphans(sections, graph):

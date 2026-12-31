@@ -23,4 +23,7 @@ def test_open_home_keeps_unicode_package_beside_incomplete_folders(tmp_path):
     package.mkdir()
     (package / "robot.urdf").write_text('<robot name="robot"><link name="base"/></robot>')
 
-    assert _list_packages(str(tmp_path)) == [{"name": package.name, "path": str(package)}]
+    # A graph is listed even before the first build. Opening it checks its contents.
+    assert _list_packages(str(tmp_path)) == [
+        {"name": p.name, "path": str(p)} for p in (tmp_path / "unbuilt", package)
+    ]

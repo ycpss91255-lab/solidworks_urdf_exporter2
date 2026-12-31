@@ -829,6 +829,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                          if d.get("flip_axis") else mate)
         # where each end comes from, turned with the values above
         origin = row_range_origin(lo, up, known)
+        configured_bounds = (lo is not None, up is not None)
         if pair_limit:
             if lo is None or up is None:
                 limit_source = (("joint config + " if limit_source else "")
@@ -882,7 +883,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "flip_axis": bool(d.get("flip_axis")),
             "limits_given": (d.get("lower") is not None
                              or d.get("upper") is not None),
-            "configured_bounds": (d.get("lower") is not None, d.get("upper") is not None),
+            "configured_bounds": configured_bounds,
             "limit_source": limit_source,
             "range_origin": origin,
             "lower": placeholder_range(jtype)[0] if lo is None else lo,
@@ -1130,7 +1131,6 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
     for (child, parent), info in sorted(edge_info.items()):
         if not has_range(info["type"]):
             continue
-        source = info.get("limit_source")
         given_lo, given_hi = info.get("configured_bounds", (False, False))
         # a row's own range (no limit mate of the pair) keeps its values; an
         # end that is the carried mate's, as the build wrote it, is the
@@ -1146,8 +1146,6 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
         pl = link_of(parent)
         found = []
         for pair, lj in limits:
-            fill_datum = lj.get("assembly_datum") and not (given_lo and given_hi)
-            restated = bool(source and not own_mate and not fill_datum)
             links = [link_of(x) for x in pair]
             if set(links) != {child, pl} or child == pl:
                 continue
@@ -1182,12 +1180,20 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
                 lo, up = -up, -lo
             via = f"; {lj['carried']}" if lj.get("carried") else ""
             found.append({"lower": lo, "upper": up, "mate": mate,
+                          "assembly_datum": lj.get("assembly_datum"),
                           "origin": range_end(RANGE_LIMIT_MATE, mate),
                           "source": (f"limit mate {mate} carried"
                                      f"{' (axis reversed)' if reversed_axis else ''}"
                                      f"{via}")})
         if not found:
             continue
+        if restated and not (given_lo and given_hi):
+            # A datum supplies the missing end of a configured slide. Other
+            # carried mates must not replace the user's explicit range.
+            datums = [f for f in found if f["assembly_datum"]]
+            if datums:
+                _meet_limits(parent, child, info, datums, False, say)
+                continue
         if restated:
             known = [{k: f[k] for k in ("lower", "upper", "origin")}
                      for f in found]
@@ -1255,8 +1261,8 @@ def _meet_limits(parent, child, info, found, own_mate, say):
         names.append(f"limit mate {f['mate']}")
     if len(sources) == (1 if own_mate else 0):
         return
-    for end in ("lower", "upper"):
-        if ends[end] is not None:
+    for end, given in zip(("lower", "upper"), info.get("configured_bounds", (False, False))):
+        if ends[end] is not None and not given:
             info[end] = ends[end]
             info["range_origin"][end] = origin[end]
     info["limit_source"] = " + ".join(sources)

@@ -599,6 +599,8 @@ def _mirrored_component(comp, source_link, new_name, signs, mesh_file):
     # the source's `inertial:` entry, in the source's frame: the second
     # pass of apply_link_overrides puts on what holds for the copy
     out.inertial_entry = None
+    out.cad_inertial = None
+    out.cad_inertial_reframe = None
     if isinstance(getattr(comp, "inertial_override", None), dict):
         ov = comp.inertial_override
         _mass, com, inertia = reflect_inertial(

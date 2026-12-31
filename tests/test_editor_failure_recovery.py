@@ -1,5 +1,4 @@
 """Exercise failure recovery at the real HTTP and worker boundaries."""
-import copy
 import threading
 import urllib.error
 import xml.etree.ElementTree as ET
@@ -108,7 +107,7 @@ def test_abnormal_post_restores_edit_and_history_before_positive_retry(
     before = yml.read_bytes()
     outputs = [yml.parent / "urdf/t.urdf", yml.parent / builder.ROOT_FRAME_FILE]
     original = [p.read_bytes() if p.exists() else None for p in outputs]
-    history = copy.deepcopy(commit._hist(str(yml.parent)))
+    history = commit._hist_copy(str(yml.parent))
     build = builder.build
     attempted = []
 
