@@ -898,9 +898,12 @@ def read_group_relations(comps, adjacency):
         # it is.
         with _report.collecting() as notes, _report.keeping_lines() as log:
             result = _read_group_relations(comps, adjacency)
-        written = {k: copy.deepcopy(rec) for k, rec in adjacency.items()
-                   if before.get(k) != pickle.dumps(rec, protocol=4)}
-        kept = (copy.deepcopy(result), written, list(notes), list(log))
+        # Copy the selected axis and its record together. _auto_parent_map
+        # identifies the winning CAD reference by object identity, even if
+        # the solve did not change its mate record.
+        written = {k: rec for k, rec in adjacency.items()
+                   if rec.get("reference_axis") or before.get(k) != pickle.dumps(rec, protocol=4)}
+        kept = (*copy.deepcopy((result, written)), list(notes), list(log))
         with _relations_lock:
             _relations[key] = kept
             while len(_relations) > _RELATIONS_KEEP:
@@ -908,16 +911,17 @@ def read_group_relations(comps, adjacency):
         _report.record(notes, echo=False)    # their lines were printed
         return result
     result, written, notes, log = kept
+    result, written = copy.deepcopy((result, written))
     for line in log:
         _report.say(line)
     for k, rec in written.items():
         if k in adjacency:
             adjacency[k].clear()
-            adjacency[k].update(copy.deepcopy(rec))
+            adjacency[k].update(rec)
         else:
-            adjacency[k] = copy.deepcopy(rec)
+            adjacency[k] = rec
     _report.record(notes, echo=False)
-    return copy.deepcopy(result)
+    return result
 
 
 def _read_group_relations(comps, adjacency):

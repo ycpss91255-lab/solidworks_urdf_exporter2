@@ -1505,7 +1505,7 @@ def bring_up_to_date(pkg_dir, urdf_rel):
     stem = os.path.splitext(os.path.basename(urdf_rel))[0]
     yml = os.path.join(pkg_dir, stem + ".joints.yaml")
     try:
-        with open(yml, encoding="utf-8") as f:
+        with open(yml, encoding="utf-8", newline="") as f:
             text = f.read()
     except FileNotFoundError:
         # a build without one writes a fresh template there: opening never
