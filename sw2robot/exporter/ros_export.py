@@ -1241,9 +1241,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`) and ``gz_sensors``
     (``[GzSensor]``, placed by ``gz_placements``) are added to it and
     bridged to ROS.  A fixed joint does not move, so it gets no
-    interface; a mimic joint follows its leader, so it gets state
+    interface. Without an actuator profile, a mimic joint gets state
     interfaces and the mimic parameters but no command interface
-    (:func:`_ros2_control_mimic_joints`).  A joint a loop closure decides
+    (:func:`_ros2_control_mimic_joints`). Explicit profiles contain only
+    non-mimic joints. A joint a loop closure decides
     (``dependent`` of ``loop_closures.yaml``) is set by the relay, not by a
     controller: it gets no interface either, as it gets no MJCF actuator."""
     from lxml import etree
@@ -1316,13 +1317,11 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     moving = [j for j in parse_urdf_content(urdf_text)["joints"]
               if j["type"] in SINGLE_DOF_JOINT_TYPES]
     dependent = set(dependent)
-    driven = [j for j in parse_urdf_content(urdf_text)["joints"]
-              if j["type"] in SINGLE_DOF_JOINT_TYPES
-              and not j["is_mimic"] and j["name"] not in dependent
-              and (actuator_profile is None or j["name"] in actuator_profile)]
     if package_mounts:
         imported_joints = set().union(*(mount.joints for mount in package_mounts))
-        driven = [joint for joint in driven if joint["name"] not in imported_joints]
+        moving = [joint for joint in moving if joint["name"] not in imported_joints]
+    driven = [j for j in moving if not j["is_mimic"] and j["name"] not in dependent
+              and (actuator_profile is None or j["name"] in actuator_profile)]
     joints = [j["name"] for j in driven]
     has_movable_joints = any(j.get("type") != "fixed" for j in root.findall("joint"))
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
@@ -1335,8 +1334,9 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                                                 j["upper_limit"])
                       for j in driven if j["type"] != "continuous"
                       and j["lower_limit"] < j["upper_limit"]})
-    ros2_control.extend(_ros2_control_mimic_joints(
-        urdf_text, [j["name"] for j in moving if j["is_mimic"]], pkg))
+    if actuator_profile is None:
+        ros2_control.extend(_ros2_control_mimic_joints(
+            urdf_text, [j["name"] for j in moving if j["is_mimic"]], pkg))
     ET.indent(ros2_control, space="  ", level=2)
     gazebo = gz_ros2_control_xacro_conditional(gazebo)
     if not has_movable_joints:
