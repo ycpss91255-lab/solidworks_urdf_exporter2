@@ -136,6 +136,26 @@ def test_expand_splices_children():
     assert not any("servo-1" in key for key in adj)
 
 
+@pytest.mark.parametrize("weld", [True, False, None])
+def test_regroup_preserves_only_explicit_welds(weld):
+    from sw2robot.exporter.modelparts.expand import _expand_subassemblies
+
+    graph = make_graph()
+    comps, adj, ground = from_graph(graph, no_expand=["servo"])
+    mount = adj[frozenset(("plate-1", "servo-1"))]
+    if weld is None:
+        del mount["force_fixed"]
+    else:
+        mount["force_fixed"] = weld
+
+    _, expanded, _ = _expand_subassemblies(graph, comps, adj, ground, expand=["servo"])
+    case = expanded[frozenset(("plate-1", "servo-1/case-1"))]
+    hinge = expanded[frozenset(("servo-1/case-1", "servo-1/horn-1"))]
+    assert case["mates"] == mount["mates"]
+    assert case.get("force_fixed", False) is (weld is True)
+    assert not hinge.get("force_fixed")
+
+
 def test_expand_transforms_geometry():
     comps, adj, ground = from_graph(make_graph())
     horn = next(c for c in comps if c.name == "servo-1/horn-1")

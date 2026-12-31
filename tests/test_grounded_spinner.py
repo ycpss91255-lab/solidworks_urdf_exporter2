@@ -13,14 +13,15 @@ from test_classify_geo import O, X, Y, Z, coinc_planes
 from test_origin_mates import _to_origin
 from test_standoff_bridge import _bolted, _comp, _movable, _pin, _rigid_between
 
-from sw2robot.exporter.model import build_model
+from sw2robot.exporter.model import build_model, from_graph
+from sw2robot.exporter.modelparts.solver import _demote_globally_locked
 from sw2robot.exporter.state import GraphState, OriginMates
 
 LOW, HIGH = 0.01, 0.05           # heights of the plates (m)
 RADIUS = 0.05                    # rods' distance from the axis (m)
 
 
-def _turntable(fixed=None, origin=False, arm=False, base=False):
+def _turntable_graph(fixed=None, origin=False, arm=False, base=False):
     comps = [_comp("post-1"), _comp("lower-1", (0, 0, LOW)),
              _comp("upper-1", (0, 0, HIGH))]
     edges = [_pin("post-1", "lower-1", (0, 0, LOW)),
@@ -48,7 +49,11 @@ def _turntable(fixed=None, origin=False, arm=False, base=False):
         graph.ground = ["post-1"]
         graph.origin = OriginMates(edges=[_to_origin(
             "post-1", [coinc_planes(O, n) for n in (X, Y, Z)])])
-    return build_model(graph)
+    return graph
+
+
+def _turntable(**kwargs):
+    return build_model(_turntable_graph(**kwargs))
 
 
 def _rods_rigid(model):
@@ -65,6 +70,28 @@ def test_a_grounded_post_keeps_the_turntable_joint(held):
     assert not _rigid_between(model, "post_1", "lower_1")
     assert _rigid_between(model, "lower_1", "upper_1")
     assert _rods_rigid(model)
+
+
+def test_isolated_body_does_not_change_spinner_welds():
+    def solve(isolated):
+        graph = _turntable_graph(fixed="post-1")
+        if isolated:
+            graph.components.append(_comp("isolated"))
+        comps, adj, _ = from_graph(graph)
+        if isolated:
+            # A datum adds the part to idx without any part-to-part edge.
+            adj.assembly_mates[("isolated", None)] = [coinc_planes(O, Z)]
+        edges = {key: ("revolute", rec["axis"], None) for key, rec in adj.items()}
+        rigid, motions, slides, hinges = _demote_globally_locked(
+            comps, adj, edges, still={"post-1"})
+        if isolated:
+            assert motions._system_of("isolated", "post-1")[0] is not None
+        return {key: jt for key, (jt, _, _) in edges.items()}, rigid, slides, hinges
+
+    baseline = solve(False)
+    assert baseline[0][frozenset(("rod-1", "lower-1"))] == "fixed"
+    assert baseline[0][frozenset(("post-1", "lower-1"))] == "revolute"
+    assert solve(True) == baseline
 
 
 def test_a_post_bolted_to_a_fixed_base_keeps_the_turntable_joint():
