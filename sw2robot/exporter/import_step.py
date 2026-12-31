@@ -665,7 +665,8 @@ def import_step(step_path, out_dir=None, robot_name=None, verbose=False):
     for (_, _, solid, world_mm), part in zip(leaves, identity):
         counts[part] = counts.get(part, 0) + 1
         name = f"{part}-{counts[part]}"
-        link = unique_name(safe_name(name), links)
+        # The first instance's link also names an STL on case-insensitive disks.
+        link = unique_name(safe_name(name), links, case_sensitive=False)
         shared = next((s for s in shapes.get(part, ())
                        if same_shape(s["solid"], s["world_mm"],
                                      solid, world_mm)), None)
