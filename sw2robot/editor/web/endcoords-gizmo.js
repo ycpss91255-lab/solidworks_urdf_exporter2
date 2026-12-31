@@ -83,8 +83,12 @@ function startEndcoords(link, originWorld, zdirWorld) {
 export function cancelEndcoords() {
   if (!ecTool) { return; }
   const { tc, host, lo } = ecTool;
-  try { tc.detach(); tc.dispose(); viewer.scene.remove(tc); } catch (e) { /**/ }
-  try { lo.remove(host); } catch (e) { /**/ }
+  try { tc.detach(); tc.dispose(); viewer.scene.remove(tc); } catch (e) {
+    // A viewer teardown may have disposed the controls. Still release the host.
+  }
+  try { lo.remove(host); } catch (e) {
+    // The old link may be gone after reload. Still restore navigation below.
+  }
   ecTool = null;
   ecHidePanel();
   viewer.controls.enabled = true;
