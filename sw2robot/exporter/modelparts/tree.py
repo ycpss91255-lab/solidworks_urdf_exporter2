@@ -11,6 +11,7 @@ import pickle
 import sys
 import threading
 from collections import OrderedDict
+from itertools import groupby
 
 import numpy as np
 
@@ -1351,26 +1352,26 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
                               pair: held[frozenset(pair)] for pair in edge_info
                               if frozenset(pair) in held})
     _warn_held_hinges(held_hinges, edge_info)
-    # Keep the fork's exact distance order for fixed leaf copies in the
-    # written tree. Host selection above still uses tolerance-based ties.
-    leaves = mirrored.difference(parent_of.values())
-    if len(leaves) > 1:
-        children = list(parent_of)
-        slots = {}
-        for i, child in enumerate(children):
+    # Keep the fork's exact distance order within consecutive runs of fixed
+    # sibling copies. Never move a parent past its descendants or change the
+    # tolerance-based host selection above.
+    if len(mirrored) > 1:
+        def copy_group(child):
             parent = parent_of[child]
-            if child in leaves and edge_info[child, parent]["type"] == "fixed":
-                slots.setdefault((parent, by_name[child].part_path), []).append(i)
+            if child in mirrored and edge_info[child, parent]["type"] == "fixed":
+                return parent, by_name[child].part_path
+            return None
 
         def copy_order(name):
             xyz = by_name[name].world[:3, 3]
             return float(xyz @ xyz), name
 
-        for indices in slots.values():
-            ordered = sorted((children[i] for i in indices), key=copy_order)
-            for i, child in zip(indices, ordered):
-                children[i] = child
-        parent_of = {child: parent_of[child] for child in children}
+        ordered = {}
+        for group, children in groupby(parent_of, copy_group):
+            if group is not None:
+                children = sorted(children, key=copy_order)
+            ordered.update((child, parent_of[child]) for child in children)
+        parent_of = ordered
     return parent_of, edge_info
 
 
