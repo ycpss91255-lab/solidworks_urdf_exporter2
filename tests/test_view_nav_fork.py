@@ -4,8 +4,7 @@ Space over the viewer opens a menu of the standard views, and a small axis
 widget in a viewer corner snaps the camera to an axis when clicked.  Both must
 share the view-direction table in ``camera-reroot.js``.
 
-These checks read the web files as text, so they run without node or a
-browser; ``tests/e2e/verify_shortcuts.mjs`` drives the real page.
+The overlay check runs in Node. The focused browser tests drive the real page.
 """
 import re
 from html.parser import HTMLParser
