@@ -17,6 +17,9 @@ with tempfile.TemporaryDirectory() as tmp:
     graph = json.loads(path.read_text(encoding="utf-8"))
     graph["hidden"] = ["screwlock_male_hard_jointbase_v4-1"]
     path.write_text(json.dumps(graph), encoding="utf-8")
+    # The bundled tree is rooted at the part we just hid. Infer a fresh
+    # tree for this copy so both the build and editor reload use visible parts.
+    (pkg / "fingertip.joints.yaml").unlink()
     build(str(pkg))
     base = "http://127.0.0.1:8105"
     with subprocess.Popen([sys.executable, "-m", "sw2robot.editor.webserver",

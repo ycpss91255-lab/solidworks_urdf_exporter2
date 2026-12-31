@@ -18,10 +18,12 @@ still fails, or trains badly, in MuJoCo:
 Entry point: :func:`write_mjcf_package`.
 
 The URDF -> MJCF conversion itself is :func:`skrobot.urdf.urdf_to_mjcf`, and so
-is anything derivable from the URDF alone: this module asks it for
-``joint_damping='backemf'`` (each joint damped by its own ``effort / velocity``,
-the torque-speed slope of its actual servo) and ``home_base_height='auto'`` (a
+is the home keyframe: this module asks it for ``home_base_height='auto'`` (a
 home keyframe whose base height is measured so nothing starts below the floor).
+The joints' damping -- each servo's own ``effort / velocity``, the torque-speed
+slope of its actual motor (with a velocity servo, also that servo's gain), a
+small numerical damping on a joint no servo drives, plus the URDF's
+``<dynamics>`` -- is written here (:func:`_apply_joint_dynamics_file`).
 What stays here is what needs to know what the links MEAN -- which of them are
 feet, and where the IMU goes -- plus preparing the converter's input.
 """
@@ -39,7 +41,7 @@ import numpy as np
 from sw2robot._text_io import open_lf
 
 from .actuators import read_actuators
-from .joint_types import is_multi_dof
+from .joint_types import is_multi_dof, is_rotary, is_single_dof
 from .ros_export import urdf_base_link, write_ros_description_package
 
 # MuJoCo geom groups the converter emits: 2 = visual (no contact), 3 =
@@ -143,6 +145,484 @@ def _axis_rotation(axis, angle):
 _QPOS_WIDTH = {"free": 7, "ball": 4, "hinge": 1, "slide": 1}
 
 
+# a closed loop's cut joint (one DOF: see close_loops) is held in MuJoCo by
+# its type: a rotary one by two ``connect`` points on its axis (the turn
+# about it stays free); a slide by a small body on ``link_b`` that slides
+# along the axis, welded to ``link_a`` (MuJoCo has no equality that leaves a
+# slide free)
+# distance of the second point on a hinge's axis (m), as the ROS 2 relay
+# takes it
+_AXIS_POINT_M = 0.03
+
+
+def _fmt(values):
+    return " ".join(f"{float(v):.9g}" for v in values)
+
+
+def _joint_qpos_index(worldbody, joint_el):
+    """Index of ``joint_el``'s first qpos entry (joints in body-tree order)."""
+    at = 0
+    for el in worldbody.iter():
+        if el is joint_el:
+            return at
+        if el.tag == "freejoint":
+            at += _QPOS_WIDTH["free"]
+        elif el.tag == "joint":
+            at += _QPOS_WIDTH[el.get("type", "hinge")]
+    raise ValueError(f"joint {joint_el.get('name')!r} is not in the body tree")
+
+
+def _share_inertial(link_body, link_pose, slide_body, slide_pose, share):
+    """Give ``slide_body`` the fraction ``share`` of ``link_body``'s inertia.
+
+    The slide body that holds a cut slide is welded to ``link_body``
+    (``link_a``) and so moves with it: mass carried by the slide body is
+    still that link's mass, and splitting it leaves the model's mass,
+    centre of mass and inertia what the CAD gives.  It is split rather than
+    made up because MuJoCo softens an equality by the inverse weight of
+    its bodies (``body_invweight0``): a nearly massless slide body makes the
+    weld that holds the slide hold almost nothing, and the loop opens by
+    millimetres when it is loaded.  ``link_body`` keeps what is not shared
+    out; the caller lowers it once for all of its slide bodies.
+
+    Raises
+    ------
+    ValueError
+        When ``link_body`` has no mass to share.
+    """
+    from skrobot.coordinates.math import matrix2quaternion
+
+    inertial = link_body.find("inertial")
+    mass = float(inertial.get("mass", 0.0)) if inertial is not None else 0.0
+    if mass <= 0.0 or not inertial.get("diaginertia"):
+        raise ValueError(
+            f"link {link_body.get('name')!r} holds a cut slide of a closed "
+            "loop but has no mass and diagonal inertia in the MJCF, which "
+            "the body that holds the slide takes its share from")
+    # the inertial frame, link frame -> slide body frame
+    in_link = np.eye(4)
+    in_link[:3, :3] = _quat_matrix(_floats(inertial.get("quat"), (1, 0, 0, 0)))
+    in_link[:3, 3] = _floats(inertial.get("pos"), (0, 0, 0))
+    in_slide = np.linalg.inv(slide_pose) @ link_pose @ in_link
+    ET.SubElement(slide_body, "inertial", pos=_fmt(in_slide[:3, 3]),
+                  quat=_fmt(matrix2quaternion(in_slide[:3, :3])),
+                  mass=f"{mass * share:.9g}", diaginertia=_fmt(
+                      _floats(inertial.get("diaginertia"), ()) * share))
+
+
+def _carrying_body(link, urdf_root, bodies):
+    """The body of the MJCF that carries ``link``: its own, or, when the
+    converter folded it into its fixed parent, that parent's.  ``link``
+    itself when no body does."""
+    fixed_parent = {j.find("child").get("link"): j.find("parent").get("link")
+                    for j in urdf_root.findall("joint")
+                    if j.get("type") == "fixed"}
+    at = link
+    while at not in bodies and at in fixed_parent:
+        at = fixed_parent[at]
+    return at if at in bodies else link
+
+
+def _has_mass(body):
+    """Whether ``body`` has the mass and diagonal inertia that
+    :func:`_share_inertial` can share out."""
+    inertial = body.find("inertial")
+    return (inertial is not None and inertial.get("diaginertia") is not None
+            and float(inertial.get("mass", 0.0)) > 0.0)
+
+
+def _rigid_mass_body(name, worldbody):
+    """The body with mass nearest to body ``name`` in its rigid group (the
+    bodies joined to it without a joint), or None when none has mass.
+
+    A link that carries no mass itself (a hidden part kept as a frame, a
+    ``frame_only:`` link, a part of mass 0) moves with the bodies it is
+    fixed to: the nearest of them with mass, up the fixed parents first,
+    then the children without a joint (breadth first).
+    """
+    parent = {child: body for body in worldbody.iter("body")
+              for child in body.findall("body")}
+    start = next(b for b in worldbody.iter("body") if b.get("name") == name)
+    rigid = (lambda b: b.find("joint") is None
+             and b.find("freejoint") is None)
+    at = start
+    while True:
+        if _has_mass(at):
+            return at.get("name")
+        if not rigid(at) or at not in parent:
+            break
+        at = parent[at]
+    seen, level = {id(start)}, [start]
+    while level:
+        level = [c for b in level for c in b.findall("body")
+                 if rigid(c) and id(c) not in seen]
+        for c in level:
+            if _has_mass(c):
+                return c.get("name")
+            seen.add(id(c))
+    return None
+
+
+def _loop_joints(worldbody, la, lb):
+    """Names of the joints on the body-tree path between ``la`` and ``lb``:
+    the joints of the loop that a cut between the two closes."""
+    parent = {child: body for body in worldbody.iter("body")
+              for child in body.findall("body")}
+    by_name = {b.get("name"): b for b in worldbody.iter("body")}
+
+    def up(name):
+        chain, body = [], by_name[name]
+        while body is not None:
+            chain.append(body)
+            body = parent.get(body)
+        return chain
+
+    pa, pb = up(la), up(lb)
+    common = set(map(id, pa)) & set(map(id, pb))
+    path = [b for b in pa + pb if id(b) not in common]
+    return {j.get("name") for b in path for j in b.findall("joint")}
+
+
+def close_loops(root, urdf_root, closures):
+    """Hold every recorded closed loop of the model closed, in place.
+
+    ``closures`` is the loop-closure config as the converted URDF has it
+    (:func:`~.ros_export.build_ros_description`'s ``closures_out``): each cut
+    joint, its ``point`` and ``axis`` in the frame of the link ``frame``.
+    Each is held by its type (a hinge by two ``connect`` points, a slide by
+    a body on ``link_b`` welded to ``link_a``'s rigid group that takes a
+    share of the inertia of that group's nearest body with mass --
+    :func:`_rigid_mass_body`, :func:`_share_inertial` -- or, when that
+    whole group has no mass, the other way round), at the pose the body tree is written in
+    (qpos0), where the CAD closes the loop.  The
+    loop's ``dependent`` joints are decided by the loop alone, as the ROS 2
+    relay decides them: a linear joint equality (``<mimic>``) that drives
+    one is dropped, since it only approximates the loop and would fight the
+    exact closure, and so is its actuator (its damping is the loop joint's,
+    not its motor's: :func:`_apply_joint_dynamics_file`).
+
+    Returns
+    -------
+    list of str
+        One line per closure, naming how it is held.
+
+    Raises
+    ------
+    ValueError
+        When a closure names a link no body has, cuts a joint type this
+        cannot hold, or cuts a slide with no mass on either side.
+    """
+    from .geometry import urdf_link_world_poses
+    from .ros_export import urdf_root_link
+
+    worldbody = root.find("worldbody")
+    bodies = {b.get("name"): b for b in worldbody.iter("body")}
+    poses = urdf_link_world_poses(urdf_root)
+    frame = closures.get("frame") or urdf_root_link(urdf_root)
+    equality = root.find("equality")
+    if equality is None:
+        equality = ET.SubElement(root, "equality")
+    # a cut joint is as rigid as the joints of the tree: the stiffest closure
+    # MuJoCo integrates stably, a time constant of two timesteps (its
+    # default, 0.02 s, lets a light linkage open by millimetres as it moves)
+    solref = _fmt((LOOP_CONSTRAINT_STEPS * _timestep(root), 1.0))
+    # each slide body takes an equal share of the inertia of the body it is
+    # welded to, that body keeping one too (see _share_inertial)
+    ends = [tuple(_carrying_body(c[k], urdf_root, bodies)
+                  for k in ("link_a", "link_b"))
+            for c in closures.get("closures") or []]
+    # a cut slide: (body it slides on, body welded to, body sharing its
+    # inertia); the weld goes to link_a's rigid group, else link_b's
+    holders = {}
+    for i, (c, (la, lb)) in enumerate(zip(closures.get("closures") or [],
+                                          ends)):
+        kind = c.get("type", "revolute")
+        if is_rotary(kind) or not is_single_dof(kind) or not (
+                la in bodies and lb in bodies):
+            continue
+        mass_a = _rigid_mass_body(la, worldbody)
+        mass_b = None if mass_a else _rigid_mass_body(lb, worldbody)
+        if mass_a:
+            holders[i] = (lb, la, mass_a)
+        elif mass_b:
+            holders[i] = (la, lb, mass_b)
+        else:
+            raise ValueError(
+                f"the cut slide of the closed loop between {la!r} and {lb!r} "
+                "has no mass on either side: neither link nor any body fixed "
+                "to it has mass and diagonal inertia in the MJCF, which the "
+                "body that holds the slide takes its share from; give one of "
+                "the two rigid groups a mass")
+    slides_on = {}
+    for _on, _to, m in holders.values():
+        slides_on[m] = slides_on.get(m, 0) + 1
+    # the home pose (closed_home closed every loop in it), before any slide
+    # body adds its joint
+    home_frames = (_world_frames(worldbody, _home_angles(root))
+                   if slides_on else {})
+    lines = []
+    for i, c in enumerate(closures.get("closures") or []):
+        la, lb = ends[i]
+        # the frame need not be a body (a fixed base's world link): only
+        # its pose is read
+        missing = [n for n in (la, lb) if n not in bodies or n not in poses]
+        missing += [] if frame in poses else [frame]
+        if missing:
+            raise ValueError(
+                f"loop closure {la!r} - {lb!r} names {missing}, which the "
+                "MuJoCo model has no body for; the loop cannot be closed")
+        kind = c.get("type", "revolute")
+        to_frame = np.asarray(poses[frame], float)
+        point = (to_frame @ np.append(np.asarray(c["point"], float), 1.0))[:3]
+        axis = to_frame[:3, :3] @ np.asarray(c["axis"], float)
+        axis = axis / (np.linalg.norm(axis) or 1.0)
+        inv_a = np.linalg.inv(np.asarray(poses[la], float))
+        if not is_single_dof(kind):
+            raise ValueError(
+                f"loop closure {la!r} - {lb!r} cuts a {kind!r} joint, which "
+                "the MuJoCo export cannot hold closed (it holds one-DOF "
+                "joints)")
+        if is_rotary(kind):
+            for q in (point, point + axis * _AXIS_POINT_M):
+                ET.SubElement(equality, "connect", body1=la, body2=lb,
+                              anchor=_fmt((inv_a @ np.append(q, 1.0))[:3]),
+                              solref=solref)
+            lines.append(f"`{la}` - `{lb}` ({kind}): two `connect` points "
+                         "on its axis")
+        else:
+            on, to, carrier = holders[i]
+            inv_on = np.linalg.inv(np.asarray(poses[on], float))
+            inv_to = np.linalg.inv(np.asarray(poses[to], float))
+            name = f"{la}__{lb}_loop{i}"
+            body = ET.SubElement(
+                bodies[on], "body", name=name,
+                pos=_fmt((inv_on @ np.append(point, 1.0))[:3]))
+            slide_pose = np.array(poses[on], float)
+            slide_pose[:3, 3] = point
+            share = 1.0 / (slides_on[carrier] + 1)
+            _share_inertial(bodies[carrier],
+                            np.asarray(poses[carrier], float), body,
+                            slide_pose, share)
+            joint = ET.SubElement(body, "joint", name=name, type="slide",
+                                  axis=_fmt(inv_on[:3, :3] @ axis))
+            # the slide's travel at home: where the welded side's point of
+            # the cut is along the axis from the other's (0 at qpos0, where
+            # it closes)
+            (rt, pt), (ro, po) = home_frames[to], home_frames[on]
+            travel = float(
+                (rt @ (inv_to @ np.append(point, 1.0))[:3] + pt
+                 - ro @ (inv_on @ np.append(point, 1.0))[:3] - po)
+                @ (ro @ inv_on[:3, :3] @ axis)) + 0.0
+            # every other keyframe gets the new slide at 0, the pose it
+            # closes in
+            at = _joint_qpos_index(worldbody, joint)
+            for key in root.iter("key"):
+                if key.get("qvel") or key.get("act"):
+                    raise ValueError(
+                        f"keyframe {key.get('name')!r} holds qvel/act, which "
+                        f"the slide body {name!r} would shift")
+                if key.get("qpos") is not None:
+                    qpos = key.get("qpos").split()
+                    qpos.insert(at, _fmt((travel,)) if key is _home_key(root)
+                                else "0")
+                    key.set("qpos", " ".join(qpos))
+            # all-zero quaternion: the relative pose at qpos0
+            ET.SubElement(equality, "weld", body1=name, body2=carrier,
+                          relpose="0 0 0 0 0 0 0", solref=solref)
+            lines.append(f"`{la}` - `{lb}` ({kind}): a body sliding on "
+                         f"`{on}`, welded to `{carrier}`")
+    # each body that shared its inertia keeps what its slide bodies left it
+    for la, n in slides_on.items():
+        inertial = bodies[la].find("inertial")
+        inertial.set("mass", f"{float(inertial.get('mass')) / (n + 1):.9g}")
+        inertial.set("diaginertia", _fmt(
+            _floats(inertial.get("diaginertia"), ()) / (n + 1)))
+    dependent = set(closures.get("dependent") or [])
+    members = set()
+    for la, lb in ends:
+        members.update(_loop_joints(worldbody, la, lb))
+    for el in list(equality.findall("joint")):
+        if el.get("joint1") in dependent:
+            equality.remove(el)
+        elif el.get("joint1") in members:
+            # a <mimic> to a joint outside the loop drives it: as stiff as
+            # the loop it moves, else the loop joints' damping holds the
+            # light linkage back by tenths of a radian
+            el.set("solref", solref)
+    actuators = root.find("actuator")
+    if actuators is not None:
+        gone = [i for i, el in enumerate(actuators)
+                if el.get("joint") in dependent]
+        for i in reversed(gone):
+            actuators.remove(actuators[i])
+        for key in root.iter("key"):
+            if gone and key.get("ctrl"):
+                ctrl = key.get("ctrl").split()
+                key.set("ctrl", " ".join(v for i, v in enumerate(ctrl)
+                                         if i not in gone))
+    if dependent:
+        lines.append("joints the loop decides, with no actuator or joint "
+                     "equality of their own: " + ", ".join(
+                         f"`{n}`" for n in sorted(dependent)))
+    return lines
+
+
+# the closures of the home pose are solved to this gap (m) ...
+_HOME_CLOSED_M = 1e-9
+# ... and a home pose left open by more than this (m) is refused
+_HOME_OPEN_M = 1e-6
+
+
+def _urdf_poses_at(urdf_root, angles):
+    """``{link: 4x4 world pose}`` of a URDF at the joint values ``angles``.
+
+    A movable joint missing from ``angles`` is at 0.  The URDF's own tree,
+    from its root at the identity, every joint origin read by
+    :func:`~.geometry.urdf_origin_matrix`.
+    """
+    from .geometry import urdf_origin_matrix
+
+    children = {}
+    for j in urdf_root.findall("joint"):
+        children.setdefault(j.find("parent").get("link"), []).append(j)
+    child_links = {j.find("child").get("link")
+                   for j in urdf_root.findall("joint")}
+    poses = {}
+    stack = [(ln.get("name"), np.eye(4)) for ln in urdf_root.findall("link")
+             if ln.get("name") not in child_links]
+    while stack:
+        link, pose = stack.pop()
+        poses[link] = pose
+        for j in children.get(link, ()):
+            t = pose @ urdf_origin_matrix(j.find("origin"))
+            kind = j.get("type")
+            value = float(angles.get(j.get("name"), 0.0))
+            if is_single_dof(kind) and value:
+                ax_el = j.find("axis")
+                axis = _floats(None if ax_el is None else ax_el.get("xyz"),
+                               (1, 0, 0))
+                motion = np.eye(4)
+                if is_rotary(kind):
+                    motion[:3, :3] = _axis_rotation(axis, value)
+                else:
+                    motion[:3, 3] = axis * value
+                t = t @ motion
+            stack.append((j.find("child").get("link"), t))
+    return poses
+
+
+def closed_home(urdf_path, urdf_root, closures, home=None):
+    """The ``home`` pose with every closed loop of ``closures`` closed.
+
+    The converter decides the start value of each joint (``home``, else the
+    value of its range nearest 0, a ``<mimic>`` follower where its mimic
+    puts it: ``skrobot``'s ``_home_angles``); the joints a loop decides
+    (``closures['dependent']``) are then solved so that each cut joint is
+    closed with every other joint held there -- the linear ``<mimic>`` the
+    URDF has for them is exact at 0 only.  Passed back to the converter as
+    its ``home``, so the keyframe and the base height it measures are of the
+    closed pose.
+
+    Parameters
+    ----------
+    urdf_path : str
+        The URDF the converter reads.
+    urdf_root : xml.etree.ElementTree.Element
+        Its root.
+    closures : dict
+        The loop-closure config as that URDF has it (see :func:`close_loops`).
+    home : dict or None
+        ``{joint name: value}`` asked for.
+
+    Returns
+    -------
+    dict
+        ``{joint name: value}`` of every hinge and slide joint.
+
+    Raises
+    ------
+    ValueError
+        When the loops cannot be closed with the other joints at their home
+        values.
+    """
+    from skrobot.utils.mjcf_converter import _expand_home, _home_angles
+    from skrobot.utils.urdf import URDF
+
+    from .ros_export import urdf_root_link
+
+    urdf = URDF.load(urdf_path)
+    angles = dict(_home_angles(_expand_home(dict(home or {}), urdf), urdf))
+    asked = set(home or ())
+    dependent = [n for n in closures.get("dependent") or []
+                 if n in angles and n not in asked]
+    cuts = closures.get("closures") or []
+    if not dependent or not cuts:
+        return angles
+    zero = _urdf_poses_at(urdf_root, {})
+    frame = closures.get("frame") or urdf_root_link(urdf_root)
+    ends = []
+    for c in cuts:
+        to_world = zero[frame]
+        point = (to_world @ np.append(np.asarray(c["point"], float), 1.0))[:3]
+        axis = to_world[:3, :3] @ np.asarray(c["axis"], float)
+        axis = axis / (np.linalg.norm(axis) or 1.0)
+        pts = [point, point + axis * _AXIS_POINT_M]
+        rotary = is_rotary(c.get("type", "revolute"))
+        if not rotary:                        # the turn about it is held too
+            off = np.cross(axis, [1.0, 0.0, 0.0])
+            if np.linalg.norm(off) < 0.1:
+                off = np.cross(axis, [0.0, 1.0, 0.0])
+            pts.append(point + off / np.linalg.norm(off) * _AXIS_POINT_M)
+        local = [[(np.linalg.inv(zero[c[k]]) @ np.append(q, 1.0))[:3]
+                  for q in pts] for k in ("link_a", "link_b")]
+        ends.append((c["link_a"], c["link_b"], local, axis, rotary))
+
+    def gaps(values):
+        poses = _urdf_poses_at(urdf_root, {**angles, **dict(
+            zip(dependent, values))})
+        out = []
+        for la, lb, (pa, pb), axis, rotary in ends:
+            d = [(poses[la] @ np.append(a, 1.0))[:3]
+                 - (poses[lb] @ np.append(b, 1.0))[:3] for a, b in zip(pa, pb)]
+            if not rotary:                    # free to slide along the axis
+                along = poses[lb][:3, :3] @ (np.linalg.inv(zero[lb])[:3, :3]
+                                              @ axis)
+                d = [v - (d[0] @ along) * along for v in d]
+            out.extend(d)
+        return np.concatenate(out)
+
+    q = np.array([angles[n] for n in dependent], float)
+    r = gaps(q)
+    for _ in range(100):
+        if np.abs(r).max() < _HOME_CLOSED_M:
+            break
+        jac = np.empty((r.size, q.size))
+        for i in range(q.size):
+            dq = np.zeros(q.size)
+            dq[i] = 1e-7
+            jac[:, i] = (gaps(q + dq) - r) / 1e-7
+        step = np.linalg.lstsq(jac, -r, rcond=None)[0]
+        q = q + step
+        r = gaps(q)
+    open_m = float(np.abs(r).max())
+    if open_m > _HOME_OPEN_M:
+        raise ValueError(
+            f"the closed loops of {urdf_path} stay {open_m * 1e3:.3g} mm "
+            f"open in the home pose ({', '.join(dependent)} solved, every "
+            "other joint at its home value): the home pose cannot close them")
+    angles.update((n, float(v) + 0.0) for n, v in zip(dependent, q))
+    return angles
+
+
+def _close_loops_file(mjcf_path, urdf_root, closures):
+    tree = ET.parse(mjcf_path)
+    lines = close_loops(tree.getroot(), urdf_root, closures)
+    ET.indent(tree, space="  ")
+    with open(mjcf_path, "wb") as stream:
+        tree.write(stream, encoding="utf-8", xml_declaration=False)
+    return lines
+
+
 def _home_key(root):
     """The ``home`` ``<key>`` the converter wrote, or None."""
     keyframe = root.find("keyframe")
@@ -157,7 +637,8 @@ def _home_angles(root):
 
     The ``home`` keyframe is the converter's decision of the start pose (a
     joint it does not name starts at the value of its range nearest to 0, a
-    mimic joint where its equality puts it), so the pose is read from it
+    mimic joint where its equality puts it, a joint a closed loop decides
+    where the loop puts it: :func:`closed_home`), so the pose is read from it
     rather than decided a second time here.  qpos is laid out in the order the
     joints appear in the body tree: a free joint takes 7 entries, a ball 4, a
     hinge or slide 1; a planar or floating URDF joint is several MJCF joints
@@ -510,9 +991,9 @@ def _base_body(worldbody, base_link=None):
 def _measured(root):
     """Read back what the converter derived: per-joint damping and base height.
 
-    These are ``urdf_to_mjcf``'s doing (``joint_damping='backemf'`` and
-    ``home_base_height='auto'``), so the numbers are taken from the model it
-    wrote rather than recomputed here and risk disagreeing with it.
+    The damping is :func:`_apply_joint_dynamics_file`'s and the base height
+    ``urdf_to_mjcf``'s (``home_base_height='auto'``), so the numbers are taken
+    from the model written rather than recomputed and risk disagreeing.
     """
     damping = {}
     for body in root.iter("body"):
@@ -536,55 +1017,234 @@ def _urdf_dynamics(joint_el):
             float(dyn.get("friction") or 0.0))
 
 
-def _apply_joint_dynamics_file(mjcf_path, urdf_root, *, backemf_damping):
-    """Write each joint's URDF ``<dynamics>`` onto its MJCF ``<joint>``.
+# the velocity gain of a joint whose servo has no torque-speed slope (no
+# effort / velocity, or back-EMF damping off), the converter's own default
+VELOCITY_KV_UNDAMPED = 1.0
 
-    The pinned converter reads no ``<dynamics>``, so this is the one place the
-    MJCF gets them.  ``friction`` becomes ``frictionloss``; ``damping`` is the
-    joint's own viscous damping, on top of the motor's back-EMF damping when
-    that is on.  Both are written as absolute values computed from the URDF --
-    the back-EMF part by the converter's own rule -- never added to what the
-    converter wrote, so a converter that one day reads ``<dynamics>`` itself
-    cannot make them count twice.  A file whose joints carry no dynamics is
-    not rewritten, so it stays byte for byte what the converter wrote.
+# MuJoCo's own <option timestep> when the model states none (the converter
+# writes none): https://mujoco.readthedocs.io/en/stable/XMLreference.html#option
+MUJOCO_DEFAULT_TIMESTEP = 0.002
 
-    Returns ``{joint name: (damping, friction)}`` of the URDF values written.
+# the time constant MuJoCo gives a constraint that states none (the mimic
+# equalities the converter writes; solref's default):
+# https://mujoco.readthedocs.io/en/stable/modeling.html#solver-parameters
+MUJOCO_DEFAULT_CONSTRAINT_TIME = 0.02
+# the time constant a closed loop is held with, in timesteps (close_loops)
+LOOP_CONSTRAINT_STEPS = 2
+# the damping of a joint a closed loop decides, as a fraction of the
+# back-EMF damping its own effort / velocity would give
+# (see :func:`loop_joint_damping`)
+LOOP_JOINT_DAMPING_FRACTION = 0.1
+
+
+def _timestep(root):
+    """The timestep (s) of an MJCF model."""
+    option = root.find("option")
+    if option is None or not option.get("timestep"):
+        return MUJOCO_DEFAULT_TIMESTEP
+    return float(option.get("timestep"))
+
+
+def _servo_damping(joint_el):
+    """Back-EMF damping of the servo driving a URDF ``<joint>``; 0 when none.
+
+    The one rule for it: a joint's ``effort / velocity`` (the converter's
+    :func:`~skrobot.utils.mjcf_converter._backemf_damping`, the torque-speed
+    slope of the motor driving it).  Asked only for a joint an actuator of the
+    MJCF drives: a joint without one (a ``<mimic>`` follower, moved by its
+    equality) has no motor, and its URDF ``<limit>`` (often defaults) says
+    nothing about one -- it gets :func:`passive_joint_damping` instead.
     """
     from types import SimpleNamespace
 
     from skrobot.utils.mjcf_converter import _backemf_damping
 
-    wanted = {}
+    limit_el = joint_el.find("limit")
+    if limit_el is None:
+        return 0.0
+    return _backemf_damping(SimpleNamespace(
+        effort=float(limit_el.get("effort") or 0.0),
+        velocity=float(limit_el.get("velocity") or 0.0))) or 0.0
+
+
+def passive_joint_damping(inertia, constraint_time):
+    """Damping a joint that no servo drives gets in MuJoCo.
+
+    Such a joint (a ``<mimic>`` follower) has no motor, so no back-EMF slope -- but with no damping at all MuJoCo
+    lets it ring against the constraint that moves it, and a light linkage
+    diverges.  A MuJoCo constraint pulls like a spring and damper with the
+    rate ``2 / constraint_time``; the joint gets that same rate,
+    ``2 * inertia / constraint_time``.  It then follows the constraint
+    about two time constants behind (0.04 s for a follower).  A motor's
+    slope on a follower is far larger against a light link: it made the
+    joint lag by seconds.  A closed loop's joint has its own rule,
+    :func:`loop_joint_damping`.
+
+    Parameters
+    ----------
+    inertia : float
+        What the joint moves (:func:`joint_inertia`, armature included):
+        kg*m^2 about a hinge, kg along a slide.
+    constraint_time : float
+        The time constant of the constraint that moves it (s).
+
+    Returns
+    -------
+    float
+        N*m*s/rad on a hinge, N*s/m on a slide.  This is a numerical
+        necessity of MuJoCo, not a property of the CAD.
+    """
+    return 2.0 * inertia / constraint_time
+
+
+def loop_joint_damping(joint_el):
+    """Damping of a joint a closed loop decides; 0 when its URDF ``<limit>``
+    gives no effort and velocity to take it from.
+
+    No servo drives it either, but its own inertia is no measure here
+    (:func:`passive_joint_damping`): the loop puts the driver's torque on
+    parts of a few grams, which rang up and diverged with so little, and one
+    that carries a whole arm froze with so much.  It gets
+    :data:`LOOP_JOINT_DAMPING_FRACTION` of the slope its own ``effort /
+    velocity`` give; the whole slope, reflected through the loop, would hold
+    the driver back.  Like the other, not a property of the CAD.
+    """
+    return LOOP_JOINT_DAMPING_FRACTION * _servo_damping(joint_el)
+
+
+def joint_inertia(urdf_root, joint_name):
+    """What a URDF joint moves at the zero pose: kg*m^2 about a hinge's axis,
+    kg along a slide.
+
+    The joint's child link and every link below it, each inertia taken about
+    the joint's axis -- the diagonal of MuJoCo's mass matrix at that pose
+    (``dof_M0``), without armature.  Read from the URDF so it is the same
+    with or without MuJoCo installed.
+    """
+    from .geometry import urdf_origin_matrix
+
+    joints = {j.get("name"): j for j in urdf_root.findall("joint")}
+    links = {link.get("name"): link for link in urdf_root.findall("link")}
+    below = {}
+    for j in joints.values():
+        below.setdefault(j.find("parent").get("link"), []).append(j)
+    joint = joints[joint_name]
+    axis_el = joint.find("axis")
+    axis = np.array([float(v) for v in (
+        axis_el.get("xyz") if axis_el is not None else "1 0 0").split()])
+    axis = axis / np.linalg.norm(axis)
+    slide = joint.get("type") == "prismatic"
+    total = 0.0
+    # child link frames relative to the joint's frame (the child's frame at
+    # the zero pose)
+    stack = [(joint.find("child").get("link"), np.eye(4))]
+    while stack:
+        name, pose = stack.pop()
+        inertial = links[name].find("inertial") if name in links else None
+        mass_el = inertial.find("mass") if inertial is not None else None
+        if mass_el is not None:
+            mass = float(mass_el.get("value"))
+            if slide:
+                total += mass
+            else:
+                frame = pose @ urdf_origin_matrix(inertial.find("origin"))
+                el = inertial.find("inertia")
+                k = {key: float(el.get(key) or 0.0) if el is not None
+                     else 0.0 for key in
+                     ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")}
+                tensor = np.array([[k["ixx"], k["ixy"], k["ixz"]],
+                                   [k["ixy"], k["iyy"], k["iyz"]],
+                                   [k["ixz"], k["iyz"], k["izz"]]])
+                rot, com = frame[:3, :3], frame[:3, 3]
+                total += float(axis @ rot @ tensor @ rot.T @ axis) \
+                    + mass * float(com @ com - (axis @ com) ** 2)
+        for child in below.get(name, ()):
+            stack.append((child.find("child").get("link"),
+                          pose @ urdf_origin_matrix(child.find("origin"))))
+    return total
+
+
+def _apply_joint_dynamics_file(mjcf_path, urdf_root, *, backemf_damping,
+                               velocity_kv=None, armature=0.0,
+                               loop_joints=(), profiled_joints=()):
+    """Write each joint's damping and friction onto its MJCF ``<joint>``.
+
+    This is the one place the MJCF's joint damping is decided (the converter
+    is asked for none). Profiled joints keep their authored gains and passive
+    dynamics. Otherwise a joint an actuator drives gets its servo's damping
+    (:func:`_servo_damping`, when ``backemf_damping``), the motor's
+    torque-speed slope; a joint none drives gets
+    :func:`passive_joint_damping` of its own inertia (``armature``
+    included), one of ``loop_joints`` :func:`loop_joint_damping`.  Added to either is the URDF's ``<dynamics damping>``;
+    ``<dynamics friction>`` becomes ``frictionloss``.  The pinned converter
+    reads no ``<dynamics>``.
+
+    A ``<velocity>`` actuator on a joint with a slope ``b`` becomes that
+    motor: ``b * cmd - b * v``, the ``- b * v`` being the joint damping and
+    ``b * cmd`` a plain ``<general>`` gain.  It reaches the commanded speed
+    without load, gives the effort at stall, and slows under load along the
+    motor's slope; ``|b * cmd|`` never exceeds the effort inside its
+    ``ctrlrange``, so the force clamp never acts, and the damping stays where
+    MuJoCo integrates it implicitly (a ``kv`` whose force is clamped is not).
+    ``velocity_kv`` instead keeps every ``<velocity>`` servo with that gain;
+    a servo without a slope keeps :data:`VELOCITY_KV_UNDAMPED`.
+
+    Returns ``(dynamics, passive)``: ``{joint name: (damping, friction)}`` of
+    the URDF ``<dynamics>`` values written, and ``{joint name: damping}`` of
+    the passive damping added.
+    """
+    tree = ET.parse(mjcf_path)
+    root = tree.getroot()
+    actuators = root.find("actuator")
+    servos = {a.get("joint"): a for a in (
+        actuators if actuators is not None else ()) if a.get("joint")}
+    mjcf_joints = {j.get("name"): j for body in root.iter("body")
+                   for j in body.findall("joint")}
+    written = {}
+    passive = {}
     for joint_el in urdf_root.findall("joint"):
+        name = joint_el.get("name")
+        joint = mjcf_joints.get(name)
+        if joint is None:
+            continue
         damping, friction = _urdf_dynamics(joint_el)
         if damping or friction:
-            wanted[joint_el.get("name")] = (joint_el, damping, friction)
-    written = {}
-    if not wanted:
-        return written
-    tree = ET.parse(mjcf_path)
-    for body in tree.getroot().iter("body"):
-        for joint in body.findall("joint"):
-            entry = wanted.get(joint.get("name"))
-            if entry is None:
-                continue
-            joint_el, damping, friction = entry
-            written[joint.get("name")] = (damping, friction)
-            total = damping
-            limit_el = joint_el.find("limit")
-            if backemf_damping and limit_el is not None:
-                backemf = _backemf_damping(SimpleNamespace(
-                    effort=float(limit_el.get("effort") or 0.0),
-                    velocity=float(limit_el.get("velocity") or 0.0)))
-                total += backemf or 0.0
-            if total:
-                joint.set("damping", f"{total:.9g}")
-            if friction:
-                joint.set("frictionloss", f"{friction:.9g}")
+            written[name] = (damping, friction)
+        servo_el = servos.get(name)
+        if name in profiled_joints:
+            extra = 0.0
+        elif servo_el is None:
+            extra = (loop_joint_damping(joint_el) if name in loop_joints
+                     else passive_joint_damping(
+                         joint_inertia(urdf_root, name) + armature,
+                         MUJOCO_DEFAULT_CONSTRAINT_TIME))
+            passive[name] = extra
+        else:
+            extra = _servo_damping(joint_el) if backemf_damping else 0.0
+            if servo_el.tag == "velocity":
+                _set_velocity_servo(servo_el, extra, velocity_kv)
+        total = damping + extra
+        if total:
+            joint.set("damping", f"{total:.9g}")
+        if friction:
+            joint.set("frictionloss", f"{friction:.9g}")
     ET.indent(tree, space="  ")
     with open(mjcf_path, "wb") as stream:
         tree.write(stream, encoding="utf-8", xml_declaration=False)
-    return written
+    return written, passive
+
+
+def _set_velocity_servo(servo_el, slope, velocity_kv):
+    """Make a converter ``<velocity>`` actuator the motor of slope ``slope``
+    (see :func:`_apply_joint_dynamics_file`)."""
+    if velocity_kv is not None or not slope:
+        kv = VELOCITY_KV_UNDAMPED if velocity_kv is None else velocity_kv
+        servo_el.set("kv", f"{kv:.9g}")
+        return
+    servo_el.tag = "general"
+    servo_el.attrib.pop("kv", None)
+    servo_el.set("gainprm", f"{slope:.9g}")
+    servo_el.set("biastype", "none")
 
 
 def add_rl_extras(mjcf_path, *, foot_contacts=True,
@@ -834,7 +1494,7 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
                        mjcf_name=None, collision="copy",
                        coacd_quality="balanced", merge_fixed=True, colors=None,
                        loop_closures=None, floating_base=True,
-                       actuator="position", actuator_kp=50.0, actuator_kv=1.0,
+                       actuator="position", actuator_kp=50.0, actuator_kv=None,
                        armature=0.0, self_collision=False, add_ground=True,
                        backemf_damping=True, foot_contacts=None,
                        foot_links=None, imu_sensors=None, home=None,
@@ -863,8 +1523,13 @@ def write_mjcf_package(pkg_dir, robot_name, dest_dir, *, pkg_name=None,
         arm bolted to a table.
     actuator : {'position', 'velocity', 'motor'}
         Actuator type emitted per joint.
-    actuator_kp, actuator_kv : float
-        Gains for the position / velocity actuators.
+    actuator_kp : float
+        Gain of the position actuators.
+    actuator_kv : float or None
+        Velocity gain: the D term of the position actuators (1 when None),
+        and the gain of the velocity actuators.  ``None`` gives each
+        velocity actuator its joint's own ``effort / velocity`` (the motor's
+        torque-speed slope, see :func:`_apply_joint_dynamics_file`).
     armature : float
         Rotor inertia reflected through the gearbox, added to every joint.  A
         CAD model cannot supply this -- it depends on the motor and gear ratio
@@ -952,7 +1617,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
                           coacd_quality="balanced", merge_fixed=True,
                           colors=None, loop_closures=None, floating_base=True,
                           actuator="position", actuator_kp=50.0,
-                          actuator_kv=1.0, armature=0.0, self_collision=False,
+                          actuator_kv=None, armature=0.0, self_collision=False,
                           add_ground=True, backemf_damping=True,
                           foot_contacts=None, foot_links=None,
                           imu_sensors=None, home=None, progress=None,
@@ -991,12 +1656,15 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         # the staging package's own name never reaches the output, so it is
         # left at the ROS default rather than derived from a MuJoCo package
         # name that need not be a legal ROS one
+        # the closures come back as this URDF has them (folded ends, the
+        # root's frame), the ones the ROS 2 package's relay closes
+        closures_out = []
         ros_pkg = write_ros_description_package(
             pkg_dir, robot_name, staging, colors=colors,
             collision=collision, coacd_quality=coacd_quality,
             merge_fixed=merge_fixed, loop_closures=loop_closures,
             zero_origins=True, mass_only=mass_only, urdf_text=urdf_text,
-            free_root=floating_base)
+            free_root=floating_base, closures_out=closures_out)
         urdf_dir = os.path.join(ros_pkg, "urdf")
         urdfs = sorted(f for f in os.listdir(urdf_dir) if f.endswith(".urdf"))
         if not urdfs:
@@ -1026,25 +1694,37 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
             urdf_path, mjcf_path, mesh_dir=asset_dir,
             floating_base=floating_base,
             add_position_actuators=profile is None, actuator_type=actuator,
-            actuator_kp=actuator_kp, actuator_kv=actuator_kv,
+            actuator_kp=actuator_kp,
+            actuator_kv=VELOCITY_KV_UNDAMPED if actuator_kv is None
+            else actuator_kv,
             add_actuator_forcerange=True,
             joint_armature=armature if profile is None else 0.0,
-            joint_damping="backemf" if profile is None and backemf_damping else 0.0,
+            # every joint's damping is decided in _apply_joint_dynamics_file
+            joint_damping=0.0,
             add_ground=add_ground, self_collision=self_collision,
             integrator=MJCF_INTEGRATOR,
-            home=dict(home or {}), home_base_height="auto",
+            home=closed_home(urdf_path, urdf_root, closures_out[0], home)
+            if closures_out else dict(home or {}),
+            home_base_height="auto",
             convex_decompose_collision=False)
         if profile is not None:
             _write_actuators(mjcf_path, profile)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
+    # a closed loop is held by its cut joint, not by the linear <mimic>
+    loops = (_close_loops_file(mjcf_path, urdf_root, closures_out[0])
+             if closures_out else [])
     # joint-config capsules reach the converter as cylinder + two spheres
     # (URDF has none); MuJoCo has a native capsule, so give it that
     _merge_capsules_file(mjcf_path)
     # before anything reads the damping back (the report, the README)
-    dynamics = _apply_joint_dynamics_file(
-        mjcf_path, urdf_root, backemf_damping=profile is None and backemf_damping)
+    dynamics, passive = _apply_joint_dynamics_file(
+        mjcf_path, urdf_root, backemf_damping=profile is None and backemf_damping,
+        velocity_kv=actuator_kv, armature=armature,
+        profiled_joints=profile or (),
+        loop_joints=(closures_out[0].get("dependent") or ())
+        if closures_out else ())
     _set_model_name(mjcf_path, robot_name)
     for line in _balance_inertias_file(mjcf_path, urdf_root):
         print(f"      NOTE: {line}")
@@ -1062,6 +1742,10 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
         base_link=urdf_base_link(urdf_root))
     if dynamics:
         report["dynamics"] = dynamics
+    if passive:
+        report["passive_damping"] = passive
+    if loops:
+        report["loops"] = loops
     # nothing leaves as a MuJoCo package that MuJoCo refuses to load
     from .output_gate import require_loadable_mjcf
     what = f"{pkg}/mjcf/{os.path.basename(mjcf_path)}"
@@ -1155,6 +1839,19 @@ def _readme_notes(report, *, configured=False):
             + ", ".join("{:.4g} on {} joint{}".format(
                 value, len(names), "" if len(names) == 1 else "s")
                 for value, names in sorted(by_value.items())))
+    passive = report.get("passive_damping") or {}
+    if passive:
+        # numerical, not from the CAD: say so where the damping is listed
+        lines.append(
+            "* added by the export, not from the CAD: the joints no servo "
+            "drives get a small damping (a mimic follower 2 * its inertia / "
+            "the time constant of its equality, a joint a closed loop decides "
+            f"{LOOP_JOINT_DAMPING_FRACTION:g} of its own `effort / velocity`), "
+            "without which MuJoCo lets them ring (included in the line "
+            "above): "
+            + ", ".join(
+                f"`{name}` {value:.4g}"
+                for name, value in sorted(passive.items())))
     dynamics = report.get("dynamics") or {}
     if dynamics:
         # the damping line above already holds these; this names their source
@@ -1169,6 +1866,10 @@ def _readme_notes(report, *, configured=False):
                      "patch: " + ", ".join(
                          f"`{k}_toe` r={v[0]:.4g} m"
                          for k, v in sorted(feet.items())))
+    loops = report.get("loops") or []
+    if loops:
+        lines.append("* closed loops held closed at the cut joint, as the "
+                     "CAD closes them: " + "; ".join(loops))
     if report.get("imu"):
         lines.append("* IMU site `{}` and sensors `{}`, `{}`".format(
             _IMU_SITE, "`, `".join(n for _t, n in _SENSORS), _ANGMOM_SENSOR))

@@ -11,9 +11,11 @@ import pickle
 import sys
 import threading
 from collections import OrderedDict
+from itertools import groupby
 
 import numpy as np
 
+from .. import configschema
 from .. import report as _report
 from ..joint_types import (
     RANGE_DECLARED,
@@ -52,7 +54,7 @@ from ..name_index import (
     shared_instance_depth,
 )
 from ..sectioncfg import port_name
-from ..state import edge_ends
+from ..state import edge_ends, is_grounded
 from .hardware import on_motor_axis
 from .records import (
     Port,
@@ -68,6 +70,7 @@ from .solver import (
     _warn_held_hinges,
     _welds_keeping_hinges,
 )
+from .ties import pick_max, pick_min
 
 # How many part names a binding error lists before it only counts the rest.
 _LISTED_CANDIDATES = 8
@@ -278,10 +281,11 @@ def _subdict(src, keys):
     return d or None
 
 
-# URDF joint-physics sub-elements and their attribute names, in write order.
-_DYNAMICS_KEYS = ("damping", "friction")
-_SAFETY_KEYS = ("soft_lower_limit", "soft_upper_limit", "k_position", "k_velocity")
-_CALIBRATION_KEYS = ("rising", "falling")
+# URDF joint-physics sub-elements and their attribute names, in write order:
+# the keys the one description of a row gives them
+_DYNAMICS_KEYS = configschema.DYNAMICS
+_SAFETY_KEYS = configschema.SAFETY
+_CALIBRATION_KEYS = configschema.CALIBRATION
 
 
 def physics_from_cfg(j):
@@ -602,17 +606,11 @@ def choose_base(comps, ground, base_hint=None, adjacency=None,
 
     def score(c):
         p = np.asarray(c.world, float)[:3, 3]
-        return (deg[c.name], bool(c.fixed) or c.name in ground,
+        return (deg[c.name], is_grounded(c, ground),
                 -float(np.sum((p - centroid) ** 2)))
     pool = [c for c in comps if not c.is_fastener] or comps
-    return max(pool, key=score)
+    return pick_max(pool, score)
 
-
-# Two mate-less hosts this close (metres) to a part count as equally near.
-# Mirrored or patterned CAD positions agree only to the last few bits of a
-# float (~1e-12 m), far below any real modelling offset, so an exact float
-# comparison would let that noise -- not the tie-break -- pick the host.
-_HOST_TIE_DISTANCE = 1e-9
 
 # Two joint axes are one when their directions agree to this (1 - |cos|), and
 # for a hinge each point lies this close (m) to the other line.
@@ -868,10 +866,10 @@ def _exporter_settings():
 
 
 def _relations_key(comps, adjacency):
-    """The digest of what :func:`read_group_relations` reads: the names and
-    part files of ``comps``, every mate record as it is, and the exporter's
+    """The digest of what :func:`read_group_relations` reads: the names,
+    part files and grounding of ``comps``, every mate record as it is, and the exporter's
     settings."""
-    parts = sorted((c.name, c.part_path) for c in comps)
+    parts = sorted((c.name, c.part_path, c.grounded) for c in comps)
     records = sorted(((tuple(sorted(k)), rec) for k, rec in adjacency.items()),
                      key=lambda kr: kr[0])
     return hashlib.sha256(pickle.dumps(
@@ -900,9 +898,12 @@ def read_group_relations(comps, adjacency):
         # it is.
         with _report.collecting() as notes, _report.keeping_lines() as log:
             result = _read_group_relations(comps, adjacency)
-        written = {k: copy.deepcopy(rec) for k, rec in adjacency.items()
-                   if before.get(k) != pickle.dumps(rec, protocol=4)}
-        kept = (copy.deepcopy(result), written, list(notes), list(log))
+        # Copy the selected axis and its record together. _auto_parent_map
+        # identifies the winning CAD reference by object identity, even if
+        # the solve did not change its mate record.
+        written = {k: rec for k, rec in adjacency.items()
+                   if rec.get("reference_axis") or before.get(k) != pickle.dumps(rec, protocol=4)}
+        kept = (*copy.deepcopy((result, written)), list(notes), list(log))
         with _relations_lock:
             _relations[key] = kept
             while len(_relations) > _RELATIONS_KEEP:
@@ -910,16 +911,17 @@ def read_group_relations(comps, adjacency):
         _report.record(notes, echo=False)    # their lines were printed
         return result
     result, written, notes, log = kept
+    result, written = copy.deepcopy((result, written))
     for line in log:
         _report.say(line)
     for k, rec in written.items():
         if k in adjacency:
             adjacency[k].clear()
-            adjacency[k].update(copy.deepcopy(rec))
+            adjacency[k].update(rec)
         else:
-            adjacency[k] = copy.deepcopy(rec)
+            adjacency[k] = rec
     _report.record(notes, echo=False)
-    return copy.deepcopy(result)
+    return result
 
 
 def _read_group_relations(comps, adjacency):
@@ -966,7 +968,7 @@ def _read_group_relations(comps, adjacency):
             relation[key] = mate_relation(rec)
             edge[key] = relation[key].joint
     rigid, motions, held, held_hinges = _demote_globally_locked(
-        comps, adjacency, edge)
+        comps, adjacency, edge, {c.name for c in comps if c.grounded})
     from .expand import _attach_assembly_limit
     for key, (kind, axis, _) in edge.items():
         rec = adjacency[key]
@@ -1087,13 +1089,15 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         jt, ax, _note = edge[key]
         return is_single_dof(jt) and on_motor_axis(ax, drive_axes)
 
-    def dist2(name):
-        t = by_name[name].world[:3, 3]
-        return float(t @ t)
+    def dist(name):
+        # the distance itself, not its square: the tie band of pick_min is
+        # then a length everywhere
+        return float(np.linalg.norm(by_name[name].world[:3, 3]))
 
     visited = {base.name}
     parent_of = {}
     mate_less = set()        # names attached by the no-mate fallback (untrusted)
+    copy_priority = {}
 
     def bfs_within(max_tier, roots):
         queue = list(roots)
@@ -1159,8 +1163,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         # Copies of one sub-assembly often share an origin, so a part sits
         # exactly as far from the matching part of every copy. Keep it in
         # its own copy: the deepest shared instance path wins a tie.
-        return (round(distance / _HOST_TIE_DISTANCE),
-                -shared_instance_depth(name, root), name not in visited,
+        return (distance, -shared_instance_depth(name, root), name not in visited,
                 current != base.name, name)
 
     def _twin_host(root):
@@ -1177,8 +1180,8 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         if that instance is already placed; otherwise (the same-side parent is
         not reached yet) defer, so the rule never crosses sides."""
         parent_parts = _twin_parent_parts(root)
-        host = min((c.name for c in comps if c.part_path in parent_parts),
-                   key=lambda name: host_key(name, root), default=None)
+        host = pick_min((c.name for c in comps if c.part_path in parent_parts),
+                        lambda name: host_key(name, root))
         return host if host in visited else None
 
     def _fixed_host(root):
@@ -1187,7 +1190,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         for unit in by_name[root].fixed_in:
             there = [n for n in visited if unit in by_name[n].fixed_in]
             if there:
-                return min(there, key=lambda name: host_key(name, root))
+                return pick_min(there, lambda name: host_key(name, root))
         return None
 
     def _depth(name):
@@ -1258,12 +1261,14 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         mirrorable = [(r, _twin_host(r)) for r in rem] if not held else []
         mirrorable = [(r, h) for r, h in mirrorable if h is not None]
         if held:
-            root, host = min(held, key=lambda rh: (dist2(rh[0]), rh[0]))
+            root, host = pick_min(held, lambda rh: (dist(rh[0]), rh[0]))
             print(f"      note: '{root}' has no usable mates; it is fixed in "
                   f"its sub-assembly, so attaching it to '{host}', fixed "
                   "there too")
         elif mirrorable:
-            root, host = min(mirrorable, key=lambda rh: (dist2(rh[0]), rh[0]))
+            root, host = pick_min(mirrorable,
+                                  lambda rh: (dist(rh[0]), rh[0]))
+            copy_priority[root] = ("mirror",)
             print(f"      note: '{root}' has no mates; mirroring its mated "
                   f"twin's connection -> '{host}'")
         else:
@@ -1276,11 +1281,11 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
             # Within an expanded sub-assembly that has no outside mates, start
             # from the child fixed to its frame: hanging the unit from a MOVING
             # child (the arm of a hinge) inverts the joint in the world.
-            root = min(rem, key=lambda r: (_twin_depth(r),
-                                           not by_name[r].sub_anchor,
-                                           dist2(r), r))
+            root = pick_min(rem, lambda r: (_twin_depth(r),
+                                            not by_name[r].sub_anchor,
+                                            dist(r), r))
             if _twin_depth(root) < (1 << 30):
-                host = min(visited, key=lambda name: host_key(name, root))
+                host = pick_min(visited, lambda name: host_key(name, root))
                 print(f"      note: '{root}' has no usable mates; anchoring "
                       f"its mirrored limb on the nearest component '{host}'")
             else:
@@ -1289,6 +1294,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
                 # sits closest, which may be a moving link (a slider, an arm)
                 # the part would then ride along with.
                 host = base.name
+                copy_priority[root] = ("island", by_name[root].sub_anchor)
                 print(f"      note: '{root}' has no usable mates; attaching it "
                       f"FIXED to the base '{host}'")
         parent_of[root] = host
@@ -1351,6 +1357,27 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
                               pair: held[frozenset(pair)] for pair in edge_info
                               if frozenset(pair) in held})
     _warn_held_hinges(held_hinges, edge_info)
+    # Main compared all eligible roots by exact squared world distance,
+    # including other parts interleaved between copies. Restore that order
+    # only after host selection. Fixed siblings at the same priority can
+    # trade places without crossing a parent, a moving joint or an anchor.
+    if len(copy_priority) > 1:
+        def copy_group(child):
+            parent = parent_of[child]
+            if child in copy_priority and edge_info[child, parent]["type"] == "fixed":
+                return parent, copy_priority[child]
+            return None
+
+        def copy_order(name):
+            xyz = by_name[name].world[:3, 3]
+            return float(xyz @ xyz), name
+
+        ordered = {}
+        for group, children in groupby(parent_of, copy_group):
+            if group is not None:
+                children = sorted(children, key=copy_order)
+            ordered.update((child, parent_of[child]) for child in children)
+        parent_of = ordered
     return parent_of, edge_info
 
 

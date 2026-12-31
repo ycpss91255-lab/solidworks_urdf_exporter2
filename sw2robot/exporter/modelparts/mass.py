@@ -649,9 +649,25 @@ def _holds_rigidly(edge, relation):
     # the pair, or a fastener the build welds, hold one part on the other
     if rel.rec.get("fastener") or rel.rec.get("force_fixed"):
         return True
-    # and they must fix it without the orientation-only mates: PARALLEL
-    # or ANGLE posing a hinge (the links of a drag chain) holds nothing
-    pinning = [m for m in rel.rec.get("mates") or []
+    return _pins_rigidly(rel.rec.get("mates") or [])
+
+
+def _pins_rigidly(mates):
+    """Whether mates hold one part on the other without the orientation-only
+    mates (PARALLEL, PERPENDICULAR, ANGLE): PARALLEL or ANGLE posing a hinge
+    (the links of a drag chain) holds nothing.
+
+    Parameters
+    ----------
+    mates : list of dict
+        Mate records of one pair (see :func:`~.mate_relation.mate_records`).
+
+    Returns
+    -------
+    bool
+        What is left of them fixes the pair (:data:`~.mate_relation.RIGID`).
+    """
+    pinning = [m for m in mates
                if m.get("type") not in _ORIENTATION_ONLY_MATES]
     return mate_relation({
         "types": [m.get("type") for m in pinning],
@@ -797,7 +813,8 @@ def _pass_carried_mass(inst, view, child_of, relation):
               for piece, owners in items)]
 
 
-def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
+def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation,
+                       own=None):
     """Put the weight of an expanded sub-assembly's hidden parts on its parts.
 
     SolidWorks' mass properties of a sub-assembly count its hidden parts, so
@@ -844,11 +861,21 @@ def _carry_hidden_mass(inst, view, mass, child_of, dropped, relation):
     relation : callable
         ``relation(edge)``: the :class:`MateRelation` the build gives one
         of the sub-graph's edges (see :func:`_edge_relation`).
+    own : dict, optional
+        ``{child name: signs}``: the plane of its own frame each child of
+        an opposite-hand instance is reflected through
+        (:meth:`~..mass_model.MassModel.own_reflection`).
     """
+    from ..limb_mirror import _reflection
+
+    own = own or {}
     hidden = [(cs, view.child_world(cs.name, cs.world_matrix(), inst.world))
               for cs in dropped]
     hidden += [(cs, child_of[cs.name].world) for cs in view.components
                if cs.name in child_of and child_of[cs.name].hidden_support]
+    # the part the record weighs sits reflected in its own frame
+    hidden = [(cs, world @ _reflection(own.get(cs.name, (1, 1, 1))))
+              for cs, world in hidden]
     if not hidden:
         return
     carriers, held = _weight_carriers(view, child_of)

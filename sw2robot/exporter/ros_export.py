@@ -68,6 +68,7 @@ from .linkref import LinkIndex, graph_components, link_key
 from .package_file import PackageFileError
 from .state import MULTI_DOF_URDF_JOINT_TYPES, SINGLE_DOF_JOINT_TYPES
 from .urdf_writer import (
+    CMAKE_PROGRAM_DIRS,
     CMAKELISTS,
     CMAKELISTS_ROS2,
     CMAKELISTS_ROS2_COUPLED,
@@ -763,11 +764,145 @@ def fold_gz_sensors(root, entries, fold):
     return out
 
 
+#: children of a ``<gazebo reference>`` block that carry their own
+#: ``<pose>`` in the link's frame, so they can follow the link's frame
+_GZ_POSED_TAGS = ("sensor", "light", "projector")
+
+
+def _gz_pose_matrix(pose):
+    """The 4x4 of a ``<pose>`` element (``x y z roll pitch yaw`` in the
+    frame of its link), or None for one this cannot read (another frame
+    named by ``relative_to``, a quaternion, degrees, not six numbers)."""
+    if pose is None:
+        return np.eye(4)
+    if pose.attrib:
+        return None
+    try:
+        values = [float(v) for v in (pose.text or "").split()]
+    except ValueError:
+        return None
+    if len(values) != _GZ_POSE_SIZE:
+        return None
+    return _xyz_rpy_matrix(values[:3], values[3:])
+
+
+def move_gazebo_references(root, links, joints, place):
+    """Re-point the URDF's ``<gazebo reference>`` blocks, in place, after its
+    links were folded or their frames moved.
+
+    ``place(name)`` answers for a link of ``links`` the link it is now part
+    of and the 4x4 pose of its old frame in that link's frame (for the fold,
+    :func:`_folded_into`; for a re-centred link, itself and ``T(-d)``).  A
+    block then names that link, and each posed child (a sensor, light or
+    projector) keeps its place in the robot.  What cannot follow is dropped
+    with a warning, never left naming nothing: a link property (``<mu1>``,
+    ``<material>`` ...) of a link folded away, which would apply to the
+    whole link it joined; a pose this cannot read; and a block on a joint
+    the fold removed.  A block whose reference named nothing before is the
+    URDF's own and is left as it is.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element after the change.
+    links, joints : collection of str
+        The link and joint names before the change.
+    place : callable
+        ``place(link name) -> (link name, 4x4)``.
+    """
+    from .geometry import matrix_to_xyz_rpy
+
+    joints_now = {el.get("name") for el in root.findall("joint")}
+    for block in root.findall("gazebo"):
+        ref = block.get("reference")
+        if ref is None or (ref not in links and ref not in joints):
+            continue
+        if ref not in links:
+            if ref not in joints_now:
+                print(f"      WARN: <gazebo reference={ref!r}> dropped: the "
+                      "fixed joint it names was folded away")
+                root.remove(block)
+            continue
+        target, M = place(ref)
+        moved = not np.allclose(M, np.eye(4), atol=1e-12)
+        if target == ref and not moved:
+            continue
+        for child in list(block):
+            if not isinstance(child.tag, str):
+                continue                   # a comment
+            if child.tag not in _GZ_POSED_TAGS:
+                if target != ref:
+                    print(f"      WARN: <gazebo reference={ref!r}>: <{child.tag}> "
+                          f"dropped: {ref!r} was folded into {target!r}, and "
+                          "a property of the link would apply to all of it")
+                    block.remove(child)
+                continue
+            pose = child.find("pose")
+            P = _gz_pose_matrix(pose)
+            if P is None:
+                print(f"      WARN: <gazebo reference={ref!r}>: "
+                      f"<{child.tag} name={child.get('name')!r}> dropped: its "
+                      f"<pose> cannot be moved with the link's frame")
+                block.remove(child)
+                continue
+            if pose is None:
+                pose = ET.Element("pose")
+                child.insert(0, pose)
+            xyz, rpy = matrix_to_xyz_rpy(M @ P)
+            pose.text = f"{fmt_urdf_vec(xyz)} {fmt_urdf_vec(rpy)}"
+        if not any(isinstance(c.tag, str) for c in block):
+            root.remove(block)
+            continue
+        block.set("reference", target)
+
+
+def fold_fixed_links(root, **merge_kwargs):
+    """Fold fixed-joint children into their parents, in place, carrying what
+    names a folded link with it: skrobot's ``merge_fixed_links`` moves the
+    visuals, collisions and inertials, and the ``<gazebo reference>`` blocks
+    follow (:func:`move_gazebo_references`).
+
+    Every fold of a URDF goes through here (the export's merge fixed links
+    and mass-only links, the editor's rendered and merged URDF, a CAD
+    build's lumped links), so none leaves a block naming a link that is gone.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, modified in place.
+    **merge_kwargs
+        Passed to ``merge_fixed_links`` (``keep_frames``, ``force_merge``,
+        ``only``).
+
+    Returns
+    -------
+    int
+        How many links were folded away.
+    """
+    from skrobot.urdf import merge_fixed_links
+
+    links = {el.get("name") for el in root.findall("link")}
+    joints = {el.get("name") for el in root.findall("joint")}
+    up = _fixed_parents(root)
+    merged = merge_fixed_links(root, **merge_kwargs)
+    kept = {el.get("name") for el in root.findall("link")}
+    move_gazebo_references(root, links, joints,
+                           lambda name: _folded_into(name, up, kept))
+    return merged
+
+
 def _xyz_rpy_matrix(xyz, rpy):
     from skrobot.coordinates.math import rpy2homogeneous
 
     M = rpy2homogeneous(*[float(v) for v in rpy])
     M[:3, 3] = [float(v) for v in xyz]
+    return M
+
+
+def _translation(d):
+    """The 4x4 translation by ``d``."""
+    M = np.eye(4)
+    M[:3, 3] = d
     return M
 
 
@@ -1053,10 +1188,45 @@ def _set_macro_origin_defaults(xacro_root, xyz, rpy):
     macro.set("params", params)
 
 
+def _ros2_control_mimic_joints(urdf_text, names, pkg):
+    """``<joint>`` elements of ``<ros2_control>`` for the mimic joints
+    ``names`` of ``urdf_text``: state interfaces and the ``mimic`` /
+    ``multiplier`` / ``offset`` parameters, no command interface.
+
+    gz sim's default physics (dartsim) does not apply a URDF ``<mimic>``:
+    gz_ros2_control holds a mimic joint to its leader only when the joint is
+    in ``<ros2_control>``.  Jazzy's ros2_control takes multiplier and offset
+    from the URDF ``<mimic>`` of any joint listed there (and refuses one with
+    a command interface); Humble's gz_ros2_control and mock components read
+    the ``mimic`` and ``multiplier`` parameters and ignore any offset, so a
+    mimic with an offset is reported in the build log."""
+    mimics = {j.get("name"): j.find("mimic")
+              for j in ET.fromstring(urdf_text).findall("joint")}
+    out = []
+    for name in names:
+        mimic = mimics[name]
+        multiplier = mimic.get("multiplier", "1")
+        offset = mimic.get("offset", "0")
+        if float(offset) != 0.0:
+            print(f"      WARN: {pkg}: mimic joint {name!r} has offset "
+                  f"{offset}; ROS 2 Humble's gz_ros2_control and mock "
+                  "components ignore a mimic offset, so there it follows "
+                  f"{mimic.get('joint')!r} without it (Jazzy applies it)")
+        joint = ET.Element("joint", attrib={"name": "${prefix}" + name})
+        for key, value in (("mimic", "${prefix}" + mimic.get("joint")),
+                           ("multiplier", multiplier), ("offset", offset)):
+            ET.SubElement(joint, "param", attrib={"name": key}).text = value
+        for interface in ("position", "velocity"):
+            ET.SubElement(joint, "state_interface",
+                          attrib={"name": interface})
+        out.append(joint)
+    return out
+
+
 def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                         gz_sensors=(), gz_placements=None, actuator_profile=None,
                         subassembly_instances=(), package_mounts=(),
-                        up_axis=None, cad_root=None, cad_from_root=None, looped=False):
+                        up_axis=None, cad_root=None, cad_from_root=None, looped=False, dependent=()):
     """``[(arc, bytes)]``: the xacro and ros2_control half of a ROS 2 package.
 
     ``urdf/<stem>.urdf.xacro`` is the robot as a macro (skrobot's
@@ -1071,9 +1241,13 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     movable joints. Fixed models spawn without controllers. The robot is
     spawned ``spawn_z`` metres up (:func:`_gz_spawn_z`) and ``gz_sensors``
     (``[GzSensor]``, placed by ``gz_placements``) are added to it and
-    bridged to ROS.  A mimic joint
-    follows its leader and a fixed one does not move, so neither gets an
-    interface."""
+    bridged to ROS.  A fixed joint does not move, so it gets no
+    interface. Without an actuator profile, a mimic joint gets state
+    interfaces and the mimic parameters but no command interface
+    (:func:`_ros2_control_mimic_joints`). Explicit profiles contain only
+    non-mimic joints. A joint a loop closure decides
+    (``dependent`` of ``loop_closures.yaml``) is set by the relay, not by a
+    controller: it gets no interface either, as it gets no MJCF actuator."""
     from lxml import etree
     from skrobot.urdf import transform_urdf_to_macro
     from skrobot.urdf.modularize_urdf import find_root_link
@@ -1141,13 +1315,14 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
     robot_xacro = etree.tostring(xacro_root, pretty_print=True,
                                  xml_declaration=True, encoding="utf-8")
 
-    driven = [j for j in parse_urdf_content(urdf_text)["joints"]
-              if j["type"] in SINGLE_DOF_JOINT_TYPES
-              and not j["is_mimic"]
-              and (actuator_profile is None or j["name"] in actuator_profile)]
+    moving = [j for j in parse_urdf_content(urdf_text)["joints"]
+              if j["type"] in SINGLE_DOF_JOINT_TYPES]
+    dependent = set(dependent)
     if package_mounts:
         imported_joints = set().union(*(mount.joints for mount in package_mounts))
-        driven = [joint for joint in driven if joint["name"] not in imported_joints]
+        moving = [joint for joint in moving if joint["name"] not in imported_joints]
+    driven = [j for j in moving if not j["is_mimic"] and j["name"] not in dependent
+              and (actuator_profile is None or j["name"] in actuator_profile)]
     joints = [j["name"] for j in driven]
     has_movable_joints = any(j.get("type") != "fixed" for j in root.findall("joint"))
     # every name is ${prefix}-ed and the plugin is a xacro parameter, so the
@@ -1160,6 +1335,10 @@ def _ros2_control_files(urdf_text, root, pkg, urdf_stem, spawn_z=0.0,
                                                 j["upper_limit"])
                       for j in driven if j["type"] != "continuous"
                       and j["lower_limit"] < j["upper_limit"]})
+    if actuator_profile is None:
+        ros2_control.extend(_ros2_control_mimic_joints(
+            urdf_text, [j["name"] for j in moving if j["is_mimic"]], pkg))
+    ET.indent(ros2_control, space="  ", level=2)
     gazebo = gz_ros2_control_xacro_conditional(gazebo)
     if not has_movable_joints:
         # Keep the existing mock and real hardware entry points. Gazebo needs
@@ -2779,10 +2958,10 @@ def _own_pkg_names(pkg_dir):
     return names
 
 
-def _resolve_mesh(pkg_dir, ref, own_pkgs=None):
-    """``(base, source_path, ext)`` for a URDF mesh ref, or ``(None, ...)`` when it
-    is not one of our convertible meshes; ``source_path`` is None if the file is
-    missing.
+def _resolve_package_file(pkg_dir, ref, own_pkgs=None):
+    """``(rel, source_path)`` for a file ref of the opened package's own, or
+    ``(None, None)`` when the ref points outside it; ``rel`` is the path
+    within the package (``/``-separated) and ``source_path`` the file on disk.
 
     Resolve the ref to a path-within-the-package, preserving subdirectories:
       - package://<pkg>/<rest>      -> <rest>  (a URDF opened for re-export)
@@ -2791,35 +2970,47 @@ def _resolve_mesh(pkg_dir, ref, own_pkgs=None):
     ``package://<pkg>`` ref is only treated as ours when ``<pkg>`` is in
     ``own_pkgs`` (the opened package's names); a ref to ANOTHER ROS package is an
     external dependency and is left as-is even if a same-named file happens to
-    exist here.
+    exist here.  The one place that decides which refs of a URDF name the
+    package's own files: meshes (:func:`_resolve_mesh`) and material textures
+    (:func:`_ship_textures`) both ask it.
     """
     if not ref:
-        return None, None, None
+        return None, None
     ref = ref.replace("\\", "/")           # tolerate Windows-style separators
-    is_pkg = "://" in ref
     root = os.path.normpath(pkg_dir)
-    if is_pkg:
+    if "://" in ref:
         if not ref.startswith("package://"):
-            return None, None, None
+            return None, None
         ref_pkg, _, rel = ref.split("://", 1)[1].partition("/")
         if own_pkgs is not None and ref_pkg not in own_pkgs:
-            return None, None, None        # another package's mesh -- leave it
+            return None, None              # another package's file -- leave it
         base_dir = root                    # package:// is relative to the pkg root
     else:
         if ref.startswith("/") or re.match(r"^[A-Za-z]:", ref):
-            return None, None, None        # absolute path -> external, leave it
+            return None, None              # absolute path -> external, leave it
         rel = ref                          # keep '../' so the escape check is real
         base_dir = os.path.join(root, "urdf")   # the CAD/working URDF lives here
-    base, ext = os.path.splitext(os.path.basename(rel))
-    if ext.lower() not in _CONVERTIBLE:
-        return None, None, None
     src = os.path.normpath(os.path.join(base_dir, *rel.split("/")))
     try:
         escapes = os.path.commonpath([root, src]) != root
     except ValueError:                     # different drive (Windows) -> external
         escapes = True
     if escapes:
-        return None, None, None            # a '..' escaping the package -> external
+        return None, None                  # a '..' escaping the package -> external
+    return os.path.relpath(src, root).replace(os.sep, "/"), src
+
+
+def _resolve_mesh(pkg_dir, ref, own_pkgs=None):
+    """``(base, source_path, ext)`` for a URDF mesh ref, or ``(None, ...)`` when it
+    is not one of our convertible meshes; ``source_path`` is None if the file is
+    missing.  Which refs are ours is :func:`_resolve_package_file`'s answer.
+    """
+    rel, src = _resolve_package_file(pkg_dir, ref, own_pkgs=own_pkgs)
+    if rel is None:
+        return None, None, None
+    base, ext = os.path.splitext(os.path.basename(rel))
+    if ext.lower() not in _CONVERTIBLE:
+        return None, None, None
     if not os.path.exists(src):
         # the URDF may name one extension while only the other was produced
         # (a sub-assembly composed to .glb, say); accept whichever exists
@@ -2834,6 +3025,38 @@ def _resolve_mesh(pkg_dir, ref, own_pkgs=None):
             # real error the caller surfaces as 'no source mesh'
             return base, None, ext
     return base, src, ext
+
+
+def _ship_textures(root, pkg_dir, own_pkgs, layout, files, errors):
+    """Copy every ``<material>``'s ``<texture filename>`` of the opened
+    package's own into the exported package and point the URDF at the copy,
+    in place, as :func:`_dress_mesh_block` does for a mesh.
+
+    A texture keeps its path within the package (``textures/red.png`` stays
+    ``textures/red.png``); one already shipped (a mesh, a ``.dae`` sidecar)
+    is not written twice.  A texture of another package or a URL is left as
+    it is.  A missing file goes to ``errors``."""
+    shipped = dict(files)
+    for texture in root.iter("texture"):
+        ref = texture.get("filename")
+        rel, src = _resolve_package_file(pkg_dir, ref, own_pkgs=own_pkgs)
+        if rel is None:
+            continue
+        try:
+            with open(src, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            errors.append(f"texture {ref!r}: cannot read {src} ({e!r})")
+            continue
+        arc = f"{layout.pkg}/{rel}"
+        if arc not in shipped:
+            files.append((arc, data))
+            shipped[arc] = data
+        elif shipped[arc] != data:
+            errors.append(f"texture {ref!r}: {arc} is already another file "
+                          "of the package")
+            continue
+        texture.set("filename", layout.package_url(rel))
 
 
 def ros_pkg_name(robot_name, pkg_name=None):
@@ -3022,9 +3245,14 @@ class _MeshLayout:
 
     def url(self, name):
         """The URDF ``<mesh filename>`` of the mesh file ``name``."""
+        return self.package_url(f"{self.mesh_rel}/{name}")
+
+    def package_url(self, rel):
+        """The URDF filename of the package file at ``rel`` (a path within
+        the package), in the ``url_style``."""
         if self.url_style == "relative":
-            return f"../{self.mesh_rel}/{name}"
-        return f"package://{self.pkg}/{self.mesh_rel}/{name}"
+            return f"../{rel}"
+        return f"package://{self.pkg}/{rel}"
 
     def arc(self, name):
         """The package archive name of the mesh file ``name``."""
@@ -3128,7 +3356,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                           combine_link_meshes=False, root_axis=None, occurrence_links=None,
                           existing_package=None, allow_incomplete_meshes=False,
                           cad_from_root=None, authored_root=None, keep_cad_case=None,
-                          share_part_meshes=False, free_root=False):
+                          share_part_meshes=False, free_root=False, closures_out=None):
     """``pkg_dir`` (a built package) -> ``[(arcname, bytes), ...]`` for a portable
     ROS package, all behind ``package://`` URLs.  The package is named
     ``pkg_name`` if given (validated, see :func:`ros_pkg_name`), else
@@ -3236,6 +3464,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     as work advances, with ``stage`` one of ``"collision"`` (per unique
     CoACD/primitive source warmed) or ``"meshes"`` (per unique mesh converted),
     so a UI can show a live per-stage bar.
+
+    ``closures_out`` -- if given, a list -- gets the loop-closure config as
+    this URDF has it (each ``point``/``axis`` in its root link's frame, each
+    end on a link it keeps), whatever ``ros_version``; nothing without one.
 
     ``should_cancel`` -- if given -- is a zero-arg predicate checked between
     links/meshes; once it returns true the build raises :class:`ExportCancelled`
@@ -3398,7 +3630,6 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         root, graph_components(os.path.join(pkg_dir, "graph.json")))
     colors = index.resolve_map(colors, "colors")
     materials = index.resolve_map(materials, "materials")
-    from skrobot.urdf import merge_fixed_links
 
     def _fold():
         if merge_fixed:
@@ -3410,8 +3641,10 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         elif mass_only:
             # fold ONLY the mass-only links, leaving the rest of the fixed
             # tree intact
-            merge_fixed_links(root, only=mass_only)
-    if loop_closures and ros_version == 2:
+            fold_fixed_links(root, only=mass_only)
+    keep_closures = bool(loop_closures and loop_closures.get("closures")) and (
+        ros_version == 2 or closures_out is not None)
+    if keep_closures:
         # the relay reads each closure from the root, which neither the fold
         # nor the re-centring below moves
         loop_closures = root_loop_closures(loop_closures, root)
@@ -3429,7 +3662,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
               f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
               f"{', '.join(weighed)}")
-    if loop_closures and ros_version == 2:
+    if keep_closures:
         # a closure end on a folded link moves onto the link it becomes part
         # of, which the shipped relay finds in the URDF
         loop_closures = fold_loop_closures(
@@ -3477,6 +3710,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
                                        part_frames=_part_frame_blocks(root, _resolve_source))
         gz_placements = _shift_gz_placements(gz_placements, gazebo_sensors,
                                              shifts)
+        links = {el.get("name") for el in root.findall("link")}
+        move_gazebo_references(root, links, (), lambda name: (
+            name, _translation(-np.asarray(shifts.get(name, np.zeros(3)), float))))
     else:
         bake, tf_scale = {}, _tf_marker_scale(root, pkg_dir, own_pkgs, cache)
 
@@ -4001,6 +4237,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         files.append((f"{pkg}/{mesh_rel}/{job['name']}", data))
     _report("meshes", _n_jobs, _n_jobs)
 
+    _ship_textures(root, pkg_dir, own_pkgs, layout, files, errors)
     if errors:
         raise RuntimeError("ROS description export failed: " + "; ".join(errors))
 
@@ -4022,6 +4259,8 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             (path, prefix.lower(), {links.get(link, link.lower()) for link in members})
             for path, prefix, members in subassembly_instances
         ]
+    if closures_out is not None and keep_closures:
+        closures_out.append(loop_closures)
     new_urdf = '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")
     if not new_urdf.endswith("\n"):
         new_urdf += "\n"
@@ -4037,13 +4276,23 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
     # will be restored after the export.
     mesh_root = mesh_rel.split("/", 1)[0]
     installed_roots = {"urdf", "launch", "rviz", "config"} if ros_version == 2 else {"urdf"}
+    # Textures may live outside the configured mesh directory. Keep each
+    # asset root once and retain the mesh root for description-only updates.
+    asset_roots = dict.fromkeys(arc.split("/", 2)[1] for arc, _ in files
+                                if arc.count("/") >= 2)
+    if reused_meshes or (existing_package is not None and (existing_package / mesh_rel).is_dir()):
+        asset_roots[mesh_root] = None
     mesh_install = ""
-    if mesh_root not in installed_roots and (
-        any(arc.startswith(f"{pkg}/{mesh_rel}/") for arc, _ in files)
-        or reused_meshes
-        or (existing_package is not None and (existing_package / mesh_rel).is_dir())
-    ):
-        mesh_install = f" {mesh_root}"
+    for directory in asset_roots:
+        if directory in installed_roots or directory in CMAKE_PROGRAM_DIRS:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", directory):
+            # A URDF texture path is data, including spaces and CMake syntax.
+            delimiter = "="
+            while f"]{delimiter}]" in directory:
+                delimiter += "="
+            directory = f"[{delimiter}[{directory}]{delimiter}]"
+        mesh_install += f" {directory}"
 
     if ros_version == 2:
         # RViz draws the robot relative to its fixed frame, so that is the
@@ -4100,6 +4349,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         spawn_z = (_gz_spawn_z(spawn_files, urdf_arc, pkg, existing_package)
                    if supports_gz else 0.0)
         files.extend(_ros2_control_files(new_urdf, root, pkg, urdf_stem, looped=coupled,
+                                         dependent=(loop_closures or {}).get("dependent", ()),
                                          spawn_z=spawn_z, gz_sensors=gz_sensors,
                                          gz_placements=gz_placements,
                                          actuator_profile=actuator_profile,
@@ -4152,7 +4402,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   combine_link_meshes=False, description_only=False,
                                   allow_incomplete_meshes=False, generated_paths=None,
                                   colcon_ignore=False, package_config=None,
-                                  share_part_meshes=False, free_root=False):
+                                  share_part_meshes=False, free_root=False, closures_out=None):
     """Write the ROS package under ``dest_dir`` and return its directory path.
     The package is named ``pkg_name`` if given, else ``<robot_name>_description``;
     the URDF inside is named ``urdf_name`` if given, else the package name, and
@@ -4192,7 +4442,7 @@ def write_ros_description_package(pkg_dir, robot_name, dest_dir,
                                   existing_package=existing_package,
                                   allow_incomplete_meshes=allow_incomplete_meshes,
                                   combine_link_meshes=combine_link_meshes,
-                                  share_part_meshes=share_part_meshes, free_root=free_root)
+                                  share_part_meshes=share_part_meshes, free_root=free_root, closures_out=closures_out)
     result = write_ros_description_files(
         pkg_dir, dest_dir, pkg, files, ros_version, colcon_ignore=colcon_ignore,
         description_only=description_only, mesh_dir=mesh_dir, generated_paths=generated_paths)

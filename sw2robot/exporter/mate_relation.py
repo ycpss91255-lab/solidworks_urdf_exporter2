@@ -24,8 +24,11 @@ from functools import cached_property
 import numpy as np
 
 from . import report as _report
-from .joint_types import is_single_dof
+from .joint_types import is_rotary, is_single_dof
+from .linalg import lstsq as _lstsq
+from .linalg import rank_tol
 from .linalg import svd as _svd
+from .modelparts.ties import clearly_below
 from .state import edge_ends
 
 
@@ -146,7 +149,7 @@ def _mate_content(m, digits=None):
     Returns
     -------
     tuple
-        ``(type, rotation_locked, entities)``; one entity is its kind,
+        ``(type, rotation_locked, limit_mate, entities)``; one entity is its kind,
         point, direction and radius together, so two different mates whose
         entities only share points and directions stay apart.
     """
@@ -170,7 +173,8 @@ def _mate_content(m, digits=None):
         for i, p in enumerate(m["points"]))
     if digits is not None:
         ents = tuple(sorted(ents, key=repr))
-    return (m["type"], bool(m.get(ROTATION_LOCKED)), ents)
+    return (m["type"], bool(m.get(ROTATION_LOCKED)), bool(m.get(LIMIT_MATE)),
+            ents)
 
 
 def _dedup_geo(mates):
@@ -186,24 +190,386 @@ def _dedup_geo(mates):
 
 
 def _mate_entities(m):
-    """[(etype, point, dir|None), ...] with unit dirs, None when degenerate."""
+    """[(etype, point, dir|None), ...] with unit dirs.
+
+    The direction is None when it is degenerate, and for a point or a
+    sphere: SolidWorks records a placeholder ``(1, 0, 0)`` there, which is
+    no axis and no normal of anything.
+    """
     out = []
-    for i, p in enumerate(m["points"]):
-        et = m["etypes"][i] if i < len(m["etypes"]) else None
-        d = np.asarray(m["dirs"][i], float) if i < len(m["dirs"]) else None
-        if d is not None and np.linalg.norm(d) < 1e-9:
+    etypes, dirs = m.get("etypes") or (), m.get("dirs") or ()
+    for i, p in enumerate(m.get("points") or ()):
+        et = etypes[i] if i < len(etypes) else None
+        d = np.asarray(dirs[i], float) if i < len(dirs) else None
+        if et in _NO_DIRECTION or (d is not None
+                                   and np.linalg.norm(d) < 1e-9):
             d = None
+        if d is not None:
+            d = d / np.linalg.norm(d)
         out.append((et, np.asarray(p, float), d))
     return out
 
 
-def _axis_entity(ents):
-    """First entity with a usable direction (axis or normal), with its index:
-    ``(i, etype, point, dir)``."""
+# swMateEntityType_e value of a conical face
+_ET_CONE = 7
+# entity kinds whose recorded direction is a placeholder
+_NO_DIRECTION = (_ET_POINT, _ET_SPHERE)
+# What a mate entity is to the constraint table: a plane (point, normal), a
+# line (an edge or an axis: point, direction), a cylinder (a point on its
+# axis, the axis; the face lies at its radius around it), a circle (its
+# centre, its axis), a cone (a point on its axis, the axis), a sphere (its
+# centre) or a point (a vertex).  Any other entity is a "surface" the table
+# knows only as tangent to a plane.
+_KIND = {_ET_PLANE: "plane", _ET_LINE: "line", _ET_CYL: "cylinder",
+         _ET_CIRCLE: "circle", _ET_CONE: "cone", _ET_SPHERE: "sphere",
+         _ET_POINT: "point"}
+_KIND_ORDER = ("plane", "line", "cylinder", "circle", "cone", "sphere",
+               "point", "surface")
+# the kinds that name an axis line, and those that name only a centre
+_AXIAL = ("line", "cylinder", "circle", "cone")
+_CENTRED = ("sphere", "point")
+# Two directions whose cross product is below this are parallel.  Saved
+# directions of parallel entities differ by up to ~1e-6 (rounding in the
+# CAD's transforms); lines a mate holds crossed are far apart from that.
+_PARALLEL_TOL = 1e-4
+
+
+@dataclass(frozen=True)
+class _Ent:
+    """One mate entity as the constraint table reads it."""
+
+    i: int            # its index in the mate record
+    kind: str         # see _KIND
+    p: np.ndarray
+    d: object         # unit direction, or None (sphere, point, surface)
+
+
+def _table_entities(ents, mtype):
+    """The entities of ``ents`` (:func:`_mate_entities`) of a ``mtype`` mate
+    as :class:`_Ent`, sorted by kind so the table sees one order whatever
+    the pick order (entities of one kind stay in the mate's order).
+
+    An entity without a recorded kind is a surface, but on a CONCENTRIC or
+    HINGE mate its direction can only be the axis: a record keeps a
+    direction only where it means one (:class:`~.state.MateGeo`).
+    """
+    out = []
     for i, (et, p, d) in enumerate(ents):
-        if d is not None:
-            return i, et, p, d
+        kind = _KIND.get(et, "surface")
+        if et is None and d is not None and mtype in ("CONCENTRIC", "HINGE"):
+            kind = "line"
+        if kind not in _CENTRED and d is None:
+            kind = "surface"          # no usable axis or normal
+        out.append(_Ent(i, kind, p, d))
+    return sorted(out, key=lambda e: _KIND_ORDER.index(e.kind))
+
+
+def _parallel(a, b):
+    return np.linalg.norm(np.cross(a.d, b.d)) < _PARALLEL_TOL
+
+
+def _first(a, b):
+    """The one of two entities the mate lists first.
+
+    Where the rows read one of two entities that should coincide (two axes
+    made one, two points made one), they read this one, so the rows and
+    the axis they give stay what they were when the mate was read by its
+    first entity: the saved pose does not always satisfy a mate (one
+    suppressed in this configuration, a nested instance posed differently
+    from its document), and the axis' sign is the joint's.
+    """
+    return a if a.i < b.i else b
+
+
+def _separation(a, b):
+    """Unit vector from ``a`` to ``b`` normal to ``a``'s direction (or the
+    full offset when ``a`` has none); None when they touch."""
+    s = b.p - a.p
+    if a.d is not None:
+        s = s - (s @ a.d) * a.d
+    n = np.linalg.norm(s)
+    return None if n < 1e-9 else s / n
+
+
+def _plane_plane(m, a, b, axes_out):
+    # the two rotation rows keep the normal, so the translation row may act
+    # at any point of the plane -- the reference point will do
+    u1, u2 = _perp_basis(a.d)
+    return [_con_trans(a.d, a.p), _con_rot(u1, a.d), _con_rot(u2, a.d)], a.i
+
+
+def _plane_line(m, a, b, axes_out):
+    # a line held in (or parallel at a distance to) a plane.  A circle is
+    # read as its axis through its centre, as it always was: in a plane it
+    # keeps its centre's height (its axis along the normal adds no row).
+    w = np.cross(b.d, a.d)
+    rows = [_con_trans(a.d, b.p)]
+    if np.linalg.norm(w) > 1e-9:
+        rows.append(_con_dirs(w / np.linalg.norm(w), a.d, b.d))
+    return rows, a.i
+
+
+def _plane_point(m, a, b, axes_out):
+    # the one row acts at the point (a sphere's centre, two points kept
+    # symmetric: their midpoint): no rotation row goes with it, so it
+    # depends on where it acts, and the plane's reference point is anywhere
+    # on the plane.  A ball on a plate still rolls about any axis.
+    return [_con_trans(a.d, b.p)], a.i
+
+
+def _plane_surface(m, a, b, axes_out):
+    # a curved face on a plane: it only cannot leave the plane.  The record
+    # does not give the contact, so the row stays at the plane's point.
+    return [_con_trans(a.d, a.p)], a.i
+
+
+def _axis_rows(a, b, axes_out):
+    """A shared axis: no slide across it, no tilt.  Read on the entity the
+    mate lists first (:func:`_first`)."""
+    f = _first(a, b)
+    axes_out.append((f.p, f.d))
+    u1, u2 = _perp_basis(f.d)
+    return [_con_trans(u1, f.p), _con_trans(u2, f.p),
+            _con_rot(u1, f.d), _con_rot(u2, f.d)]
+
+
+def _line_line_on(m, a, b, axes_out):
+    # two lines, two cylinders, or circles on them: one axis
+    return _axis_rows(a, b, axes_out), _first(a, b).i
+
+
+def _line_on_cylinder(m, a, b, axes_out):
+    # a line ``a`` on the face of cylinder ``b``: it stays parallel to the
+    # axis, at the radius from it; it may roll round the axis, turn about
+    # itself and slide along itself
+    if not _parallel(a, b):
+        return None
+    s = _separation(b, a)
+    if s is None:                       # the line is the axis itself
+        return _line_line_on(m, a, b, axes_out)
+    u1, u2 = _perp_basis(b.d)
+    return [_con_trans(s, a.p), _con_rot(u1, b.d), _con_rot(u2, b.d)], b.i
+
+
+def _same_circle(m, a, b, axes_out):
+    # two cones, or a circle on a cone: one axis and one place along it
+    # (the apex, the circle's seat), only the turn about the axis is left.
+    # A cone's record does not give its apex, but with the tilts blocked
+    # the axial row reads the same anywhere on the axis.
+    f = _first(a, b)
+    return [*_axis_rows(a, b, axes_out), _con_trans(f.d, f.p)], f.i
+
+
+def _lines_apart(m, a, b, axes_out):
+    # two lines (or cylinder axes) keep their distance: one row along the
+    # line between them.  Parallel lines: along their separation; once
+    # they tilt the distance depends on where it is measured, and it is
+    # measured at the midpoint of the two points.  Crossed lines: along
+    # their common normal, at the closest point, where the distance does
+    # not change to first order as the closest points move.
+    w = np.cross(a.d, b.d)
+    if np.linalg.norm(w) < _PARALLEL_TOL:
+        s = _separation(a, b)
+        if s is None:
+            return None
+        return [_con_trans(s, (a.p + b.p) / 2.0)], a.i
+    n = w / np.linalg.norm(w)
+    # the point of ``b`` closest to ``a``: (b.p + t b.d - a.p) . (a.d x n) = 0
+    t = float((a.p - b.p) @ np.cross(a.d, n)) / float(b.d @ np.cross(a.d, n))
+    return [_con_trans(n, b.p + t * b.d)], a.i
+
+
+def _line_point_on(m, a, b, axes_out):
+    # a point on a line: no motion of it across the line
+    u1, u2 = _perp_basis(a.d)
+    return [_con_trans(u1, b.p), _con_trans(u2, b.p)], a.i
+
+
+def _point_from_line(m, a, b, axes_out):
+    # a point at a distance from a line, or on a cylinder's face: it keeps
+    # its distance from the axis
+    s = _separation(a, b)
+    if s is None:
+        return None
+    return [_con_trans(s, b.p)], a.i
+
+
+def _circle_point_on(m, a, b, axes_out):
+    # a point on a circle: it stays in the circle's plane and at its radius
+    s = _separation(a, b)
+    if s is None:
+        return None
+    return [_con_trans(a.d, b.p), _con_trans(s, b.p)], a.i
+
+
+def _point_point_on(m, a, b, axes_out):
+    f = _first(a, b)
+    return [_con_trans(e, f.p) for e in np.eye(3)], f.i
+
+
+def _point_point_apart(m, a, b, axes_out):
+    s = _separation(a, b)
+    if s is None:
+        return None
+    return [_con_trans(s, b.p)], a.i
+
+
+def _concentric_axes(m, a, b, axes_out):
+    f = _first(a, b)
+    rows = _axis_rows(a, b, axes_out)
+    if m["type"] == "HINGE":                   # hinge also blocks axial slide
+        rows.append(_con_trans(f.d, f.p))
+    if m.get(ROTATION_LOCKED):
+        # A locked concentric pair is fixed in the fork.
+        rows.append(_con_trans(f.d, f.p))
+        u1, u2 = _perp_basis(f.d)
+        rows.append(_con_dirs(f.d, u2, u1))
+    return rows, f.i
+
+
+def _concentric_point(m, a, b, axes_out):
+    # a point (a sphere's centre) on an axis: it may turn about any line
+    # through the point, so no tilt is blocked
+    axes_out.append((b.p, a.d))
+    return _line_point_on(m, a, b, axes_out)
+
+
+def _parallel_dirs(m, a, b, axes_out):
+    # the first-listed direction stays put: two rows
+    f = _first(a, b)
+    u1, u2 = _perp_basis(f.d)
+    return [_con_rot(u1, f.d), _con_rot(u2, f.d)], f.i
+
+
+def _parallel_line_plane(m, a, b, axes_out):
+    # an edge e parallel to a plane of normal n: e . n = 0, the one row
+    # omega . (e x n) = 0
+    w = np.cross(b.d, a.d)
+    if np.linalg.norm(w) < 1e-9:
+        return None
+    return [_con_dirs(w / np.linalg.norm(w), a.d, b.d)], a.i
+
+
+def _pairs(kinds):
+    """Every (k1, k2) of ``kinds`` with k1 not after k2 in _KIND_ORDER."""
+    return [(k1, k2) for k1 in kinds for k2 in kinds
+            if _KIND_ORDER.index(k1) <= _KIND_ORDER.index(k2)]
+
+
+# The constraint rows of a two-entity mate, by (mate type, kind, kind) with
+# the kinds in _KIND_ORDER.  Each entry gives ``(constraints, holder)``, or
+# None when the saved geometry does not fit it (a line "on" a cylinder's
+# face that is not parallel to its axis).  What is not here adds no rows
+# and is named in the build report.
+_MATE_TABLE = {}
+for _t in ("COINCIDENT", "DISTANCE", "TANGENT"):
+    for _k in ("line", "cylinder", "circle"):
+        _MATE_TABLE[_t, "plane", _k] = _plane_line
+    _MATE_TABLE[_t, "plane", "point"] = _plane_point
+    _MATE_TABLE[_t, "plane", "plane"] = _plane_plane
+for _t in ("COINCIDENT", "DISTANCE"):
+    # a sphere or a cone on a plane keeps the plane's normal, as it always
+    # did (a ball at a distance from a plate does not roll here)
+    for _k in ("sphere", "cone"):
+        _MATE_TABLE[_t, "plane", _k] = _plane_plane
+_MATE_TABLE["TANGENT", "plane", "sphere"] = _plane_point
+_MATE_TABLE["TANGENT", "plane", "cone"] = _plane_surface
+_MATE_TABLE["TANGENT", "plane", "surface"] = _plane_surface
+for _t in ("DISTANCE", "TANGENT"):
+    for _k1, _k2 in _pairs(("line", "cylinder")):
+        _MATE_TABLE[_t, _k1, _k2] = _lines_apart
+    for _k1 in ("line", "cylinder"):
+        for _k2 in _CENTRED:
+            _MATE_TABLE[_t, _k1, _k2] = _point_from_line
+for _k1, _k2 in _pairs(("line", "cylinder", "circle")):
+    _MATE_TABLE["COINCIDENT", _k1, _k2] = _line_line_on
+_MATE_TABLE["COINCIDENT", "line", "cylinder"] = _line_on_cylinder
+for _k1, _k2 in (("circle", "cone"), ("cone", "cone")):
+    _MATE_TABLE["COINCIDENT", _k1, _k2] = _same_circle
+_MATE_TABLE["COINCIDENT", "line", "point"] = _line_point_on
+_MATE_TABLE["COINCIDENT", "cylinder", "point"] = _point_from_line
+_MATE_TABLE["COINCIDENT", "circle", "point"] = _circle_point_on
+_MATE_TABLE["COINCIDENT", "point", "point"] = _point_point_on
+_MATE_TABLE["DISTANCE", "point", "point"] = _point_point_apart
+for _t in ("CONCENTRIC", "HINGE"):
+    for _k1, _k2 in _pairs(_AXIAL):
+        _MATE_TABLE[_t, _k1, _k2] = _concentric_axes
+for _k1 in _AXIAL:
+    for _k2 in _CENTRED:
+        _MATE_TABLE["CONCENTRIC", _k1, _k2] = _concentric_point
+for _k1, _k2 in _pairs(_CENTRED):
+    _MATE_TABLE["CONCENTRIC", _k1, _k2] = _point_point_on
+for _k1, _k2 in [("plane", "plane"), ("plane", "circle"), *_pairs(_AXIAL)]:
+    _MATE_TABLE["PARALLEL", _k1, _k2] = _parallel_dirs
+for _k in ("line", "cylinder", "cone"):
+    _MATE_TABLE["PARALLEL", "plane", _k] = _parallel_line_plane
+del _t, _k, _k1, _k2
+
+
+def _table_pair(m, ents):
+    """The two entities the table reads of a mate record, or None.
+
+    A two-entity mate is its two entities.  WIDTH and SYMMETRIC name more
+    (the width's four faces, the symmetry plane): they are read as the
+    first plane with the first entity of another kind, or with the second
+    plane when all are planes.
+    """
+    if len(ents) == 2:
+        return ents
+    if m["type"] in ("WIDTH", "SYMMETRIC") and len(ents) > 2 \
+            and ents[0].kind == "plane":
+        if m["type"] == "SYMMETRIC" and ents[-1].kind == "point":
+            # two points kept symmetric: their midpoint stays on the plane
+            pts = [e for e in ents if e.kind == "point"]
+            mid = np.mean([e.p for e in pts], axis=0)
+            return ents[0], _Ent(pts[0].i, "point", mid, None)
+        other = next((e for e in ents if e.kind != "plane"), ents[1])
+        return ents[0], other
     return None
+
+
+def _table_rule(m, ents):
+    """``(rule, (a, b))`` of one mate, or ``(None, label)`` when the table
+    does not know it; ``label`` names the mate type and entity kinds."""
+    pair = _table_pair(m, ents)
+    t = "COINCIDENT" if m["type"] in ("WIDTH", "SYMMETRIC") else m["type"]
+    if pair is not None:
+        rule = _MATE_TABLE.get((t, pair[0].kind, pair[1].kind))
+        if rule is not None:
+            return rule, pair
+    return None, f"{m['type']} {'-'.join(e.kind for e in ents) or 'empty'}"
+
+
+def mate_axis_line(m):
+    """The line a CONCENTRIC or HINGE mate puts its parts on, or None.
+
+    Parameters
+    ----------
+    m : dict or MateGeo
+        A mate record.
+
+    Returns
+    -------
+    tuple or None
+        ``(point, unit direction)`` of the axis the mate's constraint rows
+        read (:data:`_MATE_TABLE`; for two axes, the one listed first), or
+        of its one entity when it names only one; None for any other mate,
+        for a ball in its socket (no axis), and for geometry the table does
+        not know.
+    """
+    m = _as_dict(m)
+    if m.get("type") not in ("CONCENTRIC", "HINGE"):
+        return None
+    ents = _table_entities(_mate_entities(m), m["type"])
+    if len(ents) == 1 and ents[0].kind in _AXIAL:
+        return ents[0].p, ents[0].d           # the one axis it names
+    rule, pair = _table_rule(m, ents)
+    if rule is None:
+        return None
+    axes = []
+    if rule(m, *pair, axes) is None or not axes:
+        return None
+    return axes[0]
 
 
 def _con_trans(u, p):
@@ -285,6 +651,11 @@ def _mate_constraints(m, axes_out, flags):
     the second.  :func:`_lock_moves_beyond_first_order` uses it to move the
     assembly a finite step.
 
+    The rows of every mate but a LOCK, a coupling, a PERPENDICULAR and an
+    ANGLE come from :data:`_MATE_TABLE`, by mate type and entity kinds; a
+    mate it does not know, or whose saved geometry does not fit its entry,
+    adds no row and leaves an :data:`_UNMODELLED` flag naming it.
+
     Which part is the first one is a property of the mate, not of the order
     the two parts are listed in: the plane of a line held in a plane belongs
     to one part and the line to the other, and the two readings differ past
@@ -299,6 +670,10 @@ def _mate_constraints(m, axes_out, flags):
         direction the forms are read off; None when no entity is (a LOCK,
         whose forms hold either way round).
     """
+    if m.get(LIMIT_MATE):
+        # a SolidWorks limit mate bounds the motion; it holds nothing
+        # (see limit_mates)
+        return [], None
     t = m["type"]
     ents = _mate_entities(m)
     if t in _COUPLING_MATES:
@@ -309,100 +684,242 @@ def _mate_constraints(m, axes_out, flags):
         return [_con_rot(eye[i], eye[(i + 1) % 3]) for i in range(3)] + \
                [_con_trans(e, np.zeros(3)) for e in eye], None
 
-    ax = _axis_entity(ents)
-    if ax is None:
-        flags.add("partial")
-        return [], None
-    i_ax, _, p, d = ax
-
-    if t in ("CONCENTRIC", "HINGE"):
-        axes_out.append((p, d))
-        u1, u2 = _perp_basis(d)
-        rows = [_con_trans(u1, p), _con_trans(u2, p),
-                _con_rot(u1, d), _con_rot(u2, d)]
-        if t == "HINGE":                      # hinge also blocks axial slide
-            rows.append(_con_trans(d, p))
-        if m.get(ROTATION_LOCKED):
-            # The fork treats a locked concentric pair as fixed. Block
-            # axial travel in both the twist and finite-motion solvers.
-            rows.append(_con_trans(d, p))
-            rows.append(_con_dirs(d, u2, u1))
-        return rows, i_ax
-
-    if t == "PARALLEL":
-        u1, u2 = _perp_basis(d)
-        return [_con_rot(u1, d), _con_rot(u2, d)], i_ax
-
     if t in ("PERPENDICULAR", "ANGLE"):
-        dirs = [dd for _, _, dd in ents if dd is not None]
+        dirs = [(i, dd) for i, (_, _, dd) in enumerate(ents) if dd is not None]
         if len(dirs) >= 2:
-            w = np.cross(dirs[0], dirs[1])
+            w = np.cross(dirs[0][1], dirs[1][1])
             n = np.linalg.norm(w)
             if n > 1e-9:
-                return [_con_dirs(w / n, dirs[0], dirs[1])], i_ax
+                return [_con_dirs(w / n, dirs[0][1], dirs[1][1])], dirs[0][0]
+            # 0 or 180 degrees: it holds a hinge in the CAD, but its
+            # first-order row is empty (see parallel_angle_mates)
+            flags.add(_PARALLEL_ANGLE)
         flags.add("partial")
         return [], None
 
-    if t in ("COINCIDENT", "DISTANCE", "WIDTH", "SYMMETRIC", "TANGENT"):
-        etypes = [et for et, _, _ in ents]
-        planes = [(i, pp, dd) for i, (et, pp, dd) in enumerate(ents)
-                  if et == _ET_PLANE and dd is not None]
-        lines = [(i, pp, dd) for i, (et, pp, dd) in enumerate(ents)
-                 if et in (_ET_LINE, _ET_CYL, _ET_CIRCLE) and dd is not None]
-        points = [(i, pp) for i, (et, pp, _) in enumerate(ents)
-                  if et in (_ET_POINT, None)]
-        if len(planes) >= 1 and not lines and (_ET_POINT not in etypes):
-            i_pl, pp, n = planes[0]
-            if t == "TANGENT":
-                # a curved face on a plane: it only cannot leave the plane;
-                # a ball on a plate still rolls about any axis, so no
-                # rotation row.  Alone, the one row depends on where it
-                # acts: on the line through the contact along n.  A
-                # sphere's recorded point is its centre, on that line.  Any
-                # other face's recorded point (a cone's, a general
-                # surface's) need not be, and the record does not give the
-                # contact, so the row stays at the plane's reference point.
-                at = next((q for et, q, _ in ents if et == _ET_SPHERE), pp)
-                return [_con_trans(n, at)], i_pl
-            # a plane on a plane: the two rotation rows keep the normal, so
-            # the translation row may act at any point of the plane -- the
-            # reference point will do
-            u1, u2 = _perp_basis(n)
-            return [_con_trans(n, pp), _con_rot(u1, n), _con_rot(u2, n)], i_pl
-        if planes and lines:                  # line constrained into a plane
-            i_pl, _, n = planes[0]
-            _, lp, ld = lines[0]
-            w = np.cross(ld, n)
-            rows = [_con_trans(n, lp)]
-            if np.linalg.norm(w) > 1e-9:
-                rows.append(_con_dirs(w / np.linalg.norm(w), n, ld))
-            return rows, i_pl
-        if planes and _ET_POINT in etypes:    # point held on a plane
-            # the one row acts at the point (two points kept symmetric:
-            # their midpoint): no rotation row goes with it, so it depends
-            # on where it acts, and the plane's reference point is anywhere
-            # on the plane
-            i_pl, _, n = planes[0]
-            pt = np.mean([q for et, q, _ in ents if et == _ET_POINT], axis=0)
-            return [_con_trans(n, pt)], i_pl
-        if len(lines) >= 2 and t == "COINCIDENT":   # edge-on-edge = axis
-            i_ln, lp, ld = lines[0]
-            axes_out.append((lp, ld))
-            u1, u2 = _perp_basis(ld)
-            return [_con_trans(u1, lp), _con_trans(u2, lp),
-                    _con_rot(u1, ld), _con_rot(u2, ld)], i_ln
-        if len(points) >= 2 and t == "COINCIDENT":  # point-on-point
-            i_pt, pp = points[0]
-            return [_con_trans(e, pp) for e in np.eye(3)], i_pt
-        # unknown entity combination: fall back to plane-like if any dir
-        if t != "TANGENT":
-            u1, u2 = _perp_basis(d)
-            return [_con_trans(d, p), _con_rot(u1, d), _con_rot(u2, d)], i_ax
+    rule, pair = _table_rule(m, _table_entities(ents, t))
+    if rule is None:
         flags.add("partial")
+        flags.add(_UNMODELLED + pair)
         return [], None
+    out = rule(m, *pair, axes_out)
+    if out is None:
+        flags.add("partial")
+        flags.add(_UNMODELLED +
+                  f"{t} {pair[0].kind}-{pair[1].kind} (geometry does not fit)")
+        return [], None
+    return out
 
-    flags.add("partial")                      # unmodelled mate type
-    return [], None
+
+# prefix of a flag naming a mate the constraint table does not model
+_UNMODELLED = "unmodelled: "
+
+
+# The key a build mate record carries when it is a SolidWorks limit mate of
+# its pair (see limit_mates): it bounds the motion and gives no rows.
+LIMIT_MATE = "limit_mate"
+
+# The mate a SolidWorks limit mate shows up as in an edge's mates.
+_LIMIT_MATE_TYPE = {"prismatic": "DISTANCE", "revolute": "ANGLE"}
+
+# |cos| of the angle between two directions read as perpendicular/parallel
+_LIMIT_AXIS_TOL = 1e-3
+
+
+def _fits_limit_axis(m, jtype, axis):
+    """Whether a mate's geometry can be the limit mate of a joint on
+    ``axis``: a LimitAngle measures between directions square to the hinge
+    axis, a LimitDistance across planes normal to the slide.  A mate with no
+    directions recorded cannot be ruled out."""
+    a = np.asarray(axis, float)
+    n = np.linalg.norm(a)
+    if n < 1e-12:
+        return True
+    a = a / n
+    cos = [(et, abs(float(d @ a))) for et, _p, d in _mate_entities(m)
+           if d is not None]
+    if jtype == "revolute":
+        # saved at an angle, the limit's axis is the faces' line, square to
+        # both; saved at 0 or 180 degrees the extraction keeps the face
+        # normal for its axis, along both
+        return all(c <= _LIMIT_AXIS_TOL for _et, c in cos) or \
+            all(c >= 1.0 - _LIMIT_AXIS_TOL for _et, c in cos)
+    return all(c >= 1.0 - _LIMIT_AXIS_TOL for et, c in cos if et == 3)
+
+
+def _at_limit_point(m, point):
+    """Whether one of a mate's entities sits at a limit's ``axis_point``
+    (the extraction writes the point of the limit mate's first entity)."""
+    if point is None:
+        return False
+    p = np.asarray(point, float)
+    return any(np.linalg.norm(q - p) < 1e-6
+               for _et, q, _d in _mate_entities(m) if q is not None)
+
+
+def limit_mates(mates, limits):
+    """Which of one pair's mates are its SolidWorks limit mates.
+
+    The one place that says it.  The extraction records a LimitAngle /
+    LimitDistance mate twice: as an ANGLE / DISTANCE mate of the pair's
+    edge, and as a ``limit_joints`` entry of the same pair.  Such a mate
+    bounds the motion and never holds the pair, whether or not its range is
+    applied (``use_limit_joints:``), so the build (:func:`mark_limit_mates`)
+    and ``check`` both leave it out of the constraints.
+
+    A mate of the limit's type whose geometry fits the limit's axis is a
+    candidate.  When the pair has no more distinct candidates than limits
+    of that type, they are its limit mates.  When it has more, the record
+    cannot tell which is the limit one: every candidate is returned (it
+    locks on neither) and the type is named in ``unsure``.
+
+    Parameters
+    ----------
+    mates : list of MateGeo or dict
+        One pair's mates (duplicates of one mate included).
+    limits : iterable of LimitJoint or dict
+        The limit joints of the same pair, in the same frame.
+
+    Returns
+    -------
+    idx : set of int
+        Indices into ``mates`` of its limit mates.
+    unsure : list of str
+        The mate types where the record cannot tell which one is the limit.
+    """
+    mates = [_as_dict(m) for m in mates or ()]
+    idx, unsure = set(), []
+    by_type = {}
+    for lj in limits or ():
+        lj = _as_dict(lj)
+        if lj.get("type") in _LIMIT_MATE_TYPE:
+            by_type.setdefault(lj["type"], []).append(lj)
+    for jtype, ljs in sorted(by_type.items()):
+        mtype = _LIMIT_MATE_TYPE[jtype]
+        cand = [i for i, m in enumerate(mates) if m.get("type") == mtype
+                and any(_fits_limit_axis(m, jtype, lj.get("axis_dir"))
+                        for lj in ljs)]
+        # an ordinary mate of the same type on the pair is not one: when
+        # some candidates hold a limit's own point, they are the limit mates
+        at = [i for i in cand
+              if any(_at_limit_point(mates[i], lj.get("axis_point"))
+                     for lj in ljs)]
+        if at:
+            cand = at
+        distinct = {_mate_content(mates[i], digits=9) for i in cand}
+        idx.update(cand)
+        if len(distinct) > len(ljs):
+            unsure.append(mtype)
+    return idx, unsure
+
+
+def pair_limits(limits, a, b):
+    """The limit joints among ``limits`` between ``a`` and ``b``."""
+    pair = frozenset((a, b))
+    return [lj for lj in limits or ()
+            if frozenset((_as_dict(lj)["a"], _as_dict(lj)["b"])) == pair]
+
+
+def mark_limit_mates(records, limits, label=None):
+    """Mark the build mate records of one pair that are its limit mates
+    (:func:`limit_mates`) with :data:`LIMIT_MATE`, in place.
+
+    ``label`` names the pair in the note said when the record cannot tell
+    which mate is the limit one; None says nothing (a caller that only
+    asks whether a level moves)."""
+    if not limits:
+        return records
+    idx, unsure = limit_mates(records, limits)
+    for i in idx:
+        records[i][LIMIT_MATE] = True
+    if unsure and label:
+        _report.note(
+            "cad", f"{label}: the record cannot tell which of its "
+            f"{', '.join(unsure)} mates is the limit mate; none of them "
+            "holds the pair", subject=label, once=True)
+    return records
+
+
+def unmodelled_mates(mates):
+    """The types of the mates whose constraint the twist analysis leaves out.
+
+    The one place that says it: a mate :func:`_mate_constraints` reads as
+    a coupling (gear, rack and pinion, screw ...) or does not model (a slot,
+    an entity combination it cannot read) gives it no rows.
+
+    Parameters
+    ----------
+    mates : list of MateGeo or dict
+        One pair's mate geometry.
+
+    Returns
+    -------
+    list of str
+        The types, sorted, one entry per such mate.
+    """
+    out = []
+    for m in _dedup_geo([_as_dict(m) for m in mates or ()]):
+        flags = set()
+        rows, _ = _mate_constraints(m, [], flags)
+        if not rows and flags & {"coupling", "partial"} \
+                and _PARALLEL_ANGLE not in flags:
+            out.append(str(m["type"]))
+    return sorted(out)
+
+
+# flag of an ANGLE / PERPENDICULAR mate between parallel directions
+_PARALLEL_ANGLE = "parallel angle"
+
+
+def parallel_angle_mates(mates):
+    """The ANGLE / PERPENDICULAR mates that keep two directions parallel:
+    an ANGLE at 0 or 180 degrees, a PERPENDICULAR between an edge and a face
+    normal to it.  One ``(type, direction)`` entry per mate, sorted by type;
+    ``direction`` is the unit direction of its first entity.
+
+    Such a mate gives the twist analysis no row (its first-order row is
+    empty), so the build leaves the joint it may hold movable; whether it
+    holds one is :func:`parallel_mate_holds`.  A limit mate
+    (:data:`LIMIT_MATE`) holds nothing and is not one.
+    """
+    out = []
+    for m in _dedup_geo([_as_dict(m) for m in mates or ()]):
+        flags = set()
+        _mate_constraints(m, [], flags)
+        if _PARALLEL_ANGLE in flags:
+            d = next(d for _, _, d in _mate_entities(m) if d is not None)
+            out.append((str(m["type"]), d))
+    return sorted(out, key=lambda e: e[0])
+
+
+def parallel_mate_holds(direction, jtype, axis):
+    """Whether a mate that keeps ``direction`` of one part parallel to the
+    other's (:func:`parallel_angle_mates`) holds a joint of ``jtype`` on
+    ``axis`` (world frame, as the mate).
+
+    A turn about the axis moves the direction unless the axis is parallel
+    to it (within :data:`_PARALLEL_TOL`); a slide never does.
+
+    Returns
+    -------
+    bool or None
+        None when it cannot tell: a joint with several coordinates, or one
+        without an axis.
+    """
+    jtype = str(jtype)
+    if not is_single_dof(jtype):
+        return None
+    if not is_rotary(jtype):
+        return False
+    if axis is None:
+        return None
+    a = np.asarray(axis, float)
+    n = np.linalg.norm(a)
+    if n < 1e-12:
+        return None
+    d = np.asarray(direction, float)
+    return bool(np.linalg.norm(np.cross(a / n, d / np.linalg.norm(d)))
+                >= _PARALLEL_TOL)
 
 
 def _cluster_axes(axes):
@@ -427,7 +944,9 @@ def _cluster_axes(axes):
 # robot came out with 0 revolute joints.  `strict_min_radius:` in joints.yaml
 # lets such a machine lower it without weakening the default for everyone else.
 # A non-fastener pair whose mates leave a single turn, or that the CAD shows
-# turned, is exempt without it (see _small_boss_bearing).
+# turned, is exempt without it (see _small_boss_bearing).  A radius equal to
+# the cut-off within the tie tolerance is not below it (ties.clearly_below):
+# 3 mm is a usual shaft size, recorded a few bits either side of 0.003.
 _STRICT_MIN_RADIUS = 0.003
 
 
@@ -560,7 +1079,7 @@ def _leaves_at_second_order(recs, xi):
     if not jac:
         return False
     jac, drift = np.asarray(jac), np.asarray(drift)
-    taken = jac @ np.linalg.lstsq(jac, -drift, rcond=None)[0]
+    taken = jac @ _lstsq(jac, -drift)
     return float(np.max(np.abs(drift + taken))) > _SECOND_ORDER_TOL
 
 
@@ -572,7 +1091,7 @@ def _twist_nullspace(rows):
     """
     A = np.asarray(rows, float)
     _, s, vt = _svd(A)
-    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+    tol = rank_tol(s)
     rank = int((s > tol).sum())
     return canonical_basis(vt[rank:].T)
 
@@ -608,7 +1127,7 @@ _GEOMETRY_CACHE_SIZE = 1 << 16
 # what a mate set's key holds of each mate: everything _mate_constraints and
 # _dedup_geo read
 _GEOMETRY_FIELDS = ("type", "etypes", "points", "dirs", "radii",
-                    ROTATION_LOCKED)
+                    ROTATION_LOCKED, LIMIT_MATE)
 
 
 def _as_dict(m):
@@ -649,7 +1168,7 @@ def motion_margin(mates):
     if not rows:
         return 0.0
     s = _svd(np.asarray(rows, float), compute_uv=False)
-    tol = max(s[0] * 1e-8, 1e-12)
+    tol = rank_tol(s)
     kept = s[s > tol]
     return float(kept[-1] / s[0]) if len(kept) else 0.0
 
@@ -705,6 +1224,37 @@ def mate_motion_basis(mates):
     return None if geo is None else geo.basis.copy()
 
 
+class LinelessAxis(tuple):
+    """``(point, direction)`` of a motion that has a direction but no line.
+
+    A slide between plane mates moves along ``direction`` anywhere: the
+    point is only a reference (where its frame sits), not a line the part
+    rides on.  Readers that compare lines ask :func:`axis_has_line`."""
+
+    __slots__ = ()
+
+    def __new__(cls, point, direction):
+        return super().__new__(cls, (point, direction))
+
+    def __getnewargs__(self):
+        return tuple(self)                    # copy / pickle keep the kind
+
+
+def axis_has_line(axis):
+    """Whether ``axis`` (point, direction) names a line in space.
+
+    False for None and for a :class:`LinelessAxis`: two such axes with the
+    same direction are never "the same line"."""
+    return axis is not None and not isinstance(axis, LinelessAxis)
+
+
+def _unmodelled_names(flags):
+    """The mates the constraint table did not model, from a geometry's
+    flags: ``["DISTANCE line-plane", ...]``, sorted."""
+    return sorted(f[len(_UNMODELLED):] for f in flags
+                  if f.startswith(_UNMODELLED))
+
+
 def _classify_geometry(geo, strict=False, min_radius=None):
     """(jtype, axis, note) of one analysed mate set (see classify_edge_geo)."""
     recs, N, axes, flags = geo.recs, geo.basis, geo.axes, geo.flags
@@ -723,7 +1273,8 @@ def _classify_geometry(geo, strict=False, min_radius=None):
         if np.linalg.norm(r) < 1e-6 * np.linalg.norm(xi):
             if strict:
                 rmax = _max_concentric_radius(recs)
-                if rmax is not None and rmax < strict_min_radius(min_radius):
+                if rmax is not None and clearly_below(
+                        rmax, strict_min_radius(min_radius)):
                     return "fixed", None, \
                         (f"geo: free axis but r={rmax*1000:.1f}mm "
                          f"= fastener, not bearing -> fixed" + extra)
@@ -739,7 +1290,7 @@ def _classify_geometry(geo, strict=False, min_radius=None):
                 return "fixed", None, \
                     "geo: only axial slide along a fastener axis" + extra
             p0 = recs[0]["points"][0] if recs[0]["points"] else [0, 0, 0]
-            return "prismatic", (np.array(p0, float), vn), \
+            return "prismatic", LinelessAxis(np.array(p0, float), vn), \
                 "geo: 1 DOF pure translation" + extra
         pitch = float(w @ v) / float(w @ w)
         if abs(pitch) < 1e-6:
@@ -810,6 +1361,10 @@ def _auto_joint(rec):
                     jt, ax, note = _classify_geometry(geo, strict=False)
                     if jt != "fixed":
                         return jt, ax, f"{note}; small boss, but {why}"
+            if geo is not None:
+                for what in _unmodelled_names(geo.flags):
+                    _report.note("cad", f"mate {what} is not modelled; it "
+                                 "adds no constraint", once=True)
             if out is not None:
                 return out
         except (ArithmeticError, ValueError, TypeError, LookupError, np.linalg.LinAlgError) as e:
@@ -821,6 +1376,11 @@ def _auto_joint(rec):
     return jt, ax, None
 
 
+def forced_fixed(rec):
+    """Whether a weld was explicitly imposed on this mate record."""
+    return bool(rec.get("force_fixed"))
+
+
 def _stated_joint(rec):
     """(jtype, axis, note) a record's own statement gives, or None.
 
@@ -828,7 +1388,7 @@ def _stated_joint(rec):
     limit mate, a CAD reference axis or a welded fastener: each decides the
     pair whatever its mates leave.  None when the mates alone decide.
     """
-    if rec.get("force_fixed"):
+    if forced_fixed(rec):
         return "fixed", None, rec.get("declared_note") or "config: force_fixed"
     into = rec.get(MERGED_INTO)
     if into:
@@ -913,17 +1473,12 @@ def _concentric_axis_of(rec):
         return None
     locked = None
     for m in recs:
-        if m.get("type") in ("CONCENTRIC", "HINGE"):
-            pts, dirs = m.get("points") or [], m.get("dirs") or []
-            if pts and dirs:
-                d = np.asarray(dirs[0], float)
-                n = float(np.linalg.norm(d))
-                if n > 1e-9:
-                    axis = np.asarray(pts[0], float), d / n
-                    if m.get(ROTATION_LOCKED):
-                        locked = locked or axis
-                        continue
-                    return axis
+        axis = mate_axis_line(m)
+        if axis is not None:
+            if m.get(ROTATION_LOCKED):
+                locked = locked or axis
+                continue
+            return axis
     return locked
 
 
@@ -981,11 +1536,10 @@ def _bearing_lines(mates):
     for m in mates:
         if m.get("type") != "CONCENTRIC":
             continue
-        pts, dirs = m.get("points") or [], m.get("dirs") or []
-        if not (pts and dirs) or np.linalg.norm(dirs[0]) < 1e-9:
+        line = mate_axis_line(m)
+        if line is None:
             return None
-        out.append((np.asarray(pts[0], float),
-                    np.asarray(dirs[0], float) / np.linalg.norm(dirs[0])))
+        out.append(line)
     return tuple(out)
 
 
@@ -1125,6 +1679,28 @@ class MateRelation:
         return self.declared_axis or self.mate_axis is not None
 
     @cached_property
+    def turn_line(self):
+        """The line the pair turns about, or None.
+
+        The one answer for a hinge whose mates (not a limit mate's record)
+        give its line: the single line the mates leave free to turn about,
+        whatever mates leave it (a Concentric, a Hinge, an axis-axis or
+        edge-edge Coincident, or several together); else, when the mates
+        leave no such turn, the line of the first concentric or hinge mate
+        (:attr:`concentric_axis`, also one with Lock rotation).
+
+        ``(point, unit direction)`` in the record's frame.
+        """
+        if self.geometry is not None:
+            try:
+                jtype, axis, _note = _classify_geometry(self.geometry)
+            except (ValueError, np.linalg.LinAlgError) as e:
+                raise ValueError(f"mates could not be read: {e!r}") from e
+            if jtype == "revolute":
+                return axis
+        return self.concentric_axis
+
+    @cached_property
     def concentric_axis(self):
         """The first concentric (or hinge) mate's line, deduped, or None."""
         return _concentric_axis_of(self.rec)
@@ -1244,8 +1820,8 @@ class JointAxes:
         -------
         bool
             A line is off an axis when its direction is not within 0.999
-            of the axis' (either sense) or its point lies farther than
-            ``radial_tol`` from it.
+            of the axis' (either sense) or its point lies clearly farther
+            than ``radial_tol`` from it (:func:`~.ties.clearly_below`).
         """
         on_axis = np.ones(len(self.dirs), bool)
         for q, e in lines:
@@ -1254,7 +1830,7 @@ class JointAxes:
             radial = np.sqrt(((off - along[:, None] * self.dirs) ** 2)
                              .sum(axis=1))
             off_axis = ((np.abs((self.dirs * e).sum(axis=1)) < 0.999)
-                        | (radial > radial_tol))
+                        | clearly_below(radial_tol, radial))
             on_axis &= ~off_axis
         return bool(on_axis.any())
 

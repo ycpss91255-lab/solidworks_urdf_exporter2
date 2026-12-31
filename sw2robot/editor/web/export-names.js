@@ -6,7 +6,7 @@ import {
   collModeSel, cqualitySel, expcolconignore, expmeshdir, exppkg, exprobot,
   exprospkgdir, expurdf, expvariant,
 } from './dom.js';
-import { collisionState, packageState } from './state.js';
+import { collisionState, packageIdOf, packageState } from './state.js';
 import { resetOverrides } from './reset-overrides.js';
 // ---- export names: thread the chosen package + URDF + robot names into the
 // ZIP links.  The ROS1/ROS2/glb downloads are plain <a download> links; on click
@@ -36,7 +36,7 @@ function refreshNamePlaceholders() {
   if (expurdf) { expurdf.placeholder = effectivePkgName(); }  // urdf = pkg name
   if (exprobot) { exprobot.placeholder = effectiveUrdfName(); }  // robot = urdf
 }
-export function refreshExportName({ resetLayout }) {
+export function refreshExportName({ resetLayout = false } = {}) {
   if (exppkg) { exppkg.placeholder = exportDefaultName(); }
   refreshNamePlaceholders();
   refreshExportVariants();
@@ -68,13 +68,22 @@ resetDestination?.addEventListener('click', async () => {
 // the build variants the export box offers: the joint config's, re-read when
 // a package loads and whenever the list is opened (the sub-assembly panel may
 // have created one since).  The choice survives a refresh; a package opened
-// with --variant starts on that variant.
+// with --variant starts on that variant.  The typed names follow the same
+// rule (see `fresh`).
 let exportVariantPackage = null;
 async function refreshExportVariants() {
   if (!expvariant) { return; }
   const info = packageState.currentInfo;
-  const fresh = info?.urdf !== exportVariantPackage;
-  exportVariantPackage = info?.urdf ?? null;
+  const fresh = packageIdOf(info) !== exportVariantPackage;
+  exportVariantPackage = packageIdOf(info);
+  // the names typed into the box belong to the package they were typed for:
+  // another package starts from its own defaults (the placeholders), a reload
+  // or rebuild of the same one keeps them -- the same rule as the variant below
+  if (fresh) {
+    for (const f of [exppkg, expurdf, exprobot, expmeshdir]) {
+      if (f) { f.value = ''; }
+    }
+  }
   let names = [];
   if (info?.mode === 'cad') {
     try {

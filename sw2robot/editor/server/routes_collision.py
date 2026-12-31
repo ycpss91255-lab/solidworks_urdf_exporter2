@@ -16,8 +16,18 @@ from .collision import (
     _select_collision_model,
     _set_collision_pose,
 )
-from .commit import want_setting
-from .edit_front import Answer, Edit, Save, refuse, run_edit, with_requests
+from .commit import (
+    want_setting,
+)
+from .edit_front import (
+    ON_DISK,
+    Answer,
+    Edit,
+    Save,
+    refuse,
+    run_edit,
+    with_requests,
+)
 from .jobs import (
     _coll,
     _coll_lock,
@@ -30,7 +40,12 @@ from .jobs import (
 )
 from .link_edits import LINK_REQUESTS
 from .package_lock import holding_open_package
-from .variants import _collision_payload, _set_link_collision_yaml
+from .variants import (
+    _collision_payload,
+    _link_collision_entry,
+    _normal_link_collision,
+    _set_link_collision_yaml,
+)
 from .yamldoc import _yaml_config
 
 
@@ -72,9 +87,19 @@ def _set_collision(ctx, body):
         reply, checked=checked)
 
 
+def _collision_entry(ctx, body, raw):
+    """Normalize the page's base and the current entry for refuse_stale."""
+    try:
+        key, now = _link_collision_entry(ctx.doc, body.get("link"),
+                                         body.get("key"), ctx.pkg_dir)
+        return now if raw is ON_DISK else _normal_link_collision(raw, key)
+    except ValueError as e:
+        raise refuse(str(e)) from e
+
+
 COLLISION_EDITS = with_requests({
     "set_collision": Edit(
-        cad=_set_collision,
+        cad=_set_collision, entry=_collision_entry,
         urdf="collision geometry is set in a CAD package's joints.yaml",
         needs=lambda b: b.get("link"), needs_message="no package/link"),
 }, LINK_REQUESTS)

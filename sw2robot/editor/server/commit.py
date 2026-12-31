@@ -5,19 +5,133 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
+import yaml
 from yaml import YAMLError
 
-from sw2robot._cached_file import replace_text
+from sw2robot._cached_file import replace_bytes, replace_text
 from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.package_file import PackageFileError
 
 from .jobs import _ros2_package_lock
+from .package_lock import _key as package_key
 
 # File, config and geometry failures reported by the exporter and its optional readers.
 
 
 logger = logging.getLogger(__name__)
+
+# undo/redo: every persistent edit is a joints.yaml rewrite, so the history
+# of a package is its edits, each as the text before and the text after it
+# (:class:`_Step`).  A step makes the one edit's change (after -> before for
+# undo, before -> after for redo) in the file as it is now, so a change made
+# to the file outside the editor stays (:func:`step_history`)
+_history = {}     # pkg_dir -> {"undo": [_Step], "redo": [_Step]}
+
+
+class _Step(tuple):
+    """One edit of the history: the pair ``(label, before)``, with the text
+    the edit left as ``after``.
+
+    It unpacks and reads as the pair the routes list (``label, _ =
+    step``); two steps are equal when their label and both texts are.
+    """
+
+    def __new__(cls, label, before, after):
+        step = super().__new__(cls, (label, before))
+        step.after = after
+        return step
+
+    @property
+    def label(self):
+        return self[0]
+
+    @property
+    def before(self):
+        return self[1]
+
+    def __eq__(self, other):
+        if isinstance(other, _Step):
+            return tuple.__eq__(self, other) and self.after == other.after
+        return tuple.__eq__(self, other)
+
+    def __ne__(self, other):
+        return not self == other
+
+    __hash__ = tuple.__hash__
+
+
+def _hist(pkg_dir):
+    return _history.setdefault(package_key(pkg_dir), {"undo": [], "redo": []})
+
+
+def _hist_copy(pkg_dir):
+    """A copy of the history of ``pkg_dir``, for :func:`_hist_put`."""
+    h = _hist(pkg_dir)
+    return {"undo": list(h["undo"]), "redo": list(h["redo"])}
+
+
+def _hist_put(pkg_dir, history):
+    """Put back a history :func:`_hist_copy` took."""
+    h = _hist(pkg_dir)
+    h["undo"][:] = history["undo"]
+    h["redo"][:] = history["redo"]
+
+
+class HistoryConflict(Exception):
+    """An undo or redo that cannot take back only its own edit, because
+    joints.yaml was changed outside the editor where that edit changed it.
+
+    File and history are left as they are (``do_POST`` answers HTTP 409).
+    """
+
+    def __init__(self, src, label, yml):
+        super().__init__(
+            f"{src} of {label!r} not done: {os.path.basename(yml)} was "
+            f"changed outside the editor where that edit changed it")
+        self.src, self.label, self.yml = src, label, yml
+
+
+def _take_back(source, target, current):
+    """``current`` with the change from ``source`` to ``target`` made in it.
+
+    ``source`` and ``target`` are the two texts of one edit (in the order
+    the step goes), ``current`` the file now: ``source`` with whatever
+    else was changed since.  The step's lines are changed where no other
+    change touches them or their neighbours; otherwise there is doubt and
+    None is returned.
+    """
+    import difflib
+    if current == source:
+        return target
+    base = source.splitlines(keepends=True)
+    to = target.splitlines(keepends=True)
+    now = current.splitlines(keepends=True)
+
+    def hunks(new):
+        ops = difflib.SequenceMatcher(None, base, new, autojunk=False)
+        return [(i1, i2, new[j1:j2]) for tag, i1, i2, j1, j2
+                in ops.get_opcodes() if tag != "equal"]
+    step, since = hunks(to), hunks(now)
+    for a1, a2, _ in step:
+        for b1, b2, _ in since:
+            if a1 <= b2 and b1 <= a2:
+                return None
+    out, pos = [], 0
+    for i1, i2, lines in sorted(step + since, key=lambda x: x[0]):
+        out += base[pos:i1] + lines
+        pos = i2
+    return "".join(out + base[pos:])
+
+
+def _snapshot(pkg_dir, label, before, after):
+    """Note the edit ``label`` from ``before`` to ``after`` in the history;
+    it clears the redo stack."""
+    h = _hist(pkg_dir)
+    h["undo"].append(_Step(label, before, after))
+    del h["undo"][:-50]
+    h["redo"].clear()
+
 
 
 def _check_room(pkg_dir):
@@ -838,17 +952,26 @@ def _renamed_frames(before, after):
     return out
 
 
-def _mimic_followers(before, after, owned):
-    """The joints whose ``<mimic>`` follows one of the ``owned`` joints
-    (robot keys)."""
-    joints = {k[1] for k in owned if k[0] == "joint" and len(k) == 2}
-    out = set()
+def _mimic_coupled(before, after, owned):
+    """The joints coupled by ``<mimic>`` to one of the ``owned`` joints
+    (robot keys), through chains either way: a follower moves with its
+    leader, and a follower's range limits its leader's
+    (:func:`sw2robot.exporter.modelparts.loops.couple_mimic_ranges`)."""
+    links = []
     for r in (before, after):
         for n, j in r.by_name.items():
             m = j.find("mimic")
-            if m is not None and m.get("joint") in joints:
-                out.add(("joint", n))
-    return out
+            if m is not None and m.get("joint"):
+                links.append((n, m.get("joint")))
+    reached = {k[1] for k in owned if k[0] == "joint" and len(k) == 2}
+    start, grew = set(reached), True
+    while grew:
+        grew = False
+        for a, b in links:
+            if (a in reached) != (b in reached):
+                reached |= {a, b}
+                grew = True
+    return {("joint", n) for n in reached - start}
 
 
 def _owned_below(before, after, owned):
@@ -876,7 +999,7 @@ def _retyped(before, after, owned):
     types, so any joint may turn or be named anew -- but the links
     elsewhere stay as they were.  Except their types: a joint that is not
     owned keeps its URDF type (a joint coupled by mimic may still change,
-    through :func:`_mimic_followers`)."""
+    through :func:`_mimic_coupled`)."""
     children = {r.by_name[n].find("child").get("link")
                 for kind, n in (k for k in owned if len(k) == 2)
                 if kind == "joint" for r in (before, after)
@@ -927,7 +1050,7 @@ EDIT_KINDS = {
     # mimic, and what a change of the joint's type may change
     # (:func:`_retyped`) when the edit changed it -- whichever field asked
     # for it (a range edit can make a joint continuous or revolute)
-    "joint": lambda b, a, owned: _mimic_followers(b, a, owned)
+    "joint": lambda b, a, owned: _mimic_coupled(b, a, owned)
     | _retyped(b, a, owned),
     # a per-link setting (mass, density, inertial, colour, collision,
     # mass-only, frame-only) reaches the one link its key resolves to
@@ -939,7 +1062,7 @@ EDIT_KINDS = {
     # another part, and then every joint may turn
     "exclude": lambda b, a, owned: (
         _everything(b, a) if _root_part(b) != _root_part(a)
-        else _mimic_followers(b, a, owned)),
+        else _mimic_coupled(b, a, owned)),
     # ports: every port link and joint is owned (they are named by place)
     "port": lambda b, a, owned: set(),
     # the root's frame: the root link and the joints from it (owned); a
@@ -1216,8 +1339,7 @@ def _edit_built(pkg_dir, yml, old_text, new_text, label, urdf_rel, kind,
     # the entries of before, read while joints.yaml on disk is still its
     limbs = _read_mirror_limbs(pkg_dir, urdf_rel) \
         if comparable and kind != "mirror" else []
-    h = _hist(pkg_dir)
-    history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
+    history = _hist_copy(pkg_dir)
     saved = new_text != old_text
     if saved:
         err = _commit_and_build(pkg_dir, yml, new_text, label, urdf_rel,
@@ -1318,9 +1440,26 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
     or one that differs from it only in sections the build does not read
     (:data:`UNBUILT_SECTIONS`) and that an edit without a rebuild replaced.
     A URDF with no table to tell (an older build) counts as built from it;
-    one whose table cannot be made from the files on disk does not."""
-    from sw2robot.exporter.link_table import config_digest, package_table
+    one whose table cannot be made from the files on disk does not.
 
+    Neither is one of a package whose root holds another configuration
+    than the one its ``configurations.yaml`` marks active
+    (:func:`sw2robot.exporter.snapshots.pending`): the build activates that
+    one first, and one whose ``configurations.yaml`` cannot be read is
+    not known to be either (the build refuses it and says why)."""
+    from sw2robot.exporter import snapshots
+    from sw2robot.exporter.link_table import config_digest, package_table
+    from sw2robot.exporter.package_paths import graph_origin
+
+    try:
+        index = snapshots.read(pkg_dir)
+    except (ValueError, OSError) as e:
+        logger.warning(f"[sw2robot.web] {urdf_rel} is not known to be the build of "
+              f"the active configuration: {snapshots.INDEX} cannot be read "
+              f"({e!r})")
+        return False
+    if index and snapshots.pending(index, graph_origin(pkg_dir)[1]):
+        return False
     try:
         table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))
     except (*BUILD_ERRORS, YAMLError) as e:
@@ -1341,36 +1480,121 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
         and noted[1] == _build_input(yml_txt)
 
 
-def step_history(pkg_dir, yml, src):
-    """Undo (``src="undo"``) or redo one edit: write the snapshot, rebuild,
-    and put file and history back when it does not build.
+def bring_up_to_date(pkg_dir, urdf_rel):
+    """Rebuild the served URDF when it is not the build of the saved files
+    (:func:`_built_from`: the joints.yaml on disk and the active saved
+    configuration), as the editor's rebuild builds it.  An unchanged
+    package is not rebuilt, joints.yaml is only read, and a package without
+    one is left as it is (its build would write one).
+
+    Opening a package, the page's load and the export ask this, so the
+    robot the page shows is the one the export writes.
+
+    Parameters
+    ----------
+    pkg_dir, urdf_rel : str
+        A CAD package and its robot URDF.
 
     Returns
     -------
-    (str or None, Exception or None)
-        The label of the step (None when there is none) and the rebuild's
-        error.
+    str or None
+        None when the served URDF is the build of the saved files (it was,
+        or it was built now).  Else why the saved files do not build: the
+        last robot built stays served, and the caller shows the message.
+    """
+    stem = os.path.splitext(os.path.basename(urdf_rel))[0]
+    yml = os.path.join(pkg_dir, stem + ".joints.yaml")
+    try:
+        with open(yml, encoding="utf-8", newline="") as f:
+            text = f.read()
+    except FileNotFoundError:
+        # a build without one writes a fresh template there: opening never
+        # writes joints.yaml, and the edits refuse a package without it
+        return None
+    try:
+        if _built_from(pkg_dir, urdf_rel, text):
+            return None
+        logger.info(f"[sw2robot.web] {urdf_rel} is not the build of the "
+                    f"saved files; rebuilding it")
+        _rebuild(pkg_dir, yml)
+    except (*BUILD_ERRORS, YAMLError) as e:
+        # going on is right: the page still shows (and may edit) the last
+        # robot built, and says the saved files do not build
+        msg = (f"the saved joints.yaml / configurations.yaml of {pkg_dir} do "
+               f"not build ({e!r}); showing the last robot built, which is "
+               f"not what an export writes")
+        logger.warning(f"[sw2robot.web] {msg}")
+        return msg
+    return None
+
+
+def step_history(pkg_dir, yml, src):
+    """Undo (``src="undo"``) or redo one edit: take back only that edit's
+    change, rebuild, and put file and history back when it does not build.
+
+    The step makes its edit's change (after -> before for undo, before ->
+    after for redo) in the file as it is now (:func:`_take_back`), so a
+    change made outside the editor since stays, whenever it was made.  The
+    edit then goes onto the other stack as the same pair.
+
+    A file that does not load as YAML has nothing a build could use: then
+    the step writes its edit's text whole (the way to repair the file from
+    the page), and the other stack gets the edit with the broken text on
+    the side it comes from, so the opposite step brings it back; the
+    returned note says so.
+
+    Returns
+    -------
+    (str or None, Exception or None, str or None)
+        The label of the step (None when there is none), the rebuild's
+        error and a note for the user.
+
+    Raises
+    ------
+    HistoryConflict
+        The file was changed outside the editor where the step would change
+        it.  File and history are left as they are.
     """
     dst = "redo" if src == "undo" else "undo"
     h = _hist(pkg_dir)
     if not h[src]:
-        return None, None
-    history = {"undo": list(h["undo"]), "redo": list(h["redo"])}
-    label, snap = h[src].pop()
-    with open(yml, encoding="utf-8") as f:
-        current = f.read()
-    h[dst].append((label, current))
+        return None, None, None
+    step = h[src][-1]
+    source, target = ((step.after, step.before) if src == "undo"
+                      else (step.before, step.after))
+    # Compare with the LF history as before, but roll back the exact file.
+    original = Path(yml).read_bytes()
+    current = original.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    note = None
+    back = step
+    try:
+        yaml.safe_load(current)
+    except yaml.YAMLError as e:
+        # the file cannot be built as it is: going to the edit's text is
+        # the repair, and the broken text stays one step away
+        text = target
+        back = (_Step(step.label, step.before, current) if src == "undo"
+                else _Step(step.label, current, step.after))
+        note = (f"{os.path.basename(yml)} did not load ({e!r}); it was "
+                f"replaced whole, {dst} brings that text back")
+    else:
+        text = _take_back(source, target, current)
+    if text is None:
+        raise HistoryConflict(src, step.label, yml)
+    history = _hist_copy(pkg_dir)
 
     def restore():
-        _restore_yaml(pkg_dir, yml, current, history)
+        _restore_yaml(pkg_dir, yml, original, history)
 
     try:
         with _rollback_on_failure(restore):
-            replace_text(yml, snap)
+            h[src].pop()
+            h[dst].append(back)
+            replace_text(yml, text)
             _rebuild(pkg_dir, yml)
     except BUILD_ERRORS as e:
-        return label, e
-    return label, None
+        return step.label, e, None
+    return step.label, None, note
 
 
 BUILD_ERRORS = (OSError, ValueError, RuntimeError, TypeError, LookupError, ImportError)
@@ -1426,7 +1650,7 @@ def rebuild_cad_edit(editor, yml, txt, new_txt, label):
         if isinstance(exc, InertialOverrideError):
             return 400, str(exc)
         return 500, f"rebuild failed: {exc}"
-    _remember_snapshot(cls.pkg_dir, label, txt)
+    _remember_snapshot(cls.pkg_dir, label, txt, new_txt)
     return None
 
 
@@ -1437,31 +1661,7 @@ def _rebuild_cad(pkg_dir, **kwargs):
         return build(pkg_dir, refresh_ros2=True, **kwargs)
 
 
-# undo/redo: every persistent edit is a joints.yaml rewrite, so history is
-# simply labelled snapshots of the yaml text, per package
-_history = {}     # pkg_dir -> {"undo": [(label, text)], "redo": [...]}
-
-
-def _hist(pkg_dir):
-    return _history.setdefault(pkg_dir, {"undo": [], "redo": []})
-
-
-def _snapshot(pkg_dir, yml, label):
-    try:
-        with open(yml, encoding="utf-8") as f:
-            txt = f.read()
-    except OSError:
-        return
-    _remember_snapshot(pkg_dir, label, txt)
-
-
-def _remember_snapshot(pkg_dir, label, txt):
-    h = _hist(pkg_dir)
-    h["undo"].append((label, txt))
-    del h["undo"][:-50]
-    h["redo"].clear()
-
-
+_remember_snapshot = _snapshot
 
 
 def _urdf_joint_names(path):
@@ -1508,8 +1708,9 @@ def _commit_yaml(pkg_dir, yml, new_text, label, urdf_rel=None):
     """
     _check_yaml(pkg_dir, yml, new_text, urdf_rel)
     _check_room(pkg_dir)
-    _snapshot(pkg_dir, yml, label)
+    before = Path(yml).read_text(encoding="utf-8")
     replace_text(yml, new_text)
+    _snapshot(pkg_dir, label, before, new_text)
 
 
 def _rebuild(pkg_dir, yml):
@@ -1525,8 +1726,8 @@ def _restore_yaml(pkg_dir, yml, text, history, build=None):
     ----------
     pkg_dir : str
     yml : str
-    text : str
-        The joints.yaml text before the edit.
+    text : str or bytes
+        The joints.yaml text or exact file bytes before the edit.
     history : dict
         ``{"undo": [...], "redo": [...]}`` copied before the edit.
 
@@ -1535,7 +1736,10 @@ def _restore_yaml(pkg_dir, yml, text, history, build=None):
     bool
         Whether the restored joints.yaml built.
     """
-    replace_text(yml, text)
+    if isinstance(text, bytes):
+        replace_bytes(yml, text)
+    else:
+        replace_text(yml, text)
     h = _hist(pkg_dir)
     h["undo"][:] = history["undo"]
     h["redo"][:] = history["redo"]

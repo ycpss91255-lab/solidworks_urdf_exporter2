@@ -16,7 +16,7 @@ import { syncSw2urdfButton } from './lists.js';
 import { syncRefusedControls } from './refused-edits.js';
 import { renderSwStatus } from './main.js';
 import { bulkSetType } from './mimic.js';
-import { doHistory, refreshHistory, renderCadRoot, renderRootMapping, rootDelta } from './root-frame.js';
+import { doHistory, refreshHistory, renderCadRoot, renderRootMapping, urdfFrameOf } from './root-frame.js';
 import {
   actionLogText, camlog, downloadActionLog, fullTimeline, oplog,
   replayCancel, replayLog,
@@ -24,6 +24,7 @@ import {
 import {
   collisionState, loadState, packageState, replayState, selectionState, treeState,
 } from './state.js';
+import { THREE } from './three-setup.js';
 import { buildJointRows, syncTreeModeControls } from './tree.js';
 // ---- diagnostic dump: full session state, for the 🐞 button and for
 // driving/inspecting the page from tests via window.sw2robot ----------------
@@ -88,7 +89,17 @@ window.sw2robot = {
   // A root-frame edit re-poses the model instead of reloading it, so the
   // root link object keeps its load-time frame; the root link's frame as the
   // editor shows it (the origin triad) is that object's frame times this.
-  rootFrame: () => rootDelta.toArray(),
+  rootFrame: () => urdfFrameOf(viewer.robot).toArray(),
+  // where the selected link's frame triad and centre-of-mass marker are drawn:
+  // the triad's world matrix (column-major 4x4) and the marker's world point
+  selectionVisuals: () => {
+    const g = selectionState.selVis;
+    if (!g) { return null; }
+    g.updateMatrixWorld(true);
+    const com = g.getObjectByName('com');
+    return { frame: g.matrixWorld.toArray(),
+             com: com ? com.getWorldPosition(new THREE.Vector3()).toArray() : null };
+  },
   undo: () => doHistory('undo'),
   redo: () => doHistory('redo'),
   report: async () => {

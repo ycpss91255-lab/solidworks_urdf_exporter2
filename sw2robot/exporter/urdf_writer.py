@@ -49,7 +49,7 @@ from .inertia import (
     INERTIA_KEYS,
     InertialOverrideError,
 )
-from .joint_types import has_range
+from .joint_types import URDF_DEFAULT_AXIS, has_range
 from .jointcfg import ConfigError
 from .mass_model import (
     INERTIA_FIELDS,
@@ -1520,8 +1520,10 @@ class _FK:
             rpy = ([float(x) for x in o.get("rpy", "0 0 0").split()]
                    if o is not None else [0, 0, 0])
             ax = j.find("axis")
+            # a joint without <axis> turns about the URDF default
             axis = (np.array([float(x) for x in ax.get("xyz").split()])
-                    if ax is not None else np.array([0.0, 0.0, 1.0]))
+                    if ax is not None and ax.get("xyz") is not None
+                    else np.array(@URDF_DEFAULT_AXIS@))
             t = _rpy_matrix(rpy)
             t[:3, 3] = xyz
             self.j[j.get("name")] = (j.get("type"),
@@ -1712,7 +1714,7 @@ def main(args=None):
 
 if __name__ == "__main__":
     main()
-'''
+'''.replace("@URDF_DEFAULT_AXIS@", repr(list(URDF_DEFAULT_AXIS)))
 
 
 def write_ros_package(model, pkg_dir, email="auto@example.com"):

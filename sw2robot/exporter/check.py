@@ -38,7 +38,7 @@ from skrobot.utils.inertia import validate_inertia
 
 from sw2robot.exporter.namecfg import names_section
 
-from . import jointcfg, screws
+from . import jointcfg, screws, snapshots
 from .instance_tree import find_subgraph
 from .joint_types import (
     PLACEHOLDER_RANGES,
@@ -46,9 +46,17 @@ from .joint_types import (
     is_movable,
     is_placeholder_end,
     is_single_dof,
+    urdf_axis_xyz,
 )
+from .mate_relation import limit_mates, pair_limits
 from .model import build_model, mate_motion_basis
-from .state import MULTI_DOF_URDF_JOINT_TYPES, GraphState, package_path
+from .state import (
+    MULTI_DOF_URDF_JOINT_TYPES,
+    GraphState,
+    is_grounded,
+    package_path,
+    written_by_solidworks,
+)
 from .urdf_writer import (
     default_actuator_limits,
     emitted_joint_names,
@@ -104,25 +112,17 @@ def _declared_twist(dj, child_world):
     return np.concatenate([d, -np.cross(d, p)])
 
 
-# The mate a SolidWorks limit mate shows up as in ``edge.mates``.  It bounds
-# the travel; it does not lock it, which is why the build promotes the pair to
-# a joint (see model.from_graph).
-_LIMIT_MATE_TYPE = {"prismatic": "DISTANCE", "revolute": "ANGLE"}
-
-
-def _blocking_mates(edge, limit_types):
-    """The pair's mates that actually forbid motion: a limit mate's DISTANCE or
-    ANGLE is a range, not a lock, so it is left out for that pair."""
-    drop = {_LIMIT_MATE_TYPE[t] for t in limit_types if t in _LIMIT_MATE_TYPE}
-    return [m for m in edge.mates if m.type not in drop]
+def _blocking_mates(edge, limits):
+    """The pair's mates that actually forbid motion: its limit mates
+    (:func:`~.mate_relation.limit_mates`, as the build reads them) bound
+    the travel and hold nothing, so they are left out."""
+    idx, _unsure = limit_mates(edge.mates, limits)
+    return [m for i, m in enumerate(edge.mates) if i not in idx]
 
 
 def _check_declared_joints(graph, by_name, edges):
     out = []
     seen = {}
-    limit_types = {}
-    for lj in graph.limit_joints:
-        limit_types.setdefault(frozenset((lj.a, lj.b)), set()).add(lj.type)
     for dj in graph.joints:
         label = dj.name or f"{dj.parent}--{dj.child}"
         subjects = [label, dj.parent, dj.child]
@@ -150,7 +150,8 @@ def _check_declared_joints(graph, by_name, edges):
             continue
 
         edge = edges.get(pair)
-        mates = (_blocking_mates(edge, limit_types.get(pair, ()))
+        mates = (_blocking_mates(edge, pair_limits(graph.limit_joints,
+                                                   dj.parent, dj.child))
                  if edge else [])
         basis = mate_motion_basis(mates) if mates else None
         if basis is None:
@@ -192,10 +193,6 @@ def _check_components(graph, pkg_dir, constrained):
             "base-unknown", "error",
             f"base {graph.base!r} is not a component of the graph",
             [graph.base]))
-    if graph.components and not ground:
-        out.append(Finding(
-            "ground-missing", "warning",
-            "no component is grounded; the build picks a base on its own"))
     for c in graph.components:
         if c.mesh_file and pkg_dir is not None:
             root = os.path.realpath(pkg_dir)
@@ -221,7 +218,7 @@ def _check_components(graph, pkg_dir, constrained):
                     f"{c.name}: CAD mass properties are not physical: "
                     + "; ".join(problems), [c.name],
                     {"mass": c.sw_mass, "inertia": c.sw_inertia}))
-        if c.name not in constrained and c.name not in ground \
+        if c.name not in constrained and not is_grounded(c, ground) \
                 and len(graph.components) > 1:
             out.append(Finding(
                 "component-unconstrained", "info",
@@ -306,14 +303,86 @@ def check_model(model, joint_overrides=None):
     return out
 
 
-def _weight_is_stated(c):
+def base_findings(model, graph):
+    """``ground-missing``: nothing named the base the build rooted the robot
+    at (no ``base:`` in the config, no ``base`` in the graph), and either no
+    component is grounded (:func:`~.state.is_grounded`) or the build rooted
+    the robot at a part not held rigidly to the grounded one.
+
+    Parameters
+    ----------
+    model : RobotModel
+        The model the build made; it says how its base was decided.
+    graph : GraphState
+
+    Returns
+    -------
+    list[Finding]
+    """
+    if not graph.components or model.base_named:
+        return []
+    ground = set(graph.ground)
+    grounded = [c.name for c in graph.components if is_grounded(c, ground)]
+    if not grounded:
+        return [Finding(
+            "ground-missing", "warning",
+            "no component is grounded and no base is named; the build picked "
+            f"{model.base_link} on its own; set `base:` in the joint config",
+            [model.base_link])]
+    rigid = _links_rigid_to(model, model.base_link)
+    held = [n for n in grounded if _links_of(model, n) & rigid]
+    if held:
+        return []
+    links = sorted({ln for n in grounded for ln in _links_of(model, n)})
+    return [Finding(
+        "ground-missing", "warning",
+        f"{', '.join(grounded)} is grounded in the CAD, but the build rooted "
+        f"the robot at {model.base_link}"
+        + (f" (the grounded part is in {', '.join(links)})" if links else "")
+        + "; set `base:` in the joint config to settle which part is the "
+        "base", [model.base_link, *grounded])]
+
+
+def _links_of(model, name):
+    """The link names of the model holding CAD component ``name`` (itself,
+    or the parts of it an expanded sub-assembly made)."""
+    return {c.link_name for c in model.components
+            if c.name == name or c.name.startswith(name + "/")}
+
+
+def _links_rigid_to(model, link):
+    """``link`` and every link joined to it by fixed joints only."""
+    out, todo = {link}, [link]
+    while todo:
+        cur = todo.pop()
+        for j in model.joints:
+            if j.jtype != "fixed":
+                continue
+            for a, b in ((j.parent, j.child), (j.child, j.parent)):
+                if a == cur and b not in out:
+                    out.add(b)
+                    todo.append(b)
+    return out
+
+
+def _weight_is_stated(c, own_density):
     """Whether something other than a material gives part ``c`` its weight:
-    a SolidWorks mass override, a config density or target mass, or an
-    authored inertial."""
+    a SolidWorks mass override, a config density or target mass, an
+    authored inertial, or (``own_density``: the graph's author, not
+    SolidWorks, wrote the parts' densities) the part's own density, which
+    the build weighs it by."""
     return bool(c.sw_mass_overridden or getattr(c, "density_override", False)
+                or (own_density and c.density is not None)
                 or getattr(c, "mass_target", None) is not None
                 or getattr(c, "inertial_override", None) is not None
                 or "mass" in (getattr(c, "cad_inertial", None) or {}))
+
+
+def _own_density(graph):
+    """Whether the parts' ``density`` in ``graph`` was stated by its author
+    (:func:`~.state.written_by_solidworks`)."""
+    return not written_by_solidworks(graph.source.cad if graph.source
+                                     else None)
 
 
 def _unweighed_parts(c, graph, prefix="", seen=()):
@@ -334,7 +403,7 @@ def _unweighed_parts(c, graph, prefix="", seen=()):
         return [], []
     if c.sw_mass_overridden:
         return [], [path]
-    if _weight_is_stated(c):
+    if _weight_is_stated(c, _own_density(graph)):
         return [], []
     if not c.is_subassembly:
         return ([] if c.material else [path]), []
@@ -359,8 +428,9 @@ def _named(paths):
 def material_findings(model, graph, density=None):
     """Findings about where the links' weights come from.
 
-    ``material-missing``: parts with no SolidWorks material, no mass override
-    and no config ``densities:`` / ``masses:`` entry.  Their weight is
+    ``material-missing``: parts with no SolidWorks material, no mass override,
+    no config ``densities:`` / ``masses:`` entry and no density or mass of
+    their own in a graph written in code.  Their weight is
     SolidWorks' guess for an unassigned material, not the real part's, so the
     links' masses, centres of mass and every load computed from them are off.
 
@@ -412,7 +482,8 @@ def _part_count(c, graph, seen=()):
         return 0
     sub = find_subgraph(graph.subassemblies, c) if c.is_subassembly \
         else None
-    if sub is None or c.part_path in seen or _weight_is_stated(c):
+    if (sub is None or c.part_path in seen
+            or _weight_is_stated(c, _own_density(graph))):
         return 1
     return sum(_part_count(child, graph, (*seen, c.part_path))
                for child in sub.components)
@@ -456,10 +527,7 @@ def _urdf_tree(urdf):
             continue
         frame = (poses.get(parent, np.eye(4))
                  @ urdf_origin_matrix(j.find("origin"), strict=False))
-        axis_el = j.find("axis")
-        axis = np.array([float(x) for x in (
-            axis_el.get("xyz") if axis_el is not None else "1 0 0").split()])
-        axis = frame[:3, :3] @ axis
+        axis = frame[:3, :3] @ np.array(urdf_axis_xyz(j))
         limit = j.find("limit")
         effort = (float(limit.get("effort")) if limit is not None
                   and limit.get("effort") is not None else None)
@@ -792,9 +860,21 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
     findings = _urdf_gz_findings(pkg_dir)
     try:
         graph = GraphState.load(graph_path)
+        # the build uses the configuration configurations.yaml marks active;
+        # it is read from its snapshot, the package is left as it is
+        index = snapshots.read(pkg_dir)
+        active = snapshots.pending(index, graph.configuration)
+        if active:
+            graph = snapshots.load_state(pkg_dir, index, active)
     except (OSError, ValueError) as e:
         findings.append(Finding("graph-invalid", "error", str(e), [graph_path]))
         return _report(graph_path, None, findings, None)
+    if active:
+        findings.append(Finding(
+            "configuration-not-built", "info",
+            f"checked configuration {active!r}, which {snapshots.INDEX} marks "
+            "active; the package root holds another until the next build",
+            [active], {"configuration": active}))
     findings += check_graph(graph, pkg_dir)
     config, config_error = None, None
     try:
@@ -824,6 +904,7 @@ def check_package(path, config_path=None, screw_check=True, stock=None):
                                 f"{type(e).__name__}: {e}", [graph_path]))
     if model is not None:
         findings += check_model(model, names_section(config, "joint_names"))
+        findings += base_findings(model, graph)
         density = (config or {}).get("density")
         findings += material_findings(
             model, graph, None if density is None else float(density))

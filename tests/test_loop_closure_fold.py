@@ -194,6 +194,25 @@ def test_folded_closure_end_names_the_link_it_is_folded_into(
     assert gap < 1e-6
 
 
+def test_mujoco_staging_returns_only_closures_on_surviving_links(tmp_path):
+    pkg_dir = _four_bar_pkg(tmp_path, "four_bar")
+    closures = []
+    build_ros_description(pkg_dir, "four_bar", ros_version=1, merge_fixed=True,
+                          closures_out=closures)
+    cfg, = closures
+    assert cfg["frame"] == "base_link"
+    assert cfg["closures"][0]["link_a"] == "coupler"
+
+
+@pytest.mark.parametrize("config", [{}, {"closures": []}])
+def test_empty_closure_config_leaves_mujoco_staging_open(tmp_path, config):
+    pkg_dir = _four_bar_pkg(tmp_path, "four_bar")
+    closures = []
+    build_ros_description(pkg_dir, "four_bar", ros_version=1,
+                          loop_closures=config, closures_out=closures)
+    assert closures == []
+
+
 def test_unfolded_closure_keeps_its_ends(tmp_path, monkeypatch):
     urdf, cfg, relay = _export(tmp_path, "fb_plain")
     closure = cfg["closures"][0]

@@ -27,6 +27,7 @@ from test_config_invariants import _post, _serve
 from sw2robot import _cached_file
 from sw2robot.editor import webserver
 from sw2robot.editor.server import commit, package_lock
+from sw2robot.editor.server.package_lock import _key as package_key
 
 T = 30          # seconds any wait here may take before the test fails
 
@@ -44,7 +45,7 @@ def cad(tmp_path):
             if j.get("type") == "revolute"]
     assert len(kids) == 2
     yield pkg, kids
-    webserver._history.pop(str(pkg), None)
+    webserver._history.pop(package_key(pkg), None)
 
 
 def _yml(pkg):
@@ -146,7 +147,7 @@ def _two_at_once(base, held, first, second):
 
 
 def _undo_steps(pkg):
-    return len(webserver._history.get(str(pkg), {"undo": []})["undo"])
+    return len(webserver._history.get(package_key(pkg), {"undo": []})["undo"])
 
 
 def test_two_edits_at_once_both_land(cad, held):

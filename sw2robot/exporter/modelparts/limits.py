@@ -48,27 +48,53 @@ def _contact_point_on_axis(rec, pt, d):
 def _attach_limit_joint(adjacency, a, b, jtype, ax_pt, ax_dir, lower, upper):
     """Mark the ``a``--``b`` edge as a limit-mate joint (see
     :func:`extract_limit_joints`); ``a`` is the mate's reference component,
-    the one whose motion along +axis grows the mate distance/angle."""
+    the one whose motion along +axis grows the mate distance/angle.
+
+    A revolute limit turns about the pin (the concentric mate) of the same
+    pair.  When the pair has a pin and the limit's axis is not along it, the
+    limit's faces were parallel at the saved pose (the extract holds a face
+    normal for its axis, see :func:`com_parts._limit_joint_from_feature`), so
+    it does not say which way its angle opens about the pin: the joint turns
+    about the pin with its range left out (``lower``/``upper`` None), and a
+    warning says so.  Returns the edge record.
+    """
     rec = adjacency.setdefault(frozenset((a, b)),
                                {"types": [], "axis": None, "mates": []})
     if jtype == "revolute":
         # a LimitAngle mate fixes the travel but its plane point is NOT on the
-        # rotation axis -- the hinge is the concentric/cylinder mate on the
-        # same pair.  Pivoting about the angle-plane point swings the part
-        # around an offset centre (the screen hinge was ~5 cm off); use the
-        # concentric axis line so it rotates in place.  Keep the limit's
-        # direction SIGN (lower/upper + ref are relative to it).
-        cax = mate_relation(rec).concentric_axis
-        if cax is not None:
+        # rotation axis -- the hinge is the line the pair's own mates leave
+        # free to turn about (MateRelation.turn_line), whatever mates give
+        # it.  Pivoting about the angle-plane point swings the part around
+        # an offset centre.  Keep the limit's direction SIGN (lower/upper +
+        # ref are relative to it).
+        cax = mate_relation(rec).turn_line
+        if cax is None:
+            _report.note(
+                "cad", f"limit angle mate {a!r} <-> {b!r}: the mates of the "
+                "same two parts leave no single line to turn about, so the "
+                "hinge turns about the limit mate's own axis",
+                subject=f"{a}--{b}", once=True)
+        else:
             cp, cd = cax
-            n = np.linalg.norm(ax_dir) or 1.0
-            if abs(float(cd @ (ax_dir / n))) > 0.99:
-                ax_pt = cp
-                ax_dir = cd if float(cd @ ax_dir) >= 0 else -cd
+            if not _limit_along(ax_dir, cd):
+                print(f"      WARN: limit angle mate {a!r} <-> {b!r}: its "
+                      "axis is not along the pin of the same two parts -- "
+                      "its faces were parallel at the saved pose, so the "
+                      "sense of its angle is unknown; it turns about the pin, its angle limits "
+                      "are not applied -- for its range write "
+                      f"`lower: {float(lower):.4g}` and "
+                      f"`upper: {float(upper):.4g}` (radians; "
+                      f"`lower: {-float(upper):.4g}`, "
+                      f"`upper: {-float(lower):.4g}` if it opens the other "
+                      "way) on that joint in joints.yaml")
+                lower = upper = None
+            ax_pt = cp
+            ax_dir = cd if float(cd @ ax_dir) >= 0 else -cd
     rec["limit_joint"] = {
         "type": jtype, "ref": a,
         "axis": (ax_pt, ax_dir),
-        "lower": float(lower), "upper": float(upper)}
+        "lower": None if lower is None else float(lower),
+        "upper": None if upper is None else float(upper)}
     return rec
 
 
@@ -170,9 +196,28 @@ def _carried_limit_misfit(spec_type, spec_dir, jtype, axis):
     """
     if jtype != spec_type:
         return f"is {spec_type}, the joint is {jtype}"
-    if axis is None or abs(_axis_cos(axis[1], spec_dir)) < _CARRY_PARALLEL_COS:
+    if axis is None or not _limit_along(spec_dir, axis[1]):
         return "axis is not parallel to the joint axis"
     return None
+
+
+def _limit_along(limit_dir, joint_dir):
+    """True when a limit mate's axis runs along a joint's axis (either sense).
+
+    The one test of whether a limit mate's travel can be read on a joint:
+    the pin of its own pair (:func:`_attach_limit_joint`) or the joint it is
+    carried to (:func:`_carried_limit_misfit`).
+
+    Parameters
+    ----------
+    limit_dir, joint_dir : array_like
+        The two directions.
+
+    Returns
+    -------
+    bool
+    """
+    return abs(_axis_cos(limit_dir, joint_dir)) >= _CARRY_PARALLEL_COS
 
 
 def _auto_carry_misfit(adjacency, a, b, spec):
@@ -345,6 +390,10 @@ def _limit_spec(lj, prefix="", T=None):
     if T is not None:
         pt = T[:3, :3] @ pt + T[:3, 3]
         d = T[:3, :3] @ d
+        if lj.type == "revolute" and np.linalg.det(T[:3, :3]) < 0:
+            # a hinge axis is a pseudo-vector: reflected, it turns the
+            # other way, so the stops keep their sense
+            d = -d
     a_owner = getattr(lj, "a_owner", None)
     b_owner = getattr(lj, "b_owner", None)
     return {"a": prefix + lj.a, "b": prefix + lj.b, "type": lj.type,

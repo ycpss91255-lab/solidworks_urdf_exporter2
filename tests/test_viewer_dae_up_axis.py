@@ -32,6 +32,7 @@ async def _read_extents(cdp):
       const link = document.getElementById('viewer').robot.links.box;
       const urdf = await (await fetch(packageState.currentInfo.urdf)).text();
       const doc = new DOMParser().parseFromString(urdf, 'application/xml');
+      collState.urdfUrl = packageState.currentInfo.urdf;
       collState.urdfLinks = { box: doc.querySelector('link[name="box"]') };
       collState.data = { links: { box: { entry: { mode: 'file' } } } };
       collState.shown = true;

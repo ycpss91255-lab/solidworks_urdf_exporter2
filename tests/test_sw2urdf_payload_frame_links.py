@@ -236,3 +236,42 @@ def test_frame_link_without_coordinate_system_is_reported(capsys):
     warnings = [line for line in capsys.readouterr().out.splitlines()
                 if "SW2URDF config warning" in line and "group_01" in line]
     assert warnings, "frame link placed on its parent without a warning"
+
+
+def _port_on_root(authored=True, **config):
+    xml = _payload(_link(
+        "base_link", "post-1@unit", _joint("", "", "post_frame" if authored else ""), [
+            _link("tool0", None, _joint("tool0_joint", "fixed",
+                                        "slider_frame")),
+        ]))
+    graph = _group_graph(xml)
+    graph.components = graph.components[:1]
+    if not authored:
+        graph.coordinate_systems = [cs for cs in graph.coordinate_systems
+                                    if cs.name == "slider_frame"]
+    model = build_model(graph, config={"sw2urdf_config": "require",
+                                       **config})
+    port = next(p for p in model.ports if p.name == "tool0")
+    from sw2robot.exporter.modelparts.config_tree import rpy2homogeneous
+    mat = rpy2homogeneous(*port.rpy)
+    mat[:3, 3] = port.xyz
+    return mat
+
+
+def test_a_frame_link_on_the_root_respects_the_authored_frame():
+    """Root keys turn an assembly-aligned root but never an authored one."""
+    from sw2robot.exporter.modelparts.config_tree import _root_turn
+    plain = _port_on_root(up_axis="y")
+    np.testing.assert_allclose(plain[:3, 3], [0, 0.5, -0.2], atol=1e-9)
+    aligned = _port_on_root(authored=False, up_axis="y")
+    np.testing.assert_allclose(aligned[:3, 3], [0, 0.5, 0], atol=1e-9)
+    for keys in ({"up_axis": "y", "root_rpy": [0.0, 0.0, 1.5708],
+                  "root_xyz": [0.1, 0.0, 0.0]},
+                 {"up_axis": "z"},
+                 {"up_axis": "z", "root_rpy": [0.3, 0.0, 1.2],
+                  "root_xyz": [0.05, -0.02, 0.1]}):
+        np.testing.assert_allclose(_port_on_root(**keys), plain, atol=1e-9)
+        turned = _port_on_root(authored=False, **keys)
+        np.testing.assert_allclose(
+            turned, np.linalg.inv(_root_turn(**keys)) @ aligned,
+            atol=1e-9, err_msg=str(keys))

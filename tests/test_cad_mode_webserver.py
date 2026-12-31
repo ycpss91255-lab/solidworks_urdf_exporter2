@@ -1072,7 +1072,7 @@ def test_physics_edits_update_actuator_diagnostics_after_rebuild(server, monkeyp
     for physics, remaining, values in [
         ({"effort": 10, "velocity": None}, {"velocity": 3.14}, (10, 3.14)),
         ({"effort": 42, "velocity": 7}, {}, (42, 7)),
-        ({"effort": None, "velocity": 0}, {"effort": 10}, (10, 0)),
+        ({"effort": None, "velocity": 1}, {"effort": 10}, (10, 1)),
     ]:
         status, result = _post(base, "/api/set_physics", {
             "physics": [{"child": TIP_LINK, **physics}],
@@ -1083,6 +1083,11 @@ def test_physics_edits_update_actuator_diagnostics_after_rebuild(server, monkeyp
         expected = [{"joint": REV_JOINT, "limits": remaining}] if remaining else []
         assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
         assert _get_json(base, "/api/info")["default_actuator_limits"] == expected
+    status, result = _post(base, "/api/set_physics", {
+        "physics": [{"child": TIP_LINK, "velocity": 0}],
+    })
+    assert status == 400 and "velocity 0" in result["error"]
+    assert _get_json(base, "/api/diagnostics")["default_actuator_limits"] == expected
     assert rebuilds
 
 

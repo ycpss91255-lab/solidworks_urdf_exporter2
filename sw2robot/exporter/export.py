@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from sw2robot._cached_file import replace_bytes, replace_file
@@ -938,7 +939,7 @@ def refresh_frames(target, out_dir=None, robot_name=None, visible=False,
 
     graph = GraphState.load(graph_path)
     index = snapshots.read(pkg_dir)
-    if index and index["active"] != graph.configuration:
+    if snapshots.pending(index, graph.configuration) is not None:
         raise ValueError("Build the selected configuration before refreshing its frames")
     if assembly_path is None:
         assembly_path = graph.source_assembly
@@ -1167,7 +1168,9 @@ def dropped_geometry_exempt(model, graph=None):
     """Component names whose geometry is missing from the URDF ON PURPOSE.
 
     A ``frame_only:`` / ``mass_only:`` link has no shape by request, and a
-    component the build removed with ``exclude:`` is not in the model at all,
+    component the build left out (``exclude:``, hidden in SolidWorks; the
+    model's ``left_out``, filled by the build as it drops them) is not in
+    the model at all,
     so the dropped-geometry check must not report either as an accidentally
     lost part.  Shared with the editor's export path: the two callers have to
     agree on this or one of them starts warning about links the user
@@ -1176,14 +1179,16 @@ def dropped_geometry_exempt(model, graph=None):
     Parameters
     ----------
     model : RobotModel
-        The built model.  Its ``excluded`` lists the instance paths the build
-        removed, matched there by name or by the component's own link name.
+        The built model.  Its ``left_out`` lists the instance paths the build
+        left out on purpose, matched there by name or by the component's own
+        link name.
     graph : dict or GraphState, optional
-        The extract.  Every path of its ``deep_worlds`` at or below an
-        excluded path is exempt too (an excluded sub-assembly takes its
-        parts with it).  A part ``exclude:`` takes out of a sub-assembly
-        kept whole is in ``excluded`` too; one the build keeps (and
-        reports) is not exempt, even when its name holds the pattern.
+        The extract.  Every path of its ``deep_worlds`` at or below one of
+        these is exempt too: a sub-assembly left out, or kept as a link
+        without shape (a hidden one other parts hang on), takes its parts
+        with it.  A part ``exclude:`` takes out of a sub-assembly kept whole
+        is in ``left_out`` too; one the build keeps (and reports) is not
+        exempt, even when its name holds the pattern.
 
     Returns
     -------
@@ -1195,13 +1200,13 @@ def dropped_geometry_exempt(model, graph=None):
     exempt = {c.name for c in model.components
               if getattr(c, "frame_only", False)
               or getattr(c, "mass_only", False)}
-    excluded = list(model.excluded)
-    exempt.update(excluded)
-    if excluded and graph is not None:
+    exempt.update(model.left_out)
+    if exempt and graph is not None:
         worlds = (graph.get("deep_worlds") if isinstance(graph, dict)
                   else getattr(graph, "deep_worlds", None)) or {}
+        paths = tuple(exempt)
         exempt.update(key for key in worlds
-                      if any(within(key, path) for path in excluded))
+                      if any(within(key, path) for path in paths))
     return exempt
 
 
@@ -1434,6 +1439,29 @@ def _sharing_meshes(fn):
     return wrapper
 
 
+def package_config(pkg_dir, config_path=None, fresh_config=False):
+    """The joint config a build of ``pkg_dir`` uses.
+
+    The one place that decides it: ``config_path`` when given; otherwise the
+    package's own ``<robot>.joints.yaml`` (the file the editor saves every
+    edit to) when it exists; otherwise None, and the build writes a template
+    there.  ``fresh_config`` asks for that template even over an existing
+    file (``--fresh-config``).
+
+    Raises
+    ------
+    OSError, ValueError
+        When ``graph.json`` cannot be read (only asked without a config).
+    """
+    if config_path:
+        return config_path
+    if fresh_config:
+        return None
+    robot = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE)).robot_name
+    own = os.path.join(pkg_dir, robot + ".joints.yaml")
+    return own if os.path.isfile(own) else None
+
+
 @_reporting
 @_sharing_meshes
 def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
@@ -1442,14 +1470,20 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
           coacd_quality="balanced", merge_fixed=False, ros_mesh_dir=None,
           check_geometry=True, mujoco=False, mujoco_pkg_name=None,
           mujoco_name=None, mujoco_fixed_base=False, mujoco_actuator="position",
-          mujoco_kp=50.0, mujoco_armature=0.0, mujoco_self_collision=False,
+          mujoco_kp=50.0, mujoco_kv=None, mujoco_armature=0.0,
+          mujoco_self_collision=False,
           mujoco_backemf_damping=True, visual_format="dae", isaac=False,
           isaac_pkg_name=None, world_link=None, glb_up="z", variant=None,
           collision_format="stl", package_revision=None, combine_link_meshes=False,
           ros_pkg_dir=None, colcon_ignore=False,
           description_only=False, allow_incomplete_meshes=False, refresh_ros2=False,
-          share_part_meshes=False):
+          share_part_meshes=False, fresh_config=False):
     """Build the URDF (and the requested packages) from ``pkg_dir``.
+
+    The joint config is the one :func:`package_config` names: without
+    ``config_path`` the package's own ``<robot>.joints.yaml`` is used and
+    left as it is; a template is written only when there is none, or when
+    ``fresh_config`` asks for one.
 
     With ``variant`` (a name under the joint config's ``variants:``), the
     variant is built instead and written as ``urdf/<robot>_<variant>.urdf``;
@@ -1464,12 +1498,28 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     _tolerant_console()
     from . import snapshots
 
-    config_bytes = Path(config_path).read_bytes() if config_path else None
-    config = jointcfg.loads(config_bytes.decode("utf-8")) if config_bytes is not None else None
+    given = config_path
+    config_path = package_config(pkg_dir, config_path, fresh_config)
+    if config_path and not given:
+        print(f"[build] joint config: {config_path} (the package's own; "
+              "--fresh-config writes a new template over it)")
     index = snapshots.read(pkg_dir)
     graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
     # before anything is written: is the folder short enough for it all?
     from .variant import variant_robot_name
+    config_bytes = config = None
+    if config_path:
+        errors = nullcontext()
+        if ros_pkg and ros_version == 2:
+            from .package_mounts import package_joint_config_errors
+            from .ros_export import ros_pkg_name as description_package_name
+
+            stem = variant_robot_name(graph.robot_name, variant) if variant else graph.robot_name
+            errors = package_joint_config_errors(description_package_name(stem, ros_pkg_name),
+                                                 config_path)
+        with errors:
+            config_bytes = Path(config_path).read_bytes()
+            config = jointcfg.loads(config_bytes.decode("utf-8"))
     check_run_fits(
         pkg_dir, graph.robot_name, "build",
         urdf_stem=None if variant is None
@@ -1478,11 +1528,12 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         ros_urdf_name=ros_urdf_name, isaac=isaac,
         isaac_pkg_name=isaac_pkg_name, mujoco=mujoco,
         mujoco_pkg_name=mujoco_pkg_name, mujoco_name=mujoco_name)
-    if index and index["active"] != graph.configuration:
-        source = snapshots.snapshot_dir(pkg_dir, index, index["active"])
+    active = snapshots.pending(index, graph.configuration)
+    if active:
+        source = snapshots.snapshot_dir(pkg_dir, index, active)
         with snapshots.publication(Path(pkg_dir), source):
             snapshots.activate(pkg_dir, index)
-        print(f"[build] configuration {index['active']!r} from its saved snapshot")
+        print(f"[build] configuration {active!r} from its saved snapshot")
         graph = GraphState.load(os.path.join(pkg_dir, GRAPH_FILE))
     # what the extraction could not read, in this build's report too
     read_failures.report_in_build(graph)
@@ -1491,26 +1542,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
 
     # a variant reads its own `density:` (its settings may replace the shared one)
     density_arg = density
-    config_bytes = Path(config_path).read_bytes() if config_path else None
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
-    config = None
-    settings_path = config_path
-    if settings_path is None and os.path.isfile(tmpl):
-        settings_path = tmpl
-    if settings_path:
-        if ros_pkg and ros_version == 2:
-            from .package_mounts import package_joint_config_errors
-            from .ros_export import ros_pkg_name as description_package_name
-            from .variant import variant_robot_name
-
-            stem = variant_robot_name(robot_name, variant) if variant else robot_name
-            with package_joint_config_errors(description_package_name(stem, ros_pkg_name),
-                                             settings_path):
-                config = jointcfg.load(settings_path)
-        else:
-            config = jointcfg.load(settings_path)
-        if config_path is None and (index or (isinstance(config, dict) and "configurations" in config)):
-            config_path = settings_path
     if config_path:
         shared, sections = jointcfg.configuration_layers(config)
         for name in jointcfg.configuration_orphans(sections, graph):
@@ -1560,6 +1592,7 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
         "mujoco_fixed_base": mujoco_fixed_base,
         "mujoco_actuator": mujoco_actuator,
         "mujoco_kp": mujoco_kp,
+        "mujoco_kv": mujoco_kv,
         "mujoco_armature": mujoco_armature,
         "mujoco_self_collision": mujoco_self_collision,
         "mujoco_backemf_damping": mujoco_backemf_damping,
@@ -1613,8 +1646,6 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     # off and it runs when a package is exported instead (webserver._export_zip).
     tmpl = os.path.join(pkg_dir, robot_name + ".joints.yaml")
     if not check_geometry:
-        # name the package's joint config: a build without --config writes a
-        # fresh template over it, dropping every edit the editor saved there
         print("      (dropped-geometry check skipped -- it runs on export; "
               f"`python -m sw2robot.exporter.build \"{pkg_dir}\" "
               f"--config \"{tmpl}\"` runs it now)")
@@ -1723,10 +1754,8 @@ def build(pkg_dir, config_path=None, base_hint=None, exclude=None,
     if mjcf_dir:
         print(f"  MuJoCo: {mjcf_dir}  (MJCF + .stl assets)")
     if not config_path:
-        print(f"  Config: {tmpl}  (edit, re-run: "
-              "python -m sw2robot.exporter.build with --config)")
-    else:
-        print(f"  Config: {tmpl}")
+        print(f"  Config: {tmpl}  (new template; edit it, re-run "
+              "python -m sw2robot.exporter.build, which uses it)")
     print(f"  View:   uv run visualize-urdf \"{urdf_path}\"")
     return urdf_path
 
@@ -1735,7 +1764,7 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
                     ros_pkg_name, ros_urdf_name, ros_robot_name, collision,
                     coacd_quality, merge_fixed, ros_mesh_dir, mujoco,
                     mujoco_pkg_name, mujoco_name, mujoco_fixed_base,
-                    mujoco_actuator, mujoco_kp, mujoco_armature,
+                    mujoco_actuator, mujoco_kp, mujoco_kv, mujoco_armature,
                     mujoco_self_collision, mujoco_backemf_damping,
                     visual_format, isaac, isaac_pkg_name, glb_up,
                     mass_only=None, gazebo_sensors=None, collision_format="stl",
@@ -1848,7 +1877,8 @@ def _write_packages(pkg_dir, stem, config, closures, *, ros_pkg, ros_version,
             collision=collision, coacd_quality=coacd_quality,
             loop_closures=closures,
             floating_base=not mujoco_fixed_base, actuator=mujoco_actuator,
-            actuator_kp=mujoco_kp, armature=mujoco_armature,
+            actuator_kp=mujoco_kp, actuator_kv=mujoco_kv,
+            armature=mujoco_armature,
             self_collision=mujoco_self_collision,
             backemf_damping=mujoco_backemf_damping,
             progress=lambda stage, detail: print(f"[mujoco] {detail}"),
@@ -1959,13 +1989,14 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
            ros_mesh_dir=None, configuration=None, attach=False,
            scan_part_frames=False, mujoco=False, mujoco_pkg_name=None,
            mujoco_name=None, mujoco_fixed_base=False,
-           mujoco_actuator="position", mujoco_kp=50.0, mujoco_armature=0.0,
+           mujoco_actuator="position", mujoco_kp=50.0, mujoco_kv=None,
+           mujoco_armature=0.0,
            mujoco_self_collision=False, mujoco_backemf_damping=True,
            visual_format="dae", isaac=False, isaac_pkg_name=None,
            world_link=None, glb_up="z", variant=None,
            collision_format="stl", package_revision=None, combine_link_meshes=False,
            ros_pkg_dir=None, colcon_ignore=False, single_configuration=False,
-           all_configurations=False, share_part_meshes=False):
+           all_configurations=False, share_part_meshes=False, fresh_config=False):
     # the whole run (the build's packages too) before the extraction starts
     _name, pkg = _pkg_paths(os.path.abspath(assembly_path), out_dir,
                             robot_name)
@@ -1986,7 +2017,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
         if saved_config.is_file():
             config_path = saved_config
     return build(pkg_dir, config_path=config_path, base_hint=base_hint,
-                 exclude=exclude, ros_pkg=ros_pkg, ros_version=ros_version,
+                 fresh_config=fresh_config, exclude=exclude, ros_pkg=ros_pkg, ros_version=ros_version,
                  ros_pkg_name=ros_pkg_name, ros_urdf_name=ros_urdf_name,
                  ros_robot_name=ros_robot_name,
                  collision=collision, coacd_quality=coacd_quality,
@@ -1995,6 +2026,7 @@ def export(assembly_path, out_dir=None, robot_name=None, visible=False,
                  mujoco_name=mujoco_name,
                  mujoco_fixed_base=mujoco_fixed_base,
                  mujoco_actuator=mujoco_actuator, mujoco_kp=mujoco_kp,
+                 mujoco_kv=mujoco_kv,
                  mujoco_armature=mujoco_armature,
                  mujoco_self_collision=mujoco_self_collision,
                  mujoco_backemf_damping=mujoco_backemf_damping,
@@ -2025,6 +2057,8 @@ CLI_OPTIONS = {
     "world_link": ("template", "world_link"),
     "base": ("template", "base"),  # written as the base the build chose
     "config": ("not robot", "the joint config itself"),
+    "fresh_config": ("not robot", "writes a new joint template instead of "
+                     "building with the package's own"),
     "variant": ("not robot", "picks one of the --config's variants: and "
                 "leaves the joint template untouched"),
     "pkg_dir": ("not robot", "the package being built"),
@@ -2040,7 +2074,7 @@ CLI_OPTIONS = {
     "part_frames": ("not robot", "an extraction scan; the frames found are "
                     "kept in the package's graph"),
     "help": ("not robot", "prints help"),
-    **dict.fromkeys(("ros_pkg", "ros2", "ros_pkg_name", "ros_urdf_name", "ros_robot_name", "ros_mesh_dir", "combine_link_meshes", "share_part_meshes", "visual_format", "collision_format", "glb_up", "isaac", "isaac_pkg_name", "collision", "coacd_quality", "merge_fixed", "mujoco", "mujoco_pkg_name", "mujoco_name", "mujoco_fixed_base", "mujoco_actuator", "mujoco_kp", "mujoco_armature", "mujoco_self_collision", "mujoco_no_backemf_damping"), ("not robot", _PACKAGE)),
+    **dict.fromkeys(("ros_pkg", "ros2", "ros_pkg_name", "ros_urdf_name", "ros_robot_name", "ros_mesh_dir", "combine_link_meshes", "share_part_meshes", "visual_format", "collision_format", "glb_up", "isaac", "isaac_pkg_name", "collision", "coacd_quality", "merge_fixed", "mujoco", "mujoco_pkg_name", "mujoco_name", "mujoco_fixed_base", "mujoco_actuator", "mujoco_kp", "mujoco_kv", "mujoco_armature", "mujoco_self_collision", "mujoco_no_backemf_damping"), ("not robot", _PACKAGE)),
 }
 
 
@@ -2164,7 +2198,13 @@ def parser():
                          ".SLDPRT itself carries a named coordinate system; "
                          "'sw2urdf-extract <pkg_dir> --refresh frames' adds "
                          "them later without a full re-extract")
-    ap.add_argument("--config", default=None)
+    ap.add_argument("--config", default=None,
+                    help="joint-config YAML (default: the package's own "
+                         "<robot>.joints.yaml when it exists, kept as it is)")
+    ap.add_argument("--fresh-config", action="store_true",
+                    help="without --config, build from the CAD defaults and "
+                         "write a new <robot>.joints.yaml template over the "
+                         "package's own")
     ap.add_argument("--base", default=None)
     ap.add_argument("--exclude", default=None)
     ap.add_argument("--ros-pkg", action="store_true",
@@ -2264,6 +2304,12 @@ def parser():
     ap.add_argument("--mujoco-kp", type=float, default=50.0,
                     help="proportional gain of the --mujoco-actuator position "
                          "servos (default 50)")
+    ap.add_argument("--mujoco-kv", type=float, default=None,
+                    help="gain of the --mujoco-actuator velocity servos "
+                         "(also the D term of the position ones); default: "
+                         "each velocity servo's joint's effort/velocity, the "
+                         "motor's torque-speed slope, and 1 for the "
+                         "position ones")
     ap.add_argument("--mujoco-armature", type=float, default=0.0,
                     help="rotor inertia reflected through the gearbox, added "
                          "to every --mujoco joint (kg*m^2).  A CAD model "
@@ -2299,7 +2345,7 @@ def _export_from_args(args, visual_format, collision_format):
             export(args.assembly, args.out, args.name, args.visible,
                    configuration=args.configuration, attach=args.attach,
                    all_configurations=args.all_configurations, single_configuration=args.single_configuration,
-                   config_path=args.config, base_hint=args.base,
+                   config_path=args.config, fresh_config=args.fresh_config, base_hint=args.base,
                    exclude=_exclude_list(args.exclude),
                    ros_pkg=args.ros_pkg or args.ros2,
                    ros_version=2 if args.ros2 else 1,
@@ -2311,7 +2357,7 @@ def _export_from_args(args, visual_format, collision_format):
                    mujoco=args.mujoco, mujoco_pkg_name=args.mujoco_pkg_name,
                    mujoco_name=args.mujoco_name,
                    mujoco_fixed_base=args.mujoco_fixed_base,
-                   mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp,
+                   mujoco_actuator=args.mujoco_actuator, mujoco_kp=args.mujoco_kp, mujoco_kv=args.mujoco_kv,
                    mujoco_armature=args.mujoco_armature,
                    mujoco_self_collision=args.mujoco_self_collision,
                    mujoco_backemf_damping=not args.mujoco_no_backemf_damping,

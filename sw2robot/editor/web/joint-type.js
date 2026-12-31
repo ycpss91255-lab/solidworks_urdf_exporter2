@@ -5,9 +5,9 @@ import {
 import { viewer } from './dom.js';
 import { queueEdit, editsSettled } from './edit-queue.js';
 import { isMultiDof, playRows, rows } from './joint-rows.js';
-import { atMostOneDof, hasRange, takesAxis } from './joint-types.js';
+import { URDF_DEFAULT_AXIS, atMostOneDof, hasRange, takesAxis } from './joint-types.js';
 import { selectLink } from './link-info.js';
-import { loadRobot, servedUrdfUrl } from './load.js';
+import { fetchServedUrdf, loadRobot, ServedUrdfError } from './load.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
 import { resetOverrides } from './reset-overrides.js';
 import { refreshHistory } from './root-frame.js';
@@ -62,7 +62,7 @@ function patchJointTypeLive(j, type) {
     return;
   }
   // -> movable: ensure a usable axis (a freshly un-fixed joint may carry none)
-  const arr = jointAxisArray(j) ?? [0, 0, 1];
+  const arr = jointAxisArray(j) ?? URDF_DEFAULT_AXIS;
   if (!j.axis) { j.axis = new THREE.Vector3(); }
   j.axis.set(arr[0], arr[1], arr[2]).normalize();
   j.jointType = type;
@@ -305,11 +305,13 @@ export async function syncWithBuiltUrdf() {
   if (!robot || !info) { return; }
   let doc = null;
   try {
-    const resp = await fetch(servedUrdfUrl(info));
-    if (resp.ok) {
-      doc = new DOMParser().parseFromString(await resp.text(), 'application/xml');
-    }
-  } catch { doc = null; }
+    doc = await fetchServedUrdf(info);
+  } catch (e) {
+    if (!(e instanceof ServedUrdfError)) { throw e; }
+    // the robot is loaded again below, which reads the URDF once more and
+    // shows the build's result, or says why it cannot
+    log(t('urdf.rereadFail', { e: e.message }), 'wrn');
+  }
   if (viewer.robot !== robot) { return; }    // loaded again meanwhile
   // a type change made meanwhile is not in this URDF; its save syncs
   if (typeSavesWaiting > 0) { return; }
@@ -453,7 +455,6 @@ async function saveJointLimits(post, child, bounds) {
     }
     log(t('limits.done'), 'ok');
     await loadRobot(packageState.currentInfo, { keepPose: true });
-    refreshHistory();
   } catch (e) {
     log(t('limits.fail', { e: e.message ?? e }), 'err');
     selectionState.reselectAfterLoad = null;
@@ -573,7 +574,6 @@ autolimitsBtn.addEventListener('click', async () => {
         }
         log(t('auto.applied', { n: r.applied.length }), 'ok');
         await loadRobot(packageState.currentInfo, { keepPose: true });
-        refreshHistory();
       } catch (e) {
         hideLoadbar();
         log(t('auto.fail', { e: e.message ?? e }), 'err');

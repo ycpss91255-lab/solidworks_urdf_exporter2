@@ -51,6 +51,7 @@ from .records import (
     safe_name,
     unique_name,
 )
+from .ties import clearly_below
 
 _SW_THIS_CONFIGURATION = 1
 
@@ -1347,14 +1348,14 @@ def _limit_joint_from_feature(mf, name_set):
     else:
         # a hinge rotates about the intersection line of the two faces,
         # ORIENTED so component `a` turning +axis grows the mate angle.
-        # Turning na about cross(na, nb) moves it toward nb: that closes an
-        # angle saved below 180 deg and opens one saved past it (there the
-        # unsigned angle between the normals is 360 deg - angle).
-        axis = np.cross(na, nb)
-        if np.linalg.norm(axis) < 1e-9:
+        axis = _angle_opening_turn(na, nb, cur)
+        if axis is None:
+            # parallel faces have no intersection line and do not tell which
+            # way the angle opens: the face normal is kept, and the build
+            # (limits._attach_limit_joint) sees it is not along the pair's
+            # pin, turns the joint about the pin and leaves the range out.
+            # The mate is still kept: it says the pair is a hinge.
             axis = na.copy()
-        elif cur < np.pi:
-            axis = -axis
     n = float(np.linalg.norm(axis))
     if n < 1e-9:
         return None
@@ -1369,6 +1370,20 @@ def _limit_joint_from_feature(mf, name_set):
             "axis_dir": [float(x) for x in axis],
             "lower": lower, "upper": upper,
             "a_owner": owner_of.get(pair[0]), "b_owner": owner_of.get(pair[1])}
+
+
+def _angle_opening_turn(na, nb, cur):
+    """The direction about which turning face normal ``na`` grows the angle
+    mate's angle (saved as ``cur`` rad) to face normal ``nb``, or None when
+    the faces are parallel and the saved pose does not tell the sense.
+
+    Turning na about cross(na, nb) moves it toward nb: that closes an angle
+    saved below 180 deg and opens one saved past it (there the unsigned
+    angle between the normals is 360 deg - angle).  Not normalised."""
+    turn = np.cross(na, nb)
+    if float(np.linalg.norm(turn)) < 1e-9:
+        return None
+    return -turn if cur < np.pi else turn
 
 
 def _limit_distance_travel(lo, hi, cur):
@@ -1468,11 +1483,9 @@ def _hinge_joint_from_feature(mf, name_set):
     # the LimitAngle orientation (see _limit_joint_from_feature) gives the
     # sense; the pin gives the line.  Faces parallel at the saved pose leave
     # the sense open.
-    turn = np.cross(na, nb)
-    if cur < np.pi:
-        turn = -turn
+    turn = _angle_opening_turn(na, nb, cur)
     axis = np.asarray(pins[0][2], float)
-    s = float(turn @ axis)
+    s = 0.0 if turn is None else float(turn @ axis)
     if abs(s) < 1e-6:
         print(f"      WARN: hinge mate {label!a}: its angle faces are "
               "parallel at the saved pose, so the sense of its angle is "
@@ -1912,7 +1925,8 @@ def _warn_unsolved_mates(comps, adjacency, pkg_dir=None):
         for top, (off, p, d, radius) in per.items():
             if top in flagged:
                 continue
-            if off > max(10 * best, 0.02) and off - best > 0.02:
+            if (clearly_below(max(10 * best, 0.02), off)
+                    and clearly_below(0.02, off - best)):
                 if _axis_meets_own_part(by_name[top], p, d, radius, pkg_dir,
                                         meshes):
                     print(f"      note: '{top}' sits {off*1000:.0f} mm off "

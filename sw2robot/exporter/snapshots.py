@@ -175,6 +175,61 @@ def _invalidate_viewer_cache(mesh):
     # Snapshot mtimes can predate the previous configuration's cached GLB.
     for suffix in (GLB_CACHE_SUFFIX, ".glb"):
         mesh.with_name(mesh.name + suffix).unlink(missing_ok=True)
+def pending(index, configuration):
+    """The saved configuration a build has to activate first: the index's
+    active one when the package root holds another (``configuration``, the
+    root graph.json's), else None.  The one rule for "the root is not the
+    active configuration", asked by the build, the check and the editor.
+
+    Parameters
+    ----------
+    index : dict
+        :func:`read`'s result (``{}`` for a package without saved
+        configurations).
+    configuration : str or None
+        The configuration recorded in the package root's graph.json.
+
+    Returns
+    -------
+    str or None
+    """
+    if index and index["active"] != configuration:
+        return index["active"]
+    return None
+
+
+def load_state(pkg, index, name):
+    """Configuration ``name``'s graph read from its snapshot, without
+    copying anything into the package root.
+
+    Its mesh paths are made relative to the package, so whatever reads them
+    from the package (the model, the URDF in ``urdf/``) finds the snapshot's
+    meshes.
+
+    Returns
+    -------
+    GraphState
+
+    Raises
+    ------
+    ValueError
+        When the index has no such configuration, or its snapshot is
+        incomplete (:func:`load_graph`).
+    """
+    from sw2robot.exporter.state import GraphState
+
+    source = snapshot_dir(pkg, index, name)
+    load_graph(source, name)
+    snapshot = GraphState.load(str(source / GRAPH_FILE))
+    prefix = source.relative_to(pkg).as_posix() + "/"
+    for comp in [*snapshot.components,
+                 *(c for sub in snapshot.subassemblies.values()
+                   for c in sub.components)]:
+        if comp.mesh_file:
+            comp.mesh_file = prefix + comp.mesh_file
+    if snapshot.assembly_mesh:
+        snapshot.assembly_mesh = prefix + snapshot.assembly_mesh
+    return snapshot
 
 
 def activate(pkg, index):
