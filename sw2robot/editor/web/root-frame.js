@@ -9,7 +9,7 @@ import {
 import { resetExportChecks } from './notices.js';
 import { resetOverrides } from './reset-overrides.js';
 import { op } from './session-log.js';
-import { packageState, treeState } from './state.js';
+import { packageState, ROBOT_REPOSED, treeState } from './state.js';
 import { THREE } from './three-setup.js';
 import { refreshRootCompLabels } from './tree.js';
 // ---- root frame box: +-90 deg buttons + numeric rpy(deg)/xyz(mm) --------
@@ -22,7 +22,7 @@ import { refreshRootCompLabels } from './tree.js';
 // rootPoseApplied).
 const D2R = Math.PI / 180;
 let rootAtLoad = new THREE.Matrix4();   // yaml root offset when URDF loaded
-export let rootDelta = new THREE.Matrix4();    // load frame -> CURRENT root frame
+let rootDelta = new THREE.Matrix4();    // load frame -> CURRENT root frame (urdfFrameOf)
 const cadControls = document.getElementById('root-cad-controls');
 const cadSelect = document.getElementById('root-cad-frame');
 const cadName = document.getElementById('root-cad-name');
@@ -96,7 +96,6 @@ async function saveCadRoot(body) {
       if (request !== cadRequest || info !== packageState.currentInfo) { return; }
       cadRoot = root;
       await loadRobot(info, { keepPose: true, followCamera: true });
-      refreshHistory();
     } catch (e) {
       log(t('root.fail', { e: e.message }), 'err');
     } finally {
@@ -155,7 +154,6 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
 // This is the one place the drawn robot moves without a reload, so it tells
 // every view derived from the drawn robot (world boxes, markers, highlights)
 // with the viewer event ROBOT_REPOSED; a reload rebuilds those views itself.
-export const ROBOT_REPOSED = 'robot-reposed';
 export function seatRobot() {
   if (!viewer.robot) { return; }
   rootDelta.clone().invert().decompose(viewer.robot.position,
@@ -229,6 +227,8 @@ export async function rootPoseApplied(r, made) {
     await reload();
     return;
   }
+  // The new pose must already be undoable when its views redraw.
+  await refreshHistory();
   const rootName = viewer.robot?.name;
   const builtRoot = [...doc.documentElement.children].find(e =>
     e.tagName === 'link' && e.getAttribute('name') === rootName);
@@ -254,7 +254,6 @@ function postRootPose(body, what) {
       const made = loadGeneration();
       const r = await post('/api/set_root_pose', body);
       await rootPoseApplied(r, made);
-      refreshHistory();             // an in-place pose loads no robot
       log(t('root.ok'), 'ok');
       statusEl.textContent = t('root.okStatus');
     } catch (e) {
@@ -287,8 +286,7 @@ resetPose.addEventListener('click', async () => {
   resetPose.disabled = true;
   try {
     if (await resetOverrides('root_pose') && packageState.currentInfo === info) {
-      loadRobot(info, { keepPose: true });
-      refreshHistory();
+      await loadRobot(info, { keepPose: true });
     }
   } catch (e) {
     log(t('root.fail', { e: e.message }), 'err');

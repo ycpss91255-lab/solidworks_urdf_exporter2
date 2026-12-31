@@ -88,9 +88,10 @@ const selectionVisuals = () => page.evaluate(() => window.sw2robot.selectionVisu
 // the centre of mass the mass list shows as the built one for `link`
 const massListCom = link => page.evaluate(l => {
   const row = document.querySelector(`#masslist tr[data-link="${l}"]`);
-  const detail = row?.nextElementSibling;
-  if (!detail?.classList.contains('ie-row')) { return null; }
-  return [...detail.querySelectorAll('input')].map(e => e.placeholder).join(' ');
+  const fields = row?.querySelectorAll('.mass-inertial input[name^="com"]');
+  if (fields?.length !== 3) { return null; }
+  const values = [...fields].map(e => e.value || e.placeholder);
+  return values.every(v => v && Number.isFinite(Number(v))) ? values.join(' ') : null;
 }, link);
 const near = (a, b, tol = 1e-6) => a.length === b.length
   && a.every((v, i) => Math.abs(v - b[i]) < tol);
@@ -182,6 +183,7 @@ try {
   await page.waitForSelector('#masslist', { timeout: 15000 });
   const rootBefore = await rootFields();
   const inertBefore = await inertialShown();
+  const listBefore = await massListCom(root);
   await page.evaluate(() =>
     document.querySelector('#rootbox .rot[data-ax="2"][data-s="-1"]').click());
   await waitFor(async () =>
@@ -189,6 +191,10 @@ try {
   await waitFor(async () => (await inertialShown()) !== inertBefore, 10000);
   const inertTurned = await inertialShown();
   const visTurned = await selectionVisuals();
+  await waitFor(async () => {
+    const current = await massListCom(root);
+    return current && current !== listBefore;
+  }, 10000);
   const listTurned = await massListCom(root);
   await open();
   await select(root);
@@ -208,7 +214,8 @@ try {
         visTurned?.com && visFresh?.com && near(visTurned.com, visFresh.com),
         `turned ${visTurned?.com}, fresh ${visFresh?.com}`);
   check('root link: the open mass list shows the rebuilt inertial',
-        listTurned === listFresh, `turned ${listTurned}, fresh ${listFresh}`);
+        listBefore && listTurned && listTurned !== listBefore && listTurned === listFresh,
+        `before ${listBefore}, turned ${listTurned}, fresh ${listFresh}`);
 
   // take this script's edits back
   for (let i = 0; i < 10 && (await history()).undo.length > startUndo; i++) {

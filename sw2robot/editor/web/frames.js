@@ -117,6 +117,7 @@ export function pickPort(ev) {
 // meshes dimmed (rviz-style) so the frame tree is point-at-able ------------
 export function tfOn() { return tfBtn.classList.contains('active'); }
 const dimmedMats = new Map();   // material -> original {transparent,opacity}
+const TF_DIM_OPACITY = 0.22;
 const cadLabels = [];
 let labelFrame = 0;
 
@@ -258,6 +259,8 @@ function dimMaterial(m) {
   dimmedMats.set(m, { t: m.transparent, o: m.opacity });
   m.transparent = true;
   m.opacity = TF_DIM_OPACITY;
+  // Recompile the opaque shader variant so it honors the fade alpha.
+  m.needsUpdate = true;
 }
 function meshMaterials(c) {
   const out = [];
@@ -278,15 +281,7 @@ export function setTF(on) {
   if (on) {
     if (cadLabels.length) { labelFrame = requestAnimationFrame(positionCadLabels); }
     viewer.robot?.traverse(c => {
-      if (c.isMesh && !c.userData.sw2robotMarker && c.material
-          && !dimmedMats.has(c.material)) {
-        dimmedMats.set(c.material, { t: c.material.transparent,
-                                     o: c.material.opacity });
-        c.material.transparent = true;
-        c.material.opacity = 0.22;
-        // Recompile the opaque shader variant so it honors the fade alpha.
-        c.material.needsUpdate = true;
-      }
+      if (c.isMesh && !c.userData.sw2robotMarker) { meshMaterials(c).forEach(dimMaterial); }
     });
   } else {
     cadLabels.forEach(({ element }) => { element.hidden = true; });

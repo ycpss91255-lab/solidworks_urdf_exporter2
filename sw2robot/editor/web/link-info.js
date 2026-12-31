@@ -22,14 +22,13 @@ import {
   applyLinkEdit, matPickDensity, matSelectHtml, postArgs,
 } from './mass-editor.js';
 import { keepPanelState } from './panel-state.js';
-import { ROBOT_REPOSED } from './root-frame.js';
 import {
   jointPanelHtml, parseInertial, revealSelectedJointAxis,
   showSelectionVisuals, wireJointPanel,
 } from './selection.js';
 import { op } from './session-log.js';
 import { gateControl } from './refused-edits.js';
-import { packageState, selectionState, treeState } from './state.js';
+import { packageState, ROBOT_REPOSED, selectionState, treeState } from './state.js';
 import { dockPanelBelowViews } from './subassembly-choices.js';
 import { THREE } from './three-setup.js';
 export function fillLinkInfo(name) {
