@@ -131,9 +131,9 @@ export function showViewTables(r) {
 export async function refreshCompMeta() {
   const gen = ++compMetaGen;
   try {
-    const r = await (await fetch('/api/components')).json();
+    const r = await fetchComponents();
     if (gen !== compMetaGen) { return; }   // a later call superseded this one
-    if (!r.error) {
+    if (r) {
       packageState.compMeta = r.links ?? {};
       packageState.hiddenPaths = r.hidden_paths ?? [];
       packageState.linkColors = r.colors ?? {};   // keyed by viewer link name (composed too)
