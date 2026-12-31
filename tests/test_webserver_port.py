@@ -3,7 +3,6 @@
 A second editor instance used to die with WinError 10048 (address in use) on
 the default port; now it just comes up on the next free one."""
 import random
-import socket
 import socketserver
 
 import pytest
@@ -22,47 +21,43 @@ class _H(socketserver.BaseRequestHandler):
 _FIXED_PORTS = range(20000, 32768)
 
 
-def _free_port():
+@pytest.fixture
+def listening_port():
+    # Keep the successful bind. Closing a probe lets another process take
+    # the port between the probe and the editor's first listen.
     for p in random.sample(_FIXED_PORTS, 200):
-        s = socket.socket()
         try:
-            s.bind(("", p))
+            httpd, bound = _bind_free_port(_H, p, tries=1)
         except OSError:
             continue
-        finally:
-            s.close()
-        return p
+        with httpd:
+            assert bound == httpd.server_address[1] == p
+            yield p
+        return
     raise OSError("no free port below the ephemeral range")
 
 
-def test_uses_requested_port_when_free():
-    p = _free_port()
-    httpd, bound = _bind_free_port(_H, p)
-    try:
-        assert bound == p
-    finally:
-        httpd.server_close()
+def test_uses_requested_port_when_free(monkeypatch):
+    # Give the default search a successful first attempt at a known port.
+    from sw2robot.editor import webserver
+
+    calls = []
+
+    def listen(handler, host, port):
+        calls.append(port)
+        return None, port
+
+    monkeypatch.setattr(webserver, "_listen", listen)
+    assert _bind_free_port(_H, 23955)[1] == 23955
+    assert calls == [23955]
 
 
-def test_advances_past_a_busy_port():
-    p = _free_port()
-    occupied, used = _bind_free_port(_H, p)      # takes p
-    try:
-        httpd, bound = _bind_free_port(_H, p)    # p busy -> must advance
-        try:
-            assert used == p
-            assert bound > p
-        finally:
-            httpd.server_close()
-    finally:
-        occupied.server_close()
+def test_advances_past_a_busy_port(listening_port):
+    httpd, bound = _bind_free_port(_H, listening_port)
+    with httpd:
+        assert bound == httpd.server_address[1] > listening_port
 
 
-def test_raises_when_no_free_port_in_range():
-    p = _free_port()
-    occupied, _ = _bind_free_port(_H, p)
-    try:
-        with pytest.raises(OSError):
-            _bind_free_port(_H, p, tries=1)      # only port p, which is taken
-    finally:
-        occupied.server_close()
+def test_raises_when_no_free_port_in_range(listening_port):
+    with pytest.raises(OSError):
+        _bind_free_port(_H, listening_port, tries=1)

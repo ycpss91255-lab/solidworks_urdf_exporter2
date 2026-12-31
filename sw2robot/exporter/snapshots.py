@@ -19,10 +19,12 @@ import json
 import shutil
 import time
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 import yaml
 
+from .._cached_file import _retry_refused
 from .cad_source import MANIFEST_FILE
 from .package_paths import GLB_CACHE_SUFFIX
 from .ros_export import _atomic_write
@@ -245,7 +247,7 @@ def capture(pkg, names, selected, extract_one, say):
             active = active or actual
             target = stage / paths[actual]
             target.parent.mkdir(exist_ok=True)
-            work.rename(target)
+            _retry_refused(partial(work.rename, target))
             say(f"configuration {actual!r} extracted in {time.monotonic() - start:.3f} s")
         index = {"active": active, "snapshots": paths}
         store = pkg / STORE
