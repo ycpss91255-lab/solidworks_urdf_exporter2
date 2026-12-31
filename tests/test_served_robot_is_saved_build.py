@@ -143,6 +143,18 @@ def test_open_shows_a_hand_edit_made_while_closed(server):
     assert _upper(_served(base)) == 0.25
 
 
+def test_saved_crlf_package_does_not_rebuild_on_every_read(tmp_path, monkeypatch):
+    from sw2robot.editor.server import commit
+    from sw2robot.exporter.export import build
+
+    pkg = tmp_path / ROBOT
+    cfg = _package(pkg)
+    cfg.write_bytes(cfg.read_bytes().replace(b"\n", b"\r\n"))
+    build(str(pkg), config_path=str(cfg))
+    monkeypatch.setattr(commit, "_rebuild", lambda *a: pytest.fail("rebuilt"))
+    assert commit.bring_up_to_date(str(pkg), URDF_REL) is None
+
+
 def test_open_of_an_unchanged_package_does_not_rebuild(server, monkeypatch):
     from sw2robot.editor.server import commit
 

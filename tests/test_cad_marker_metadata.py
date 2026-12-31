@@ -148,6 +148,15 @@ def test_variant_joint_source_matches_the_selected_axis(joint, sources, tmp_path
     assert _comments(result, "joint-axis") == sources
 
 
+def test_cached_solve_keeps_the_selected_reference_axis(tmp_path):
+    graph = _welded_graph()
+    graph.reference_axes = [_axis("elbow", [0, 0, 0], [1, 0, 0])]
+    config = {"axis_joints": [{"axis": "elbow", "parent": "frame-1", "child": "arm-1"}]}
+    for _ in range(3):
+        model = build_model(graph, config=config)
+        assert _comments(_urdf(model, tmp_path).find("joint[child]"), "joint-axis") == ["elbow"]
+
+
 def test_configured_row_axis_precedence_and_marker_provenance(tmp_path):
     graph = _welded_graph()
     graph.reference_axes = [_axis("elbow", [0, 0, 0], [1, 0, 0])]
