@@ -1,4 +1,4 @@
-﻿"""Requests about the whole robot: base, root pose, names, ports, variants, undo and history."""
+"""Requests about the whole robot: base, root pose, names, ports, variants, undo and history."""
 import copy
 import json
 import os
