@@ -29,6 +29,7 @@ from test_config_invariants import _post, _serve
 from sw2robot.editor import webserver
 from sw2robot.editor.server import commit
 from sw2robot.editor.server.package_lock import PACKAGE_HEADER
+from sw2robot.editor.server.package_lock import _key as package_key
 
 BOX = {"name": "box_0", "type": "box", "xyz": [0, 0, 0], "rpy": [0, 0, 0],
        "size": [0.01, 0.01, 0.01]}
@@ -50,7 +51,7 @@ def two(tmp_path):
     a, b = _build(tmp_path / "arm"), _build(tmp_path / "plate")
     yield a, b
     for p in (a, b):
-        webserver._history.pop(str(p), None)
+        webserver._history.pop(package_key(p), None)
 
 
 def _request(base, path, body=None, shown=None):

@@ -57,6 +57,7 @@ def _package(pkg):
 @pytest.fixture
 def server(tmp_path):
     from sw2robot.editor import webserver
+    from sw2robot.editor.server.package_lock import _key as package_key
 
     pkg = tmp_path / ROBOT
     _package(pkg)
@@ -73,7 +74,7 @@ def server(tmp_path):
         httpd.shutdown()
         httpd.server_close()
         webserver._um["state"] = None
-        webserver._history.pop(str(pkg), None)
+        webserver._history.pop(package_key(pkg), None)
 
 
 def _get(base, path):

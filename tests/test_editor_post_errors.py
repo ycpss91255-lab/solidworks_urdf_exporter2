@@ -26,6 +26,7 @@ def _post_paths():
 @pytest.fixture
 def server(tmp_path):
     from sw2robot.editor import webserver
+    from sw2robot.editor.server.package_lock import _key as package_key
     from sw2robot.exporter.export import build
 
     pkg = tmp_path / "fingertip"
@@ -44,7 +45,7 @@ def server(tmp_path):
         httpd.shutdown()
         httpd.server_close()
         webserver._um["state"] = None
-        webserver._history.pop(str(pkg), None)
+        webserver._history.pop(package_key(pkg), None)
 
 
 def _post(base, path, data):

@@ -36,7 +36,7 @@ function refreshNamePlaceholders() {
   if (expurdf) { expurdf.placeholder = effectivePkgName(); }  // urdf = pkg name
   if (exprobot) { exprobot.placeholder = effectiveUrdfName(); }  // robot = urdf
 }
-export function refreshExportName({ resetLayout }) {
+export function refreshExportName({ resetLayout = false } = {}) {
   if (exppkg) { exppkg.placeholder = exportDefaultName(); }
   refreshNamePlaceholders();
   refreshExportVariants();

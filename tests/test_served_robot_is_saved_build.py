@@ -93,6 +93,7 @@ def _two_configurations(pkg, other="No plate"):
 @pytest.fixture
 def server(tmp_path):
     from sw2robot.editor import webserver
+    from sw2robot.editor.server.package_lock import _key as package_key
 
     pkg = tmp_path / ROBOT
     cfg = _package(pkg)
@@ -107,7 +108,7 @@ def server(tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
-        webserver._history.pop(str(pkg), None)
+        webserver._history.pop(package_key(pkg), None)
 
 
 def _get(base, path):

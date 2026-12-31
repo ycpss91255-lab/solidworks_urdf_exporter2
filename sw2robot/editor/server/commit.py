@@ -14,6 +14,7 @@ from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.package_file import PackageFileError
 
 from .jobs import _ros2_package_lock
+from .package_lock import _key as package_key
 
 # File, config and geometry failures reported by the exporter and its optional readers.
 
@@ -61,7 +62,7 @@ class _Step(tuple):
 
 
 def _hist(pkg_dir):
-    return _history.setdefault(pkg_dir, {"undo": [], "redo": []})
+    return _history.setdefault(package_key(pkg_dir), {"undo": [], "redo": []})
 
 
 def _hist_copy(pkg_dir):
