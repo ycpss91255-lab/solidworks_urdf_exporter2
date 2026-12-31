@@ -1448,8 +1448,7 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
     not known to be either (the build refuses it and says why)."""
     from sw2robot.exporter import snapshots
     from sw2robot.exporter.link_table import config_digest, package_table
-
-    from .package import _graph_origin
+    from sw2robot.exporter.package_paths import graph_origin
 
     try:
         index = snapshots.read(pkg_dir)
@@ -1458,7 +1457,7 @@ def _built_from(pkg_dir, urdf_rel, yml_txt):
               f"the active configuration: {snapshots.INDEX} cannot be read "
               f"({e!r})")
         return False
-    if index and snapshots.pending(index, _graph_origin(pkg_dir)[1]):
+    if index and snapshots.pending(index, graph_origin(pkg_dir)[1]):
         return False
     try:
         table = package_table(pkg_dir, os.path.join(pkg_dir, urdf_rel))

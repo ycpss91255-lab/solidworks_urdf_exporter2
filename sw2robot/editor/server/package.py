@@ -517,21 +517,27 @@ def _build_missing_base_urdf(pkg_dir, urdf_rel):
 
 
 def _dir_is_package(path):
-    """True when :func:`_resolve_package` would open ``path``: a ``*.urdf``
-    sits DIRECTLY in ``path/urdf/`` or in ``path`` itself.  A bare ``urdf/``
-    subdirectory is not enough -- CAD folders often carry an unrelated
-    ``urdf/`` tree (e.g. an old export one level deeper), and flagging them
-    as packages makes the file browser open them instead of navigating."""
-    for sub in ("urdf", "."):
-        d = os.path.normpath(os.path.join(path, sub))
-        try:
-            names = os.listdir(d)
-        except OSError:
-            continue
-        if any(n.lower().endswith(".urdf") and not n.startswith(".")
-               for n in names):
-            return True
-    return False
+    """True when the folder ``path`` is a package -- :func:`_dir_opens`
+    decides, as it does for :func:`_resolve_package`: a CAD package
+    (graph.json, built or not), or a ``*.urdf`` DIRECTLY in ``path/urdf/``
+    or in ``path`` itself.  A bare ``urdf/`` subdirectory is not enough --
+    CAD folders often carry an unrelated ``urdf/`` tree, and flagging them
+    as packages makes the file browser open them instead of navigating.
+
+    Reads no file, so listing a folder of large extracted packages does
+    not parse their graphs."""
+    if not os.path.isdir(path):
+        return False
+    try:
+        cad, rel = _dir_opens(path)
+    except OSError:
+        # a folder that cannot be listed (no permission; on Windows e.g.
+        # System Volume Information in every drive's root) is not known to
+        # be a package.  The caller lists it as a folder to navigate into,
+        # and entering it reports this error (GET /api/fs), so answering
+        # here must not stop the listing of its parent.
+        return False
+    return cad or rel is not None
 
 
 def _root_frame_metadata(pkg_dir, urdf_rel):
@@ -1425,18 +1431,12 @@ def _resolve_package(path):
             return pkg, posixpath.join("urdf", _cad_robot_name(pkg) + ".urdf")
         return pkg, rel
     if os.path.isdir(path):
-        for sub in ("urdf", "."):
-            d = os.path.normpath(os.path.join(path, sub))
-            if os.path.isdir(d):
-                # skip dotfiles -- e.g. the hidden .<name>.live.urdf overlay copy
-                urdfs = sorted(f for f in os.listdir(d)
-                               if f.lower().endswith(".urdf")
-                               and not f.startswith("."))
-                if urdfs:
-                    if _cad_mode(path):
-                        return path, posixpath.join(
-                            "urdf", _cad_robot_name(path) + ".urdf")
-                    rel = os.path.relpath(os.path.join(d, urdfs[0]), path)
-                    return path, rel.replace("\\", "/")
+        cad, rel = _dir_opens(path)
+        if cad:
+            # built or not: an extracted package before its first build
+            # (_build_missing_base_urdf builds it on open)
+            return path, posixpath.join("urdf", _cad_robot_name(path) + ".urdf")
+        if rel is not None:
+            return path, rel
         raise ValueError(f"no *.urdf under {path}")
     raise ValueError(f"not a package dir or .urdf file: {path}")
