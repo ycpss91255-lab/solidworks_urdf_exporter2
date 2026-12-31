@@ -96,10 +96,12 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: pytest
     runs-on: ubuntu-latest
-    # runs take 4 to 8 minutes, depending on the runner, for the same tests;
-    # the limit is there to stop a hung test, not to time an ordinary run
+    # The combined suite reached 96% in 15 minutes. Split the default
+    # selection by marker, with identical dependencies and export exclusions.
     timeout-minutes: 15
-    steps:
+    env:
+      PYTEST_SELECTION: "not slow and not generated"
+    steps: &linux-pytest
       - uses: actions/checkout@v4
 
       - name: Set up Python
@@ -142,9 +144,18 @@ jobs:
         # the export checks run in the export-consumers job below, with the
         # ROS 2 consumers this runner cannot install: not twice
         run: >-
-          pytest -q -n auto
+          pytest -q -n auto --durations=25 -m "$PYTEST_SELECTION"
           --ignore=tests/test_export_consumers.py
           --ignore=tests/test_export_consistency.py
+
+  test-generated:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: pytest (generated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTEST_SELECTION: "not slow and generated"
+    steps: *linux-pytest
 
   test-skrobot-minimum:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -1240,7 +1251,7 @@ jobs:
   ci-summary:
     name: ci-summary
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    needs: [review, lint, test, test-skrobot-minimum, export-consumers, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
+    needs: [review, lint, test, test-generated, test-skrobot-minimum, export-consumers, test-windows, build-check, e2e, e2e-focused, e2e-urdf, e2e-fuzz, ros-pkg-generate, ros1-build, ros2-build, ros2-gz-sim]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
