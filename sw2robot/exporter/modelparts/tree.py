@@ -1097,7 +1097,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
     visited = {base.name}
     parent_of = {}
     mate_less = set()        # names attached by the no-mate fallback (untrusted)
-    mirrored = set()
+    copy_priority = {}
 
     def bfs_within(max_tier, roots):
         queue = list(roots)
@@ -1268,7 +1268,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         elif mirrorable:
             root, host = pick_min(mirrorable,
                                   lambda rh: (dist(rh[0]), rh[0]))
-            mirrored.add(root)
+            copy_priority[root] = ("mirror",)
             print(f"      note: '{root}' has no mates; mirroring its mated "
                   f"twin's connection -> '{host}'")
         else:
@@ -1294,6 +1294,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
                 # sits closest, which may be a moving link (a slider, an arm)
                 # the part would then ride along with.
                 host = base.name
+                copy_priority[root] = ("island", by_name[root].sub_anchor)
                 print(f"      note: '{root}' has no usable mates; attaching it "
                       f"FIXED to the base '{host}'")
         parent_of[root] = host
@@ -1356,14 +1357,15 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
                               pair: held[frozenset(pair)] for pair in edge_info
                               if frozenset(pair) in held})
     _warn_held_hinges(held_hinges, edge_info)
-    # Keep the fork's exact distance order within consecutive runs of fixed
-    # sibling copies. Never move a parent past its descendants or change the
-    # tolerance-based host selection above.
-    if len(mirrored) > 1:
+    # Main compared all eligible roots by exact squared world distance,
+    # including other parts interleaved between copies. Restore that order
+    # only after host selection. Fixed siblings at the same priority can
+    # trade places without crossing a parent, a moving joint or an anchor.
+    if len(copy_priority) > 1:
         def copy_group(child):
             parent = parent_of[child]
-            if child in mirrored and edge_info[child, parent]["type"] == "fixed":
-                return parent, by_name[child].part_path
+            if child in copy_priority and edge_info[child, parent]["type"] == "fixed":
+                return parent, copy_priority[child]
             return None
 
         def copy_order(name):
