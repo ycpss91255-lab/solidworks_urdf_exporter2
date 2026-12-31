@@ -91,6 +91,26 @@ def _child(pkg):
 ROOT_POSE = ("/api/set_root_pose", {"rpy": [0, 0, 1.5708]})
 
 
+def test_reopening_the_shown_folder_keeps_undo(two):
+    arm, plate = two
+    with contextlib.redirect_stdout(io.StringIO()), _serve(arm) as base:
+        shown = _info(base)["package"]
+        before = _yml(arm).read_bytes()
+        assert _request(base, *ROOT_POSE, shown=shown)[0] == 200
+        assert _yml(arm).read_bytes() != before
+        _open(base, plate)
+        assert _request(base, "/api/undo", {})[0] == 400
+        _open(base, shown.rsplit("|", 1)[0])
+        assert _request(base, "/api/undo", {}, shown=shown)[0] == 200
+        assert _yml(arm).read_bytes() == before
+
+
+def test_history_accepts_redundant_path_segments(two):
+    arm, plate = two
+    assert commit._hist(str(arm) + "/.") is commit._hist(str(arm))
+    assert commit._hist(str(arm)) is not commit._hist(str(plate))
+
+
 def test_an_edit_from_a_page_showing_another_package_is_refused(two):
     arm, plate = two
     with contextlib.redirect_stdout(io.StringIO()), _serve(arm) as base:
