@@ -3642,7 +3642,9 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             # fold ONLY the mass-only links, leaving the rest of the fixed
             # tree intact
             merge_fixed_links(root, only=mass_only)
-    if loop_closures and ros_version == 2:
+    keep_closures = bool(loop_closures and loop_closures.get("closures")) and (
+        ros_version == 2 or closures_out is not None)
+    if keep_closures:
         # the relay reads each closure from the root, which neither the fold
         # nor the re-centring below moves
         loop_closures = root_loop_closures(loop_closures, root)
@@ -3660,7 +3662,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
         print(f"note: {len(weighed)} link(s) with no <inertial> on a moving "
               f"joint given a negligible one ({NEGLIGIBLE_MASS:g} kg): "
               f"{', '.join(weighed)}")
-    if loop_closures and ros_version == 2:
+    if keep_closures:
         # a closure end on a folded link moves onto the link it becomes part
         # of, which the shipped relay finds in the URDF
         loop_closures = fold_loop_closures(
@@ -4253,7 +4255,7 @@ def build_ros_description(pkg_dir, robot_name, email="auto@example.com",
             (path, prefix.lower(), {links.get(link, link.lower()) for link in members})
             for path, prefix, members in subassembly_instances
         ]
-    if closures_out is not None:
+    if closures_out is not None and keep_closures:
         closures_out.append(loop_closures)
     new_urdf = '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode")
     if not new_urdf.endswith("\n"):
