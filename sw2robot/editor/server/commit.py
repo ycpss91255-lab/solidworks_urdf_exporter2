@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 from yaml import YAMLError
 
-from sw2robot._cached_file import replace_text
+from sw2robot._cached_file import replace_bytes, replace_text
 from sw2robot.exporter import sectioncfg
 from sw2robot.exporter.jointcfg import ConfigError
 from sw2robot.exporter.package_file import PackageFileError
@@ -1562,8 +1562,9 @@ def step_history(pkg_dir, yml, src):
     step = h[src][-1]
     source, target = ((step.after, step.before) if src == "undo"
                       else (step.before, step.after))
-    with open(yml, encoding="utf-8") as f:
-        current = f.read()
+    # Compare with the LF history as before, but roll back the exact file.
+    original = Path(yml).read_bytes()
+    current = original.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     note = None
     back = step
     try:
@@ -1583,7 +1584,7 @@ def step_history(pkg_dir, yml, src):
     history = _hist_copy(pkg_dir)
 
     def restore():
-        _restore_yaml(pkg_dir, yml, current, history)
+        _restore_yaml(pkg_dir, yml, original, history)
 
     try:
         with _rollback_on_failure(restore):
@@ -1725,8 +1726,8 @@ def _restore_yaml(pkg_dir, yml, text, history, build=None):
     ----------
     pkg_dir : str
     yml : str
-    text : str
-        The joints.yaml text before the edit.
+    text : str or bytes
+        The joints.yaml text or exact file bytes before the edit.
     history : dict
         ``{"undo": [...], "redo": [...]}`` copied before the edit.
 
@@ -1735,7 +1736,10 @@ def _restore_yaml(pkg_dir, yml, text, history, build=None):
     bool
         Whether the restored joints.yaml built.
     """
-    replace_text(yml, text)
+    if isinstance(text, bytes):
+        replace_bytes(yml, text)
+    else:
+        replace_text(yml, text)
     h = _hist(pkg_dir)
     h["undo"][:] = history["undo"]
     h["redo"][:] = history["redo"]

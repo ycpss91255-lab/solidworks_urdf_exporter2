@@ -89,14 +89,25 @@ def test_abnormal_worker_error_releases_guards_for_retry(
     ("subassembly_packages", {"name": "removed-1", "package": ""}),
     ("set_root_pose", {"xyz": [0.01, 0, 0]}),
     ("undo", {}),
+    ("redo", {}),
 ])
 def test_abnormal_post_restores_edit_and_history_before_positive_retry(
         editor, monkeypatch, endpoint, edit):
     base, yml = editor
     path = "/api/" + endpoint
-    if endpoint == "undo":
+    if endpoint in ("undo", "redo"):
+        initial = yml.read_bytes()
         assert _post_json(base, path, {})[0] == 400
+        assert yml.read_bytes() == initial
+        assert commit._hist(str(yml.parent)) == {"undo": [], "redo": []}
         assert _post_json(base, "/api/set_root_pose", {"xyz": [0.01, 0, 0]})[0] == 200
+        if endpoint == "redo":
+            assert _post_json(base, "/api/undo", {})[0] == 200
+            assert yml.read_bytes().splitlines() == initial.splitlines()
+        # An external editor changed only line endings. Keep the build in sync.
+        yml.write_bytes(yml.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        builder.build(str(yml.parent), config_path=str(yml), check_geometry=False)
+        assert b"\r\n" in yml.read_bytes()
     elif endpoint == "joint_config":
         config = _get_json(base, path)[1]
         edit = {"configuration": config["configuration"], "scope": "shared",
