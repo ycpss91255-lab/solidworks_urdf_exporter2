@@ -70,6 +70,31 @@ def test_the_shared_mesh_is_not_changed_by_its_readers(tmp_path, parts,
         assert np.array_equal(shared.vertices, before)
 
 
+def test_unit_check_reuses_decode_but_applies_each_placement(tmp_path, parts, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    from sw2robot.exporter.unit_check import check_units
+
+    calls = _counting_decoder(monkeypatch)
+    path = parts["arm"]
+    root = ET.fromstring("""
+        <robot name="demo"><link name="arm">
+          <visual><geometry><mesh filename="../meshes/arm_1.3dxml"/></geometry></visual>
+          <collision><geometry><mesh filename="../meshes/arm_1.3dxml" scale="2 2 2"/>
+          </geometry></collision>
+        </link></robot>""")
+    with shared_meshes():
+        shared_mesh_metres(path)
+        for _ in range(2):
+            row, = check_units(root, str(tmp_path))
+            assert row["collision"]["ratio"] == pytest.approx(2)
+        assert len(calls) == 1
+        with open(path, "ab") as f:
+            f.write(b"edit")
+        check_units(root, str(tmp_path))
+        assert len(calls) == 2
+
+
 def test_meshes_are_dropped_after_the_build(parts, monkeypatch):
     calls = _counting_decoder(monkeypatch)
     with shared_meshes():

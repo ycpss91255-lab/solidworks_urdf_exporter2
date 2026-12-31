@@ -71,6 +71,20 @@ def test_ci_summary_job_exists(wf):
     assert job.get("name", SUMMARY) == SUMMARY
 
 
+def test_linux_pytest_partitions_keep_every_default_case(wf):
+    jobs = wf["jobs"]
+    regular, generated = jobs["test"], jobs["test-generated"]
+    assert regular["steps"] == generated["steps"]
+    assert regular["if"] == generated["if"]
+    assert regular["env"]["PYTEST_SELECTION"] == "not slow and not generated"
+    assert generated["env"]["PYTEST_SELECTION"] == "not slow and generated"
+    command = regular["steps"][-1]["run"]
+    assert '-m "$PYTEST_SELECTION"' in command
+    assert "--durations=25" in command
+    assert {arg for arg in command.split() if arg.startswith("--ignore")} == {
+        "--ignore=tests/test_export_consumers.py", "--ignore=tests/test_export_consistency.py"}
+
+
 def test_ci_summary_needs_every_other_job(wf):
     jobs = wf.get("jobs") or {}
     job = _summary(wf)
