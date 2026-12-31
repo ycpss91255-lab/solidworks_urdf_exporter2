@@ -1516,7 +1516,7 @@ def bring_up_to_date(pkg_dir, urdf_rel):
         logger.info(f"[sw2robot.web] {urdf_rel} is not the build of the "
                     f"saved files; rebuilding it")
         _rebuild(pkg_dir, yml)
-    except Exception as e:
+    except (*BUILD_ERRORS, YAMLError) as e:
         # going on is right: the page still shows (and may edit) the last
         # robot built, and says the saved files do not build
         msg = (f"the saved joints.yaml / configurations.yaml of {pkg_dir} do "
