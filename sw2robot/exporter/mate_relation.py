@@ -1376,6 +1376,11 @@ def _auto_joint(rec):
     return jt, ax, None
 
 
+def forced_fixed(rec):
+    """Whether a weld was explicitly imposed on this mate record."""
+    return bool(rec.get("force_fixed"))
+
+
 def _stated_joint(rec):
     """(jtype, axis, note) a record's own statement gives, or None.
 
@@ -1383,7 +1388,7 @@ def _stated_joint(rec):
     limit mate, a CAD reference axis or a welded fastener: each decides the
     pair whatever its mates leave.  None when the mates alone decide.
     """
-    if rec.get("force_fixed"):
+    if forced_fixed(rec):
         return "fixed", None, rec.get("declared_note") or "config: force_fixed"
     into = rec.get(MERGED_INTO)
     if into:

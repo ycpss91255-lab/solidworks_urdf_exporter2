@@ -29,6 +29,7 @@ from ..mate_relation import (
     _ET_PLANE,
     _mate_entities,
     classify_edge_geo,
+    forced_fixed,
     mate_axis_line,
     mate_relation,
 )
@@ -1490,7 +1491,7 @@ weld_fasteners
 
     def add_mates(rec2, gs, source):
         # An explicit weld on this pair survives regrouping its mates by child.
-        if source.get("force_fixed"):
+        if forced_fixed(source):
             rec2["force_fixed"] = True
         for g in gs:
             rec2["types"].append(g["type"])

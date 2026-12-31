@@ -170,7 +170,7 @@ FORK_READS = {
     "editor/vendor_fetch.py": 1,
     "exporter/cad_motion.py": 2,
     "exporter/cad_source.py": 3,
-    "exporter/export.py": 5,
+    "exporter/export.py": 4,
     "exporter/jointcfg_text.py": 1,
     "exporter/link_table.py": 1,
     "exporter/modelparts/assemble.py": 8,
