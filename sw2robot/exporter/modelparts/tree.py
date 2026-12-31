@@ -1092,6 +1092,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
     visited = {base.name}
     parent_of = {}
     mate_less = set()        # names attached by the no-mate fallback (untrusted)
+    mirrored = set()
 
     def bfs_within(max_tier, roots):
         queue = list(roots)
@@ -1262,6 +1263,7 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
         elif mirrorable:
             root, host = pick_min(mirrorable,
                                   lambda rh: (dist(rh[0]), rh[0]))
+            mirrored.add(root)
             print(f"      note: '{root}' has no mates; mirroring its mated "
                   f"twin's connection -> '{host}'")
         else:
@@ -1349,6 +1351,26 @@ def _auto_parent_map(comps, adjacency, base, drive_axes=()):
                               pair: held[frozenset(pair)] for pair in edge_info
                               if frozenset(pair) in held})
     _warn_held_hinges(held_hinges, edge_info)
+    # Keep the fork's exact distance order for fixed leaf copies in the
+    # written tree. Host selection above still uses tolerance-based ties.
+    leaves = mirrored.difference(parent_of.values())
+    if len(leaves) > 1:
+        children = list(parent_of)
+        slots = {}
+        for i, child in enumerate(children):
+            parent = parent_of[child]
+            if child in leaves and edge_info[child, parent]["type"] == "fixed":
+                slots.setdefault((parent, by_name[child].part_path), []).append(i)
+
+        def copy_order(name):
+            xyz = by_name[name].world[:3, 3]
+            return float(xyz @ xyz), name
+
+        for indices in slots.values():
+            ordered = sorted((children[i] for i in indices), key=copy_order)
+            for i, child in zip(indices, ordered):
+                children[i] = child
+        parent_of = {child: parent_of[child] for child in children}
     return parent_of, edge_info
 
 
