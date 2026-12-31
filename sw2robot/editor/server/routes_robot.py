@@ -1,4 +1,4 @@
-"""Requests about the whole robot: base, root pose, names, ports, variants, undo and history."""
+﻿"""Requests about the whole robot: base, root pose, names, ports, variants, undo and history."""
 import copy
 import json
 import os
@@ -20,6 +20,7 @@ from sw2robot.exporter.sectioncfg import base_part, port_joint_name, port_names,
 
 from .commit import (
     BUILD_ERRORS,
+    HistoryConflict,
     Robot,
     Want,
     _hist,
@@ -745,7 +746,7 @@ class RobotRoutes:
                 return self._send_json({"error": f"rebuild failed: {e}"}, 500)
             if changed:
                 _invalidate_preview_parts()
-                _remember_snapshot(cls.pkg_dir, "subassembly package", txt)
+                _remember_snapshot(cls.pkg_dir, "subassembly package", txt, new_txt)
             return self._send_json({**payload, "ok": True, "changed": changed, "rebuilt": True})
 
     def _reset_overrides(self, body):
@@ -1126,7 +1127,7 @@ class RobotRoutes:
                         print(f"[sw2robot.web] restoring CAD motion build failed: {restore_error!r}")
                     raise ValueError(f"CAD motion rebuild failed: {error}") from error
                 _invalidate_preview_parts()
-                _remember_snapshot(pkg_dir, label, txt)
+                _remember_snapshot(pkg_dir, label, txt, updated)
                 rows = inventory(graph, overrides, config)
                 if action:
                     return self._send_json(rows)
@@ -1243,7 +1244,7 @@ class RobotRoutes:
                                                 f"restoring export failed: {rollback_error}"}, 500)
                     return self._send_json({"error": f"rebuild failed: {e}"}, 500)
                 _invalidate_preview_parts()
-                _remember_snapshot(pkg_dir, "CAD root frame change", original)
+                _remember_snapshot(pkg_dir, "CAD root frame change", original, updated)
             return self._send_json(
                 _root_cad_frame_payload(graph, _yaml_config(updated, graph)))
 
@@ -1359,7 +1360,10 @@ class RobotRoutes:
                  **({"notes": notes} if notes else {})})
         name = os.path.splitext(os.path.basename(cls.urdf_rel))[0]
         yml = os.path.join(cls.pkg_dir, name + ".joints.yaml")
-        label, err = step_history(cls.pkg_dir, yml, src)
+        try:
+            label, err, note = step_history(cls.pkg_dir, yml, src)
+        except HistoryConflict as exc:
+            return self._send_json({"error": str(exc)}, 409)
         if label is None:
             return self._send_json({"error": f"nothing to {src}"},
                                    400)
@@ -1373,4 +1377,5 @@ class RobotRoutes:
         print(f"[sw2robot.web] {src}: {label}")
         return self._send_json(
             {"done": src, "label": label,
-             "undo": len(h["undo"]), "redo": len(h["redo"])})
+             "undo": len(h["undo"]), "redo": len(h["redo"]),
+             **({"note": note} if note else {})})

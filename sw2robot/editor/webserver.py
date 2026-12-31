@@ -69,6 +69,7 @@ from .server.commit import (  # noqa: F401
     _rebuild,
     _rebuild_cad,
     _urdf_joint_names,
+    bring_up_to_date,
 )
 from .server.edit_front import BadRequest, check_request, plain_urdf_refusals
 from .server.export import (  # noqa: F401
@@ -144,7 +145,13 @@ from .server.package import (  # noqa: F401
     _urdf_link_mesh_bytes,
     _urdf_root_link,
 )
-from .server.package_lock import holding_open_package
+from .server.package_lock import (
+    PACKAGE_HEADER,
+    holding_open_package,
+    package_id,
+    package_lock,
+    shown_package_refusal,
+)
 from .server.paths import (
     _DATA_DIR,
     WEB_DIR,
@@ -249,7 +256,7 @@ POST_READS = {
 }
 
 
-GET_CHANGES = {"/api/open"}
+
 
 
 def _post_route(path):
@@ -555,6 +562,12 @@ def _run_extract(sldasm, configuration=None):
         hb_stop.set()
 
 
+GET_CHANGES = {"/api/open"}
+# GET routes whose answer is the open package (an export): like every
+# POST_CHANGES, refused when the page shows another one
+GET_OF_PACKAGE = {"/api/export/zip", "/api/export/zip/start"}
+
+
 class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRoutes,
                http.server.BaseHTTPRequestHandler):
     pkg_dir = None      # current package; set by serve()/api_open
@@ -637,7 +650,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         return {"dropped_hidden_components": data.get("dropped_hidden_components", []),
                 "default_actuator_limits": data.get("default_actuator_limits", [])}
 
-    def _info(self):
+    def _info(self, build_warning=None):
         cls = type(self)
         if not cls.urdf_rel:
             return {"name": None, "urdf": None, "mode": None}
@@ -672,7 +685,9 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 "source_assembly": src,
                 "configuration": cfg,
                 "offline_configurations": list(saved.get("snapshots", {})),
-                "configuration_warning": warning,
+                "package": package_id(cls.pkg_dir, cls.urdf_rel),
+                "configuration_warning": " ".join(w for w in (warning, build_warning) if w) or None,
+                "build_warning": build_warning,
                 "sw2urdf": _sw2urdf_status(cls.pkg_dir, cls.urdf_rel),
                 "ros2_package": self._ros2_package_status(),
                 "variant": cls.default_variant,
@@ -845,7 +860,9 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 return self._send_json(_job)
             if path == "/api/extract/cancel":
                 return self._get_extract_cancel(path, query, cls)
-            if path == "/api/open":
+            if path in GET_OF_PACKAGE and self._refuse_other_package():
+                return None
+            if path in GET_CHANGES:      # only /api/open
                 with holding_open_package(lambda: cls.pkg_dir):
                     return self._get_open(path, query, cls)
             if (path in ("/api/export/zip", "/api/export/zip/start")
@@ -954,6 +971,8 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         if path in POST_READS:
             return self._dispatch_post()
         with holding_open_package(lambda: type(self).pkg_dir):
+            if self._refuse_other_package():
+                return None
             return self._dispatch_post()
 
     def _dispatch_post(self):
@@ -1161,14 +1180,6 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
     def log_message(self, fmt, *args):   # quiet; errors print above
         pass
 
-    def _get_info(self, path, query, cls):
-        """GET /api/info"""
-        try:
-            info = self._info()
-        except (ValueError, OSError) as exc:
-            return self._send_json({"error": str(exc)}, 500)
-        return self._send_json(info)
-
     def _get_cad_source(self, path, query, cls):
         """GET /api/cad_source"""
         return self._send_json(self._cad_source_report(
@@ -1317,9 +1328,26 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         target = (query.get("path") or [""])[0]
         try:
             pkg, rel = _resolve_package(target)
+        except ValueError as e:
+            return self._send_json({"error": str(e)}, 400)
+        with package_lock(pkg):
+            return self._open_package(pkg, rel, cls)
+
+    def _get_info(self, path, query, cls):
+        """GET /api/info: the page's load, so the robot it is about to show
+        is first made the build of the saved files (a hand edit of
+        joints.yaml or configurations.yaml since the last build)."""
+        with holding_open_package(lambda: cls.pkg_dir) as pkg:
+            warning = bring_up_to_date(pkg, cls.urdf_rel) \
+                if cls.urdf_rel and _cad_mode(pkg) else None
+            return self._send_json(self._info(warning))
+
+    def _open_package(self, pkg, rel, cls):
+        try:
             _build_missing_base_urdf(pkg, rel)
         except ValueError as e:
             return self._send_json({"error": str(e)}, 400)
+        warning = bring_up_to_date(pkg, rel) if _cad_mode(pkg) else None
         cls.pkg_dir, cls.urdf_rel = pkg, rel
         cls.default_variant = None
         cls.robot_name = os.path.splitext(os.path.basename(rel))[0]
@@ -1333,7 +1361,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
         print(f"[sw2robot.web] open: {cls.robot_name} ({pkg})"
               f"{'' if _cad_mode(pkg) else ' [urdf-input mode]'}")
         _preconvert_meshes(pkg)
-        return self._send_json(self._info())
+        return self._send_json(self._info(warning))
 
     def _get_pkg(self, path, query, cls):
         """GET /pkg/"""
@@ -1351,9 +1379,10 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 return txt
             import xml.etree.ElementTree as _ET
 
-            from skrobot.urdf import merge_fixed_links
-
-            from sw2robot.exporter.ros_export import _read_mass_only
+            from sw2robot.exporter.ros_export import (
+                _read_mass_only,
+                fold_fixed_links,
+            )
             # fold the mass-only links too, so the "merge fixed" preview
             # matches what the export produces (build_ros_description folds
             # them via the same sidecar; a variant's export folds the
@@ -1363,7 +1392,7 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
             if mass_only is None:
                 mass_only = _read_mass_only(cls.pkg_dir)
             root = _ET.fromstring(txt)
-            merge_fixed_links(root, force_merge=mass_only)
+            fold_fixed_links(root, force_merge=mass_only)
             return _ET.tostring(root, encoding="unicode")
         # a build variant's preview, rendered in memory
         with _VARIANT_PREVIEW_CACHE_LOCK:
@@ -1404,6 +1433,20 @@ class _Handler(JointRoutes, LinkRoutes, RobotRoutes, CollisionRoutes, ExportRout
                 and query.get("glb") == ["1"]:
             return self._send_file(_convert_3dxml_to_glb(full))
         return self._send_file(full)
+
+    def _refuse_other_package(self):
+        """Refuse (409, nothing done) a request from a page that shows
+        another package than the open one; True when it was refused.  The
+        one check of every request that changes or exports the package."""
+        cls = type(self)
+        msg = shown_package_refusal(self.headers.get(PACKAGE_HEADER),
+                                    cls.pkg_dir, cls.urdf_rel)
+        if msg is None:
+            return False
+        logger.error(f"[sw2robot.web] {self.path}: refused: {msg}")
+        self._send_json({"error": msg, "package_changed": True,
+                         "info": self._info()}, 409)
+        return True
 
     def _post_configuration(self, parsed, read_json):
         """POST /api/configuration"""
@@ -1602,7 +1645,12 @@ def serve(package_dir=None, root_dir=None, port=None, open_browser=True,
         _require_variant(pkg, rel, variant)
     if package_dir:
         # before anything else starts: a failed build is reported, not served
-        _build_missing_base_urdf(*_resolve_package(package_dir))
+        pkg, rel = _resolve_package(package_dir)
+        _build_missing_base_urdf(pkg, rel)
+        if _cad_mode(pkg):
+            # a hand edit since the last build; one that does not build is
+            # said here and again by the page, which shows the last robot
+            bring_up_to_date(pkg, rel)
     explicit_port = port is not None
     if not explicit_port:
         port = DEFAULT_PORT

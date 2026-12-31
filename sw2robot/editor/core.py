@@ -37,6 +37,7 @@ from sw2robot.exporter.joint_types import (
     placeholder_range,
     retype_drops,
     takes_axis,
+    urdf_axis_xyz,
 )
 from sw2robot.exporter.urdf_writer import DEFAULT_EFFORT, DEFAULT_VELOCITY
 
@@ -201,19 +202,20 @@ def load_module(urdf_path, package_dir=None) -> RobotCompilerState:
 
 
 def import_module(package_dir, config_path=None, base_hint=None,
-                  exclude=None, variant=None, *, refresh_ros2=False) -> RobotCompilerState:
+                  exclude=None, variant=None, *, fresh_config=False, refresh_ros2=False) -> RobotCompilerState:
     """Build the CAD module headlessly (sw2robot.exporter build half, NO
     SolidWorks) from a cached ``graph.json`` package, then load it into a
     state.
 
     With ``variant`` (a name under the config's ``variants:``) the build
     variant is built and loaded instead; its state is named
-    ``<robot>_<variant>``."""
+    ``<robot>_<variant>``.  Without ``config_path`` the package's own
+    joint config is used (:func:`~sw2robot.exporter.export.package_config`)."""
     from sw2robot.exporter.export import build
 
     urdf_path = build(package_dir, config_path=config_path,
                       base_hint=base_hint, exclude=exclude, variant=variant,
-                      refresh_ros2=refresh_ros2)
+                      refresh_ros2=refresh_ros2, fresh_config=fresh_config)
     return load_module(urdf_path, package_dir=package_dir)
 
 
@@ -230,7 +232,8 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     package_dir : str
         A package with a ``graph.json``.
     config_path : str, optional
-        The joint config.
+        The joint config; without it the one the build uses
+        (:func:`~sw2robot.exporter.export.package_config`).
     base_hint, exclude : optional
         As for :func:`import_module`.
     variant : str, optional
@@ -251,6 +254,7 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     import os
 
     from sw2robot.exporter import jointcfg
+    from sw2robot.exporter.export import package_config
     from sw2robot.exporter.pipeline import normal_output, variant_output
     from sw2robot.exporter.report import ignoring
     from sw2robot.exporter.ros_export import _own_pkg_names
@@ -258,6 +262,7 @@ def package_inputs(package_dir, config_path=None, base_hint=None,
     from sw2robot.exporter.variant import variant_robot_name
 
     graph = GraphState.load(os.path.join(package_dir, "graph.json"))
+    config_path = package_config(package_dir, config_path)
     config = jointcfg.load(config_path) if config_path else None
     stem = (variant_robot_name(graph.robot_name, variant, config)
             if variant else graph.robot_name)
@@ -306,18 +311,8 @@ def extract_and_import(assembly_path, out_dir=None, robot_name=None,
                       visible=visible, progress=progress, sw=sw,
                       configuration=configuration)
     # A re-extract regenerates graph.json but extract() leaves the existing
-    # <name>.joints.yaml in place.  Without a config the build would take the
-    # auto path and OVERWRITE that file -- silently dropping every edit the user
-    # made (joint types, axes, renames, base, and the travel range of a joint
-    # with no SolidWorks limit mate, which lives ONLY here).  So reuse it as the
-    # config: re-extracting refreshes the geometry while keeping the user's work.
-    if config_path is None:
-        existing = sorted(Path(pkg_dir).glob("*.joints.yaml"))
-        if existing:
-            config_path = str(existing[0])
-            if progress:
-                progress(f"reusing your joint config {existing[0].name} "
-                         f"(keeps types/limits/renames across the re-extract)")
+    # <name>.joints.yaml in place; the build uses it (package_config), so
+    # re-extracting refreshes the geometry while keeping the user's work.
     if progress:
         progress("building URDF from the CAD graph ...")
     return import_module(pkg_dir, config_path=config_path, base_hint=base_hint,
@@ -1212,12 +1207,13 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
         # backfill the <axis> BEFORE the flip, so flipping a joint that this same
         # edit just made movable (it had no axis) still takes effect
         if takes_axis(je.get("type")) and je.find("axis") is None:
-            ET.SubElement(je, "axis").set("xyz", "0 0 1")
+            # written out as the axis the joint already had (the URDF
+            # default), so the edit does not turn it about another line
+            _set_xyz(ET.SubElement(je, "axis"), urdf_axis_xyz(je))
         if e.flip_axis:
             ax = je.find("axis")
             if ax is not None:
-                cur = [float(x) for x in ax.get("xyz", "0 0 1").split()]
-                _set_xyz(ax, [-v for v in cur])
+                _set_xyz(ax, [-v for v in urdf_axis_xyz(je)])
         _apply_limit(je, e)
         mim = je.find("mimic")
         if e.taken_away("mimic_joint") and mim is not None:
@@ -1284,14 +1280,14 @@ def build_urdf(state: RobotCompilerState, sanitize: bool = True,
     # fold the mass-only links into their fixed parent so the weight reaches it
     # (export only; the editor keeps the stripped link so it stays selectable)
     if mass_only and fold_mass_only:
-        from skrobot.urdf import merge_fixed_links
+        from sw2robot.exporter.ros_export import fold_fixed_links
 
         if cad_axis_markers:
             from sw2robot.exporter.urdf_writer import remap_folded_cad_axes
 
-            remap_folded_cad_axes(root, lambda: merge_fixed_links(root, only=mass_only))
+            remap_folded_cad_axes(root, lambda: fold_fixed_links(root, only=mass_only))
         else:
-            merge_fixed_links(root, only=mass_only)
+            fold_fixed_links(root, only=mass_only)
 
     # the overlay is keyed by the base URDF's names: the renames go last
     rename_in_urdf(root, *state.renames())

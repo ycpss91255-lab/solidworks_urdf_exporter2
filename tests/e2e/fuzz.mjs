@@ -689,6 +689,26 @@ function pageInstrument(DENY_SEL, TRANSIENT_SEL, STACKED_SEL) {
       put(k, parts.join(' | '));
     }
   };
+  // View choices that are no `[data-session] button.toggle[id]`, are not
+  // saved with the package, and change what fz.snapshot reads.  S.snapshot
+  // carries each in its `view` next to the toggles: get() is null while the
+  // choice does not apply; set(v) returns whether it had to change anything.
+  //  * heatmetric: the number the heat view paints the links by (picked in
+  //    its legend; a fresh load starts with mass), only while it is on.
+  fz.viewChoices = {
+    heatmetric: {
+      get: () => (document.getElementById('massheat')?.classList.contains('active')
+        ? document.querySelector('#heatlegend .heatmetric button.active')?.dataset.metric ?? null
+        : null),
+      set: m => {
+        const b = document.querySelector(
+          `#heatlegend .heatmetric button[data-metric="${CSS.escape(m)}"]`);
+        if (!b || b.classList.contains('active')) { return false; }
+        b.click();
+        return true;
+      },
+    },
+  };
   fz.snapshot = () => {
     const out = {};
     const put = (k, v) => { if (v !== undefined && v !== null && v !== '') { out[k] = String(v); } };
@@ -1006,6 +1026,10 @@ export function makeSession({ browser, editor, workDir }) {
   S.snapshot = async (select = null, view = null) => {
     for (const [id, on] of Object.entries(view ?? {})) {
       const differs = await S.eval((i, o) => {
+        // a choice inside a view (VIEW_CHOICES): set after the toggles,
+        // which come first in `view`, so its toggle is on again by then
+        const choice = window.__fz.viewChoices[i];
+        if (choice) { return choice.set(o); }
         const b = document.getElementById(i);
         if (!b || b.disabled || b.classList.contains('active') === o) { return false; }
         b.click();
@@ -1031,10 +1055,23 @@ export function makeSession({ browser, editor, workDir }) {
       await S.ensureCtx({ ctx: { type: 'link', name: select } });
       await S.settle();
     }
+    // session state an edit in the link panel selects and a fresh load does
+    // not: the selected collision primitive (its row `.on`, its edit form and
+    // its highlight in the scene).  Clicking its name again unselects it; the
+    // list and the values of the primitives stay in the comparison.  (The fit
+    // region and the armed pick are in a [data-session] block, left out.)
+    if (await S.eval(() => {
+      const pick = document.querySelector('.cl-item.on .cl-pick');
+      if (!pick) { return false; }
+      pick.click();
+      return true;
+    })) { await S.settle(); }
     const panel = await S.eval(() => window.__fz.panelSnapshot());
     await S.page.mouse.move(1, 1);
     await S.eval(() => document.activeElement?.blur?.());
-    if (panel.selected) {
+    // Escape first closes what lies over the scene (the mass list), and only
+    // then unselects
+    for (let i = 0; i < 3 && await S.eval(() => window.__fz.selected()); i++) {
       await S.page.keyboard.press('Escape');
       await S.settle();
     }
@@ -1048,9 +1085,16 @@ export function makeSession({ browser, editor, workDir }) {
       })) { await S.settle(); }
       return S.eval(() => window.__fz.snapshot());
     });
-    const views = await S.eval(() => Object.fromEntries(
-      [...document.querySelectorAll('[data-session] button.toggle[id]')]
-        .map(b => [b.id, b.classList.contains('active')])));
+    const views = await S.eval(() => {
+      const out = Object.fromEntries(
+        [...document.querySelectorAll('[data-session] button.toggle[id]')]
+          .map(b => [b.id, b.classList.contains('active')]));
+      for (const [k, c] of Object.entries(window.__fz.viewChoices)) {
+        const v = c.get();
+        if (v !== null) { out[k] = v; }
+      }
+      return out;
+    });
     return { selected: panel.selected, view: views, items: { ...panel.items, ...rest.items } };
   };
 
@@ -2123,7 +2167,9 @@ async function main() {
       for (const ex of pick) { jobs.push({ example: ex, seed: o.seed + k, steps: o.steps }); }
     }
   }
-  const out = path.resolve(o.out ?? path.join(os.tmpdir(), `sw2robot-fuzz-${Date.now()}`));
+  // mkdtemp: two runs started in the same millisecond get folders of their own
+  const out = o.out ? path.resolve(o.out)
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'sw2robot-fuzz-'));
   fs.mkdirSync(out, { recursive: true });
   const workRoot = path.join(out, 'work');
   fs.mkdirSync(workRoot, { recursive: true });

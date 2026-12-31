@@ -1,12 +1,17 @@
-import { originBtn, viewer } from './dom.js';
-import { originTriad } from './frames.js';
+import { refreshCompMeta } from './capture-progress.js';
 import { queueEdit } from './edit-queue.js';
-import { loadGeneration, loadRobot } from './load.js';
+import { originBtn, viewer } from './dom.js';
+import { cancelEndcoords } from './endcoords-gizmo.js';
+import { originTriad } from './frames.js';
+import {
+  fetchServedUrdf, loadGeneration, loadRobot, ServedUrdfError,
+} from './load.js';
 import { resetExportChecks } from './notices.js';
 import { resetOverrides } from './reset-overrides.js';
 import { op } from './session-log.js';
 import { packageState, treeState } from './state.js';
 import { THREE } from './three-setup.js';
+import { refreshRootCompLabels } from './tree.js';
 // ---- root frame box: +-90 deg buttons + numeric rpy(deg)/xyz(mm) --------
 // Root-frame edits do not reload the robot: the model's internal geometry is
 // unchanged, so we re-pose the robot object so the new root frame sits on
@@ -135,10 +140,7 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
       control.disabled = r.editable === false;
     }
     packageState.rootBaseName = r.base ?? null;
-    const rc = document.querySelector('.joint.root .rootcomp');
-    if (rc) {
-      rc.textContent = packageState.rootBaseName ? `= ${packageState.rootBaseName}` : '';
-    }
+    refreshRootCompLabels();
     if (resetBaseline) {
       // Locked fields show the CAD assembly pose, while the loaded URDF is already rooted there.
       rootAtLoad = r.editable === false ? new THREE.Matrix4() : rootMat(r.rpy, r.xyz);
@@ -150,18 +152,40 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
 // Pose the loaded robot so its CURRENT root frame sits on the world origin --
 // exactly where a rebuild or a reload of the new URDF draws it.  The robot's
 // local frame stays the LOAD-time root frame (rootDelta maps between them).
+// This is the one place the drawn robot moves without a reload, so it tells
+// every view derived from the drawn robot (world boxes, markers, highlights)
+// with the viewer event ROBOT_REPOSED; a reload rebuilds those views itself.
+export const ROBOT_REPOSED = 'robot-reposed';
 export function seatRobot() {
   if (!viewer.robot) { return; }
   rootDelta.clone().invert().decompose(viewer.robot.position,
                                        viewer.robot.quaternion, viewer.robot.scale);
   viewer.robot.scale.set(1, 1, 1);
   viewer.robot.updateMatrixWorld(true);
+  viewer.dispatchEvent(new Event(ROBOT_REPOSED));
 }
 
-export function applyRootPose(rpy, xyz) {
-  // no reload: re-pose the drawn model so the new root frame is the world
-  // origin, which is what the next rebuild / reload shows too (keeping the
-  // model still here made it jump at the next, unrelated, rebuild)
+// The frame a link's URDF numbers are written in -- its <inertial>, the
+// origin of a port added to it, the planes of the root frame -- as a matrix in
+// the drawn link's own frame.  The drawn robot keeps the link frames of the
+// URDF it was loaded from; an in-place root pose (applyRootPose) moves only
+// the root link's, which IS the root frame: rootDelta.  Every view that
+// places a link's URDF numbers in the scene asks here.
+export function urdfFrameOf(link) {
+  return link && link === viewer.robot ? rootDelta.clone() : new THREE.Matrix4();
+}
+
+// re-pose the drawn model so the new root frame is the world origin, which is
+// what the next rebuild / reload shows too (keeping the model still here made
+// it jump at the next, unrelated, rebuild).  `builtRoot` is the root link's
+// <link> element in the URDF rebuilt for that root frame: the root link's
+// inertial is written in its frame, so the drawn root link takes it with the
+// frame (the rest of the link, its meshes and joints, stays as drawn).
+function applyRootPose(rpy, xyz, builtRoot) {
+  const node = viewer.robot.urdfNode;
+  [...node.children].filter(e => e.tagName === 'inertial').forEach(e => e.remove());
+  const inertial = [...builtRoot.children].find(e => e.tagName === 'inertial');
+  if (inertial) { node.append(node.ownerDocument.importNode(inertial, true)); }
   rootDelta = rootAtLoad.clone().invert().multiply(rootMat(rpy, xyz));
   if (originTriad) {
     rootDelta.decompose(originTriad.position, originTriad.quaternion,
@@ -182,13 +206,40 @@ export function applyRootPose(rpy, xyz) {
 // was loaded again meanwhile, or the view did not show that load (null: on
 // its way, failed or stalled), the pose is not applied in place but read with
 // the new URDF.
+// In place, the page's link data become the rebuilt URDF's: the root link's
+// inertial from the served URDF (applyRootPose), the server's per-link
+// tables (mass list, heat map) from refreshCompMeta, and the views drawn from
+// them follow ROBOT_REPOSED.  An open port placement is relative to the old
+// root link frame and ends, as a reload ends it.
 export async function rootPoseApplied(r, made) {
-  if (!packageState.currentInfo) { return; }
+  const info = packageState.currentInfo;
+  if (!info) { return; }
+  const reload = () => loadRobot(info, { keepPose: true });
   if (made === null || made !== loadGeneration() || r.mirror_planes_renamed?.length) {
-    await loadRobot(packageState.currentInfo, { keepPose: true });
+    await reload();
     return;
   }
-  applyRootPose(r.rpy, r.xyz);     // in-place: no reload, no flash
+  let doc;
+  try {
+    doc = await fetchServedUrdf(info);
+  } catch (e) {
+    if (!(e instanceof ServedUrdfError)) { throw e; }
+    // the reload reads it once more and shows the result, or says why not
+    log(t('urdf.rereadFail', { e: e.message }), 'wrn');
+    await reload();
+    return;
+  }
+  const rootName = viewer.robot?.name;
+  const builtRoot = [...doc.documentElement.children].find(e =>
+    e.tagName === 'link' && e.getAttribute('name') === rootName);
+  // loaded again while the URDF was read, or another root link: read it all
+  if (made !== loadGeneration() || !builtRoot) {
+    await reload();
+    return;
+  }
+  cancelEndcoords();
+  applyRootPose(r.rpy, r.xyz, builtRoot);     // in-place: no reload, no flash
+  await refreshCompMeta();
 }
 
 function postRootPose(body, what) {
@@ -203,11 +254,13 @@ function postRootPose(body, what) {
       const made = loadGeneration();
       const r = await post('/api/set_root_pose', body);
       await rootPoseApplied(r, made);
-      refreshHistory();
+      refreshHistory();             // an in-place pose loads no robot
       log(t('root.ok'), 'ok');
       statusEl.textContent = t('root.okStatus');
     } catch (e) {
       log(t('root.fail', { e: e.message ?? e }), 'err');
+      // the fields show the server's root frame again, not the refused one
+      await refreshRootBox();
     }
   });
 }
@@ -275,7 +328,6 @@ export function doHistory(which) {
       log(t('hist.done', { which, label: r.label }), 'ok');
       await loadRobot(packageState.currentInfo, { keepPose: true });
       refreshRootBox();
-      refreshHistory();
       // the open sub-assembly card shows yaml state the undo just changed
       treeState.refreshSubasmCard?.();
       if (document.getElementById('cadmotionpanel')) {

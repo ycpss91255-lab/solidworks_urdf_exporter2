@@ -23,7 +23,6 @@ from ..joint_types import (
     is_single_dof,
     placeholder_range,
     range_end,
-    range_origin,
     takes_axis,
     turned_origin,
 )
@@ -31,6 +30,8 @@ from ..joint_types import SINGLE_DOF_JOINT_TYPES as _MOVABLE_TYPES
 from ..jointcfg import (
     CALIBRATION_RANGE,
     SAFETY_RANGE,
+    blank_limits,
+    blank_limits_note,
     over_source,
     row_range_origin,
     turned_range,
@@ -63,8 +64,9 @@ from .loops import (
     _edge_joint_id,
     _parent_chain,
 )
-from .records import Joint, _cad_lock, _config_error
+from .records import Joint, _cad_lock, _config_error, row_record
 from .solver import _mirror_axis_fallback, _warn_held_hinges
+from .ties import clearly_below, pick_min
 from .tree import (
     _auto_parent_map,
     _declared_physics,
@@ -278,7 +280,7 @@ def _negated_mimic(mimic, follower):
     ----------
     mimic : dict or None
         A row's ``mimic:`` (``multiplier`` / ``offset`` / ``poly``, highest
-        power first).
+        power first; ``over``, a range of the master's).
     follower : bool
         Whether the master's value turned (``q_f = f(-q_m)``: the
         multiplier and the odd powers change sign) rather than the joint's
@@ -300,6 +302,11 @@ def _negated_mimic(mimic, follower):
         n = len(poly)
         out["poly"] = [-c if not follower or (n - 1 - i) % 2 else c
                        for i, c in enumerate(poly)]
+    # the master range a computed range was worked out over (jointcfg
+    # write_template) is the master's: it turns with the master's value
+    over = out.get("over")
+    if follower and isinstance(over, list) and len(over) == 2:
+        out["over"] = [-over[1], -over[0]]
     return out
 
 
@@ -702,6 +709,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     parent_of = {}
     edge_info = {}
     top = chain[-1] if chain else base.name
+    blank = []      # (joint, keys, where) a file gives an effort/velocity of 0
     for lower, upper in zip(chain[1:], chain):
         parent_of[lower] = upper
         # the id the normal tree gives it (where ``lower`` holds ``upper``),
@@ -744,6 +752,7 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
                                          else (None, None, None))
         from_cad = d.get("type") == "from_cad"
         jtype = (inferred or "fixed") if from_cad else (d.get("type") or "fixed")
+        rec = row_record(adjacency, by_name[child], by_name[parent], jtype)
         lj = rec.get("limit_joint")
         ax = None
         if d.get("axis_dir"):
@@ -838,6 +847,11 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             {"effort": d.get("effort"), "velocity": d.get("velocity"),
              "mimic": mimic}, source, declared)
         effort, velocity = stated_values["effort"], stated_values["velocity"]
+        # each file's 0 (jointcfg.blank_limits), a source's only where the
+        # row gives no value of its own
+        row_zeros = blank_limits(d)
+        source_zeros = tuple(k for k in blank_limits(source)
+                             if d.get(k) is None or k in row_zeros)
         mimic = stated_values["mimic"]
         # Carry the classifier's reason through even though the CONFIG decided
         # the type: the editor uses it to flag the joints a human should still
@@ -852,6 +866,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
         # joint_names:, a mimic of it and the URDF name stay with it
         identity = _directed_identity(d, by_name)
         name = d.get("name") or identity.key
+        blank.extend((name, zeros, where) for where, zeros in
+                     (("row", row_zeros), ("source", source_zeros)) if zeros)
         edge_info[(child, parent)] = {
             "name": name,
             "identity": identity,
@@ -877,6 +893,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
             "source_stated": source_stated,
             "dynamics": d.get("dynamics"), "safety": safety,
             "calibration": calibration}
+    if blank and say is not _quiet:
+        _report.note("inferred", blank_limits_note(blank))
     # Mirror / sibling fallback: a joint whose child got no axis (a SolidWorks
     # mirror-feature copy, or a wheel mated only by coincident planes) inherits
     # its mated twin's axis.  The config already supplies the joint TYPE here, so
@@ -884,8 +902,9 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     # axis its mates give even when its row keeps none (a floating row), so
     # that its type does not decide whether the others move.
     _mirror_axis_fallback(comps, edge_info, sources={
-        (ch, pa): _lent_axis(adjacency.get(frozenset((ch, pa)), {}), info,
-                             by_name[ch], by_name[pa])
+        (ch, pa): _lent_axis(row_record(adjacency, by_name[ch], by_name[pa],
+                                        info["type"]),
+                             info, by_name[ch], by_name[pa])
         for (ch, pa), info in edge_info.items()})
     # A movable joint the user asked for that STILL has no axis -- no CAD mate
     # (or a fully-constrained DISTANCE-locked one) and no mirror twin -- defaults
@@ -897,7 +916,8 @@ def _config_tree(comps, adjacency, base, directed, chain, say=print,
     axed_by_part = {}
     for (ch, pa), info in edge_info.items():
         if by_name.get(ch) and by_name[ch].part_path and _cad_gave_axis(
-                adjacency.get(frozenset((ch, pa)), {}), info):
+                row_record(adjacency, by_name[ch], by_name[pa],
+                           info["type"]), info):
             axed_by_part.setdefault(by_name[ch].part_path, set()).add(ch)
     for (child, parent), info in edge_info.items():
         if is_single_dof(info["type"]) and info.get("axis") is None:
@@ -1112,16 +1132,27 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
             continue
         source = info.get("limit_source")
         given_lo, given_hi = info.get("configured_bounds", (False, False))
-        restated = source == "joint config"
-        if source and not restated:
+        # a row's own range (no limit mate of the pair) keeps its values; an
+        # end that is the carried mate's, as the build wrote it, is the
+        # mate's restated (jointcfg.row_range_origin)
+        restated = info.get("limit_source") == "joint config"
+        # a joint whose only range is its own pair's limit mate meets the
+        # carried ones; a range a person wrote in joints.yaml wins
+        own_mate = (bool(info.get("limit_source"))
+                    and not restated and not info.get("limits_given")
+                    and str(info["limit_source"]).startswith("limit mate"))
+        if info.get("limit_source") and not restated and not own_mate:
             continue
         pl = link_of(parent)
+        found = []
         for pair, lj in limits:
             fill_datum = lj.get("assembly_datum") and not (given_lo and given_hi)
-            restated = bool(source and not fill_datum)
+            restated = bool(source and not own_mate and not fill_datum)
             links = [link_of(x) for x in pair]
             if set(links) != {child, pl} or child == pl:
                 continue
+            if own_mate and set(pair) == {child, parent}:
+                continue    # the joint's own mate, already its range
             mate = lj.get("mate") or " <-> ".join(pair)
             if lj["type"] != info["type"]:
                 if not restated:
@@ -1149,29 +1180,88 @@ def _carry_limits(adjacency, parent_of, edge_info, by_name, say=print):
             reversed_axis = _axis_cos(info["axis"][1], d) < 0
             if reversed_axis:
                 lo, up = -up, -lo
-            carried = range_end(RANGE_LIMIT_MATE, mate)
-            if restated:
-                found = row_range_origin(
-                    info["lower"], info["upper"],
-                    [{"lower": lo, "upper": up, "origin": carried}])
-                for end in ("lower", "upper"):
-                    if info["range_origin"][end]["source"] == RANGE_CONFIG:
-                        info["range_origin"][end] = found[end]
-                break
-            if not info.get("range_origin"):
-                info["range_origin"] = range_origin(carried)
-            for end, given, value in (("lower", given_lo, lo), ("upper", given_hi, up)):
-                if not given:
-                    info[end] = value
-                    info["range_origin"][end] = carried
             via = f"; {lj['carried']}" if lj.get("carried") else ""
-            info["limit_source"] = (
-                ("joint config + " if source else "") + f"limit mate {mate} carried"
-                f"{' (axis reversed)' if reversed_axis else ''}{via}")
-            say(f"      limits {parent}->{child}: {lo} .. {up} from "
-                f"{info['limit_source']}")
-            break
+            found.append({"lower": lo, "upper": up, "mate": mate,
+                          "origin": range_end(RANGE_LIMIT_MATE, mate),
+                          "source": (f"limit mate {mate} carried"
+                                     f"{' (axis reversed)' if reversed_axis else ''}"
+                                     f"{via}")})
+        if not found:
+            continue
+        if restated:
+            known = [{k: f[k] for k in ("lower", "upper", "origin")}
+                     for f in found]
+            stated = row_range_origin(info["lower"], info["upper"], known)
+            for end in ("lower", "upper"):
+                if info["range_origin"][end]["source"] == RANGE_CONFIG:
+                    info["range_origin"][end] = stated[end]
+            continue
+        _meet_limits(parent, child, info, found, own_mate, say)
 
+
+def _meet_limits(parent, child, info, found, own_mate, say):
+    """Set ``info``'s range to the intersection of its limit mates.
+
+    Every limit mate on a joint holds in SolidWorks at once, so the joint
+    moves only where all allow: the highest lower end and the lowest upper
+    end, each end keeping the origin of the mate it came from.  The joint's
+    own pair's mate (``own_mate``) comes first, then the carried ones in
+    ``found`` (name order); one that has nothing in common with the range
+    met so far is warned about, naming the mates, and left out, so the
+    joint's own range stays.
+
+    Parameters
+    ----------
+    parent, child : str
+        The joint's ends, for the log.
+    info : dict
+        The joint's info; ``lower``, ``upper``, ``range_origin`` and
+        ``limit_source`` are updated in place.
+    found : list of dict
+        The carried mates: ``lower``, ``upper``, ``mate``, ``origin`` (a
+        range_end) and ``source`` (its log text).
+    own_mate : bool
+        Whether ``info`` already holds its own pair's limit mate.
+    say : callable
+        Prints a line.
+    """
+    ends = {"lower": None, "upper": None}
+    origin = {"lower": None, "upper": None}
+    sources, names = [], []
+    if own_mate:
+        own_origin = info.get("range_origin") or {}
+        for end in ("lower", "upper"):
+            o = own_origin.get(end) or {}
+            if o.get("source") == RANGE_LIMIT_MATE:
+                ends[end], origin[end] = float(info[end]), dict(o)
+        sources.append(info["limit_source"])
+        names.append(info["limit_source"])
+    for f in found:
+        lo = f["lower"] if ends["lower"] is None else max(ends["lower"],
+                                                          f["lower"])
+        up = f["upper"] if ends["upper"] is None else min(ends["upper"],
+                                                          f["upper"])
+        if lo > up:
+            say(f"      warning: {parent}->{child}: limit mate {f['mate']} "
+                f"({f['lower']} .. {f['upper']}) has nothing in common with "
+                f"{' + '.join(names)} ({ends['lower']} .. {ends['upper']}); "
+                "not carried")
+            continue
+        for end, value in (("lower", lo), ("upper", up)):
+            if ends[end] is None or value != ends[end]:
+                origin[end] = dict(f["origin"])
+            ends[end] = value
+        sources.append(f["source"])
+        names.append(f"limit mate {f['mate']}")
+    if len(sources) == (1 if own_mate else 0):
+        return
+    for end in ("lower", "upper"):
+        if ends[end] is not None:
+            info[end] = ends[end]
+            info["range_origin"][end] = origin[end]
+    info["limit_source"] = " + ".join(sources)
+    say(f"      limits {parent}->{child}: {info['lower']} .. "
+        f"{info['upper']} from {info['limit_source']}")
 
 # How far (metres) along a hinge's axis, from the axis point it was given, an
 # unmated part on that axis is still its pin: a hinge is a few centimetres
@@ -1229,8 +1319,9 @@ def _mate_bonds(comps, adjacency, base_name, parent_of, edge_info):
             d = np.asarray(d, float) / np.linalg.norm(d)
             v = p - np.asarray(q, float)
             along = float(v @ d)
-            if (abs(along) <= _PIN_REACH
-                    and np.linalg.norm(v - along * d) <= _BEARING_RADIAL_TOL):
+            if (not clearly_below(_PIN_REACH, abs(along))
+                    and not clearly_below(_BEARING_RADIAL_TOL,
+                                  float(np.linalg.norm(v - along * d)))):
                 return parent
         return None
 
@@ -1428,7 +1519,7 @@ def _supports_ride_their_parts(comps, adjacency, supports, seen, rides,
             if not others or not all(rides.get(m) for m in others):
                 continue
             at = by_name[n].world[:3, 3]
-            found[n] = min(others, key=lambda m: (float(np.linalg.norm(
+            found[n] = pick_min(others, lambda m: (float(np.linalg.norm(
                 by_name[m].world[:3, 3] - at)), m))
             seen.add(n)
             rides[n] = True
@@ -1527,7 +1618,8 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
             if (is_rotary(info["type"])
                     and not info.get("axis_point_given")):
                 pt = _contact_point_on_axis(
-                    adjacency.get(frozenset((child, parent)), {}), pt, d)
+                    row_record(adjacency, by_name[child], by_name[parent],
+                               info["type"]), pt, d)
             anchor[child] = rotation_translation2matrix(
                 np.eye(3), np.asarray(pt, float))
         else:
@@ -1546,7 +1638,7 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
         rel = matrix_relative(anchor[parent], anchor[child])
         xyz, rpy = matrix_to_xyz_rpy(rel)
         info = edge_info.get((child, parent), {"type": "fixed", "axis": None})
-        rec = adjacency.get(frozenset((child, parent)), {})
+        rec = row_record(adjacency, ch, pa, info["type"])
         jtype = info["type"]
         axis = lower = upper = origin = sw_pt = sw_dir = None
         axis_for_config = False
@@ -1605,6 +1697,9 @@ def _finalize_tree(comps, adjacency, base, parent_of, edge_info, base_anchor,
             parent=pa.link_name, child=ch.link_name, jtype=jtype,
             xyz=xyz, rpy=rpy, axis=axis, lower=lower, upper=upper,
             range_origin=origin if has_range(jtype) else None,
+            computed_over=(info.get("computed_over") if has_range(jtype)
+                           else None),
+            swings=info.get("swings") if movable else None,
             effort=info.get("effort") if movable else None,
             velocity=info.get("velocity") if movable else None,
             dynamics=info.get("dynamics") if movable else None,
@@ -1652,6 +1747,10 @@ def build_tree(comps, adjacency, base, directed=None, root_rpy=None,
         parent_of, edge_info = _config_parent_map(comps, adjacency, base,
                                                   directed)
         _warn_held_hinges(held_hinges, edge_info)
+        # the rows state the couplings; how the four-bars' followers swing
+        # is still the linkage's (couple_mimic_ranges)
+        _auto_loop_mimic(comps, adjacency, parent_of, edge_info, base,
+                         rebuild=True)
     else:
         drive_axes = motor_axes(comps, adjacency, **(motors or {}))
         parent_of, edge_info = _auto_parent_map(comps, adjacency, base,

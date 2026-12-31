@@ -74,6 +74,44 @@ def _cad_robot_name(pkg_dir):
 
 
 
+def _dir_opens(path):
+    """What the directory ``path`` opens as -- the one rule for which folder
+    is a package, followed both by :func:`_resolve_package` (opening it) and
+    by :func:`_dir_is_package` (the Open dialog's and /api/packages' flag).
+
+    A folder with graph.json is a CAD package, built or not; any other
+    folder opens its alphabetically first ``*.urdf`` DIRECTLY in
+    ``path/urdf/`` or in ``path`` itself.  No file is read: which robot a
+    CAD package holds (graph.json's ``robot_name``) is asked on open only,
+    so a broken graph.json is still a package and reports its error then.
+
+    Returns
+    -------
+    tuple of (bool, str or None)
+        ``(True, None)`` for a CAD package; ``(False, rel)`` with the
+        package-relative path of the URDF a plain folder opens; ``(False,
+        None)`` when the folder opens nothing.
+
+    Raises
+    ------
+    OSError
+        When ``path`` or its ``urdf/`` cannot be listed.
+    """
+    if _cad_mode(path):
+        return True, None
+    for sub in ("urdf", "."):
+        d = os.path.normpath(os.path.join(path, sub))
+        if os.path.isdir(d):
+            # skip dotfiles -- e.g. the hidden .<name>.live.urdf overlay copy
+            urdfs = sorted(f for f in os.listdir(d)
+                           if f.lower().endswith(".urdf")
+                           and not f.startswith("."))
+            if urdfs:
+                rel = os.path.relpath(os.path.join(d, urdfs[0]), path)
+                return False, rel.replace("\\", "/")
+    return False, None
+
+
 def _package_variant_names(pkg_dir, urdf_rel):
     """The build variants the joint config of ``urdf_rel``'s robot defines.
 
@@ -1339,11 +1377,9 @@ def _list_packages(root):
         return out
     for name in sorted(os.listdir(root), key=str.lower):
         d = os.path.join(root, name)
-        try:
-            pkg, _rel = _resolve_package(d)
-            out.append({"name": name, "path": pkg})
-        except (ValueError, OSError):
-            continue
+        # the same flag as the Open dialog's; what it holds is read on open
+        if _dir_is_package(d):
+            out.append({"name": name, "path": os.path.abspath(d)})
     return out
 
 

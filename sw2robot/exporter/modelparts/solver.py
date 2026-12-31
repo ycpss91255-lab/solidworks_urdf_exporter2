@@ -16,14 +16,18 @@ from ..joint_types import (
     placeholder_origin,
     placeholder_range,
 )
+from ..linalg import lstsq as _lstsq
+from ..linalg import rank_tol
 from ..linalg import svd as _svd
 from ..mate_relation import (
     _COUPLING_MATES,
+    JointAxes,
     _dedup_geo,
     _edge_is_weak,
     _mate_constraints,
     _stated_joint,
     _twist_nullspace,
+    axis_has_line,
     canonical_basis,
     mate_form_ends,
     mate_relation,
@@ -34,6 +38,7 @@ from ..sw2urdf_import._common import _axis_line
 from .com_parts import _AXIS_ENTITY_TYPES, _assembly_mate_rows
 from .limits import _axis_translation_is_free
 from .records import _cad_lock
+from .ties import sort_tied
 
 # A pair the linearised assembly cannot move may still move: at a stationary
 # pose of a closed loop (a slider-crank with its crank square to the slide, a
@@ -55,15 +60,31 @@ _LOCK_PROBE_ITERS = 30
 # A pose below _LOCK_PROBE_RESIDUAL has arrived when the next Gauss-Newton
 # update is below _LOCK_PROBE_ARRIVED; short of that the iteration goes on
 # for at most _LOCK_PROBE_SETTLE_ITERS updates while each lowers the
-# residual to less than _LOCK_PROBE_SHRINK of what it was.  What the next update still moves a
-# pair, times _LOCK_PROBE_REST, is how far the pair may yet be from the pose
-# (Gauss-Newton closing in at half the distance per update leaves one update
-# to go).  Where an update no longer lowers the residual the pose is as close as the
-# arithmetic gets: about sqrt(eps) for a root the mates hold at second order.
+# residual to less than _LOCK_PROBE_SHRINK of what it was.  What the next
+# update still moves a pair, times _LOCK_PROBE_REST, is how far the pair may
+# yet be from the pose.  Where the mates hold the pose at second order (a
+# closed loop at a stationary pose) the residual goes as the square of the
+# distance, so an update that passes _LOCK_PROBE_SHRINK closes in by
+# rho = sqrt(_LOCK_PROBE_SHRINK) at worst, and the updates still to come add
+# up to the next one times 1 / (1 - rho).  Fewer, and a locked pair still on
+# its way reads as moved by what is left, which a reduced step then scales
+# up as 1 / scale**2.  Where an update no longer lowers the residual the pose
+# is as close as the arithmetic gets: about sqrt(eps) for a root the mates
+# hold at second order, whatever the step (_LOCK_PROBE_RESOLUTION).
 _LOCK_PROBE_ARRIVED = 1e-9
 _LOCK_PROBE_SETTLE_ITERS = 30
 _LOCK_PROBE_SHRINK = 0.5
-_LOCK_PROBE_REST = 1.0
+_LOCK_PROBE_REST = 1.0 / (1.0 - np.sqrt(_LOCK_PROBE_SHRINK))
+# How far (same units as _LOCK_PROBE_STEP) a settled pose may leave a pair
+# the mates lock at second order: residuals at the arithmetic's eps put the
+# parts about sqrt(eps) (1.5e-8) off, measured at 3e-8 on a folded linkage.
+# It does not shrink with the step, so a pair is still when what a step moved
+# it beyond this is under _LOCK_PROBE_STILL times the step**2; otherwise a
+# locked pair would read as "cannot tell" at the reduced steps only, and
+# whether a build needs them hangs on the last bits of the record.  A pair
+# moving at second order by _LOCK_PROBE_MOVES moves 3 times this at the
+# smallest step of _LOCK_PROBE_TRIES.
+_LOCK_PROBE_RESOLUTION = 8.0 * float(np.sqrt(np.finfo(float).eps))
 # A last update that lowered the residual to less than this part of it
 # closed in quadratically, as Gauss-Newton does on an ordinary root only:
 # that pose has arrived and needs no further update.
@@ -74,6 +95,18 @@ _LOCK_PROBE_QUADRATIC = 1e-3
 # the parts far off; whether it does then hangs on the last bits of the
 # least-squares solution, which differ between machines.
 _LOCK_PROBE_HALVINGS = 20
+# Smallest singular value of the mates' Jacobian, over the largest, that a
+# Gauss-Newton update solves along.  Two mate rows that agree to the last
+# bits of the record (one axis stated by two mates) differ by about 1e-13:
+# an update along their difference follows those bits.  A pose 1e-9
+# (_LOCK_PROBE_ARRIVED) short of a root the mates hold only at second order
+# still has a singular value about that small, which the update must solve
+# along to get there.  The first-order motions are another question, with
+# its own bound (linalg.rank_tol).
+_LOCK_PROBE_UPDATE_RANK = 1e-11
+# A re-solve that moves a part more than this times the step from where the
+# step took it has left for another pose of the mates (_lock_probe_strayed).
+_LOCK_PROBE_STRAY = 2.0
 # How a step is tried, in turn, until the mates are put back together: the
 # fraction of _LOCK_PROBE_STEP, and whether each update must lower the
 # residual.  Plain Gauss-Newton first: it may pass through a larger residual
@@ -88,7 +121,10 @@ _LOCK_PROBE_MAX_MODES = 48
 # matrices it factors (about 1e9 a second on one core).  A probe whose steps,
 # each taking all _LOCK_PROBE_ITERS iterations, would pass it is not run; one
 # that passes it anyway stops and cannot tell the pairs it has not seen move.
-_LOCK_PROBE_MAX_COST = 1e11
+# The estimate is far above what a probe spends: most steps settle in a few
+# iterations (59 parts and 628 mate rows along 94 steps, 2.2e11 by it, add
+# no measurable time to a 3 s build).
+_LOCK_PROBE_MAX_COST = 3e11
 # The runs on parts of a group too large to probe whole
 # (_lock_probe_answer) share this bound, in the same units: they look for
 # a pair the group's own mates lock, and most pairs asked are not.
@@ -417,10 +453,16 @@ def _lock_probe_answer(probe, cons, pairs, own_pts):
     while the probe can afford it.  "Locked" there is the answer; "moves"
     there is none, the rest of the group may still lock the pair.  All
     the smaller runs of a group share :data:`_LOCK_PROBE_SMALLER_COST`.
+
+    A step of the group the mates could not be put back after is asked
+    about the same way: it says nothing about a pair a part of the mates
+    locks, and only such a pair is answered by the smaller runs; any other
+    pair it might have moved stays None.
     """
     out = _lock_probe_measure(probe, pairs, own_pts)
-    too_large = probe["why"] is not None or probe["over_budget"]
-    if not too_large:
+    untold = probe["why"] is not None or probe["over_budget"] \
+        or probe["failed"] or probe["unsolved"]
+    if not untold:
         return out
     # kept with the group's run: later questions on it reuse them
     runs = probe.setdefault("smaller", {})
@@ -529,7 +571,7 @@ def _lock_probe_run(cons, keep):
         probe["why"] = f"the first-order motions could not be found ({e})"
         return probe
     spent = factor_cost
-    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+    tol = rank_tol(s)
     null = vt[int((s > tol).sum()):].T
     # drop the motions of the whole group as one body
     rigid = np.zeros((6 * m, 6))
@@ -607,7 +649,7 @@ def _lock_probe_newton(local, rots, trans, size, g, jac, careful):
     the residual.  Raises :class:`numpy.linalg.LinAlgError` when the
     least-squares solve breaks off.
     """
-    dx = np.linalg.lstsq(jac, -g, rcond=None)[0]
+    dx = _lstsq(jac, -g, _LOCK_PROBE_UPDATE_RANK)
     if not careful:
         rots, trans = rots.copy(), trans.copy()
         _lock_probe_apply(rots, trans, dx)
@@ -662,25 +704,38 @@ def _lock_probe_solve(local, eye, zero, size, step, careful, spent,
     """
     rots, trans = eye.copy(), zero.copy()
     _lock_probe_apply(rots, trans, step)
+    start = (rots, trans)
     g, jac = _lock_probe_residual(local, rots, trans, size)
     solved, before = False, None
-    for _ in range(_LOCK_PROBE_ITERS):
-        if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
-            solved = True
+    best = (rots, trans, g, jac)        # lowest residual a plain try met
+    for pass_careful in ((careful,) if careful else (False, True)):
+        for _ in range(_LOCK_PROBE_ITERS):
+            if float(np.max(np.abs(g))) < _LOCK_PROBE_RESIDUAL:
+                solved = True
+                break
+            before = float(g @ g)
+            if spent + factor_cost > _LOCK_PROBE_MAX_COST:
+                return None, None, True, spent
+            spent += factor_cost
+            try:
+                out = _lock_probe_newton(local, rots, trans, size, g, jac,
+                                         pass_careful)
+            except np.linalg.LinAlgError as e:
+                return None, str(e), False, spent
+            if out is None:
+                break                   # no part of the update lowers it
+            rots, trans, g, jac, _dx = out
+            if np.max(np.abs(g)) < np.max(np.abs(best[2])):
+                best = (rots, trans, g, jac)
+        if solved:
             break
-        before = float(g @ g)
-        if spent + factor_cost > _LOCK_PROBE_MAX_COST:
-            return None, None, True, spent
-        spent += factor_cost
-        try:
-            out = _lock_probe_newton(local, rots, trans, size, g, jac,
-                                     careful)
-        except np.linalg.LinAlgError as e:
-            return None, str(e), False, spent
-        if out is None:
-            return None, None, False, spent
-        rots, trans, g, jac, _dx = out
-    if not solved:
+        if not pass_careful:
+            # plain Gauss-Newton that hovers about the mates without
+            # settling below the bound goes on carefully from the lowest
+            # residual it met
+            rots, trans, g, jac = best
+            before = None
+    if not solved or _lock_probe_strayed(start, rots, trans, size, step):
         return None, None, False, spent
     if before is not None and \
             float(g @ g) < _LOCK_PROBE_QUADRATIC ** 2 * before:
@@ -690,6 +745,35 @@ def _lock_probe_solve(local, eye, zero, size, step, careful, spent,
     rest, spent = _lock_probe_onward(local, size, rots, trans, g, jac,
                                      spent, factor_cost)
     return [rots, trans, rest], None, False, spent
+
+
+def _lock_probe_strayed(start, rots, trans, size, step):
+    """Whether putting the mates back moved a part farther from where
+    ``step`` took it (``start``) than the step itself moves any part.
+
+    Back on the mates after a step along a first-order motion is at most
+    the step away (a pair the mates lock is pulled all the way back, about
+    as far as the step took it).  Gauss-Newton that went past
+    :data:`_LOCK_PROBE_STRAY` times that has reached another pose of the
+    mates (the mechanism flipped to another branch), which says nothing
+    about how a pair moves near the saved one; whether plain Gauss-Newton
+    gets there hangs on the last bits of the record.  Same units as
+    :data:`_LOCK_PROBE_STEP`.
+    """
+    m = len(rots)
+    reach = max(max(float(np.linalg.norm(step[6 * i:6 * i + 3])),
+                    float(np.linalg.norm(step[6 * i + 3:6 * i + 6])) / size)
+                for i in range(m))
+    worst = 0.0
+    for i in range(m):
+        d = start[0][i].T @ rots[i]
+        turn = 0.5 * float(np.linalg.norm(
+            [d[2, 1] - d[1, 2], d[0, 2] - d[2, 0], d[1, 0] - d[0, 1]]))
+        if float(np.trace(d)) < 1.0:
+            turn = 1.0
+        worst = max(worst, turn,
+                    float(np.linalg.norm(trans[i] - start[1][i])) / size)
+    return worst > _LOCK_PROBE_STRAY * reach
 
 
 def _lock_probe_onward(local, size, rots, trans, g, jac, spent, factor_cost):
@@ -795,7 +879,9 @@ def _lock_probe_measure(probe, pairs, own_pts):
                     gap = _LOCK_PROBE_REST * _lock_probe_pair_step(
                         rots, trans, rest[0], rest[1], ja, jb, p, size)
                 lo = (here - gap) / scale ** 2
-                hi = (here + gap) / scale ** 2
+                # what the arithmetic leaves at any step is no motion
+                hi = max(here + gap - _LOCK_PROBE_RESOLUTION, 0.0) \
+                    / scale ** 2
                 # the pose decides nothing new, or tells clearly
                 if hi < max(_LOCK_PROBE_STILL, moved[key]) or \
                         lo > moves_at or gap == 0.0:
@@ -828,6 +914,22 @@ def _lock_probe_measure(probe, pairs, own_pts):
     return out
 
 
+def _probe_locks(key, moves, why):
+    """Whether a pair with no first-order motion is locked, by the verdict
+    ``(moves, why)`` of :func:`_lock_moves_beyond_first_order`.
+
+    The one reading of that verdict wherever it picks a joint type.  The
+    pair is locked to first order, which the probe is asked only to
+    overturn (a closed loop at a stationary pose): "cannot tell" (None)
+    finds no motion, so the pair is locked, and the build says so.
+    """
+    if moves is None:
+        _report.say(f"      global solve: cannot tell whether "
+                    f"{' -- '.join(sorted(key))} is locked or only stops at "
+                    f"the saved pose ({why}); treating it as locked")
+    return not moves
+
+
 # Two hinge axes are one line when their directions agree to this (1 - |cos|)
 # and each point lies this close (m) to the other line.
 _SPIN_AXIS_DIR_TOL = 1e-6
@@ -835,7 +937,7 @@ _SPIN_AXIS_OFFSET_TOL = 1e-4
 
 
 def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
-                        rigid, fasteners=frozenset()):
+                        rigid, fasteners=frozenset(), still=frozenset()):
     """Fix the hinges of a part that only spins between parts held together.
 
     A round standoff meets the frame and the plate by a pin-like pair each,
@@ -853,7 +955,10 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
       a spinner's nor a hinge parallel to it left out) both to first order
       and under the finite probe of :func:`_lock_moves_beyond_first_order`;
     - those parts are not already joined by edges that are not movable, so
-      its hinges are the only way the tree can reach one from the other.
+      its hinges are the only way the tree can reach one from the other;
+    - it is not one of the parts that hold the assembly still (``still``),
+      nor joined to one by edges that are not movable: when such a part
+      "spins", it is everything else that turns on it.
 
     A wheel on an axle bolted to the frame is joined to both, but the axle
     and the frame are bolted together, so it keeps its hinge; a hinge pin
@@ -885,6 +990,9 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
     fasteners : set of str
         The same parts as ``welded``, by name: one may share the number of
         the part it is welded to, or be outside this system.
+    still : set of str
+        The parts that hold the whole assembly still (the build's
+        ``ground``, see :func:`~.assemble.from_graph`).
 
     Returns
     -------
@@ -910,6 +1018,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         if not is_single_dof(jt):
             a, b = edge_ends(key)
             root[find(a)] = find(b)
+    grounded = {find(n) for n in still if n in root}
 
     def motion(n):
         return N[6 * idx[n]:6 * idx[n] + 6, :]
@@ -917,7 +1026,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
     spinners = {}                     # part -> the parts it joins
     pairs = {}                        # (part, i, j) -> pair of part indices
     for x in sorted(idx):
-        if idx[x] in welded or x in fasteners:
+        if idx[x] in welded or x in fasteners or find(x) in grounded:
             continue
         held, line = [], None
         for y in near.get(x, ()):
@@ -988,7 +1097,7 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         if not keep:
             continue
         _, s, vt = _svd_rows(A[keep])
-        tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+        tol = rank_tol(s)
         n_red = vt[int((s > tol).sum()):].T
         sub = {k: v for k, v in pairs.items() if k[0] in members
                and np.linalg.norm(n_red[6 * v[0]:6 * v[0] + 6, :]
@@ -998,6 +1107,9 @@ def _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys, welded,
         judged = {i for pair in sub.values() for i in pair}
         verdict = _lock_moves_beyond_first_order(
             len(idx), [cons[i] for i in keep], sub, set(welded) - judged)
+        # not _probe_locks: these are only the mates on the spinner's axis,
+        # a part of the assembly's, and welding takes hinges away, which
+        # "cannot tell" on a part of the mates does not justify
         locked |= {k for k, (moves, _why) in verdict.items()
                    if moves is False}
     count = 0
@@ -1182,7 +1294,7 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
     # the same motions with the left-out mates counted
     if held_out:
         _, s, vt = _svd_rows(np.vstack([A] + [r for r, _ in held_out]))
-        tol = max(s[0] * 1e-8, 1e-12)
+        tol = rank_tol(s)
         n_all = vt[int((s > tol).sum()):].T
     else:
         n_all = N
@@ -1210,13 +1322,8 @@ def _slide_turn_blocked_hinges(edge, adjacency, idx, A, N, cons, row_keys,
             set(welded) - judged)
     n_fixed = 0
     for key in sorted(held, key=lambda k: tuple(sorted(k))):
-        moves, why = verdict[key]
-        if moves:
+        if not _probe_locks(key, *verdict[key]):
             continue
-        if moves is None:
-            _report.say(f"      global solve: cannot tell whether "
-                        f"{' -- '.join(sorted(key))} is locked or only stops at "
-                        f"the saved pose ({why}); treating it as locked")
         edge[key] = ("fixed", None,
                      (slides[key][3] or "geo:") + "; the assembly blocks "
                      "the turn about the axis, and the mates the global "
@@ -1456,8 +1563,10 @@ def _held_still(motions, joints):
 
     The one place that decides what such a joint becomes: a slide is to be
     fixed, a hinge stays movable (the designer may want a hinge a mate
-    happens to freeze; :func:`_warn_held_hinges` says so).  "Cannot tell"
-    (:meth:`AssemblyMotions.pairs_locked` answers None) keeps the joint.
+    happens to freeze; :func:`_warn_held_hinges` says so).  A pair the
+    finite-step probe cannot tell is locked (:func:`_probe_locks`), as in
+    the global solve; a pair no solve ran for keeps the joint
+    (:meth:`AssemblyMotions.pairs_locked` answers None).
     One call asks all the joints at once.
 
     Parameters
@@ -1620,7 +1729,7 @@ class AssemblyMotions:
         if poses not in cache:
             rows = [system[1]] + [r for r, _ in self._held(system, poses)]
             _, s, vt = _svd_rows(np.vstack(rows))
-            tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+            tol = rank_tol(s)
             cache[poses] = vt[int((s > tol).sum()):].T
         return cache[poses]
 
@@ -1641,10 +1750,10 @@ class AssemblyMotions:
         dict
             ``key -> (locked, why)``: True when no first-order motion moves
             the pair and no finite step does
-            (:func:`_lock_moves_beyond_first_order`); False when one does;
-            None when it cannot be told (the solve did not run or was
-            skipped for the parts, or the probe cannot tell).  ``why`` says
-            why for None.
+            (:func:`_lock_moves_beyond_first_order`, read by
+            :func:`_probe_locks`); False when one does; None when it cannot
+            be told (the solve did not run or was skipped for the parts).
+            ``why`` says why for None.
         """
         out, still = {}, {}
         for key, (a, b) in pairs.items():
@@ -1668,8 +1777,7 @@ class AssemblyMotions:
             probe = self._probe(system, frozenset(set(system[4]) - judged),
                                 held.values())
             for key, (ia, ib) in held.items():
-                moves, why = probe(key, ia, ib)
-                out[key] = (None, why) if moves is None else (not moves, "")
+                out[key] = (_probe_locks(key, *probe(key, ia, ib)), "")
         return out
 
     def _probe(self, system, welded, asked):
@@ -1776,7 +1884,8 @@ class AssemblyMotions:
 
 
 def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
-                    rigid, count, motions=None, promoted=None):
+                    rigid, count, motions=None, promoted=None,
+                    still=frozenset()):
     """Judge the edges of one system by the motions it has as a whole.
 
     Parameters
@@ -1804,6 +1913,9 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     promoted : set of frozenset, optional
         The lone concentric slides this solve proves free and makes
         prismatic; added to.
+    still : set of str, optional
+        The parts that hold the whole assembly still (see
+        :func:`_weld_idle_spinners`).
     """
     n_body = len(set(idx.values()))
     fasteners = welded
@@ -1826,7 +1938,7 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     cons = [con for _, _, con in solved]     # finite forms of the rows
     A = np.asarray([row for _, row, _ in solved]).reshape(-1, 6 * n_body)
     _, s, vt = _svd_rows(A)
-    tol = max(s[0] * 1e-8, 1e-12) if len(s) else 1e-12
+    tol = rank_tol(s)
     rank = int((s > tol).sum())
     N = vt[rank:].T                          # (6n) x k, includes 6 rigid modes
     ordinary = N
@@ -1886,20 +1998,15 @@ def _solve_globally(idx, keys, forms, out_forms, welded, adjacency, edge,
     verdict = _lock_moves_beyond_first_order(
         n_body, cons, candidates, welded_idx) if candidates else {}
     for key in candidates:
-        moves, why = verdict[key]
-        if moves:
+        if not _probe_locks(key, *verdict[key]):
             count["stationary"] += 1
             continue
-        if moves is None:
-            _report.say(f"      global solve: cannot tell whether "
-                        f"{' -- '.join(sorted(key))} is locked or only stops at "
-                        f"the saved pose ({why}); treating it as locked")
         rigid.add(key)
         edge[key] = _globally_locked(edge[key][2])
         count["demoted"] += 1
     spun = _weld_idle_spinners(edge, adjacency, idx, A, N, cons, row_keys,
                                {idx[n] for n in welded if n in idx}, rigid,
-                               fasteners)
+                               fasteners, still)
     count["spun"] += spun
     slides, stilled = _slide_turn_blocked_hinges(
         edge, adjacency, idx, A, N, cons, row_keys, held_out,
@@ -1943,7 +2050,7 @@ def _person_stated(rec):
     return bool(rec.get("limit_joint") or rec.get("reference_axis"))
 
 
-def _demote_globally_locked(comps, adjacency, edge):
+def _demote_globally_locked(comps, adjacency, edge, still=frozenset()):
     """Replicate SolidWorks' GLOBAL drag solve.
 
     Pairwise mates can leave a rotation free while other paths through the
@@ -2069,7 +2176,7 @@ def _demote_globally_locked(comps, adjacency, edge):
     promoted = set()             # the concentric slides proven free
     for part, keys in systems:
         _solve_globally(part, keys, forms, out_forms, welded, adjacency, edge,
-                        rigid, count, motions, promoted)
+                        rigid, count, motions, promoted, still)
     held_still, held_hinges = _fix_slides_the_mates_hold(edge, adjacency,
                                                          motions)
     # a promoted slide the mates of the whole assembly lock is fixed now:
@@ -2134,14 +2241,27 @@ def _demote_globally_locked(comps, adjacency, edge):
 
 def _demote_coaxial_duplicates(edge, adjacency):
     """Within ONE expanded sub-assembly instance, several mate pairs can ride
-    the same physical axis (output bearing + far-side flange of a servo).
-    Only one of them is the joint; the rest are support bearings -- left
-    movable they add phantom DOF and half the unit (servo body included)
-    spins.  Keep the largest-radius edge per axis line, fix the others.
+    the same physical axis (output bearing + far-side flange of a servo, a
+    bearing ring between a shaft and a pulley).  Those that add no freedom
+    of their own are support bearings -- left movable they add phantom DOF
+    and half the unit (servo body included) spins.
 
-    An edge is a duplicate only of one with the same kind of motion (a slide
-    is no support bearing of a hinge on its line), and a joint a person
-    stated (:func:`_person_stated`) is never fixed here.
+    Riding one line is not enough to be one joint: two jaws on one guide rod
+    each slide by themselves, two fingers on one pin each turn.  Each line
+    of an instance is looked at as a whole (:func:`_coaxial_line_fixes`):
+    its edges stay movable as many times as the parts on it that are not
+    loose bearing parts need to move against each other, and the others are
+    fixed.  Of the edges that could be the joint, the largest-radius one
+    (then the name) is kept, as before.  Where the mates do not tell a
+    hinge's part from a bearing ring, the line keeps one edge, as before,
+    and the report names the fixed ones.
+
+    Only an axis that is a line (:func:`axis_has_line`) can be shared: a
+    slide between plane mates has a direction but no line of its own.
+
+    An edge shares a line only with edges of the same kind of motion (a
+    slide is no support bearing of a hinge on its line), and a joint a
+    person stated (:func:`_person_stated`) is never fixed here.
 
     Returns {key: (the joint type, the axis) it had} for the edges it
     fixed."""
@@ -2159,6 +2279,13 @@ def _demote_coaxial_duplicates(edge, adjacency):
     def stated(key):
         return _person_stated(adjacency.get(key, {}))
 
+    relations = {}
+
+    def relation(key):
+        if key not in relations:
+            relations[key] = mate_relation(adjacency.get(key, {}))
+        return relations[key]
+
     groups = {}
     for key, (jt, ax, _note) in edge.items():
         if not is_single_dof(jt) or ax is None:
@@ -2168,26 +2295,146 @@ def _demote_coaxial_duplicates(edge, adjacency):
             continue                      # only inside one expanded instance
         groups.setdefault(next(iter(prefs)), []).append(key)
 
+    graph = nx.Graph()
+    graph.add_edges_from((*edge_ends(k), {"key": k}) for k in edge)
+
     for _pref, keys in groups.items():
-        keys.sort(key=lambda k: (-radius_of(k), sorted(k)))
-        kept = []
+        keys[:] = sort_tied(keys, lambda k: (-radius_of(k), *sorted(k)))
+        lines = []                        # (point, direction, rotary, keys)
         for key in keys:
-            jt, ax, note = edge[key]
+            jt, ax, _note = edge[key]
+            if not axis_has_line(ax):
+                continue                  # a slide between planes: no line
             p = np.asarray(ax[0], float)
             d = np.asarray(ax[1], float)
             kind = is_rotary(jt)
-            dup = not stated(key) and any(
-                kk == kind and abs(float(d @ kd)) > 1.0 - 1e-6
-                and np.linalg.norm(np.cross(p - kp, kd)) < 1e-4
-                for kp, kd, kk in kept)
-            if dup:
+            on = next((members for lp, ld, lk, members in lines
+                       if lk == kind and abs(float(d @ ld)) > 1.0 - 1e-6
+                       and np.linalg.norm(np.cross(p - lp, ld)) < 1e-4), None)
+            if on is None:
+                lines.append((p, d, kind, [key]))
+            else:
+                on.append(key)
+        for p, d, kind, line_keys in lines:
+            if len(line_keys) < 2:
+                continue
+            fixes = _coaxial_line_fixes(graph, relation, (p, d), line_keys,
+                                        kind, stated)
+            for key in line_keys:
+                if key not in fixes:
+                    continue
+                jt, ax, note = edge[key]
                 edge[key] = ("fixed", None,
                              (note or "geo:") + "; coaxial support bearing "
                              "of an existing joint -> fixed")
                 demoted[key] = (jt, ax)
-            else:
-                kept.append((p, d, kind))
+                if fixes[key] == "unclear":
+                    a, b = edge_ends(key)
+                    _report.note(
+                        "cad", f"{a} -- {b}: a hinge on the line of "
+                        f"{' -- '.join(edge_ends(line_keys[0]))}; its mates "
+                        f"do not tell it from a bearing ring -> fixed; a "
+                        f"joints: row (parent: {a}, child: {b}, type: {jt}) "
+                        f"makes it movable", subject=f"{a} -- {b}")
     return demoted
+
+
+def _coaxial_line_fixes(graph, relation, line, keys, rotary, stated):
+    """The edges of one line of one instance that add no freedom.
+
+    ``keys`` are the movable edges of one kind on ``line`` (point,
+    direction), the one to keep first.
+
+    - The bodies on the line are the parts its edges join, parts joined to
+      each other by any other edge (``graph``) taken as one body.  Two edges
+      between the same two bodies close onto one joint (the far-side flange
+      of a servo).  A ring's bearing on the line in another instance (the
+      shaft of the assembly above) does not make ring and shaft one body: it
+      is the joint itself, and the ring would count as the shaft and give a
+      second hinge in series.
+    - A body is loose when everything that holds it, welded fasteners
+      aside, is a bearing on the line
+      (:meth:`~..mate_relation.MateRelation.is_bearing_of`) or leaves the
+      turn about it free (a face it rests on across the line): a ring,
+      spacer, bush or flange that carries nothing off the line.  What the body
+      across a bearing carries is not carried by it.  On a slide no body is
+      loose: each one's turn is stopped by the mate that makes its edge a
+      slide.
+    - A loose body adds no freedom: it goes with a neighbour.  So of the
+      bodies that are not loose, each set connected through the line's
+      edges keeps one edge fewer than it has bodies; the edges kept are the
+      first in ``keys`` that do it, the others are fixed.
+    - When the line's edges join no two bodies that are not loose, the
+      first edge is kept and the others are fixed, as before.  When every
+      body is loose, the mates do not tell which part is the moving one, and
+      an edge so fixed that joins two bodies no edge before it joins is
+      answered ``"unclear"``.
+
+    ``graph`` holds each edge's key as its ``key``.  ``relation`` gives
+    the :class:`~..mate_relation.MateRelation` of an edge, ``stated``
+    whether a person stated it: such an edge is never fixed.
+    Returns ``{key: "bearing" or "unclear"}`` of the edges fixed.
+    """
+    own = set(keys)
+    axes = JointAxes([line])
+
+    def on_line(key):
+        rel = relation(key)
+        return (key in own or rel.is_bearing_of(axes)
+                or rel.turns_about(line) is True or rel.welded_fastener)
+
+    parts = {n for k in keys for n in k}
+    turning = {key for n in parts for _n, _m, key in graph.edges(n, data="key")
+               if rotary and on_line(key) and not relation(key).welded_fastener}
+    rest = nx.restricted_view(graph, [], [edge_ends(k) for k in own | turning])
+    body_of, loose = {}, []
+    for part in sorted(parts):
+        if part in body_of:
+            continue
+        body = nx.node_connected_component(rest, part)
+        for n in body & parts:
+            body_of[n] = len(loose)
+        held_by = (key for n in body for _n, _m, key
+                   in graph.edges(n, data="key"))
+        loose.append(rotary and all(on_line(key) for key in held_by))
+    moving = loose.count(False)
+
+    def bodies(key):
+        return [body_of[n] for n in edge_ends(key)]
+
+    fixes = {}
+    joined = nx.utils.UnionFind(range(len(loose)))
+    reach = nx.utils.UnionFind(range(len(loose)))
+    for key in keys:
+        reach.union(*bodies(key))
+    if len({reach[b] for b, lo in enumerate(loose) if not lo}) == moving:
+        for key in keys:
+            a, b = (joined[x] for x in bodies(key))
+            joined.union(a, b)
+            if key == keys[0] or stated(key):
+                continue
+            fixes[key] = "unclear" if moving == 0 and a != b else "bearing"
+        return fixes
+    # a body without a moving one is welded to its neighbour, the last edge
+    # first, while it does not weld two moving bodies together ...
+    held = nx.utils.UnionFind(range(len(loose)))
+    has_moving = {b: not lo for b, lo in enumerate(loose)}
+    for key in reversed(keys):
+        if stated(key):
+            continue
+        a, b = (held[x] for x in bodies(key))
+        if a == b or not (has_moving[a] and has_moving[b]):
+            held.union(a, b)
+            has_moving[held[a]] = has_moving[a] or has_moving[b]
+            fixes[key] = "bearing"
+    # ... and of the edges left between two of them, one per pair stays
+    for key in sorted((k for k in keys if k not in fixes),
+                      key=lambda k: not stated(k)):
+        a, b = (joined[held[x]] for x in bodies(key))
+        if a == b and not stated(key):
+            fixes[key] = "bearing"
+        joined.union(a, b)
+    return fixes
 
 
 # Mirror twins whose reflected axes pass farther apart than this (m) turn
@@ -2403,8 +2650,8 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
     Returns the number of edges overridden.
     """
     axes = list(reference_axes or [])
-    if not axes:
-        return 0
+    # no early return when the extract holds no axis: every axis_joints entry
+    # must still be answered, or the pair is quietly left fixed
     index = NameIndex(comps)
 
     applied, notes = 0, []
@@ -2427,7 +2674,9 @@ def apply_reference_axis_overrides(comps, adjacency, reference_axes,
                      if str(getattr(ax, "name", "")) == name), None)
         if line is None:
             notes.append(f"axis {name!r} is not a reference axis in this "
-                         "extract (or its direction is degenerate)")
+                         "extract (or its direction is degenerate)"
+                         + ("" if axes else "; this extract holds no "
+                            "reference axis at all"))
             continue
         key = frozenset((pa, ch))
         rec = adjacency.setdefault(key, {"types": [], "axis": None,

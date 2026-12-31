@@ -492,6 +492,14 @@ resolve referenced parts.
 python -m sw2robot.editor            # see the CLI
 ```
 
+Without `--config`, `sw2robot`, `python -m sw2robot.editor`,
+`python -m sw2robot.exporter.build` and `sw2urdf` (a fresh extract over an
+existing package too) build with the package's own `<robot>.joints.yaml` —
+the file the editor saves to — and leave it as it is; the log names the file
+used. A template is written there only when the package has none. To start
+over from the CAD defaults, pass `--fresh-config`: it writes a new template
+over the package's file.
+
 **Export a MuJoCo model.** `--mujoco` writes a standalone `<robot>_mjcf`
 package — an MJCF model plus its binary-STL assets — next to the URDF one, and
 the editor has the same thing as a **⬇ MuJoCo (MJCF)** button:
@@ -518,8 +526,17 @@ one body per screw), then derives from the CAD itself:
   `<dynamics damping>` (joints.yaml `dynamics:`), and that `<dynamics
   friction>` as the MJCF joint's `frictionloss` — scikit-robot's converter
   reads no `<dynamics>`, so sw2robot writes both (absolute values, N*s/m on a
-  prismatic joint); a joint without `<dynamics>` gets exactly the converter's
-  damping;
+  prismatic joint).  A mimic joint and a joint a closed loop decides have no
+  servo of their own -- no actuator, a constraint moves them -- so instead of a
+  motor's slope they get a small damping that keeps MuJoCo from letting them
+  ring: a mimic joint 2 * its inertia / the time constant of its equality, a
+  joint of a closed loop a tenth of its own `effort / velocity`.
+  That one is not from the CAD; the package README lists it.
+  With `--mujoco-actuator velocity` each servo is that motor, `slope * command`
+  on top of the slope as joint damping: it reaches the speed it is commanded
+  without load, gives the joint's effort at stall, and slows under load along
+  the motor's own slope (`--mujoco-kv` writes a plain velocity servo with
+  that gain instead);
 * **a contact sphere per foot**, sized from that foot's own contact patch and
   tangent to its lowest point, because the convex hull of a flat bracket end
   gives contact points that jump around under a walking policy;
@@ -541,7 +558,7 @@ Feeding it to an RL framework that brings its own actuator model (mjlab, say,
 which deletes the MJCF's actuators and keyframe and substitutes its own) needs
 two things: `--mujoco-no-backemf-damping`, so the joint is not damped twice
 (the MJCF damping is then the URDF's `<dynamics damping>` alone, none without
-it; `frictionloss` stays), and
+it, plus the small damping of a mimic joint; `frictionloss` stays), and
 foot names that match what the task config selects on. The contact sphere and
 site are named after the link (`FL_foot_toe`, `FL_foot`) unless you say
 otherwise; `write_mjcf_package(foot_links={"FL_foot": "FL", ...})` names them
@@ -955,8 +972,10 @@ python -m sw2robot.exporter.build output/<robot> --config output/<robot>/<robot>
 ```
 
 This writes `urdf/<robot>_modules.urdf` beside the normal URDF, and every
-package option (`--ros-pkg`, `--ros2` with its Gazebo launch, `--isaac`,
-`--mujoco`) makes its package from the variant, named after it. A variant that
+package option (`--ros-pkg`, `--ros2` with its Gazebo launch, `--mujoco`)
+makes its package from the variant, named after it. `--isaac` is an option of
+`sw2urdf` only; `sw2urdf ... --variant modules --isaac` makes the Isaac package
+from the variant the same way. A variant that
 cannot be resolved -- a link entered by two joints with no `parent` or `joint`
 choice, a loop, a rotary joint whose link origin is off its axis, a name that
 is not in the model -- fails with the list of problems instead of guessing.
@@ -1209,7 +1228,7 @@ sw2robot.
   such as an STL written from code. It reaches the URDF as a `<material>` and
   every export built from it. A joint config `colors:` entry still wins, and
   a part with neither keeps its mesh's own colours.
-- `schema_version` is 3. A file without it loads as version 1. A file newer
+- `schema_version` is 4. A file without it loads as version 1. A file newer
   than the installed sw2robot is refused.
 - A component's `sw_inertia` is `(ixx, ixy, ixz, iyy, iyz, izz)` about its
   centre of mass, with URDF's products of inertia (−∫xy dm). Before version

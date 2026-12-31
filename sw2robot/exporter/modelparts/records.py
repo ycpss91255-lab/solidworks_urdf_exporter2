@@ -9,9 +9,10 @@ import numpy as np
 from anyascii import anyascii
 from skrobot.coordinates.math import matrix_relative
 
+from ..joint_types import is_movable
 from ..jointcfg import ConfigError as _ConfigError
 from ..jointref import JointIdentity
-from ..mate_relation import mate_records
+from ..mate_relation import mark_limit_mates, mate_records, pair_limits
 from ..state import SW_MATE_TYPES, SolvingMode
 from ..sw2urdf_import._common import _axis_line, frame_link_key
 
@@ -150,6 +151,11 @@ class Component:
     # the per-axis signs that reflect the source's link frame into this
     # generated link's (limb_mirror); None unless mirrored_from is
     mirror_signs: tuple | None = None
+    # a part of an expanded opposite-hand sub-assembly: the per-axis signs
+    # of the plane of its own frame it is the reflection of the recorded
+    # part through (MassModel.own_reflection); its inertial is reflected by
+    # the expansion, its mesh by carry_meshes.  None for every other part
+    own_reflection: tuple | None = None
     # set when a per-link density override (config / web editor) should drive
     # the inertial, overriding the SolidWorks-native values
     density_override: bool = False
@@ -193,6 +199,12 @@ class Component:
     # moves relative to.  When the unit has no mates outside, the tree hangs it
     # from here -- not from whichever child sits nearest -- see _expand_one
     sub_anchor: bool = False
+    # one of the parts that hold the whole assembly still: in the ``ground``
+    # :func:`~.assemble.from_graph` returns (with the parts held by a
+    # grounded sub-assembly), or one of the top level's
+    # :func:`~sw2robot.exporter.instance_tree.level_anchors` (mated to the
+    # assembly's origin or Fixed in SolidWorks)
+    grounded: bool = False
     # the expanded instances whose frame this child is fixed to: its own
     # sub-assembly, and each enclosing one whose frame-fixed child was the
     # sub-assembly this child came from -- see _lock_mate_less_children
@@ -204,6 +216,10 @@ class Component:
     # the CAD world frame of each of those instances (path -> 4x4), the
     # frame a build keeping the instance whole gives its link
     frame_anchor_worlds: dict = field(default_factory=dict)
+    # the parts of an expanded sub-assembly solved as rigid this one is mated
+    # to (name -> the pair's own record): the build welds them, and a joints:
+    # row that makes the pair move reads this record (row_record)
+    welded_over: dict = field(default_factory=dict)
     # the expanded instances this part sits in (path -> the link name the
     # instance had while it was kept whole), set by _expand_one: a joints:
     # row naming one of them keeps the id it has when the instance is kept
@@ -278,7 +294,9 @@ def make_component(record, *, name, link_name, world, nested=False,
         :attr:`InstanceView.anchors`).  Only for ``nested``.
     hidden_support : bool
         A hidden part kept, without geometry, because visible parts hang on
-        it (see :func:`_hidden_anchors`): it becomes ``frame_only``.
+        it or the add-in made it a link (see :func:`_hidden_anchors`): it
+        has no mesh and becomes ``frame_only`` (in ``sw2urdf_compat`` the
+        add-in's inertial then makes it a link with mass, still undrawn).
     bodiless : bool
         The record has nothing that weighs or can be drawn (see
         :func:`is_bodiless`); :func:`_frame_bodiless` decides, once the
@@ -295,7 +313,8 @@ def make_component(record, *, name, link_name, world, nested=False,
         solving=getattr(record, "solving", None),
         fixed=False if nested else record.fixed,
         dof=None if nested else record.dof,
-        mesh_file=record.mesh_file,
+        # a hidden part is not drawn (see hidden_support)
+        mesh_file=None if hidden_support else record.mesh_file,
         material=record.material, density=record.density,
         appearance=getattr(record, "appearance", None),
         color=getattr(record, "color", None),
@@ -388,6 +407,15 @@ class Joint:
     # {"lower": range_end, "upper": range_end}; None for a joint without a
     # range or one built without the tree (a variant's frozen joint)
     range_origin: dict | None = None
+    # a mimic follower whose range ends the build computed (a rack's, a
+    # four-bar's: RANGE_COMPUTED): its master's (lower, upper) they were
+    # worked out over; couple_mimic_ranges works them out again only when
+    # the master's range is no longer that
+    computed_over: tuple | None = None
+    # a four-bar follower: {driver joint id: loops._LoopSwing}, what the
+    # linkage makes of a range of that driver's; couple_mimic_ranges works
+    # a computed range out with it rather than with the fitted coupling
+    swings: dict | None = field(default=None, repr=False, compare=False)
     # actuator limits: None -> the URDF writer's defaults (effort 10, velocity 3.14)
     effort: float | None = None
     velocity: float | None = None
@@ -440,6 +468,11 @@ class Joint:
     # joint binds to; ``name`` is its key.  None for a joint built without
     # build_tree
     identity: JointIdentity | None = None
+    # the names a ``mirror_limbs:`` copy was called by before its name
+    # followed the source's ``joint_names:`` entry (``<key>__mirrored``):
+    # a reference written under one still finds the joint
+    # (JointIndex.from_joints)
+    former_names: tuple = ()
 
 
 @dataclass
@@ -479,6 +512,10 @@ class RobotModel:
     # link is written as (the convention is ``base_link`` = input port).
     ports: list = field(default_factory=list)
     root_link_name: str = "base_link"
+    # whether something named the base (the config's `base:`, --base, the
+    # graph's `base`, an SW2URDF root or marker) and the build rooted the
+    # robot at it; False when choose_base picked the part on its own
+    base_named: bool = False
     # closed-loop (four-bar / parallel) data for the runtime-IK relay:
     # {closures:[{link_a,link_b,point,axis}], dependent:[...], independent:[...]}
     loop_closures: dict | None = None
@@ -507,6 +544,10 @@ class RobotModel:
     # the link keys of those components: a config entry keyed by one goes
     # with the part, not to a copy sharing its mesh (linkref.LinkIndex)
     excluded_keys: list = field(default_factory=list)
+    # instance paths of everything the build leaves out on purpose, whatever
+    # the reason (``exclude:``, hidden in SolidWorks); everything at or
+    # below them is absent on purpose.  The build fills it as it drops them
+    left_out: list = field(default_factory=list)
     # every name a joint config may use for a part of the CAD
     # (``config_part_names``), built or not: an index of this model tells a
     # part the build leaves out from a misspelt name (linkref.model_index)
@@ -598,17 +639,38 @@ def _config_error(message):
     return _ConfigError(message)
 
 
-def _edge_rec(e, lock_rotation=False):
+def level_limits(level):
+    """The limit joints of one assembly level (the top-level graph or a
+    sub-assembly's sub-graph): those between its parts and those to its
+    origin (one side :data:`~..state.ORIGIN`), as its edges name them."""
+    from ..instance_tree import _origin_of
+    if level is None:
+        return []
+    out = list(getattr(level, "limit_joints", None) or [])
+    origin = _origin_of(level)
+    if origin is not None:
+        out += origin.limit_joints
+    return out
+
+
+def _edge_rec(e, lock_rotation=False, level=None, say=False):
     """MateEdge -> internal adjacency record.
 
     ``lock_rotation`` applies the CAD's Lock rotation of its concentric
     mates (joint config ``honor_lock_rotation:``, see
-    :func:`~.mate_relation.mate_records`)."""
+    :func:`~.mate_relation.mate_records`).  ``level`` is the assembly level
+    the edge belongs to: its limit mates of the pair are marked
+    (:func:`~..mate_relation.mark_limit_mates`), so they hold nothing
+    whether or not their range is applied.  ``say`` notes a pair whose
+    record cannot tell which mate is its limit mate."""
     ax = None
     if e.axis_point and e.axis_dir:
         ax = (np.asarray(e.axis_point, float), np.asarray(e.axis_dir, float))
-    return {"types": list(e.types), "axis": ax,
-            "mates": mate_records(e.mates, lock_rotation),
+    mates = mark_limit_mates(
+        mate_records(e.mates, lock_rotation),
+        pair_limits(level_limits(level), e.a, e.b),
+        f"{e.a}--{e.b}" if say else None)
+    return {"types": list(e.types), "axis": ax, "mates": mates,
             "force_fixed": bool(getattr(e, "force_fixed", False))}
 
 
@@ -624,6 +686,35 @@ def _lock_record():
     return {"types": ["LOCK"], "axis": None, _SYNTHETIC_LOCK: True,
             "mates": [{"type": "LOCK", "etypes": [], "points": [],
                        "dirs": [], "radii": [], "owners": []}]}
+
+
+def row_record(adjacency, child, parent, jtype):
+    """The record a ``joints:`` row of type ``jtype`` reads for its pair.
+
+    The pair's adjacency record, except for a movable row across two parts
+    of a sub-assembly SolidWorks solves as rigid (:attr:`Component.
+    welded_over`): the build welds those whatever their mates say, and the
+    row reads the pair's own mates instead, as it reads the other mates of
+    a pair a CAD LOCK mate holds.
+
+    Parameters
+    ----------
+    adjacency : dict
+        The build's pairs.
+    child, parent : Component
+        The row's ends.
+    jtype : str
+        The row's joint type.
+
+    Returns
+    -------
+    dict
+        Empty when the pair has no record.
+    """
+    rec = adjacency.get(frozenset((child.name, parent.name)), {})
+    if is_movable(jtype) and (not rec or rec.get(_SYNTHETIC_LOCK)):
+        return child.welded_over.get(parent.name, rec)
+    return rec
 
 
 def _cad_lock(rec):

@@ -171,6 +171,7 @@ from sw2robot._cached_file import replace_text
 
 from .geometry import fmt_joint_num
 from .joint_types import (
+    RANGE_COMPUTED,
     RANGE_CONFIG,
     RANGE_NONE,
     URDF_JOINT_TYPES,
@@ -217,6 +218,76 @@ def _no_mimic(value):
     return value is False or (isinstance(value, dict) and not value)
 
 
+#: The :data:`SOURCE_VALUES` that are actuator limits.  A 0 for one of them
+#: in a file states nothing: the SW2URDF add-in writes 0 for a field left
+#: blank, older builds copied that 0 into the joints.yaml they wrote, and a
+#: joint that can never move (gz sim's force limit 0) or one with unlimited
+#: force (MuJoCo) is not what it means.
+ACTUATOR_LIMITS = ("effort", "velocity")
+
+
+def blank_limits(values):
+    """The :data:`ACTUATOR_LIMITS` that ``values`` gives as 0, in order.
+
+    The one rule for a 0 read from a file (the SW2URDF add-in's
+    configuration, a joints.yaml row, a variant's ``joint:``): it states
+    nothing, so the joint takes what it would take without the key
+    (:func:`over_source`; a variant joint the source joint's), and the
+    build names these joints once in its log (:func:`blank_limits_note`).
+    A value somebody types in the editor is held to
+    :func:`stated_limit_problem` instead.
+
+    Parameters
+    ----------
+    values : dict or None
+        The values a file gives a joint (None: nothing).
+
+    Returns
+    -------
+    tuple of str
+    """
+    if not values:
+        return ()
+    return tuple(k for k in ACTUATOR_LIMITS
+                 if values.get(k) is not None and float(values[k]) == 0)
+
+
+#: Where a :func:`blank_limits` 0 was read, as the log names it.
+BLANK_FROM = {"source": "the SW2URDF add-in", "row": "joints.yaml",
+              "variant": "a variant"}
+
+
+def blank_limits_note(blank):
+    """The one log line naming the joints whose 0 states nothing.
+
+    Parameters
+    ----------
+    blank : list of (str, tuple of str, str)
+        ``(joint, keys, where)`` for each joint and file a
+        :func:`blank_limits` 0 was read from; ``where`` a key of
+        :data:`BLANK_FROM`.
+
+    Returns
+    -------
+    str or None
+        The line, None when ``blank`` is empty.
+    """
+    if not blank:
+        return None
+    # one entry per joint, the files that give it the same keys together
+    joints = {}
+    for name, keys, where in blank:
+        joints.setdefault(name, {}).setdefault(tuple(keys), []).append(
+            BLANK_FROM[where])
+    return ("effort/velocity 0 states no actuator limit (the SW2URDF "
+            "add-in writes it for a field left blank), so the joint takes "
+            "the value it has without it (the source's, else the default): "
+            + ", ".join(f"{name} (" + "; ".join(
+                f"{'/'.join(keys)} in {' and '.join(wheres)}"
+                for keys, wheres in by_keys.items()) + ")"
+                for name, by_keys in joints.items()))
+
+
 def over_source(row, *sources):
     """The :data:`SOURCE_VALUES` of a joint: the row's, else the first
     source's that states one; and which of them the sources state.
@@ -240,15 +311,19 @@ def over_source(row, *sources):
         that says "no mimic" is None.
     stated : tuple of str
         The keys a source states, in :data:`SOURCE_VALUES` order.
+
+    A 0 for an actuator limit, in the row or a source, states nothing
+    (:func:`blank_limits`).
     """
     values, stated = {}, []
     for key in SOURCE_VALUES:
         given = [s.get(key) for s in sources if s
                  and s.get(key) is not None
+                 and key not in blank_limits(s)
                  and not (key == "mimic" and _no_mimic(s.get(key)))]
         if given:
             stated.append(key)
-        own = row.get(key)
+        own = None if key in blank_limits(row) else row.get(key)
         values[key] = own if own is not None else (given[0] if given
                                                    else None)
     if _no_mimic(values["mimic"]):
@@ -271,8 +346,11 @@ def row_range_origin(lower, upper, known=()):
     known : iterable of dict
         The ranges the other sources give the row's pair, each
         ``{"lower": float or None, "upper": float or None, "origin":
-        range_end}``, oriented and turned as the row's values are.  The
-        first that matches an end wins.
+        range_end}``, oriented and turned as the row's values are, and
+        optionally ``"tol"``: a range the build works out again (a
+        computed one, :func:`~.modelparts.loops.couple_mimic_ranges`)
+        matches within that absolute tolerance rather than as written.
+        The first that matches an end wins.
 
     Returns
     -------
@@ -288,8 +366,14 @@ def row_range_origin(lower, upper, known=()):
         if value is None:
             return RANGE_NONE
         text = _yaml_joint_num(value)
-        return next((k["origin"] for k in known if k.get(end) is not None
-                     and _yaml_joint_num(k[end]) == text), RANGE_CONFIG)
+
+        def matches(k):
+            if k.get(end) is None:
+                return False
+            if k.get("tol") is not None:
+                return abs(float(value) - float(k[end])) <= k["tol"]
+            return _yaml_joint_num(k[end]) == text
+        return next((k["origin"] for k in known if matches(k)), RANGE_CONFIG)
 
     return range_origin(end_origin("lower", lower),
                         end_origin("upper", upper))
@@ -493,6 +577,17 @@ def write_template(model, path, settings=None):
             if m.get("poly"):
                 poly = ", ".join(repr(float(x) + 0.0) for x in m["poly"])
                 lines.append(f"      poly: [{poly}]")
+            # the master range the build computed this row's range over:
+            # read back, the range is still the build's, worked out again
+            # when the master's range is edited
+            # (modelparts.loops._restated_computed_ends)
+            over = getattr(j, "computed_over", None)
+            if over is not None and any(
+                    (o or {}).get("source") == RANGE_COMPUTED
+                    for o in (getattr(j, "range_origin", None)
+                              or {}).values()):
+                lines.append(f"      over: [{_yaml_joint_num(over[0])}, "
+                             f"{_yaml_joint_num(over[1])}]")
         elif "mimic" in getattr(j, "source_stated", ()):
             # the source states a mimic this joint does not follow: a row
             # without the key would take it back (over_source)
@@ -612,55 +707,108 @@ def limit_problem(lower=None, upper=None, effort=None, velocity=None):
     return None
 
 
-def check_row_values(rows):
-    """Refuse a ``joints:`` row whose values the URDF cannot carry.
+def stated_limit_problem(lower=None, upper=None, effort=None, velocity=None):
+    """What is wrong with ``<limit>`` numbers somebody types for a joint
+    in the editor, or None.
+
+    :func:`limit_problem`, and an ``effort`` or ``velocity`` of 0 is
+    refused too: a stated actuator limit is greater than 0, as a joint
+    declared in code (:class:`~.state.DeclaredJoint`) holds it.  A 0 read
+    from a file states nothing instead (:func:`blank_limits`): older builds
+    wrote the add-in's 0 into joints.yaml, and such a package keeps
+    building.
+
+    Parameters
+    ----------
+    lower, upper, effort, velocity : float or None
+
+    Returns
+    -------
+    str or None
+    """
+    problem = limit_problem(lower, upper, effort, velocity)
+    if problem is not None:
+        return problem
+    for key, value in (("effort", effort), ("velocity", velocity)):
+        if value is not None and value == 0:
+            return (f"{key} 0 is no actuator limit; give a value greater "
+                    "than 0, or leave it out for the default")
+    return None
+
+
+def row_value_problems(row):
+    """What is wrong with the values of one ``joints:`` row the URDF
+    cannot carry; ``[]`` when nothing is.
 
     A row's ``type`` must be one of :data:`JOINT_TYPES` (it is written into
     ``<joint type=>`` as given, and urdfdom refuses any other), and its
     ``lower`` / ``upper`` / ``effort`` / ``velocity``, when given, must be
-    finite numbers that keep :func:`limit_problem` -- the checks a variant's ``joint:``
-    (:mod:`sw2robot.exporter.variant`) and the editor's limit fields make.
+    finite numbers that keep :func:`limit_problem` -- the checks a
+    variant's ``joint:`` (:mod:`sw2robot.exporter.variant`) makes.  An
+    ``effort`` or ``velocity`` of 0 passes: it states nothing
+    (:func:`blank_limits`).  Part of :func:`~.configschema.problems`.
+
+    Parameters
+    ----------
+    row : object
+        A ``joints:`` entry (one that is not a mapping has no problem
+        here, as the build skips it).
+
+    Returns
+    -------
+    list of str
+        Each naming the row and the value.
+    """
+    import math
+
+    if not isinstance(row, dict):
+        return []
+    ends = _row_ends(row)
+    where = (f"joints row {ends[0]} -> {ends[1]}" if ends
+             else f"joints row {row!r}")
+    out = []
+    jtype = row.get("type")
+    if jtype is not None and jtype not in JOINT_TYPES:
+        out.append(f"{where}: type must be one of {list(JOINT_TYPES)}, "
+                   f"not {jtype!r}")
+    limits = {}
+    for key in ("lower", "upper", "effort", "velocity"):
+        value = row.get(key)
+        if value is None:
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            out.append(f"{where}: {key} must be a number, not {value!r}")
+            continue
+        if not math.isfinite(number):
+            out.append(f"{where}: {key} must be a finite number, "
+                       f"not {value!r}")
+            continue
+        limits[key] = number
+    problem = limit_problem(**limits)
+    if problem is not None:
+        out.append(f"{where}: {problem}")
+    return out
+
+
+def check_row_values(rows):
+    """Raise :class:`ConfigError` for the first :func:`row_value_problems`
+    of ``rows`` (the config's ``joints:`` entries).
 
     Parameters
     ----------
     rows : list
-        The config's ``joints:`` entries (entries that are not mappings are
-        skipped, as the build skips them).
 
     Raises
     ------
     ConfigError
         Naming the row and the value.
     """
-    import math
-
     for row in rows or []:
-        if not isinstance(row, dict):
-            continue
-        ends = _row_ends(row)
-        where = (f"joints row {ends[0]} -> {ends[1]}" if ends
-                 else f"joints row {row!r}")
-        jtype = row.get("type")
-        if jtype is not None and jtype not in JOINT_TYPES:
-            raise ConfigError(f"{where}: type must be one of "
-                              f"{list(JOINT_TYPES)}, not {jtype!r}")
-        limits = {}
-        for key in ("lower", "upper", "effort", "velocity"):
-            value = row.get(key)
-            if value is None:
-                continue
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                raise ConfigError(f"{where}: {key} must be a number, "
-                                  f"not {value!r}") from None
-            if not math.isfinite(number):
-                raise ConfigError(f"{where}: {key} must be a finite number, "
-                                  f"not {value!r}")
-            limits[key] = number
-        problem = limit_problem(**limits)
-        if problem is not None:
-            raise ConfigError(f"{where}: {problem}")
+        problems = row_value_problems(row)
+        if problems:
+            raise ConfigError(problems[0])
 
 
 # The older form of build variants: one coarse model, read as a variant
@@ -800,20 +948,6 @@ def unknown_key_problems(cfg):
                     "(not of the top level)?")
         out.append(f"unknown top-level key {text!r}{hint}")
     return out
-
-
-def check_keys(cfg):
-    """Raise :class:`ConfigError` naming every unknown top-level key of
-    ``cfg`` (see :func:`unknown_key_problems`); do nothing when there is
-    none.
-
-    Parameters
-    ----------
-    cfg : dict or None
-    """
-    problems = unknown_key_problems(cfg) if cfg else []
-    if problems:
-        raise ConfigError("joints.yaml: " + "; ".join(problems))
 
 
 # YAML's merge key: its value is folded into the mapping, so it may repeat a
@@ -1158,13 +1292,11 @@ def safety_problem(safety):
 def validate(cfg, known_joints=None):
     """Structural problems of a joints.yaml config; empty when there are none.
 
-    Checks only what makes the joint tree or a mimic reference ill-defined:
+    Reports :func:`~.configschema.problems` (the shape of every section,
+    the keys and values of its entries, every top-level key, a child or a
+    joint name in two rows: what the build refuses), and what makes the
+    joint tree or a mimic reference ill-defined besides:
 
-    - the list and mapping sections have their shape
-      (:func:`~.sectioncfg.check_sections`; the only problem then given);
-    - every ``joints:`` row names a parent and a child (``parent``/``child``,
-      or the legacy ``between: [parent, child]``);
-    - a child appears in at most one row;
     - ``base`` is never a child;
     - the joint keys are unique (a row's ``name:`` if it has one, else
       ``parent__child``);
@@ -1179,9 +1311,6 @@ def validate(cfg, known_joints=None):
     - each key of ``joint_names:`` and each item of ``joint_reviewed:``
       names at most one joint, and no two of them in one section name the
       same joint (``a__b`` and ``b__a`` for one row, say).
-    - every top-level key is one of :data:`TOP_LEVEL_KEYS`;
-    - ``honor_solve_as_rigid:`` and ``honor_lock_rotation:`` are true or
-      false.
 
     A ``joint_names:`` key that matches no row is not a problem: fixed joints
     the build adds for unlisted parts, and keys an older editor wrote, have
@@ -1211,31 +1340,22 @@ def validate(cfg, known_joints=None):
         # a section of the wrong shape: the one problem the rest cannot
         # be checked past
         return [str(e)]
+    from .configschema import problems as schema_problems
+
+    # the file as the one description holds it: keys, values, rows
+    problems = schema_problems(cfg)
     rows = joint_rows_as_written(cfg)
     joint_names = name_map(cfg, "joint_names")
-    problems = []
-    children = {}
-    keys = {}
+    children = set()
+    keys = set()
     for row in rows:
         ends = _row_ends(row)
-        if ends is None:
-            problems.append(f"joints row {row!r} names no parent and child "
-                            f"(needs parent: + child:, or between: [a, b])")
-            continue
-        parent, child = (str(e) for e in ends)
-        children[child] = children.get(child, 0) + 1
-        key = row_id(row)
-        keys[key] = keys.get(key, 0) + 1
-    for child, n in children.items():
-        if n > 1:
-            problems.append(f"child {child!r} appears in {n} joints rows "
-                            f"(a link has one parent joint)")
+        if ends is not None:
+            children.add(str(ends[1]))
+            keys.add(row_id(row))
     base = cfg.get("base")
     if base is not None and str(base) in children:
         problems.append(f"base {str(base)!r} is the child of a joints row")
-    for key, n in keys.items():
-        if n > 1:
-            problems.append(f"joint key {key!r} is used by {n} joints rows")
     owners = {}
     for key, display in joint_names.items():
         if display:
@@ -1266,8 +1386,6 @@ def validate(cfg, known_joints=None):
             row_key = (pair_key(*ends) if ends else repr(row))
             problems.append(f"joint {row_key!r}: {message}")
     problems += index.section_problems(joint_names, "joint_names")
-    problems += unknown_key_problems(cfg)
-    problems += cad_setting_problems(cfg)
     reviewed = cfg.get("joint_reviewed")
     if isinstance(reviewed, list):
         problems += index.section_problems(reviewed, "joint_reviewed",

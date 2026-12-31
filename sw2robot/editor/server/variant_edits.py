@@ -405,6 +405,10 @@ def _apply_axis(spec, preview, row):
 
 
 def _apply_type(spec, preview, row):
+    from sw2robot.exporter.jointcfg import (
+        limit_problem,
+        stated_limit_problem,
+    )
     from sw2robot.exporter.variant import JOINT_TYPES
 
     link = _choice_link(row)
@@ -435,10 +439,15 @@ def _apply_type(spec, preview, row):
         if not math.isfinite(number):
             raise ValueError(f"{key} must be a finite number")
         setattr(joint, key, number)
-    if (joint.lower is not None and joint.upper is not None
-            and joint.lower > joint.upper):
-        raise ValueError(f"lower {joint.lower:g} is above upper "
-                         f"{joint.upper:g}")
+    # what the row sends is typed now; a 0 the variant file already has
+    # states nothing (jointcfg.blank_limits) and does not stop the edit
+    problem = (limit_problem(joint.lower, joint.upper, joint.effort,
+                             joint.velocity)
+               or stated_limit_problem(**{
+                   k: getattr(joint, k) for k in ("effort", "velocity")
+                   if k in row}))
+    if problem is not None:
+        raise ValueError(problem)
 
 
 def _apply_cycle_break(spec, preview, row):

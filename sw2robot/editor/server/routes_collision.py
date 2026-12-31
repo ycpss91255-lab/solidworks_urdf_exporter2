@@ -16,8 +16,17 @@ from .collision import (
     _select_collision_model,
     _set_collision_pose,
 )
-from .commit import want_setting
-from .edit_front import Answer, Edit, Save, refuse, run_edit, with_requests
+from .commit import (
+    want_setting,
+)
+from .edit_front import (
+    Answer,
+    Edit,
+    Save,
+    refuse,
+    run_edit,
+    with_requests,
+)
 from .jobs import (
     _coll,
     _coll_lock,

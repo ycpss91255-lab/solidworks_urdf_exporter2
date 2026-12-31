@@ -27,6 +27,7 @@ import {
 } from './frames.js';
 import { isMultiDof, rows } from './joint-rows.js';
 import { syncJointConfigButton } from './joint-config.js';
+import { URDF_DEFAULT_AXIS } from './joint-types.js';
 import { selectLink } from './link-info.js';
 import {
   applyLinkVisibility, applyPersistedColors, hiddenLinks, initCollision,
@@ -36,13 +37,13 @@ import {
 } from './lists.js';
 import { cancelMimic } from './mimic.js';
 import { buildPlayRows, withJointOpSuppressed } from './play-mode.js';
-import { refreshCadRoot, refreshRootBox } from './root-frame.js';
+import { refreshCadRoot, refreshHistory, refreshRootBox } from './root-frame.js';
 import { refreshMassHeat } from './mass-heatmap.js';
 import { syncRefusedControls } from './refused-edits.js';
 import { mimicFollowers } from './selection.js';
 import { _cancelTweens, _resetSessionLogs, op } from './session-log.js';
 import {
-  collisionState, loadState, mimicState, packageState, selectionState,
+  collisionState, isShownPackage, loadState, mimicState, packageState, selectionState,
   treeState, viewState,
 } from './state.js';
 import { THREE } from './three-setup.js';
@@ -85,7 +86,7 @@ function jointSig(j) {
   const node = j.urdfNode;
   const kid = tag => [...(node?.children ?? [])].find(e => e.tagName === tag) ?? null;
   const o = kid('origin');
-  const axis = kid('axis') ? numsOf(kid('axis'), 'xyz', 3) : [1, 0, 0];
+  const axis = kid('axis') ? numsOf(kid('axis'), 'xyz', 3) : URDF_DEFAULT_AXIS;
   return { type: j.jointType, nums: [...numsOf(o, 'xyz', 3), ...numsOf(o, 'rpy', 3), ...axis] };
 }
 function sameSig(a, b) {
@@ -543,7 +544,7 @@ export function loadRobot(info, { drop = false, keepPose = false,
     if (!previewOnly) {
       // a freshly opened package starts on the variant it was opened with
       // (--variant), an edit reload keeps the one the panels show
-      if (!keepPose && info?.urdf !== packageState.currentInfo?.urdf) {
+      if (!keepPose && !isShownPackage(info)) {
         treeState.variant = info?.variant ?? null;
       }
       packageState.currentInfo = info;
@@ -599,6 +600,10 @@ export function loadRobot(info, { drop = false, keepPose = false,
   if (!drop) {
     rootBox = refreshRootBox({ resetBaseline: true });
     if (!previewOnly) { refreshCompMeta(); }
+    // the undo / redo buttons are read here, for every robot loaded (a page
+    // opened anew, another package or variant, an edit's reload), so an edit
+    // that reloads need not ask again
+    refreshHistory();
   }
   refreshCadRoot({ previewOnly });
   statusEl.textContent = t('status.loadingUrdf');
@@ -617,5 +622,32 @@ export function loadRobot(info, { drop = false, keepPose = false,
 // (cache-busted, so a rebuilt URDF is never served stale)
 export function servedUrdfUrl(info) {
   return info.urdf + '?v=' + Date.now() + (viewState.mergedView ? '&merged=1' : '');
+}
+
+// The served URDF of `info` could not be read: which file, and why.
+export class ServedUrdfError extends Error {
+  constructor(urdf, why) {
+    super(`${urdf}: ${why}`);
+    this.name = 'ServedUrdfError';
+  }
+}
+
+// The URDF the server builds for `info`, the same file a reload loads, as a
+// parsed document -- for a view that takes the rebuilt URDF in place instead
+// of loading the robot again.  Throws ServedUrdfError when it cannot be had.
+export async function fetchServedUrdf(info) {
+  let resp;
+  try {
+    resp = await fetch(servedUrdfUrl(info));
+  } catch (e) {
+    if (!(e instanceof TypeError)) { throw e; }   // fetch's network failure
+    throw new ServedUrdfError(info.urdf, e.message);
+  }
+  if (!resp.ok) { throw new ServedUrdfError(info.urdf, `HTTP ${resp.status}`); }
+  const doc = new DOMParser().parseFromString(await resp.text(), 'application/xml');
+  if (doc.querySelector('parsererror') || doc.documentElement?.tagName !== 'robot') {
+    throw new ServedUrdfError(info.urdf, 'not a URDF document');
+  }
+  return doc;
 }
 
