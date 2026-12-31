@@ -12,6 +12,32 @@ import yaml
 from sw2robot.exporter import export, snapshots
 
 
+@pytest.mark.parametrize("failure, attempts", [(PermissionError, 2), (FileNotFoundError, 1)])
+def test_capture_rename_refused(tmp_path, monkeypatch, failure, attempts):
+    rename = Path.rename
+    calls = []
+
+    def refuse_once(path, target):
+        if path.name == "capture":
+            calls.append(target)
+            if len(calls) == 1:
+                raise failure("capture unavailable")
+        return rename(path, target)
+
+    def extract(work, name):
+        (work / "graph.json").write_bytes(b'{"configuration":"A","configurations":["A"]}')
+
+    monkeypatch.setattr(Path, "rename", refuse_once)
+    if failure is PermissionError:
+        index = snapshots.capture(tmp_path, ["A"], None, extract, print)
+        assert (tmp_path / index["snapshots"]["A"] / "graph.json").is_file()
+    else:
+        with pytest.raises(failure, match="capture unavailable"):
+            snapshots.capture(tmp_path, ["A"], None, extract, print)
+        assert not (tmp_path / snapshots.INDEX).exists()
+    assert len(calls) == attempts
+
+
 @pytest.mark.parametrize("names", [["Default", "三輪"], ["三輪", "Default"]])
 def test_positive_extract_indexes_each_configuration(tmp_path, monkeypatch, names):
     sw = SimpleNamespace(api_batch=contextlib.nullcontext,
