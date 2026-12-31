@@ -4,8 +4,7 @@ Space over the viewer opens a menu of the standard views, and a small axis
 widget in a viewer corner snaps the camera to an axis when clicked.  Both must
 share the view-direction table in ``camera-reroot.js``.
 
-These checks read the web files as text, so they run without node or a
-browser; ``tests/e2e/verify_shortcuts.mjs`` drives the real page.
+The overlay check runs in Node. The focused browser tests drive the real page.
 """
 import re
 from html.parser import HTMLParser
@@ -210,16 +209,32 @@ def test_heat_legend_has_its_own_corner():
     assert "pointer-events: auto;" in _block(css, "#heatlegend {")
 
 
-def test_view_menu_is_ignored_while_an_overlay_is_visible():
-    nav = _read("view-nav.js")
-    elems = _html()
-    keydown = _block(nav, "window.addEventListener('keydown', ev => {")
-    guard = _block(nav, "function hasVisibleOverlay() {")
-    for overlay in ("fsmodal", "cfgmodal", "exclpop", "loadbackdrop"):
-        _by_id(elems, overlay)
-        assert f"#{overlay}" in guard
-    assert keydown.index("hasVisibleOverlay()") < keydown.index("openMenu(pointer)")
-    assert "el.getClientRects().length" in guard
+def test_shortcuts_require_a_visible_overlay(tmp_path):
+    """Exercise layout and visibility independently, including mixed results."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("requires Node.js")
+    shutil.copyfile(WEB / "dom.js", tmp_path / "dom.mjs")
+    script = """
+        import assert from 'node:assert/strict';
+        const overlays = [];
+        globalThis.document = { getElementById: () => null, querySelectorAll: () => overlays };
+        globalThis.getComputedStyle = el => el;
+        const { hasVisibleOverlay } = await import('./dom.mjs');
+        assert.equal(hasVisibleOverlay(), false);
+        overlays.push({ getClientRects: () => [], visibility: 'visible' },
+                      { getClientRects: () => [{}], visibility: 'hidden' });
+        assert.equal(hasVisibleOverlay(), false);
+        overlays[1].visibility = 'visible';
+        assert.equal(hasVisibleOverlay(), true);
+    """
+    subprocess.run([node, "--input-type=module"], input=script, encoding="utf-8",
+                   cwd=tmp_path, check=True)
 
 
 def _extra_langs():
