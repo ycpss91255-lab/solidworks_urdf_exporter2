@@ -25,7 +25,8 @@ def test_capture_rename_refused(tmp_path, monkeypatch, failure, attempts):
         return rename(path, target)
 
     def extract(work, name):
-        (work / "graph.json").write_bytes(b'{"configuration":"A","configurations":["A"]}')
+        (work / "graph.json").write_bytes(
+            b'{"configuration":"A","configurations":["A"],"robot_name":"demo"}')
 
     monkeypatch.setattr(Path, "rename", refuse_once)
     if failure is PermissionError:
