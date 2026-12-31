@@ -1166,11 +1166,12 @@ def joint_inertia(urdf_root, joint_name):
 
 def _apply_joint_dynamics_file(mjcf_path, urdf_root, *, backemf_damping,
                                velocity_kv=None, armature=0.0,
-                               loop_joints=()):
+                               loop_joints=(), profiled_joints=()):
     """Write each joint's damping and friction onto its MJCF ``<joint>``.
 
     This is the one place the MJCF's joint damping is decided (the converter
-    is asked for none).  A joint an actuator drives gets its servo's damping
+    is asked for none). Profiled joints keep their authored gains and passive
+    dynamics. Otherwise a joint an actuator drives gets its servo's damping
     (:func:`_servo_damping`, when ``backemf_damping``), the motor's
     torque-speed slope; a joint none drives gets
     :func:`passive_joint_damping` of its own inertia (``armature``
@@ -1210,7 +1211,9 @@ def _apply_joint_dynamics_file(mjcf_path, urdf_root, *, backemf_damping,
         if damping or friction:
             written[name] = (damping, friction)
         servo_el = servos.get(name)
-        if servo_el is None:
+        if name in profiled_joints:
+            extra = 0.0
+        elif servo_el is None:
             extra = (loop_joint_damping(joint_el) if name in loop_joints
                      else passive_joint_damping(
                          joint_inertia(urdf_root, name) + armature,
@@ -1719,6 +1722,7 @@ def _produce_mjcf_package(pkg_dir, robot_name, out_root, *, pkg,
     dynamics, passive = _apply_joint_dynamics_file(
         mjcf_path, urdf_root, backemf_damping=profile is None and backemf_damping,
         velocity_kv=actuator_kv, armature=armature,
+        profiled_joints=profile or (),
         loop_joints=(closures_out[0].get("dependent") or ())
         if closures_out else ())
     _set_model_name(mjcf_path, robot_name)
