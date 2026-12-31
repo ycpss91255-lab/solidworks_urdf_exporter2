@@ -197,6 +197,9 @@ def test_face_normal_keeps_camera_side():
 
 def test_heat_legend_has_its_own_corner():
     elems = _html()
+    corners = [parents for _, attrs, parents in elems if attrs.get("id") == "navcorner"]
+    assert len(corners) == 1
+    assert "bottomdock" in corners[0]
     assert "viewwrap" in _by_id(elems, "navcorner")[2]
     assert "navcorner" not in _by_id(elems, "navgizmo")[2]
     assert "getElementById('navcorner').appendChild(el)" in _read("mass-heatmap.js")
