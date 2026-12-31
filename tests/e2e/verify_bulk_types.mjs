@@ -115,6 +115,11 @@ check('box-select bulk->fixed: NO full robot reload (same object)',
 const savedB = await persistedTypes();
 check('box-select bulk: the server saved every joint as fixed',
   Object.values(savedB).every(t => t === 'fixed'), JSON.stringify(savedB));
+if (initialConfig) {
+  const fixed = readConfig().joints;
+  check('quadruped: every fixture row persisted as fixed in joints.yaml',
+    fixed.length === initialConfig.joints.length && fixed.every(row => row.type === 'fixed'));
+}
 
 // ---- C) pose mode: change the type of the joint under the pointer ----------
 // The drag hover keeps each lit mesh's material in __origMaterial and puts it
@@ -172,12 +177,6 @@ if (hoverAt) {
     errs.length === errsBefore, errs.slice(errsBefore).join(' | '));
 }
 await page.evaluate(() => document.getElementById('posedrag').click());
-
-if (initialConfig) {
-  const fixed = readConfig().joints;
-  check('quadruped: every fixture row persisted as fixed in joints.yaml',
-    fixed.length === initialConfig.joints.length && fixed.every(row => row.type === 'fixed'));
-}
 
 // ---- restore the types the package was served with ------------------------
 // C left the hovered joint prismatic, so every type is put back
