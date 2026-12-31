@@ -173,6 +173,7 @@ def main():
             return 1
         except (MeshPreflightError, PackageJointConfigError, RosPackageLayoutError) as e:
             ap.exit(1, f"{e}\n")
+    return 0
 
 
 if __name__ == "__main__":
