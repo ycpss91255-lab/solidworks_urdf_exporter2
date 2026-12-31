@@ -61,8 +61,7 @@ from .records import (
     make_component,
     occurrence_color,
 )
-from .solver import _datum_is_rigid
-from .solver import name_bodies
+from .solver import _datum_is_rigid, name_bodies
 from .ties import pick_min
 
 
