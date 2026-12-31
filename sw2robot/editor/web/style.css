@@ -49,12 +49,6 @@
   #updateBar { flex-shrink: 0; }
   #app { display: flex; flex: 1; min-height: 0; }
 
-  /* the update banner (#updateBar) is fixed to the top of the window; while it
-     shows, the editor starts below it instead of under it, or the banner sits
-     on the view toolbar and a click meant for a toolbar button opens the
-     release page.  boot.js keeps --update-bar-h at the banner's height. */
-  #app { display: flex; height: 100%; box-sizing: border-box;
-         padding-top: var(--update-bar-h, 0px); }
   #viewwrap { flex: 1; position: relative; min-width: 0; --navgizmo-size: 104px; }
   #viewmenu { position: absolute; z-index: 20; padding: 6px; min-width: 9em;
     max-width: 100%; max-height: 100%; overflow: auto; box-sizing: border-box;
