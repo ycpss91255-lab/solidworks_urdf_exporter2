@@ -1,4 +1,7 @@
 // ---- cross-module shared state ------------------------------------------
+// Link info subscribes during module initialization, before root-frame may run.
+export const ROBOT_REPOSED = 'robot-reposed';
+
 // A LEAF module: it imports nothing, so ES module evaluation always finishes it
 // before any importer runs.  That is what makes an evaluation-time read of one
 // of these objects safe inside the split's import cycles.

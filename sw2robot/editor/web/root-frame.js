@@ -9,7 +9,7 @@ import {
 import { resetExportChecks } from './notices.js';
 import { resetOverrides } from './reset-overrides.js';
 import { op } from './session-log.js';
-import { packageState, treeState } from './state.js';
+import { packageState, ROBOT_REPOSED, treeState } from './state.js';
 import { THREE } from './three-setup.js';
 import { refreshRootCompLabels } from './tree.js';
 // ---- root frame box: +-90 deg buttons + numeric rpy(deg)/xyz(mm) --------
@@ -154,7 +154,6 @@ export async function refreshRootBox({ resetBaseline = false } = {}) {
 // This is the one place the drawn robot moves without a reload, so it tells
 // every view derived from the drawn robot (world boxes, markers, highlights)
 // with the viewer event ROBOT_REPOSED; a reload rebuilds those views itself.
-export const ROBOT_REPOSED = 'robot-reposed';
 export function seatRobot() {
   if (!viewer.robot) { return; }
   rootDelta.clone().invert().decompose(viewer.robot.position,
