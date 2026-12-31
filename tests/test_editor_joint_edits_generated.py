@@ -48,6 +48,8 @@ from test_config_invariants import (
     _serve,
 )
 
+from sw2robot.exporter.ros_export import shared_meshes
+
 pytestmark = pytest.mark.generated
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
@@ -347,11 +349,10 @@ def _master(joints, target, generated):
     return names[0] if names else None
 
 
-def _check(pkg, joints, target, want, free, kind, before_pose,
+def _check(pkg, joints, after, target, want, free, kind, before_pose,
            generated):
     """Rule 1 for a saved edit."""
     out = []
-    after = _joints(_urdf(pkg))
     j0 = joints[target]
     j1 = after.get(target)
     label = f"joint {j0['name']!r}"
@@ -401,8 +402,9 @@ def _rebuilt(pkg, tmp_path):
     shadow = tmp_path / "shadow" / pkg.name
     if shadow.exists():
         shutil.rmtree(shadow)
-    shutil.copytree(pkg, shadow)
-    shutil.rmtree(shadow / "urdf")
+    # Rebuild from inputs only. Do not copy the outputs just to delete them.
+    shutil.copytree(pkg, shadow, ignore=lambda folder, _names:
+                    {"urdf"} if Path(folder) == pkg else set())
     _build(shadow)
     return _joints(_urdf(shadow))
 
@@ -436,7 +438,9 @@ def test_joint_edit_changes_only_that_joint(setting, kind, tmp_path):
     pkg = _package(tmp_path, setting)
     yml = _yml(pkg)
     out, posted, refused, saved = [], 0, 0, 0
-    with _serve(pkg) as url:
+    # Joint edits never modify the source meshes. Reuse decodes for this
+    # sequence only. Each shadow rebuild still reads its own package paths.
+    with shared_meshes(), _serve(pkg) as url:
         swapped = set()
         if root is not None:
             first = _joints(_urdf(pkg))
@@ -469,7 +473,7 @@ def test_joint_edit_changes_only_that_joint(setting, kind, tmp_path):
             if kind == "rename_reset":
                 want = {"name": _default_name(pkg, base[ident])}
             y0, u0 = yml.read_bytes(), joints
-            pose0 = _poses(pkg)
+            pose0 = _poses(pkg) if kind == "type" else None
             code, reply = _post(url, *post)
             posted += 1
             # a rename is kept by joint, not in a row
@@ -487,10 +491,10 @@ def test_joint_edit_changes_only_that_joint(setting, kind, tmp_path):
                 saved += 1
                 if needs_row:
                     out.append(f"{label}: a generated joint, but saved")
-                out += [f"{label}: {x}" for x in _check(
-                    pkg, joints, ident, want, free, kind, pose0,
-                    generated)]
                 after = _joints(_urdf(pkg))
+                out += [f"{label}: {x}" for x in _check(
+                    pkg, joints, after, ident, want, free, kind, pose0,
+                    generated)]
                 rebuilt = _rebuilt(pkg, tmp_path)
                 if rebuilt != after:
                     diff = [after[i]["name"] for i in after

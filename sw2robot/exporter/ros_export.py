@@ -1500,6 +1500,11 @@ def shared_mesh_metres(src):
     return decoded
 
 
+def read_mesh_metres(src):
+    """Read-only mesh for measurement, reusing an active shared_meshes scope."""
+    return shared_mesh_metres(src)[0] if _shared_depth else _load_mesh_metres(src)
+
+
 def shared_trimesh_load(path):
     """``trimesh.load(path, force="mesh")``, loaded once inside
     :func:`shared_meshes` like :func:`shared_mesh_metres`: never change it."""
@@ -1959,8 +1964,7 @@ class _MeshCache:
         m = self._meshes.get(key)
         if m is None:
             from .unit_check import remember_vertices
-            m = self._meshes[key] = (shared_mesh_metres(src)[0] if _shared_depth
-                                     else _load_mesh_metres(src))
+            m = self._meshes[key] = read_mesh_metres(src)
             # Converters mutate copies, so the original stays in mesh coordinates.
             remember_vertices(key, m.vertices)
         return m
