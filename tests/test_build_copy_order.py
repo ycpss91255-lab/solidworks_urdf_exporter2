@@ -8,17 +8,20 @@ from sw2robot.exporter.state import ComponentState, GraphState, MateEdge
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("offset, expected", [
-    (1e-13, ["b", "a"]),
-    (0, ["a", "b"]),
-    (-1e-13, ["a", "b"]),
+@pytest.mark.parametrize("path, offset, expected", [
+    pytest.param("pad.SLDPRT", 1e-13, ["b", "a"], id="positive-nearer-b"),
+    pytest.param("pad.SLDPRT", 0, ["a", "b"], id="exact-tie"),
+    pytest.param("pad.SLDPRT", -1e-13, ["a", "b"], id="nearer-a"),
+    pytest.param("other.SLDPRT", 1e-13, ["a", "b"], id="negative-unrelated"),
+    pytest.param("", 1e-13, ["a", "b"], id="abnormal-missing-part-path"),
 ])
-def test_positive_fixed_copy_order(reverse, offset, expected):
+def test_fixed_copy_order(reverse, path, offset, expected):
     def part(name, x):
         world = np.eye(4)
         world[0, 3] = x
+        source = {"base": "base.SLDPRT", "pad": "pad.SLDPRT"}.get(name, path)
         return ComponentState(name=name, link_name=name, fixed=name == "base",
-                              part_path="base.SLDPRT" if name == "base" else "pad.SLDPRT",
+                              part_path=source,
                               world=world.flatten().tolist())
 
     parts = [part("base", 0), part("pad", 2), part("a", -1 - offset), part("b", 1)]
